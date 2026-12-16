@@ -49,19 +49,17 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.models import WorkTicketFailureStage
-from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
 from ..miint import (
-    PARQUET_OPTS_AT_REST,
     PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
     open_conn,
     open_miint_conn,
-    parquet_bytes_per_row,
     resolve_duckdb_memory_gb,
 )
+from ..read_staging import write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 from ._blob_input import resolve_reads_blob_input
 
@@ -79,25 +77,19 @@ YAML_STEP_NAME = "bam"
 # backend / tests), where there is no cgroup to read; it is NOT the YAML baseline
 # minus headroom, and deliberately stays small so a dev box isn't asked for 29 GB.
 #
-# Peak memory is flat in the read set's size: the reads are written in bounded batches (see
-# _write_read_parts), and the parse streams (read_sequences_sam projects the aux tags
+# Peak memory is flat in the read set's size: the reads are written in bounded parts (see
+# read_staging.write_read_parts), and the parse streams (read_sequences_sam projects the aux tags
 # away rather than materializing them). The one term that still scales with the input
 # is `count(DISTINCT read_id)` — a blocking hash aggregate, O(distinct read_ids). At a
 # few million HiFi reads that is small; a 20M-read ONT run is what the ceiling covers.
 _DUCKDB_MEMORY_GB = 7
 _DUCKDB_THREADS = 2
 
-# Target UNCOMPRESSED payload per output part (see _write_read_parts). This is what
-# bounds peak memory: the only blocking operator left is the per-part ORDER BY, which
-# sorts at most this much. 1 GiB keeps a part comfortably inside the DuckDB limit
-# even at the off-SLURM fallback, while staying far above the 64 MB row-group target
-# so each part still holds many row groups.
-#
-# There is deliberately NO plan(). Peak memory is flat in the batch, not the input, so
-# a down-only sizing hint has nothing useful to lower; and a walltime hint risks
-# burning one of the ticket's three shared retries on a TIMEOUT. What scales with a
-# long read set is walltime, which is where the ceiling headroom sits.
-_ROWS_PER_PART_TARGET_BYTES = 1024**3
+# There is no `plan()`: peak memory is flat in the part size, not the input
+# (`read_staging.write_read_parts`), so a down-only sizing hint has nothing useful to
+# lower; and a walltime hint risks burning one of the ticket's three shared retries on a
+# TIMEOUT. What scales with a long read set is walltime, which is where the ceiling
+# headroom sits.
 
 
 class Inputs(BaseModel):
@@ -118,97 +110,6 @@ class Inputs(BaseModel):
     expect_unaligned: bool = True
     prep_sample_idx: int
     work_ticket_idx: int
-
-
-def _write_read_parts(
-    conn,
-    *,
-    intermediate: Path,
-    read_dir: Path,
-    prep_sample_idx: int,
-    sequence_idx_start: int,
-    count: int,
-) -> int:
-    """Write the final reads as `read/part_*.parquet`, in bounded monotone batches.
-
-    Returns the number of parts written.
-
-    WHY NOT ONE SORTED COPY. The obvious form —
-
-        COPY (SELECT ... FROM read_parquet(intermediate) ORDER BY sequence_idx)
-        TO 'read.parquet'
-
-    — is a BLOCKING sort over the full seq+qual payload. For a PacBio HiFi prep_sample
-    (~15-25 kB per read, millions of reads) that is tens of GB, and it is exactly
-    where the first real PacBio run died. Paying for it with a bigger allocation
-    would be paying for work we do not need to do.
-
-    What pruning reads from the sorted file is not its row order but each row group's
-    min/max on the sort key: DuckLake pruning and Parquet predicate pushdown both work
-    from those stats, and the sort gives every row group a tight, disjoint window.
-
-    That does not need a global sort, because the data is already monotone:
-    `sequence_idx = sequence_index + start - 1`, and `sequence_index` is
-    read_sequences_sam's per-file 1-based ordinal. So we slice on `sequence_index`
-    and write one part per slice. Every row in part N has a sequence_idx strictly
-    below every row in part N+1, so each part's row groups carry a tight, disjoint
-    min/max — the same pruning the global sort produced. The ORDER BY inside a part
-    then sorts at most `_ROWS_PER_PART_TARGET_BYTES` worth of payload, so peak memory
-    is bounded by the batch, not by the prep_sample.
-
-    The multi-file table shape is not new: `register-files` maps a top-level subdir
-    of `part_*.parquet` to the table named after the directory, which is what
-    reference_load and hash_sequences already do — and for this same reason (a
-    single-file sort+write of a large payload OOMs DuckDB).
-    """
-    # Size the parts from the intermediate's uncompressed payload, read from the
-    # Parquet footer. Row count alone would be a poor proxy: HiFi reads are ~100x an
-    # Illumina read. A footer with no size raises rather than sizing for 1-byte rows,
-    # which would make one part — an unbounded sort over the whole read set, exactly
-    # the OOM this batching exists to remove.
-    bytes_per_row = parquet_bytes_per_row(conn, intermediate)
-    rows_per_part = max(1, _ROWS_PER_PART_TARGET_BYTES // bytes_per_row)
-
-    # Created here, not up front: a run that fails before this point (bad input, a
-    # duplicate QNAME, a refused mint) must leave NO output directory behind for the
-    # launcher's manifest walker to find.
-    read_dir.mkdir(parents=True, exist_ok=True)
-
-    parts = 0
-    for lo in range(1, count + 1, rows_per_part):
-        hi = min(lo + rows_per_part - 1, count)
-        part = validate_parquet_path(read_dir / f"part_{parts:05d}.parquet")
-        conn.execute(
-            "COPY ( SELECT "
-            "  ?::BIGINT AS prep_sample_idx,"
-            "  sequence_index + ? - 1 AS sequence_idx,"
-            "  read_id, sequence1, qual1, sequence2, qual2 "
-            "FROM read_parquet(?) "
-            "WHERE sequence_index BETWEEN ? AND ? "
-            # Bounded: at most one batch's payload, not the whole read set. Still
-            # explicit — preserve_insertion_order=false means DuckDB is free to emit
-            # a batch's rows out of order, and the clustering is the point.
-            "ORDER BY sequence_idx ) "
-            f"TO '{part}' ({PARQUET_OPTS_AT_REST})",
-            [prep_sample_idx, sequence_idx_start, str(intermediate), lo, hi],
-        )
-        parts += 1
-
-    # The slicing above assumes `sequence_index` is DENSE 1..count (miint's per-file
-    # ordinal; pinned in tests/jobs/test_bam_to_parquet_miint_contract.py). If that
-    # ever stopped holding, the WHERE clauses would silently DROP rows and we would
-    # register a short read set — reads missing from the lake, with no error anywhere.
-    # The old single COPY had no WHERE and so could not do that. Footer-only count,
-    # no data scan.
-    written = conn.execute(
-        "SELECT count(*) FROM read_parquet(?)", [f"{read_dir}/part_*.parquet"]
-    ).fetchone()[0]
-    if written != count:
-        raise ValueError(
-            f"wrote {written} reads across {parts} part(s) but the BAM has {count} — "
-            "the sequence_index slicing dropped rows (is the ordinal still dense?)"
-        )
-    return parts
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
@@ -272,7 +173,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
     intermediate = workspace / "_intermediate_reads.parquet"
     # `read` is a DIRECTORY of part_*.parquet rather than a single read.parquet: the
-    # final write is batched (see _write_read_parts). register-files already maps a
+    # final write is batched (see read_staging.write_read_parts). register-files maps a
     # top-level subdir of parts to the table named after the directory — the same
     # multi-file form reference_load/hash_sequences use, and for the same reason.
     read_dir = workspace / "read"
@@ -352,20 +253,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 step_name=YAML_STEP_NAME,
             )
 
-        with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
-            apply_duckdb_settings(
-                conn,
+        with duckdb_tmp_dir(workspace) as duckdb_tmp:
+            write_read_parts(
+                intermediate,
+                inputs.prep_sample_idx,
+                sequence_idx_start,
+                read_dir,
                 duckdb_tmp,
-                memory_gb=memory_gb,
-                threads=_DUCKDB_THREADS,
-            )
-            _write_read_parts(
-                conn,
-                intermediate=intermediate,
-                read_dir=read_dir,
-                prep_sample_idx=inputs.prep_sample_idx,
-                sequence_idx_start=sequence_idx_start,
-                count=count,
+                memory_gb,
+                _DUCKDB_THREADS,
             )
     finally:
         # Clean up the intermediate BEFORE returning so the SLURM launcher's

@@ -64,7 +64,7 @@ _AT_REST_SETS, _TRANSFER_SETS = _option_sets()
 
 # Shared writers of registered files, and the functions through which jobs reach them.
 _AT_REST_HELPERS: dict[str, frozenset[str]] = {
-    "qiita_compute_orchestrator.read_staging": frozenset({"write_sorted_reads"}),
+    "qiita_compute_orchestrator.read_staging": frozenset({"write_read_parts"}),
     "qiita_compute_orchestrator.jobs._feature_load": frozenset(
         {"write_feature_sequences", "write_feature_sequence_chunks"}
     ),

@@ -1,15 +1,20 @@
-"""Writing a file so that its path only ever holds a complete file.
+"""Writing a file or a directory so that its path only ever holds a complete copy.
 
 A file is written to a `.partial` sibling and renamed into place (``os.replace``, one
 step on one filesystem) once it is complete. A write cut short (a walltime kill, an
 OOM kill, a lost node) leaves no truncated file at the path for a retry to take as
 done or to refuse. The partial is removed when the write fails, and a retry removes a
 partial that a killed run left.
+
+A directory (a data set written as parts) is published the same way, onto a path that
+does not exist yet: ``os.replace`` refuses to move a directory onto a file or a
+non-empty directory, so a directory is never swapped out from under a reader.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,18 +27,25 @@ def partial_path(path: Path) -> Path:
     return path.with_name(path.name + PARTIAL_SUFFIX)
 
 
+def _remove(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 @contextmanager
 def published(*paths: Path) -> Iterator[tuple[Path, ...]]:
-    """Yield the partial path (``partial_path``) for each of `paths`, to write; when the
-    block ends without raising, rename each into place, in order. The partials are removed
-    before the block and after it."""
+    """Yield the partial path (``partial_path``) for each of `paths`, to write (a file,
+    or a directory the block creates); when the block ends without raising, rename each
+    into place, in order. The partials are removed before the block and after it."""
     partials = tuple(partial_path(p) for p in paths)
     for partial in partials:
-        partial.unlink(missing_ok=True)
+        _remove(partial)
     try:
         yield partials
         for partial, path in zip(partials, paths, strict=True):
             os.replace(partial, path)
     finally:
         for partial in partials:
-            partial.unlink(missing_ok=True)
+            _remove(partial)

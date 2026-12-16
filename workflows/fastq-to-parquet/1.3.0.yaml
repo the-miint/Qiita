@@ -15,9 +15,9 @@ description: >
   whichever one you are reading. Nothing already stored changes.
 
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
-  writes read.parquet (with prep_sample_idx) — then a register-files step loads
+  writes the reads as a directory of parts (with prep_sample_idx) — then a register-files step loads
   those full reads into the DuckLake `read` table. The reads are stored ONCE per
-  sample, independent of any mask; a new host reference is a new mask over the
+  prep_sample, independent of any mask; a new host reference is a new mask over the
   same `read` rows, never a re-run of fastq.
 
   QC (`qc`) is the same fastp-equivalent transform (adapter trim → optional polyG
@@ -143,7 +143,7 @@ steps:
     inputs: [fastq_path]
     # `reverse_fastq_path` flows through only when the action_context carries it.
     optional_inputs: [reverse_fastq_path]
-    # `reads` is the read.parquet path qc/host_filter consume; `read_staging_dir`
+    # `reads` is the directory of read parts qc/host_filter consume; `read_staging_dir`
     # is the workspace the register-read step loads into the DuckLake `read`
     # table. `raw_read_count` is retained for back-compat (counts now come from
     # the mask via persist-read-metrics).
@@ -154,7 +154,7 @@ steps:
       walltime: PT30M
 
   # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
-  # read.parquet, which register-files maps to the `read` table.
+  # the read parts, which register-files maps to the `read` table.
   - action: register-files
     inputs: [read_staging_dir]
     outputs: []

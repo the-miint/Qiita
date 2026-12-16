@@ -128,6 +128,14 @@ _None yet._
   (`docs/runbooks/krepp-index.md` §4). Each node copies the new build (186 GB) on its first
   placement, since it is another folder. Remove `w43_r0-25` (§5) once no ticket fixed to it
   is running.
+- `[admin]` (#1077) **Only on a rollback past this deploy, not a step of it: remove the
+  durable staged reads written as parts first.** The earlier code's retry skip, `golay_demux`
+  rewrite and staged-read reap fail on a parts directory. With no read-storage or read-mask
+  ticket in flight, on a cluster node that mounts `<scratch>`, remove them as the SLURM job
+  user (`qiita-job`), which wrote them; a mask falls back to the lake for a removed copy:
+  ```bash
+  sudo -u qiita-job find <scratch>/staging/reads -mindepth 2 -maxdepth 2 -type d -name 'read.parquet*' -exec rm -rf {} +
+  ```
 
 ### Notes (no host action)
 
@@ -152,6 +160,7 @@ _None yet._
 - (#1047) Placements made with JEST 0.3.3 stop being current (`jest_version` and the pre alpha,
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
+- (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 - (#feat/user-masked-read-export) `qiita mask export` replaces `qiita-admin masked-read-export`: any signed-in user exports the masked reads of the prep_samples they may read, named by `--study QS<n>`, `--biosample QB<n>` or `--run <instrument_run_id>` (`--sequenced-pool-idx` is gone). Its scope, `read_masked:export`, is on every human role; a token minted before this deploy lacks it, so users `qiita login` again (or mint a new PAT) before their first export, as the stale-token 403 tells them. Removed: `GET /admin/sequenced-pool/{idx}/masked-read-export`, `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`, `POST /exported-processing/mask` and the `admin:masked_read_export` scope; a token still carrying that scope keeps working. New: `GET /read-masked/export`, `POST /read-masked/export/ticket`.
 
 ## Deployed history

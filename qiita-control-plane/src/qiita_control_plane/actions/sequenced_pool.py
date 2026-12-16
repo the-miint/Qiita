@@ -25,6 +25,7 @@ from qiita_common.models import (
     TERMINAL_WORK_TICKET_STATES,
     WorkTicketState,
 )
+from qiita_common.parquet import remove_parquet_source
 
 from ..repositories.sequenced_sample import fetch_pool_prep_sample_idxs
 
@@ -512,20 +513,20 @@ async def delete_sequenced_pool_cascade(
 
 
 def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) -> int:
-    """Best-effort removal of the durable per-sample staged read copies a deleted
-    pool's prep_samples produced, returning the number of `read.parquet` files
-    removed.
+    """Best-effort removal of the durable staged read copies a deleted pool's
+    prep_samples produced, returning the number of copies removed.
 
-    The bcl-convert `ingest_reads` step writes each sample's reads once to
-    `{staging_root}/reads/{prep_sample_idx}/read.parquet` (the stable,
-    prep_sample-addressable input the repeatable read-mask workflow binds). When
-    the pool is purged those copies are orphaned alongside the DuckLake rows, so
-    we unlink them here. An ENA import also keeps a record of where a copy's reads
+    A read-storage job writes each prep_sample's reads once to
+    `{staging_root}/reads/{prep_sample_idx}/read.parquet`, a directory of parts; a
+    copy written before reads were stored as parts is one file. That path is the
+    stable, prep_sample-addressable input the repeatable read-mask workflow binds. When
+    the pool is purged those copies are orphaned alongside the DuckLake rows, so we
+    remove them here. An ENA import also keeps a record of where a copy's reads
     came from beside it (`compute_read_source_path`); we unlink that too, then drop
-    the now-empty per-sample directory.
+    the now-empty per-prep_sample directory.
 
     Best-effort by design — a missing file is success (idempotent: a retry, or a
-    pool whose reads never landed, removes nothing) and a per-sample filesystem
+    pool whose reads never landed, removes nothing) and a per-prep_sample filesystem
     error is logged and skipped rather than raised: the Postgres + DuckLake
     teardown is the authoritative delete; leaking a stale Parquet must never fail
     it. No-op when `staging_root` is None (CP-only/dev, no shared scratch)."""
@@ -536,7 +537,7 @@ def reap_staged_reads(staging_root: Path | None, prep_sample_idxs: list[int]) ->
         path = compute_reads_staging_path(staging_root, prep_sample_idx)
         try:
             try:
-                path.unlink()
+                remove_parquet_source(path)
                 reaped += 1
             except FileNotFoundError:
                 pass  # already gone — idempotent

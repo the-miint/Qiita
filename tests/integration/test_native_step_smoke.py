@@ -205,8 +205,9 @@ async def test_fastq_to_parquet_through_runner(
     # The runner places each step's outputs in
     # <workspace_root>/<work_ticket_idx>/<step_name>/attempt-0/. fastq is
     # the YAML step name; this is the SINGLETON-attempt-0 path.
-    reads_parquet = workspace_root / str(work_ticket_idx) / "fastq" / "attempt-0" / "read.parquet"
-    assert reads_parquet.exists(), f"expected read.parquet at {reads_parquet}"
+    read_dir = workspace_root / str(work_ticket_idx) / "fastq" / "attempt-0" / "read"
+    assert read_dir.is_dir(), f"expected the read parts at {read_dir}"
+    reads_parquet = f"{read_dir}/*.parquet"
 
     # Mint helper called exactly once with the fixture's read count.
     assert mint_calls == [(prep_sample_idx, 4)]

@@ -37,6 +37,7 @@ from qiita_common.models.ena_import import (
     IntegrityCheck,
     StoredRunOutcome,
 )
+from qiita_common.parquet import parquet_source
 
 import qiita_compute_orchestrator.jobs.ingest_ena_reads as ingest_module
 import qiita_compute_orchestrator.sequence_range_retry as retry_module
@@ -144,7 +145,7 @@ def _durable_rows(staging_root, prep_sample_idx) -> list[tuple]:
     with duckdb.connect(":memory:") as conn:
         return conn.execute(
             "SELECT prep_sample_idx, sequence_idx, sequence1 "
-            f"FROM read_parquet('{path}') ORDER BY sequence_idx"
+            f"FROM read_parquet('{parquet_source(path)}') ORDER BY sequence_idx"
         ).fetchall()
 
 
@@ -206,9 +207,10 @@ def test_ingests_every_run_once_paired_and_single(fake_mint, monkeypatch, tmp_pa
     assert _durable_rows(inputs.reads_staging_root, 11) == [(11, 11000, "AAAA")]
     register_dir = outputs["read_staging_dir"] / "read"
     for idx in (10, 11):
-        part = register_dir / f"{idx}.parquet"
+        part = register_dir / f"{idx}_part_00000.parquet"
         durable = compute_reads_staging_path(inputs.reads_staging_root, idx)
-        assert part.exists() and part.stat().st_ino == durable.stat().st_ino
+        first = durable / "part_00000.parquet"
+        assert part.exists() and part.stat().st_ino == first.stat().st_ino
 
 
 def test_concurrent_pool_ingests_every_run_above_cap(fake_mint, monkeypatch, tmp_path):
@@ -228,7 +230,7 @@ def test_concurrent_pool_ingests_every_run_above_cap(fake_mint, monkeypatch, tmp
     register_dir = outputs["read_staging_dir"] / "read"
     for i in range(1, n + 1):
         assert compute_reads_staging_path(inputs.reads_staging_root, i).exists()
-        assert (register_dir / f"{i}.parquet").exists()
+        assert (register_dir / f"{i}_part_00000.parquet").exists()
 
 
 @pytest.mark.parametrize("k", [1, 4, 8])
@@ -354,7 +356,7 @@ def test_rerun_skips_already_ingested(fake_mint, monkeypatch, tmp_path):
     # No second fetch or mint — the durable copy already exists.
     assert calls == ["ERR001"]
     assert fake_mint == [(10, 1)]
-    assert (outputs["read_staging_dir"] / "read" / "10.parquet").exists()
+    assert (outputs["read_staging_dir"] / "read" / "10_part_00000.parquet").exists()
 
 
 def test_stale_partial_does_not_count_as_ingested(fake_mint, monkeypatch, tmp_path):
@@ -793,7 +795,7 @@ def test_permanently_failed_run_does_not_block_the_good_runs(
 
     assert fake_mint == [(11, 1)]
     register_dir = outputs["read_staging_dir"] / "read"
-    assert [p.name for p in register_dir.iterdir()] == ["11.parquet"]
+    assert [p.name for p in register_dir.iterdir()] == ["11_part_00000.parquet"]
     (failed,) = _failed_run_outcomes(outputs)
     assert failed["prep_sample_idx"] == 10
     assert failed["ena_run_accession"] == "ERR001"
@@ -941,7 +943,9 @@ def test_final_attempt_lands_the_stored_run_and_records_the_transient_failure(
     outputs = _run(inputs, tmp_path / "ws")
 
     assert fake_mint == [(11, 1)]
-    assert [p.name for p in (outputs["read_staging_dir"] / "read").iterdir()] == ["11.parquet"]
+    assert [p.name for p in (outputs["read_staging_dir"] / "read").iterdir()] == [
+        "11_part_00000.parquet"
+    ]
     (failed,) = _failed_run_outcomes(outputs)
     assert failed["ena_run_accession"] == "ERR001"
     assert failed["failure_type"] == FailureType.RETRIABLE.value
@@ -997,7 +1001,8 @@ def test_final_attempt_still_fails_the_step_on_an_unrecognized_error(
 def test_final_attempt_counts_an_earlier_attempts_stored_run_as_stored(
     fake_mint, monkeypatch, tmp_path
 ):
-    """The only run that fetches fails, but a prior attempt stored the other one."""
+    """The only run that fetches fails, but a prior attempt stored the other one (as
+    one file, the shape a copy had before reads were stored as parts)."""
     inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
     durable = compute_reads_staging_path(inputs.reads_staging_root, 11)
     durable.parent.mkdir(parents=True)
@@ -1199,7 +1204,7 @@ def test_ingests_a_real_public_ena_run_live_smoke(fake_mint, tmp_path):
     inputs = _inputs(tmp_path, [(10, "DRR037815")])
     outputs = _run(inputs, tmp_path / "ws")
     assert fake_mint and fake_mint[0][0] == 10
-    assert (outputs["read_staging_dir"] / "read" / "10.parquet").exists()
+    assert (outputs["read_staging_dir"] / "read" / "10_part_00000.parquet").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1358,9 +1363,9 @@ def test_an_sra_read_gets_four_threads_and_the_sort_fits_the_step_cpu(
         sort_threads.append(args[-1])
         return real_sort(*args)
 
-    real_sort = ingest_module.write_sorted_reads
+    real_sort = ingest_module.write_read_parts
     monkeypatch.setattr(ingest_module, "_stage_run_reads_sra", _stage_sra)
-    monkeypatch.setattr(ingest_module, "write_sorted_reads", _sort)
+    monkeypatch.setattr(ingest_module, "write_read_parts", _sort)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
     spec_path = Path(__file__).resolve().parents[2] / "workflows/download-ena-study/1.0.0.yaml"
     step_cpu = yaml.safe_load(spec_path.read_text())["steps"][0]["baseline_resources"]["cpu"]
@@ -1661,6 +1666,7 @@ def test_a_run_stored_before_sources_were_recorded_lists_no_source(
     outputs = _run(inputs, tmp_path / "ws")
 
     assert fakes.calls == []
+    # One file: the shape a copy had before reads were stored as parts.
     assert (outputs["read_staging_dir"] / "read" / "10.parquet").exists()
     assert json.loads(outputs["run_outcomes"].read_text()) == []
 
@@ -1696,7 +1702,7 @@ def cp_ranges(monkeypatch):
 def _killed_after_the_mint(monkeypatch):
     """Make the next sort die (OOM, walltime): the range is minted, the durable copy is
     never published."""
-    real = ingest_module.write_sorted_reads
+    real = ingest_module.write_read_parts
     calls = {"n": 0}
 
     def _write(*args):
@@ -1705,7 +1711,7 @@ def _killed_after_the_mint(monkeypatch):
             raise MemoryError("killed after the mint")
         return real(*args)
 
-    monkeypatch.setattr(ingest_module, "write_sorted_reads", _write)
+    monkeypatch.setattr(ingest_module, "write_read_parts", _write)
 
 
 # Two copies of one run with different read counts. With the Portal reporting no counts
@@ -2215,7 +2221,7 @@ def test_unpaired_spots_join_the_pairs_in_spot_order(tmp_path):
 
 def test_unpaired_spots_numbered_one_to_n_keep_their_spot_as_sequence_index(tmp_path):
     """The usual run: spots 1..N between the two files. Each spot is then its own
-    `sequence_index` (the merge sorts nothing; `write_sorted_reads` orders the run), and
+    `sequence_index` (the merge sorts nothing; `write_read_parts` orders the run), and
     the rows are SRA's, as for spots with gaps."""
     pairs = tmp_path / "pairs.parquet"
     _write_intermediate(

@@ -5,13 +5,14 @@ I1 index, and reads that convert_dir's I1/R1/R2 FASTQs directly.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
 I1 reverse-complemented, assign each read to its prep_sample) and ingest (mint a
-sequence_idx range per prep_sample, write the sorted read.parquet). The I1 index keys the
+sequence_idx range per prep_sample, write its reads as sorted parts). The I1 index keys the
 record, so R1 and R2 land under the same prep_sample; R2 is persisted as
 sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
-and `ingest_ena_reads` use; golay only differs in re-numbering each prep_sample's slice of
-the pooled demux intermediate (see the `write_sorted_reads` call below).
+and `ingest_ena_reads` use. golay passes `pooled=True`: its intermediate holds every
+prep_sample's reads, so each prep_sample's rows are filtered and renumbered (see
+`write_read_parts`).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..read_staging import hardlink, write_sorted_reads
+from ..read_staging import check_durable_start, link_read_parts, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 YAML_STEP_NAME = "golay_demux"
@@ -332,23 +333,24 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         work_ticket_idx=inputs.work_ticket_idx,
                         step_name=YAML_STEP_NAME,
                     )
-                    # The demux intermediate numbers reads across ALL prep_samples, so
-                    # re-number this prep_sample's slice 1..count with ROW_NUMBER before
-                    # applying the mint offset (ingest_reads' source is already
-                    # per-prep_sample and passes sequence_index verbatim).
-                    await asyncio.to_thread(
-                        write_sorted_reads,
-                        demuxed,
-                        prep_sample_idx=prep_sample_idx,
-                        sequence_idx_start=start,
-                        out_path=durable,
-                        duckdb_tmp=duckdb_tmp,
-                        memory_gb=memory_gb,
-                        threads=_DUCKDB_THREADS,
-                        local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
-                        where_sql=f"prep_sample_idx = {int(prep_sample_idx)}",
-                    )
-                    hardlink(durable, register_dir / f"{prep_sample_idx}.parquet")
+                    # A retry of this ticket reuses its own range, so a copy that an
+                    # earlier attempt wrote holds these same reads; a mask may be reading
+                    # it. The mint stays first: another ticket's range is still refused.
+                    if durable.exists():
+                        await asyncio.to_thread(check_durable_start, durable, start)
+                    else:
+                        await asyncio.to_thread(
+                            write_read_parts,
+                            demuxed,
+                            prep_sample_idx=prep_sample_idx,
+                            sequence_idx_start=start,
+                            out_dir=durable,
+                            duckdb_tmp=duckdb_tmp,
+                            memory_gb=memory_gb,
+                            threads=_DUCKDB_THREADS,
+                            pooled=True,
+                        )
+                    link_read_parts(durable, register_dir, prep_sample_idx)
         finally:
             demuxed.unlink(missing_ok=True)
 
