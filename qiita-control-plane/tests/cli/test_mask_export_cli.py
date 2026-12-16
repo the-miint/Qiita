@@ -369,7 +369,7 @@ def _two_sample_export(monkeypatch, tickets):
 def test_mask_export_retries_a_sample_whose_stream_dropped(monkeypatch, tmp_path):
     """A data plane that goes away mid-stream (a restart) fails that prep_sample's
     attempt; the export mints a fresh ticket and exports it again from the start, and
-    the run finishes with every file whole."""
+    the export finishes with every file whole."""
     import duckdb
 
     from qiita_control_plane.cli import user as cli
@@ -1025,8 +1025,8 @@ def test_mask_export_exports_each_processed_prep_sample_from_its_mask(
 ):
     """Across a group: each processed prep_sample is exported under the mask that it
     resolved to, the rest are listed on stderr with their reason and skipped, the export
-    exits 0
-    under --allow-partial, and the manifest names each file by public handles only."""
+    exits 0 under --allow-partial, and the manifest names each file by public handles
+    only."""
     import json as _json
 
     from qiita_control_plane.cli import _common
@@ -1103,7 +1103,7 @@ def test_mask_export_partial_without_the_flag_exits_1_and_keeps_its_files(
 
 def test_mask_export_a_ticket_refused_partway_is_left_out(monkeypatch, tmp_path, capsys):
     """A 409 from the ticket route for one prep_sample (its resolution changed after the
-    roster was read) lists it with the refusal and the run goes on to the next."""
+    roster was read) lists it with the refusal and the export goes on to the next."""
     from qiita_common.api_paths import URL_READ_MASKED_EXPORT_TICKET
 
     from qiita_control_plane.cli import _common
@@ -1167,7 +1167,7 @@ def test_mask_export_with_nothing_processed_writes_nothing(monkeypatch, tmp_path
 
 
 def test_mask_export_refused_roster_is_one_error(monkeypatch, tmp_path, capsys):
-    """The roster route's 409 for a deprecated mask ends the run before anything
+    """The roster route's 409 for a deprecated mask ends the export before anything
     is written."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
@@ -1189,7 +1189,7 @@ def test_mask_export_refused_roster_is_one_error(monkeypatch, tmp_path, capsys):
 
 
 def test_mask_export_a_reply_without_decisions_is_one_error(monkeypatch, tmp_path, capsys):
-    """A server reply with no `decisions` ends the run before anything is written,
+    """A server reply with no `decisions` ends the export before anything is written,
     with an error that does not speak of a "roster"."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
@@ -1359,8 +1359,8 @@ def test_mask_export_refuses_an_unrecorded_file(monkeypatch, tmp_path, capsys):
 def test_mask_export_adopt_rewrites_an_unrecorded_file_and_records_it(
     monkeypatch, tmp_path, capsys
 ):
-    """Under --adopt-unrecorded an unrecorded file this run writes is rewritten from the
-    data plane, never skipped as up to date, and recorded; the next run needs no flag."""
+    """Under --adopt-unrecorded an unrecorded file this export writes is rewritten from the
+    data plane, never skipped as up to date, and recorded; the next export needs no flag."""
     import json as _json
 
     import pyarrow as pa
@@ -1403,7 +1403,7 @@ def test_mask_export_adopt_rewrites_an_unrecorded_file_and_records_it(
 @pytest.mark.parametrize("fmt", ["parquet", "fastq"])
 def test_mask_export_ignores_a_file_of_the_earlier_naming(monkeypatch, tmp_path, fmt):
     """A file named <accession>.<run>.<pool>.<prep_sample>, the admin export's earlier
-    naming, is not an export file: it does not refuse the run, is not replaced, and
+    naming, is not an export file: it does not refuse the export, is not replaced, and
     stays as it was."""
     import pyarrow as pa
 
@@ -1954,7 +1954,7 @@ def test_mask_export_empty_sample_fastq(monkeypatch, tmp_path):
     ]
 
 
-# Any one of the names a prep_sample's export could commit blocks the run: the
+# Any one of the names a prep_sample's export could commit blocks the export: the
 # single-end file, or either half of a prior paired export.
 @pytest.mark.parametrize("suffix", ["fastq.gz", "R1.fastq.gz", "R2.fastq.gz"])
 def test_mask_export_fastq_refuses_existing_file(monkeypatch, tmp_path, capsys, suffix):
@@ -2365,7 +2365,7 @@ def test_mask_export_refuses_a_malformed_handle(tmp_path, capsys, flag, value):
 
 def test_mask_export_a_missing_name_fails_before_any_ticket(monkeypatch, tmp_path, capsys):
     """A name the roster reports missing (unknown, or one the caller cannot read; the
-    roster does not say which) ends the run with exit 1, naming it, before any ticket
+    roster does not say which) ends the export with exit 1, naming it, before any ticket
     is minted or anything streamed."""
     from qiita_control_plane.cli import user as cli
 
@@ -2385,7 +2385,7 @@ def test_mask_export_a_missing_name_fails_before_any_ticket(monkeypatch, tmp_pat
 
 def test_mask_export_a_stale_token_is_told_to_log_in_again(monkeypatch, tmp_path, capsys):
     """A token minted before the role carried read_masked:export is refused at its
-    first ticket; the run says to log in again and leaves no file."""
+    first ticket; the export says to log in again and leaves no file."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 

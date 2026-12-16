@@ -95,9 +95,7 @@ async def _select_for_export(
 ) -> list[asyncpg.Record]:
     """The prep_samples that the names select (`fetch_named_prep_samples`), capped
     (`_require_within_cap`). Uncapped for the run probe: a run that the caller can
-    read nothing on is `missing` whatever its size, never a 413. When the run is the
-    only name and the probe finds something readable, the roster caps the probe's rows
-    itself; with other names, it caps the selection that they make together."""
+    read nothing on is `missing` whatever its size, never a 413."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
