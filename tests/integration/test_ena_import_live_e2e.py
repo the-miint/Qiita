@@ -317,7 +317,6 @@ async def test_batch_driver_registers_and_dedupes_a_real_small_study(
 # the full accession-choice rationale).
 
 _LIVE_RUN_ACCESSION = "DRR037815"
-_LIVE_STUDY_ACCESSION = "PRJDB4000"
 _LIVE_RUN_READ_COUNT = 14
 _LIVE_PREP_SAMPLE_IDX = 930001
 _LIVE_SEQUENCED_POOL_IDX = 930002
@@ -362,7 +361,6 @@ async def test_ingest_ena_reads_downloads_a_real_small_run_into_ducklake(
         sequenced_pool_idx=_LIVE_SEQUENCED_POOL_IDX,
         sequencing_run_idx=_LIVE_SEQUENCING_RUN_IDX,
         work_ticket_idx=_LIVE_WORK_TICKET_IDX,
-        ena_study_accession=_LIVE_STUDY_ACCESSION,
     )
 
     try:

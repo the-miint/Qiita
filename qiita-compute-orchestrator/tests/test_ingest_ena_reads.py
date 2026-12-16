@@ -25,7 +25,11 @@ import duckdb
 import pytest
 import yaml
 from pydantic import ValidationError
-from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
+from qiita_common.api_paths import (
+    LOOPBACK_HOST,
+    compute_read_source_path,
+    compute_reads_staging_path,
+)
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
@@ -48,8 +52,6 @@ from qiita_compute_orchestrator.sequence_range import (
 )
 
 _WORK_TICKET_IDX = 1
-# The study a test pool's runs are registered under (the ticket's `ena_study_accession`).
-_STUDY = "PRJNA1"
 # The variable the live tests (`_LIVE`) are opted into with.
 LIVE_OPT_IN = "QIITA_ENA_LIVE_SMOKE"
 
@@ -70,15 +72,10 @@ def _portal_without_counts(request, monkeypatch):
     )
     if not live and "portal_searches" not in request.fixturenames:
         monkeypatch.setattr(
-            ingest_module, "_study_portal_counts", lambda study_accession: _EveryRunWithoutCounts()
+            ingest_module,
+            "_runs_portal_counts",
+            lambda run_accessions: dict.fromkeys(run_accessions, (None, None)),
         )
-
-
-class _EveryRunWithoutCounts(dict):
-    """The Portal's answer for a study whose every run it knows and reports no reads for."""
-
-    def get(self, run_accession, default=None):
-        return (None, None)
 
 
 async def _no_range(*, http, prep_sample_idx):
@@ -173,7 +170,6 @@ def _inputs(tmp_path, roster: list[tuple[int, str]], sources: str = "ena") -> In
         sequenced_pool_idx=5,
         sequencing_run_idx=3,
         work_ticket_idx=_WORK_TICKET_IDX,
-        ena_study_accession=_STUDY,
         download_source=sources,
     )
 
@@ -288,7 +284,6 @@ def test_run_concurrency_out_of_range_is_rejected(tmp_path, bad):
             sequenced_pool_idx=5,
             sequencing_run_idx=3,
             work_ticket_idx=_WORK_TICKET_IDX,
-            ena_study_accession=_STUDY,
             run_concurrency=bad,
         )
 
@@ -1195,7 +1190,6 @@ def test_empty_run_map_raises_value_error(tmp_path):
         sequenced_pool_idx=5,
         sequencing_run_idx=3,
         work_ticket_idx=_WORK_TICKET_IDX,
-        ena_study_accession=_STUDY,
     )
     with pytest.raises(ValueError, match="ena_run_map is empty"):
         _run(inputs, tmp_path / "ws")
@@ -1238,11 +1232,10 @@ class _Sources:
 
     `sra` / `ena` map a run to its outcome there: rows, or an exception to raise. A
     run missing from a map fails that source's test loudly (it was not expected to be
-    asked). `portal` maps a run to the Portal's `(read_count, base_count)`, or None for
-    no record (left out of the study's answer); a run it leaves out gets counts that
-    agree with its SRA rows, or its ENA rows when SRA has none. `portal_error`, when
-    given, is what reading the study's counts raises. `md5_skipped` names the runs whose
-    ENA read skipped an md5 check."""
+    asked). `portal` maps a run to the Portal's `(read_count, base_count)`, or None (no
+    record); a run it leaves out gets counts that agree with its SRA rows, or its ENA
+    rows when SRA has none. `portal_error`, when given, is what reading the counts
+    raises. `md5_skipped` names the runs whose ENA read skipped an md5 check."""
 
     def __init__(self, *, sra=None, ena=None, portal=None, portal_error=None, md5_skipped=()):
         self.sra, self.ena, self.portal = sra or {}, ena or {}, portal or {}
@@ -1259,19 +1252,21 @@ class _Sources:
         _write_intermediate(intermediate_path, outcome)
         return outcome
 
-    def study_portal_counts(self, study_accession):
-        self.portal_calls.append(study_accession)
+    def portal_counts(self, run_accessions):
+        self.portal_calls.append(list(run_accessions))
         if self.portal_error is not None:
             raise self.portal_error
         counts = {}
-        for run in {*self.sra, *self.ena}:
+        for run in run_accessions:
+            if run in self.portal:
+                counts[run] = self.portal[run]
+                continue
             rows = next(
                 (r for r in (self.sra.get(run), self.ena.get(run)) if isinstance(r, list)),
                 [],
             )
             spots, paired, bases = _counts(rows)
             counts[run] = (spots, bases)
-        counts.update(self.portal)
         return {run: answer for run, answer in counts.items() if answer is not None}
 
     def stage_sra(self, run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
@@ -1284,7 +1279,7 @@ class _Sources:
         return run_accession in self.md5_skipped
 
     def install(self, monkeypatch):
-        monkeypatch.setattr(ingest_module, "_study_portal_counts", self.study_portal_counts)
+        monkeypatch.setattr(ingest_module, "_runs_portal_counts", self.portal_counts)
         monkeypatch.setattr(ingest_module, "_stage_run_reads_sra", self.stage_sra)
         monkeypatch.setattr(ingest_module, "_stage_run_reads", self.stage_ena)
         return self
@@ -1315,7 +1310,6 @@ def test_download_source_defaults_to_sra_then_ena(tmp_path):
         sequenced_pool_idx=5,
         sequencing_run_idx=3,
         work_ticket_idx=_WORK_TICKET_IDX,
-        ena_study_accession=_STUDY,
     )
     assert inputs.download_source == (DownloadSource.SRA, DownloadSource.ENA)
 
@@ -1458,7 +1452,7 @@ def test_a_run_the_portal_has_no_record_of_is_read_from_no_source(fake_mint, mon
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert fakes.portal_calls == [_STUDY]
+    assert fakes.portal_calls == [["SRR001"]]
     assert fakes.calls == []
     assert exc.value.kind is FailureKind.BAD_INPUT
     assert "SRA run SRR001" in exc.value.reason and "ENA run SRR001" in exc.value.reason
@@ -1595,9 +1589,9 @@ def test_a_portal_outage_fails_the_run_without_falling_back(fake_mint, monkeypat
 def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
     fake_mint, monkeypatch, tmp_path
 ):
-    """The pool's one Portal read failing is the failure of each run still to fetch,
-    not of the step: a run an earlier attempt stored lands, and the run that needed the
-    counts is recorded retriable, so a re-import fetches it again."""
+    """The roster's Portal read failing is the failure of each run still to fetch, not of
+    the step: a run an earlier attempt stored lands, and the run that needed the counts
+    is recorded retriable, so a re-import fetches it again."""
     outage = _http_error(503, "HTTP Error: ENA request failed with HTTP 503 (URL: portal)")
     fakes = _Sources(ena={"ERR001": _ENA_ROWS}, portal_error=outage).install(monkeypatch)
     inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
@@ -1615,9 +1609,8 @@ def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
 
 
 def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp_path):
-    """An error that is neither ENA being unavailable nor a bad run is the job's own, as
-    it was when each run read the Portal: the step fails with it, before any run is
-    fetched."""
+    """An error that is neither ENA being unavailable nor a bad run is the job's own: the
+    step fails with it, before any run is fetched."""
     error = duckdb.BinderException("Binder Error: no such column")
     fakes = _Sources(ena={"ERR001": _ENA_ROWS}, portal_error=error).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "ERR001")])
@@ -1627,22 +1620,12 @@ def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp
     assert fakes.calls == []
 
 
-@pytest.mark.parametrize("accession", ["SRR001", "SAMN00000001", "nonsense"])
-def test_the_study_accession_must_be_a_study(tmp_path, accession):
-    """The Portal is asked for the study's runs; asked about a run or a sample, it answers
-    with that accession's runs alone, and every other run of the pool would be refused
-    as unknown to it."""
-    base = _inputs(tmp_path, [(10, "ERR001")]).model_dump()
-    with pytest.raises(ValidationError, match="ena_study_accession"):
-        Inputs(**{**base, "ena_study_accession": accession})
-
-
 @pytest.fixture
 def portal_searches(monkeypatch):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE` that answers miint's
-    `read_run` searches for `_STUDY`'s runs, by run or by study. Yields `(counts,
-    searches)`: the test fills `counts` (a run to its `(read_count, base_count)`), and
-    `searches` records each search's query as the stand-in received it."""
+    `read_run` searches for the runs it knows. Yields `(counts, searches)`: the test fills
+    `counts` (a run to its `(read_count, base_count)`), and `searches` records each
+    search's query as the stand-in received it."""
     import re
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import parse_qs, urlparse
@@ -1655,19 +1638,14 @@ def portal_searches(monkeypatch):
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             qs = parse_qs(urlparse(self.path).query)
-            query = qs["query"][0]
-            searches.append(query)
-            field, accession = re.fullmatch(r'(\w+)="([^"]+)"', query).groups()
-            if field == "run_accession":
-                runs = [accession] if accession in counts else []
-            else:
-                runs = list(counts) if accession == _STUDY else []
+            searches.append(qs["query"][0])
             names = qs["fields"][0].split(",")
             lines = ["\t".join(names)]
-            for run in runs:
-                read_count, base_count = counts[run]
-                row = {"run_accession": run, "read_count": read_count, "base_count": base_count}
-                lines.append("\t".join(str(row.get(name, "")) for name in names))
+            for run in re.findall(r'"([^"]+)"', qs["query"][0]):
+                if run in counts:
+                    read_count, base_count = counts[run]
+                    row = {"run_accession": run, "read_count": read_count, "base_count": base_count}
+                    lines.append("\t".join(str(row.get(name, "")) for name in names))
             body = ("\n".join(lines) + "\n").encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -1678,31 +1656,33 @@ def portal_searches(monkeypatch):
             pass
 
     with serve_on_loopback(_Handler) as port:
-        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        url = f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, url)
         yield counts, searches
 
 
 def test_a_pool_reads_the_portal_counts_in_one_request(
     fake_mint, portal_searches, monkeypatch, tmp_path
 ):
-    """Every Portal request is a chance of a transient failure, and one that fails fails
-    its run, which retries the whole ticket. Asked once per run, a 65-run pool lost
-    attempt after attempt to one run's timeout. So a pool's counts are read in one
-    request, however many runs it has, and each run is still checked against its own:
-    the run whose counts disagree is refused and its siblings stored."""
+    """The roster's counts are read together, not in one search per run
+    (`_runs_portal_counts` says why), and each run is still checked against its own: the
+    run whose counts disagree is refused, the run the Portal has no record of is refused
+    by both sources, and their siblings are stored."""
     counts, searches = portal_searches
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8), "SRR003": (2, 12)})
-    by_run = {run: _ENA_ROWS for run in counts}
+    by_run = {run: _ENA_ROWS for run in [*counts, "SRR004"]}
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
-    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002"), (12, "SRR003")])
+    roster = [(10, "SRR001"), (11, "SRR002"), (12, "SRR003"), (13, "SRR004")]
+    inputs = _inputs(tmp_path, roster)
 
     outputs = _run(inputs, tmp_path / "ws")
 
     assert len(searches) == 1, searches
     assert sorted(fake_mint) == [(10, 1), (11, 1)]
-    (failed,) = _failed_run_outcomes(outputs)
-    assert failed["ena_run_accession"] == "SRR003"
-    assert "read_count 2 and base_count 12" in failed["failure_reason"]
+    reasons = {o["ena_run_accession"]: o["failure_reason"] for o in _failed_run_outcomes(outputs)}
+    assert reasons.keys() == {"SRR003", "SRR004"}
+    assert "read_count 2 and base_count 12" in reasons["SRR003"]
+    assert "no record" in reasons["SRR004"]
 
 
 def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp_path):
@@ -2712,7 +2692,7 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
         run, intermediate, tmp_path / "tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
     assert staged == counts
-    portal = ingest_module._study_portal_counts("PRJNA1222153")[run]
+    portal = ingest_module._runs_portal_counts([run])[run]
     assert not ingest_module._check_portal_counts(DownloadSource.SRA, run, portal, *staged)
     with duckdb.connect(":memory:") as conn:
         assert conn.execute(
@@ -2722,16 +2702,11 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
 
 @_LIVE
 @pytest.mark.parametrize(
-    ("study", "run"),
-    [
-        ("PRJNA1222153", "SRR32306456"),
-        ("PRJNA1222153", "SRR32306109"),
-        ("PRJNA720050", "SRR18979563"),
-        ("PRJNA732682", "SRR14651869"),
-    ],
+    "run",
+    ["SRR32306456", "SRR32306109", "SRR18979563", "SRR14651869"],
     ids=["paired-illumina", "ont", "paired-with-3-unpaired", "paired-mostly-unpaired"],
 )
-def test_sra_reads_equal_enas_fastqs_live(tmp_path, study, run):
+def test_sra_reads_equal_enas_fastqs_live(tmp_path, run):
     """Byte-level parity: a run read from its SRA object stages the same rows as from
     ENA's FASTQs, read id, sequence and quality of both mates, in the same order
     (`sequence_index`), and both agree with the Portal's counts. A paired Illumina run
@@ -2740,7 +2715,7 @@ def test_sra_reads_equal_enas_fastqs_live(tmp_path, study, run):
     SRR18979563 (3 of 7,770) and SRR14651869 (33,449 of 47,970). Slow where ENA's file
     server is: the Nanopore FASTQ took 19 minutes on 2026-11-30."""
     sra, ena = tmp_path / "sra.parquet", tmp_path / "ena.parquet"
-    portal = ingest_module._study_portal_counts(study)[run]
+    portal = ingest_module._runs_portal_counts([run])[run]
     staged = ingest_module._stage_run_reads_sra(
         run, sra, tmp_path / "sra-tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
@@ -2767,9 +2742,7 @@ def test_a_prjna_pool_lands_from_sra_by_default_live(fake_mint, tmp_path):
     """Two PRJNA1222153 runs through the unmocked step with the default order: both
     come from SRA, one whose counts match the Portal's and one ENA has no reads for."""
     inputs = _inputs(tmp_path, [(10, "SRR32306456"), (11, "SRR32306058")])
-    inputs = inputs.model_copy(
-        update={"download_source": DEFAULT_DOWNLOAD_SOURCES, "ena_study_accession": "PRJNA1222153"}
-    )
+    inputs = inputs.model_copy(update={"download_source": DEFAULT_DOWNLOAD_SOURCES})
 
     outputs = _run(inputs, tmp_path / "ws")
 
