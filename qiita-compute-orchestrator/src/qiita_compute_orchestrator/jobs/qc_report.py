@@ -30,7 +30,7 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source
 
 from ..miint import apply_duckdb_settings, duckdb_tmp_dir, open_conn, resolve_duckdb_memory_gb
 
@@ -156,9 +156,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     report_path = workspace / REPORT_FILENAME
 
     # read_parquet path literal can't take a bound param; route it through
-    # validate_parquet_path (fail-fast on quote/backslash/control chars), matching
-    # the sibling jobs' read_parquet literals.
-    reads_sql = validate_parquet_path(source)
+    # parquet_source (fail-fast on quote/backslash/control chars), matching the
+    # sibling jobs' read_parquet literals.
+    reads_sql = parquet_source(source)
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
         with open_conn() as conn:

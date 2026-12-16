@@ -25,7 +25,7 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.parquet import validate_parquet_path
+from qiita_common.parquet import parquet_source
 
 # Sidecar filename, written into each stage's own workspace. The binding
 # NAME disambiguates the three stages (raw_/biological_/quality_filtered_),
@@ -66,11 +66,11 @@ def write_read_count(conn: duckdb.DuckDBPyConnection, reads_parquet: Path, works
 
     The caller passes its already-open DuckDB connection (every stage has
     one); a plain `read_parquet` count needs no miint extension, so any
-    connection works. The path is inlined via `validate_parquet_path`
+    connection works. The path is inlined via `parquet_source`
     (fail-fast on quote/backslash/control chars), converging with the sibling
     jobs' COPY/read_parquet literal convention — a filesystem path is the only
     injection surface here."""
-    path_sql = validate_parquet_path(reads_parquet)
+    path_sql = parquet_source(reads_parquet)
     read_pairs, r2_reads = conn.execute(
         f"SELECT count(*), count(sequence2) FROM read_parquet('{path_sql}')"
     ).fetchone()

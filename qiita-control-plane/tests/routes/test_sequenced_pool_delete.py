@@ -15,6 +15,7 @@ reaped. The DuckLake delete itself is covered by the Rust tests.
 
 import hashlib
 import secrets
+import threading
 import uuid
 
 import pyarrow.flight as _flight
@@ -895,7 +896,7 @@ async def test_delete_pool_dataplane_failure_502_leaves_postgres_intact(
 
 
 async def test_delete_pool_reaps_staged_reads(
-    admin_client, postgres_pool, human_admin_session, tmp_path
+    admin_client, postgres_pool, human_admin_session, tmp_path, monkeypatch
 ):
     """The delete reaps the durable per-sample staged read copy on disk and
     reports the count."""
@@ -913,12 +914,25 @@ async def test_delete_pool_reaps_staged_reads(
     staged = compute_reads_staging_path(tmp_path, ids["prep_sample_idx"])
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_bytes(b"PAR1-fake")
+    # The reap runs off the event loop's thread, which runs this test body too.
+    loop_thread = threading.current_thread()
+    from qiita_control_plane.routes import sequencing_run
+
+    reaped_on = []
+    real_reap = sequencing_run.reap_staged_reads
+
+    def _reap(*args):
+        reaped_on.append(threading.current_thread())
+        return real_reap(*args)
+
+    monkeypatch.setattr(sequencing_run, "reap_staged_reads", _reap)
     try:
         resp = await admin_client.delete(_url(ids))
         assert resp.status_code == 200, resp.text
         assert resp.json()["staged_reads_reaped"] == 1
         assert not staged.exists()
         assert not staged.parent.exists()  # empty per-sample dir removed too
+        assert reaped_on and reaped_on[0] is not loop_thread
     finally:
         _install_settings(app)  # restore the no-staging default for other tests
         await _cleanup(postgres_pool, ids)

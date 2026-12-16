@@ -36,6 +36,7 @@ import httpx
 import pytest
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
+from qiita_common.parquet import parquet_source
 
 import qiita_compute_orchestrator.jobs.ingest_reads as ingest_module
 import qiita_compute_orchestrator.sequence_range_retry as retry_module
@@ -109,7 +110,7 @@ def _durable_rows(staging_root, prep_sample_idx) -> list[tuple]:
     with duckdb.connect(":memory:") as conn:
         return conn.execute(
             "SELECT prep_sample_idx, sequence_idx, sequence1 "
-            f"FROM read_parquet('{path}') ORDER BY sequence_idx"
+            f"FROM read_parquet('{parquet_source(path)}') ORDER BY sequence_idx"
         ).fetchall()
 
 
@@ -128,7 +129,7 @@ def _inputs(tmp_path, convert_dir, roster) -> Inputs:
 
 def test_ingests_every_sample_once(fake_mint, tmp_path):
     """Two samples → two mints, durable copies under compute_reads_staging_path,
-    and register parts hardlinked to them (same inode)."""
+    and register parts hardlinked to their parts (same inode)."""
     convert_dir = _seed_convert_dir(
         tmp_path, {"10": [("a", "ACGT"), ("b", "TTTT")], "11": [("c", "GGGG")]}
     )
@@ -147,9 +148,11 @@ def test_ingests_every_sample_once(fake_mint, tmp_path):
     # register part hardlinked to the durable copy (same inode).
     register_dir = outputs["read_staging_dir"] / "read"
     for idx in (10, 11):
-        part = register_dir / f"{idx}.parquet"
+        part = register_dir / f"{idx}_part_00000.parquet"
         durable = compute_reads_staging_path(inputs.reads_staging_root, idx)
-        assert part.exists() and part.stat().st_ino == durable.stat().st_ino
+        assert (
+            part.exists() and part.stat().st_ino == (durable / "part_00000.parquet").stat().st_ino
+        )
 
 
 def test_concurrent_pool_ingests_every_sample_above_cap(fake_mint, tmp_path):
@@ -170,7 +173,7 @@ def test_concurrent_pool_ingests_every_sample_above_cap(fake_mint, tmp_path):
     register_dir = outputs["read_staging_dir"] / "read"
     for i in range(1, n + 1):
         assert compute_reads_staging_path(inputs.reads_staging_root, i).exists()
-        assert (register_dir / f"{i}.parquet").exists()
+        assert (register_dir / f"{i}_part_00000.parquet").exists()
 
 
 def test_empty_well_is_skipped(fake_mint, tmp_path):
@@ -184,7 +187,7 @@ def test_empty_well_is_skipped(fake_mint, tmp_path):
     assert fake_mint == [(10, 1)]  # only the non-empty well minted
     assert compute_reads_staging_path(inputs.reads_staging_root, 10).exists()
     assert not compute_reads_staging_path(inputs.reads_staging_root, 11).exists()
-    assert not (outputs["read_staging_dir"] / "read" / "11.parquet").exists()
+    assert not list((outputs["read_staging_dir"] / "read").glob("11_*"))
 
 
 def test_missing_required_r1_fails_bad_input(fake_mint, tmp_path):
@@ -212,12 +215,12 @@ def test_rerun_skips_already_ingested(fake_mint, tmp_path):
     # No second mint — the durable copy already exists.
     assert fake_mint == [(10, 1)]
     # The fresh workspace still gets the register part (re-linked from durable).
-    assert (outputs["read_staging_dir"] / "read" / "10.parquet").exists()
+    assert (outputs["read_staging_dir"] / "read" / "10_part_00000.parquet").exists()
 
 
 def test_stale_partial_does_not_count_as_ingested(fake_mint, tmp_path):
     """A `.partial` left by a crashed prior attempt must NOT satisfy the
-    idempotency skip — only the atomically-published durable read.parquet does.
+    idempotency skip — only the atomically-published durable copy does.
     Otherwise a truncated write would be registered as the full read set."""
     convert_dir = _seed_convert_dir(tmp_path, {"10": [("a", "ACGT")]})
     inputs = _inputs(tmp_path, convert_dir, [(10, "10")])

@@ -22,7 +22,7 @@ were numbered from (`_ReadSource`). A failed run's reason gives each source's an
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
-`sequence_idx` range from the control plane, and write them as `read.parquet` —
+`sequence_idx` range from the control plane, and write them as sorted parts —
 the same mint-then-sort-and-assign pipeline as `ingest_reads` (`..read_staging`).
 Two-write-target and idempotent/re-runnable semantics are identical too.
 
@@ -114,7 +114,7 @@ from ..miint import (
     open_miint_conn,
 )
 from ..publish import published
-from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
+from ..read_staging import link_read_parts, per_slot_caps, read_roster_parquet, write_read_parts
 from ..sequence_range_retry import (
     mint_or_reuse_sequence_range,
     range_refusal,
@@ -979,13 +979,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         `ingest_reads`, an archived run has no legitimate "empty" outcome."""
         async with sem:
             durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
-            part = register_dir / f"{prep_sample_idx}.parquet"
             source_file = compute_read_source_path(inputs.reads_staging_root, prep_sample_idx)
 
             # Idempotent fast path: reads already stored on a prior attempt.
-            # Re-create the register hardlink (the prior workspace is gone).
+            # Re-create the register hardlinks (the prior workspace is gone).
             if durable.exists():
-                hardlink(durable, part)
+                link_read_parts(durable, register_dir, prep_sample_idx)
                 if not source_file.exists():
                     return None
                 return _read_read_source(source_file, prep_sample_idx).outcome
@@ -1036,7 +1035,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     file=sys.stderr,
                 )
                 await asyncio.to_thread(
-                    write_sorted_reads,
+                    write_read_parts,
                     intermediate,
                     prep_sample_idx,
                     sequence_idx_start,
@@ -1047,7 +1046,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
             finally:
                 intermediate.unlink(missing_ok=True)
-            hardlink(durable, part)
+            link_read_parts(durable, register_dir, prep_sample_idx)
             return stored
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
