@@ -733,10 +733,12 @@ async def filter_biosamples_caller_can_read(
     biosamples: Iterable[tuple[int, int]],
     min_tier: Tier,
     bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
-) -> set[int]:
+) -> dict[int, set[int] | None]:
     """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) that the
-    caller may read: all of them at or above `bypass_role`; otherwise those the caller
-    owns, and those with an active link to a study the read rule admits at `min_tier`.
+    caller may read, each mapped to its linked studies that the read rule admits the
+    caller to at `min_tier`. At or above `bypass_role` the caller reads every
+    biosample and every study, and each maps to None. Below it, the caller reads a
+    biosample they own, and one with an active link to a study the read rule admits.
 
     One readable link is enough here, where a prep_sample needs every link
     (`filter_prep_samples_caller_can_read`). The links are read from
@@ -745,11 +747,8 @@ async def filter_biosamples_caller_can_read(
     call."""
     biosamples = dict(biosamples)
     if caller.has_role_at_least(bypass_role):
-        return set(biosamples)
-    readable = {idx for idx, owner_idx in biosamples.items() if owner_idx == caller.principal_idx}
-    links = await fetch_active_study_idxs_by_biosample_idx(
-        pool_or_conn, [idx for idx in biosamples if idx not in readable]
-    )
+        return dict.fromkeys(biosamples)
+    links = await fetch_active_study_idxs_by_biosample_idx(pool_or_conn, list(biosamples))
     studies = await filter_studies_caller_can_read(
         pool_or_conn,
         caller=caller,
@@ -757,7 +756,12 @@ async def filter_biosamples_caller_can_read(
         min_tier=min_tier,
         bypass_role=bypass_role,
     )
-    return readable | {idx for idx, linked in links.items() if set(linked) & studies}
+    readable: dict[int, set[int] | None] = {}
+    for idx, owner_idx in biosamples.items():
+        through = set(links.get(idx, ())) & studies
+        if through or owner_idx == caller.principal_idx:
+            readable[idx] = through
+    return readable
 
 
 async def keep_readable_prep_samples[R: Mapping](
