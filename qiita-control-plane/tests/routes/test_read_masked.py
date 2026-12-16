@@ -6,9 +6,8 @@ guarded; idempotency through HTTP), the masked-read DoGet ticket endpoint
 and the read_masked table allowlist membership), plus the request layer's
 rejection of a body without a positive pair.
 
-The DoGet round-trip against a live data plane is NOT exercised here — the
-read_masked DuckLake macro does not exist until PR 2, so these tests assert the
-signing/validation/rejection logic only.
+These tests assert the signing, validation and rejection logic only; the DoGet
+round trip against a live data plane is the integration tier's.
 """
 
 import base64
