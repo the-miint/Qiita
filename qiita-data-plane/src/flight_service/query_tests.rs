@@ -2402,7 +2402,8 @@ fn files_read_for(conn: &Connection, query: &str) -> i64 {
 /// SMALL then a LARGE set of disjoint filler files; `Total Files Read` must
 /// stay == the block's file count both times. The members' prep_samples skip one
 /// whose file lies inside the block's `sequence_idx` span, and that file must not be
-/// read either: under the `EXISTS` residual only a literal `IN` list prunes it. Also confirms the shipped
+/// read either (`block_read_where_clause` says why its list is literal). Also
+/// confirms the shipped
 /// selector (V3) prunes exactly as well as its coarse `IN + BETWEEN` pair alone
 /// (V2): the per-member residual does not defeat file pruning.
 #[test]
