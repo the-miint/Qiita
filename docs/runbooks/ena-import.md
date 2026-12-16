@@ -590,20 +590,18 @@ running) is refused before it downloads anything and leaves the run's
 refusal advises a re-drive, still asks that ticket's source. A ticket that numbered a run under the code before sources were
 recorded, which read ENA only, and so left no record, is kept on ENA the same way.
 
-**A paired run stores only its pairs.** ENA lists three FASTQs for a paired run with
-unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
+**A run is stored all paired or all single-end.** ENA lists three FASTQs for a paired run
+with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
-unpaired one with `sequence2` NULL; from ENA, `read_ena_sequences` reads only the `_1`/`_2`
-files of a `PAIRED` run, and the first file listed of any other
-([`insdc_ena` docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences)).
-A run that has pairs, whatever its Portal `library_layout`, stores only them, from either
-source, numbered from 1 in spot order (why: `_PAIRS_ONLY` in `jobs/ingest_ena_reads.py`).
-A run the Portal calls `PAIRED`, in any case, whose copy has no pairs falls back to the
-next source; with no pairs at any source it is refused ("zero read pairs"). SRA's copy is
-compared with the Portal's `read_count` and `base_count` on every spot before the
-unpaired ones are dropped. ENA's copy is compared too, unless it has pairs and the Portal
-lists a third FASTQ for the run: its pairs never include the unpaired spots that the
-Portal counts.
+unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is on `_fetch`
+in `jobs/ingest_ena_reads.py`. A run the Portal calls `PAIRED` (in any case) stores only
+its pairs, and so does any other run whose pairs outnumber its unpaired spots. Every other
+run stores all its spots single-end, dropping the mates of its pairs (why:
+`_stores_pairs_only` in `jobs/ingest_ena_reads.py`). Stored pairs are numbered from 1 in
+spot order. A `PAIRED` run whose copy has no pairs falls back to the next source; with no
+pairs at any source it is refused ("zero read pairs"). SRA's copy is compared with the
+Portal's `read_count` and `base_count` on every spot before anything is dropped. ENA's
+copy is compared too, except as `_fetch` says.
 
 | Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
 |---|---|---|---|
@@ -613,7 +611,7 @@ Portal counts.
 
 `test_sra_and_ena_store_the_same_reads_live` compares the rows each source stores.
 
-A paired run stored by an earlier build can hold its unpaired spots too (all 42,008 rows of
+A run stored by an earlier build can hold both kinds of row (all 42,008 rows of
 DRR274142, say), and a sharded alignment refuses its prep_sample. In `make lake-shell`,
 these prep_samples are the ones that hold both kinds of row (the query reads every row of
 `read`):

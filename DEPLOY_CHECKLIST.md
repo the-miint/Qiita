@@ -115,8 +115,8 @@ _None yet._
 - `[operator]` (#1073) **Re-import the pools that hold a prep_sample stored with both
   paired and unpaired reads.** An earlier build stored a paired run's unpaired spots too
   (`sequence2` NULL), and a sharded alignment refuses such a prep_sample. `make lake-shell`
-  lists them with the query in `docs/runbooks/ena-import.md` ("A paired run stores only
-  its pairs"). Remove each one's pool with `qiita delete-sequenced-pool --force`, which
+  lists them with the query in `docs/runbooks/ena-import.md` ("A run is stored all paired
+  or all single-end"). Remove each one's pool with `qiita delete-sequenced-pool --force`, which
   takes every prep_sample in the pool, and import it again. Do the same for the pool of a
   download ticket that numbered such a run before the deploy and, re-driven after it,
   fails on the numbering guard.
@@ -133,11 +133,12 @@ _None yet._
 - (#1074) The rendered nginx config gives `POST /api/v1/reference/{idx}/derive-genome-subset`
   its own body limit, for a genome list larger than nginx's default.
 - (#1037) `download_integrity_check` (per run in `GET /ena-import-batch/{idx}`) has a new value, `fastq_md5_skipped`: a run from ENA with a FASTQ miint read without checking its md5, most often because ENA lists no `fastq_md5` for it. Such runs used to read `fastq_md5`; a client that treats that value as "md5-checked" should treat the new one as not. The job reads it from the warning duckdb-miint#536 added, so a staged miint before that build keeps recording `fastq_md5` for them.
-- (#1073) The ENA import stores only the pairs of a run that has them, so a run with
-  unpaired spots stores fewer reads than its Portal `read_count`, and refuses a run the
-  Portal calls `PAIRED` that has no pairs at any source. A FASTQ URL serving something
-  other than gzip fails the run `permanent` once the staged miint is mirror build
-  `e05509280f` or later.
+- (#1073) The ENA import stores each run all paired or all single-end
+  (`docs/runbooks/ena-import.md`, "A run is stored all paired or all single-end"), so a
+  run with unpaired spots stored paired holds fewer reads than its Portal `read_count`,
+  and a run the Portal calls `PAIRED` with no pairs at any source is refused. A FASTQ URL
+  serving something other than gzip fails the run `permanent` once the staged miint is
+  mirror build `e05509280f` or later.
 - (#1047) `contig_place` hard-links the active krepp build's JEST files from `PATH_DERIVED`
   into its ticket workspace under `PATH_SCRATCH` instead of copying them, so the two must be
   one filesystem (`os.link` fails otherwise). On the deploy host they are (both under

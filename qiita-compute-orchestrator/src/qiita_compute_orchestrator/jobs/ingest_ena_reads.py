@@ -4,10 +4,10 @@ once. The archive-fetch analog of `ingest_reads`.
 
 Each run is fetched from the first source in `download_source` that has it (default SRA,
 then ENA): from SRA, miint's `read_ncbi_sra_sequences` by run accession; from ENA,
-`read_ena_sequences` over its FASTQs. A run that has pairs, or that the Portal calls
-PAIRED, stores only its pairs, from either source (`_PAIRS_ONLY`), and the staged reads
-are checked against the ENA Portal's counts (`_check_portal_counts`). Run metadata stays
-on ENA. A run SRA cannot supply falls back to the next source: no object, a kind
+`read_ena_sequences` over its FASTQs. A run is stored all paired or all single-end,
+from either source (`_stores_pairs_only`), and the staged reads are checked against the
+ENA Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A run SRA
+cannot supply falls back to the next source: no object, a kind
 `read_ncbi_sra_sequences` refuses (cSRA, SRA Lite, consensus databases, unknown
 encodings), damage, a transient error that outlasted httpfs's retries
 (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with the
@@ -108,7 +108,13 @@ from ..miint import (
     open_miint_conn,
 )
 from ..publish import published
-from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
+from ..read_staging import (
+    Mates,
+    hardlink,
+    per_slot_caps,
+    read_roster_parquet,
+    write_sorted_reads,
+)
 from ..sequence_range_retry import (
     mint_or_reuse_sequence_range,
     range_refusal,
@@ -162,18 +168,6 @@ _ENA_INCOMPLETE_ANSWER_MARKER = "not all results may have been written"
 _EVERY_RUN_FAILED_MARKER = "every run failed"
 # miint's wording for a gzip that ends early, whichever transport read it.
 _GZIP_TRUNCATED_MARKER = "gzip stream truncated before end marker"
-# `write_sorted_reads` arguments that keep only a run's pairs, numbered densely. A run that
-# has pairs, or that the Portal calls PAIRED, gets them whichever source supplied it:
-# SRA's `split_3` also returns its unpaired spots, with `sequence2` NULL, and the rest of
-# the system assumes a prep_sample is all single or all paired (a sharded alignment
-# refuses a mixed batch). The pairs decide, not the layout: the Portal calls some runs
-# SINGLE whose FASTQs hold pairs and unpaired spots (SRR30783722; 85 of 20,000 Illumina
-# SINGLE runs made public since 2025-06-01 list three FASTQs, probed 2026-12-16).
-# Applied after the Portal check, which counts every spot the source returned.
-_PAIRS_ONLY = {
-    "where_sql": "sequence2 IS NOT NULL",
-    "local_index_sql": "row_number() OVER (ORDER BY sequence_index)",
-}
 # The reason for a run whose data is partial (`_classify_ena_fetch_error`).
 _PARTIAL_RUN_TEXT = "its data is partial; refusing to register an incomplete read set"
 _MID_STREAM_RERUN_HINT = (
@@ -388,6 +382,24 @@ def _portal_run(run_accession: str) -> _PortalRun | None:
             [run_accession],
         ).fetchone()
     return None if row is None else _PortalRun(*row)
+
+
+def _stores_pairs_only(library_layout: str | None, spots: int, paired: int) -> bool:
+    """Whether a run stores only its pairs, of the `spots` its source returned, `paired`
+    of them with a mate. Otherwise it stores every spot single-end, mates dropped.
+
+    The rest of the system assumes a prep_sample is all single-end or all paired (a
+    sharded alignment refuses a mixed batch), and SRA's `split_3` returns a run's
+    unpaired spots beside its pairs, with `sequence2` NULL. A run the Portal calls
+    PAIRED (in any case) stores its pairs. Any other run stores them only when they
+    outnumber its unpaired spots: the Portal calls some runs SINGLE whose FASTQs hold
+    mostly pairs (SRR30783722; 85 of 20,000 Illumina SINGLE runs made public since
+    2025-06-01 list three FASTQs, probed 2026-12-16), and others SINGLE whose few
+    pairs would leave most spots behind. Storing such a run single-end keeps every
+    spot and the source's numbering, as it was stored before pairs were split out."""
+    if (library_layout or "").upper() == "PAIRED":
+        return True
+    return paired > spots - paired
 
 
 def _stage_run_reads_sra(
@@ -725,18 +737,17 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         intermediate: Path,
         run_tmp: Path,
         run_sources: tuple[DownloadSource, ...],
-    ) -> tuple[int, DownloadSource, IntegrityCheck, bool]:
+    ) -> tuple[int, DownloadSource, IntegrityCheck, Mates]:
         """Stage the run's reads from the first of `run_sources` that supplies them,
         each checked against the Portal's counts (`_check_portal_counts`). Returns the
-        count to store, the source, its check, and whether unpaired spots are dropped
-        (`_PAIRS_ONLY`). Raises `_RunFetchFailure` when no source supplies the run, and
+        count to store, the source, its check, and the mates kept
+        (`_stores_pairs_only`). Raises `_RunFetchFailure` when no source supplies the run, and
         an unrecognized error as is."""
         try:
             portal = await asyncio.to_thread(_portal_run, run_accession)
         except duckdb.Error as exc:
             # The Portal's failure, not a source's: no fallback (module docstring).
             raise _RunFetchFailure(_ena_failure_or_raise(run_accession, exc)) from exc
-        paired_layout = portal is not None and (portal.library_layout or "").upper() == "PAIRED"
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
             if portal is None:
@@ -768,7 +779,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     )
                 # A paired run with no pairs here, such as an ERR run that NCBI holds
                 # unpaired (ERR10360961), falls back to the next source.
-                pairs_only = paired_layout or paired > 0
+                pairs_only = _stores_pairs_only(portal.library_layout, spots, paired)
                 count = paired if pairs_only else spots
                 if count == 0:
                     failed.append(
@@ -805,7 +816,21 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
-            drop_unpaired = pairs_only and spots > paired
+            mates = Mates.KEEP
+            if pairs_only and spots > paired:
+                mates = Mates.PAIRS_ONLY
+                print(
+                    f"{YAML_STEP_NAME}: {run_accession}: dropping {spots - paired} unpaired "
+                    f"spots of {spots}; storing {paired} pairs from {source.name}",
+                    file=sys.stderr,
+                )
+            elif not pairs_only and paired:
+                mates = Mates.DROP
+                print(
+                    f"{YAML_STEP_NAME}: {run_accession}: storing {spots} spots single-end "
+                    f"from {source.name}, dropping the mates of its {paired} pairs",
+                    file=sys.stderr,
+                )
             if source is DownloadSource.ENA:
                 # ENA's unpaired spots of a paired run are never read (see above), so only
                 # the Portal shows them: a read_count above the pairs that isn't twice them,
@@ -818,16 +843,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         file=sys.stderr,
                     )
                 if md5_skipped:
-                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED, drop_unpaired
-                return count, source, IntegrityCheck.FASTQ_MD5, drop_unpaired
-            if drop_unpaired:
-                print(
-                    f"{YAML_STEP_NAME}: {run_accession}: dropping {spots - paired} unpaired "
-                    f"spots of {spots}; storing {paired} pairs from SRA",
-                    file=sys.stderr,
-                )
+                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED, mates
+                return count, source, IntegrityCheck.FASTQ_MD5, mates
             check = IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS
-            return count, source, check, drop_unpaired
+            return count, source, check, mates
         raise _RunFetchFailure(_combine_sources(run_accession, failed))
 
     async def _process_run(
@@ -859,7 +878,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             try:
                 try:
-                    count, source, check, drop_unpaired = await _fetch(
+                    count, source, check, mates = await _fetch(
                         prep_sample_idx,
                         run_accession,
                         intermediate,
@@ -903,7 +922,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     run_tmp,
                     memory_gb,
                     threads,
-                    **(_PAIRS_ONLY if drop_unpaired else {}),
+                    mates=mates,
                 )
             finally:
                 intermediate.unlink(missing_ok=True)

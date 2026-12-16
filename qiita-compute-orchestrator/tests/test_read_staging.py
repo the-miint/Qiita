@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from qiita_compute_orchestrator import read_staging
 
@@ -163,6 +164,32 @@ def test_write_sorted_reads_golay_mode_renumbers_per_sample(tmp_path):
     assert [r["read_id"] for r in rows] == ["s7a", "s7b", "s7c"]
     assert [r["sequence_idx"] for r in rows] == [500, 501, 502]
     assert all(r["prep_sample_idx"] == 7 for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("mates", "expected"),
+    [
+        (read_staging.Mates.PAIRS_ONLY, [(100, "rA", "TTTT"), (101, "rC", "CCCC")]),
+        (read_staging.Mates.DROP, [(100, "rA", None), (101, "rB", None), (102, "rC", None)]),
+    ],
+)
+def test_write_sorted_reads_mates(tmp_path, mates, expected):
+    """PAIRS_ONLY renumbers the pairs densely; DROP keeps every row's numbering."""
+    src = tmp_path / "intermediate.parquet"
+    _write_source(
+        src,
+        [
+            (1, "rA", "ACGT", "IIII", "TTTT", "JJJJ"),
+            (2, "rB", "GGCC", "IIII", None, None),
+            (3, "rC", "TTAA", "IIII", "CCCC", "JJJJ"),
+        ],
+        ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
+    )
+    out = tmp_path / "read.parquet"
+    read_staging.write_sorted_reads(src, 42, 100, out, tmp_path, 1, 1, mates=mates)
+    rows = _read_out(out)
+    assert [(r["sequence_idx"], r["read_id"], r["sequence2"]) for r in rows] == expected
+    assert all((r["qual2"] is None) == (r["sequence2"] is None) for r in rows)
 
 
 def test_hardlink_shares_inode(tmp_path):

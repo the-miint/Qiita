@@ -1365,9 +1365,9 @@ def test_an_sra_read_gets_four_threads_and_the_sort_fits_the_step_cpu(
         sra_caps.append((memory_gb, threads))
         return fakes.stage_sra(run_accession, intermediate_path, duckdb_tmp, memory_gb, threads)
 
-    def _sort(*args):
+    def _sort(*args, **kwargs):
         sort_threads.append(args[-1])
-        return real_sort(*args)
+        return real_sort(*args, **kwargs)
 
     real_sort = ingest_module.write_sorted_reads
     monkeypatch.setattr(ingest_module, "_stage_run_reads_sra", _stage_sra)
@@ -1710,11 +1710,11 @@ def _killed_after_the_mint(monkeypatch):
     real = ingest_module.write_sorted_reads
     calls = {"n": 0}
 
-    def _write(*args):
+    def _write(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             raise MemoryError("killed after the mint")
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(ingest_module, "write_sorted_reads", _write)
 
@@ -1989,7 +1989,7 @@ def test_ena_counts_that_disagree_with_the_portal_refuse_the_run(fake_mint, monk
 
 
 # ---------------------------------------------------------------------------
-# A paired run stores only its pairs
+# A run is stored all paired or all single-end
 # ---------------------------------------------------------------------------
 
 
@@ -2095,11 +2095,11 @@ def test_enas_unpaired_copy_of_a_single_three_file_run_is_compared(
 
 
 @pytest.mark.parametrize("layout", [None, "", "paired", "UNKNOWN", "SINGLE"])
-def test_a_run_with_pairs_stores_only_them_whatever_its_layout(
+def test_a_run_mostly_of_pairs_stores_only_them_whatever_its_layout(
     fake_mint, monkeypatch, tmp_path, layout
 ):
-    """The Portal calls some runs SINGLE whose files hold pairs and unpaired spots, so the
-    staged pairs decide, not the layout: the prep_sample is never stored mixed."""
+    """The Portal calls some runs SINGLE whose files hold mostly pairs (SRR30783722), so
+    the pairs decide when the layout is not PAIRED."""
     _Sources(sra={"SRR001": _SRA_SPOTS}, portal={"SRR001": (3, 18, layout, 3)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
 
@@ -2127,6 +2127,66 @@ def test_a_run_that_is_not_paired_keeps_every_read(fake_mint, monkeypatch, tmp_p
         "SRR001.1",
         "SRR001.2",
     ]
+
+
+# SRR9000037's shape: one pair among ten spots.
+_MOSTLY_UNPAIRED = [_pair(1, 1)] + [
+    (i, f"SRR001.{i}", "GG", [30] * 2, None, None) for i in range(2, 11)
+]
+
+
+@pytest.mark.parametrize("layout", [None, "SINGLE"])
+def test_a_run_mostly_unpaired_stores_every_spot_single_end(
+    fake_mint, monkeypatch, tmp_path, capsys, layout
+):
+    """Its pairs would leave most spots behind, so every spot is kept, numbered as the
+    source numbered it, and the pair's mate is dropped."""
+    _Sources(sra={"SRR001": _MOSTLY_UNPAIRED}, portal={"SRR001": (10, 26, layout)}).install(
+        monkeypatch
+    )
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(10, 10)]
+    stored = _stored_reads(inputs.reads_staging_root, 10)
+    assert [(r[1], r[2], r[3], r[5], r[6]) for r in stored] == [
+        (10000 + i - 1, f"SRR001.{i}", "ACGT" if i == 1 else "GG", None, None) for i in range(1, 11)
+    ]
+    assert _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"] == "portal_counts"
+    assert "storing 10 spots single-end from SRA, dropping the mates of its 1 pairs" in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_paired_run_mostly_unpaired_still_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path):
+    _Sources(sra={"SRR001": _MOSTLY_UNPAIRED}, portal={"SRR001": (10, 26, "PAIRED")}).install(
+        monkeypatch
+    )
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+
+    _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(10, 1)]
+    assert _stored_reads(inputs.reads_staging_root, 10) == [
+        (10, 10000, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("layout", "spots", "paired", "pairs_only"),
+    [
+        ("PAIRED", 10, 0, True),
+        ("Paired", 10, 1, True),
+        ("SINGLE", 3, 2, True),
+        ("SINGLE", 4, 2, False),
+        (None, 10, 1, False),
+        (None, 2, 0, False),
+    ],
+)
+def test_stores_pairs_only(layout, spots, paired, pairs_only):
+    """PAIRED in any case, else a strict majority of pairs: a tie stores single-end."""
+    assert ingest_module._stores_pairs_only(layout, spots, paired) is pairs_only
 
 
 @pytest.mark.parametrize("layout", ["PAIRED", "paired"])

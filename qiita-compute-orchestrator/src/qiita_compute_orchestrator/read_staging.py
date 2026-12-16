@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from enum import StrEnum
 from pathlib import Path
 
 import duckdb
@@ -57,6 +58,16 @@ def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) ->
     return max(1, usable // concurrency), threads
 
 
+class Mates(StrEnum):
+    """Which mates `write_sorted_reads` keeps. `KEEP`: every row as staged.
+    `PAIRS_ONLY`: only rows with a `sequence2`, renumbered densely in
+    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL."""
+
+    KEEP = "keep"
+    PAIRS_ONLY = "pairs_only"
+    DROP = "drop"
+
+
 def write_sorted_reads(
     intermediate_path: Path,
     prep_sample_idx: int,
@@ -67,6 +78,7 @@ def write_sorted_reads(
     threads: int,
     local_index_sql: str = "sequence_index",
     where_sql: str | None = None,
+    mates: Mates = Mates.KEEP,
 ) -> None:
     """Second pass: read the staged intermediate, assign the minted
     `sequence_idx`, and write the durable `read.parquet` at `out_path` sorted by
@@ -80,7 +92,7 @@ def write_sorted_reads(
     `ROW_NUMBER() OVER (ORDER BY sequence_index)` to renumber densely the rows that
     `where_sql` keeps (one sample's slice of a pooled intermediate, say). Both
     are trusted, caller-built SQL fragments (not user input); a caller interpolating
-    a value must cast it.
+    a value must cast it. `mates` narrows further (`Mates`).
 
     Sorts by `sequence_idx` alone: `prep_sample_idx` is a constant literal for
     the whole sample (cardinality 1), so adding it to the sort key orders
@@ -97,7 +109,14 @@ def write_sorted_reads(
     OOM-kill / walltime cut mid-COPY would otherwise leave a truncated
     `read.parquet` that the next attempt skips and registers as the full read
     set."""
-    where_clause = f" WHERE {where_sql}" if where_sql else ""
+    conditions = [where_sql] if where_sql else []
+    mate_columns = "sequence2, qual2"
+    if mates is Mates.PAIRS_ONLY:
+        conditions.append("sequence2 IS NOT NULL")
+        local_index_sql = "ROW_NUMBER() OVER (ORDER BY sequence_index)"
+    elif mates is Mates.DROP:
+        mate_columns = "NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2"
+    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
     with published(out_path) as (partial_path,):
         partial = validate_parquet_path(partial_path)
         with open_conn() as conn:
@@ -106,7 +125,7 @@ def write_sorted_reads(
                 "COPY ( SELECT "
                 "  ?::BIGINT AS prep_sample_idx,"
                 f"  {local_index_sql} + ? - 1 AS sequence_idx,"
-                "  read_id, sequence1, qual1, sequence2, qual2 "
+                f"  read_id, sequence1, qual1, {mate_columns} "
                 f"FROM read_parquet(?){where_clause} "
                 "ORDER BY sequence_idx ) "
                 f"TO '{partial}' ({PARQUET_OPTS_AT_REST})",
