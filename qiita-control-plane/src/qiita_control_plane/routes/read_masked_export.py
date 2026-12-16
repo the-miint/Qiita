@@ -88,10 +88,9 @@ async def _select_for_export(
     sequencing_run_idx: int | None = None,
     capped: bool = True,
 ) -> list[asyncpg.Record]:
-    """The prep_samples that the names select (`fetch_named_prep_samples`). Capped,
-    413 above GATE_ROSTER_HARD_CAP rather than a short list, as the client writes one
-    file set from the whole roster. Uncapped for a probe that narrows before it
-    counts, so that its answer says nothing about rows the caller cannot read."""
+    """The prep_samples that the names select (`fetch_named_prep_samples`). Capped
+    (`_require_within_cap`). Uncapped for a probe that narrows before it counts, so
+    that its answer says nothing about rows the caller cannot read."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
@@ -99,7 +98,16 @@ async def _select_for_export(
         sequencing_run_idx=sequencing_run_idx,
         limit=GATE_ROSTER_HARD_CAP + 1 if capped else None,
     )
-    if capped and len(rows) > GATE_ROSTER_HARD_CAP:
+    if capped:
+        _require_within_cap(rows)
+    return rows
+
+
+def _require_within_cap(rows: list[asyncpg.Record]) -> None:
+    """413 above GATE_ROSTER_HARD_CAP rather than a short list, as the client writes
+    one file set from the whole roster. Counted before the caller's access narrows
+    the rows."""
+    if len(rows) > GATE_ROSTER_HARD_CAP:
         raise HTTPException(
             status_code=413,
             detail=(
@@ -107,7 +115,6 @@ async def _select_for_export(
                 " study, biosample or run"
             ),
         )
-    return rows
 
 
 async def _mint_export_handles(
@@ -269,21 +276,25 @@ async def get_masked_read_export_roster(
             missing.extend(n for n in biosample_names if n not in idx_by_name)
             biosample_idxs = sorted(idx_by_name.values())
         run_idx = None
+        on_run: list[asyncpg.Record] = []
+        readable_on_run: list[asyncpg.Record] = []
         if instrument_run_id is not None:
             run_idxs = await fetch_sequencing_run_idxs_by_instrument_run_id(
                 conn, values=[instrument_run_id]
             )
             run_idx = run_idxs.get(instrument_run_id)
-            on_run = (
-                []
-                if run_idx is None
-                else await _select_for_export(conn, sequencing_run_idx=run_idx, capped=False)
-            )
-            if not await keep_readable_prep_samples(conn, caller=caller, rows=on_run):
+            if run_idx is not None:
+                on_run = await _select_for_export(conn, sequencing_run_idx=run_idx, capped=False)
+            readable_on_run = await keep_readable_prep_samples(conn, caller=caller, rows=on_run)
+            if not readable_on_run:
                 missing.append(instrument_run_id)
 
         selected: list[asyncpg.Record] = []
-        if not missing:
+        if not missing and study_idx is None and biosample_idxs is None:
+            # The run is the only name, so its probe read the whole selection
+            _require_within_cap(on_run)
+            selected = readable_on_run
+        elif not missing:
             selected = await _select_for_export(
                 conn,
                 study_idx=study_idx,

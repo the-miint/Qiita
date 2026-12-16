@@ -606,10 +606,17 @@ async def test_an_unknown_mask_is_404(ctx, world):
     assert resp.status_code == 404, resp.text
 
 
-async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch):
-    """The detail speaks to a person: no "roster", and no query parameter names."""
+@pytest.mark.parametrize("name", ["study", "run"])
+async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch, name):
+    """The detail speaks to a person: no "roster", and no query parameter names. A
+    run named alone is counted from its probe's rows, so it is capped too."""
     monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 1)
-    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+    params = (
+        {"study": world["qs"]["granted"]}
+        if name == "study"
+        else {"instrument_run_id": world["run"]}
+    )
+    resp = await _roster(ctx["user"], world["mask"], **params)
     assert resp.status_code == 413, resp.text
     assert "roster" not in resp.text
     assert "instrument_run_id" not in resp.text
