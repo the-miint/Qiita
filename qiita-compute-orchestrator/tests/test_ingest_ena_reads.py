@@ -69,7 +69,11 @@ def _portal_without_counts(request, monkeypatch):
         for mark in request.node.iter_markers("skipif")
     )
     if not live:
-        monkeypatch.setattr(ingest_module, "_portal_run", lambda run_accession: (None, None, None))
+        monkeypatch.setattr(
+            ingest_module,
+            "_portal_run",
+            lambda run_accession: ingest_module._PortalRun(None, None, None),
+        )
 
 
 async def _no_range(*, http, prep_sample_idx):
@@ -1223,8 +1227,9 @@ class _Sources:
     `sra` / `ena` map a run to its outcome there: rows, or an exception to raise. A
     run missing from a map fails that source's test loudly (it was not expected to be
     asked). `portal` maps a run to the Portal's `(read_count, base_count,
-    library_layout)`, None (no record) or an exception; a run it leaves out gets counts
-    that agree with its SRA rows, or its ENA rows when SRA has none, and no layout."""
+    library_layout[, fastq_files])`, None (no record) or an exception; a run it leaves out
+    gets counts that agree with its SRA rows, or its ENA rows when SRA has none, and no
+    layout."""
 
     def __init__(self, *, sra=None, ena=None, portal=None):
         self.sra, self.ena, self.portal = sra or {}, ena or {}, portal or {}
@@ -1251,11 +1256,11 @@ class _Sources:
                 [],
             )
             spots, paired, bases = _counts(rows)
-            return spots, bases, None
+            return ingest_module._PortalRun(spots, bases, None)
         answer = self.portal[run_accession]
         if isinstance(answer, BaseException):
             raise answer
-        return answer
+        return None if answer is None else ingest_module._PortalRun(*answer)
 
     def stage_sra(self, run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
         return _counts(self._answer("sra", self.sra, run_accession, intermediate_path))
@@ -1712,19 +1717,19 @@ def _killed_after_the_mint(monkeypatch):
 # Two copies of one run with different read counts. With the Portal reporting no counts
 # for the run (`(None, None)`), no count check refuses either copy, so only the pin keeps
 # a retry on the copy the numbering was minted from.
-_SRA_WITH_UNPAIRED = [
+_SRA_TWO_PAIRS = [
     (1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4),
-    (2, "SRR001.2", "CCCC", [30] * 4, None, None),
+    (2, "SRR001.2", "CCCC", [30] * 4, "GGGG", [30] * 4),
 ]
-_ENA_PAIRS_ONLY = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
+_ENA_ONE_PAIR = [(1, "SRR001.1", "ACGT", [30] * 4, "TTTT", [30] * 4)]
 _ENA_503 = _http_error(503, "HTTP Error: GET of ENA's FASTQ failed with HTTP 503")
 
 
 @pytest.mark.parametrize(
     ("order", "first", "second", "outage"),
     [
-        ("sra,ena", ("sra", _SRA_WITH_UNPAIRED), ("ena", _ENA_PAIRS_ONLY), _SRA_503),
-        ("ena,sra", ("ena", _ENA_PAIRS_ONLY), ("sra", _SRA_WITH_UNPAIRED), _ENA_503),
+        ("sra,ena", ("sra", _SRA_TWO_PAIRS), ("ena", _ENA_ONE_PAIR), _SRA_503),
+        ("ena,sra", ("ena", _ENA_ONE_PAIR), ("sra", _SRA_TWO_PAIRS), _ENA_503),
     ],
     ids=["sra-then-ena", "ena-then-sra"],
 )
@@ -1770,8 +1775,8 @@ def test_a_pinned_source_that_fails_for_good_fails_the_run_saying_why(
     failure: ENA's copy cannot reuse the numbering, and the reason says so rather than
     leaving the operator to wonder why ENA was not asked."""
     fakes = _Sources(
-        sra={"SRR001": _SRA_WITH_UNPAIRED},
-        ena={"SRR001": _ENA_PAIRS_ONLY},
+        sra={"SRR001": _SRA_TWO_PAIRS},
+        ena={"SRR001": _ENA_ONE_PAIR},
         portal={"SRR001": (None, None, None)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1795,8 +1800,8 @@ def test_a_record_with_nothing_numbered_pins_nothing(cp_ranges, monkeypatch, tmp
     leaves a record with no numbering behind it. Nothing then binds the run to that
     source, and a retry falls back from it as a first attempt would."""
     fakes = _Sources(
-        sra={"SRR001": _SRA_WITH_UNPAIRED},
-        ena={"SRR001": _ENA_PAIRS_ONLY},
+        sra={"SRR001": _SRA_TWO_PAIRS},
+        ena={"SRR001": _ENA_ONE_PAIR},
         portal={"SRR001": (None, None, None)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1898,8 +1903,8 @@ def test_a_ticket_refused_the_run_leaves_the_numbering_tickets_source(
     it was: re-driven, ticket 1 has to read SRA again, since only SRA's copy has the
     count its numbering covers."""
     fakes = _Sources(
-        sra={"SRR001": _SRA_WITH_UNPAIRED},
-        ena={"SRR001": _ENA_PAIRS_ONLY},
+        sra={"SRR001": _SRA_TWO_PAIRS},
+        ena={"SRR001": _ENA_ONE_PAIR},
         portal={"SRR001": (None, None, None)},
     ).install(monkeypatch)
     first = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
@@ -1973,10 +1978,10 @@ def _pair(spot: int, index: int) -> tuple:
 
 
 # SRA returns every spot, the unpaired spot 2 with `sequence2` NULL; ENA's `_1`/`_2`
-# FASTQs hold only the pairs, numbered from 1.
+# FASTQs hold only the pairs, numbered from 1. The Portal lists three FASTQs for it.
 _SRA_SPOTS = [_pair(1, 1), (2, "SRR001.2", "GG", [30] * 2, None, None), _pair(3, 3)]
 _ENA_PAIRS = [_pair(1, 1), _pair(3, 2)]
-_PAIRED_PORTAL = (3, 18, "PAIRED")
+_PAIRED_PORTAL = (3, 18, "PAIRED", 3)
 
 
 def _stored_reads(staging_root, prep_sample_idx) -> list[tuple]:
@@ -2026,7 +2031,7 @@ def test_a_paired_run_logs_no_drop_unless_one_is_shown(
     _Sources(
         sra={"SRR001": _ENA_PAIRS},
         ena={"SRR001": _ENA_PAIRS},
-        portal={"SRR001": (read_count, 16, "PAIRED")},
+        portal={"SRR001": (read_count, 16, "PAIRED", 3)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources=source)
 
@@ -2034,6 +2039,40 @@ def test_a_paired_run_logs_no_drop_unless_one_is_shown(
 
     assert fake_mint == [(10, 2)]
     assert "dropping" not in capsys.readouterr().err
+
+
+def test_a_short_ena_copy_of_a_two_file_paired_run_is_refused(fake_mint, monkeypatch, tmp_path):
+    """With only `_1`/`_2` listed, ENA's copy holds every spot the Portal counts, so the
+    counts still show a copy cut short where no `fastq_md5` would."""
+    _Sources(ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": (4, 32, "PAIRED", 2)}).install(
+        monkeypatch
+    )
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "read_count 4 and base_count 32" in exc.value.reason
+    assert fake_mint == []
+
+
+@pytest.mark.parametrize("layout", [None, "", "paired", "UNKNOWN", "SINGLE"])
+def test_a_run_with_pairs_stores_only_them_whatever_its_layout(
+    fake_mint, monkeypatch, tmp_path, layout
+):
+    """The Portal calls some runs SINGLE whose files hold pairs and unpaired spots, so the
+    staged pairs decide, not the layout: the prep_sample is never stored mixed."""
+    _Sources(sra={"SRR001": _SRA_SPOTS}, portal={"SRR001": (3, 18, layout, 3)}).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
+
+    _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(10, 2)]
+    assert [r[2] for r in _stored_reads(inputs.reads_staging_root, 10)] == [
+        "SRR001.1",
+        "SRR001.3",
+    ]
 
 
 def test_a_run_that_is_not_paired_keeps_every_read(fake_mint, monkeypatch, tmp_path):
@@ -2053,14 +2092,17 @@ def test_a_run_that_is_not_paired_keeps_every_read(fake_mint, monkeypatch, tmp_p
     ]
 
 
+@pytest.mark.parametrize("layout", ["PAIRED", "paired"])
 def test_a_paired_run_sra_holds_unpaired_is_stored_from_enas_pairs(
-    fake_mint, monkeypatch, tmp_path
+    fake_mint, monkeypatch, tmp_path, layout
 ):
     """NCBI can hold a run ENA took in as unpaired spots that ENA's FASTQs pair
     (ERR10360961): SRA's copy has no pairs, so the run comes from ENA."""
     unpaired = [(i, f"SRR001.{i}", "ACG", [30] * 3, None, None) for i in (1, 2)]
     fakes = _Sources(
-        sra={"SRR001": unpaired}, ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": (2, 6, "PAIRED")}
+        sra={"SRR001": unpaired},
+        ena={"SRR001": _ENA_PAIRS},
+        portal={"SRR001": (2, 6, layout, 3)},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 

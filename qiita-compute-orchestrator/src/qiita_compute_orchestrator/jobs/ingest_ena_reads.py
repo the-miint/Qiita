@@ -4,20 +4,21 @@ once. The archive-fetch analog of `ingest_reads`.
 
 Each run is fetched from the first source in `download_source` that has it (default SRA,
 then ENA): from SRA, miint's `read_ncbi_sra_sequences` by run accession; from ENA,
-`read_ena_sequences` over its FASTQs. A run the Portal calls PAIRED stores only its
-pairs, from either source (`_PAIRS_ONLY`), and the staged reads are checked against the
-ENA Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A run SRA
-cannot supply falls back to the next source: no object, a kind `read_ncbi_sra_sequences`
-refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a transient
-error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot
-and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
-`_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
-record of is refused by both sources before either is read (`_no_portal_record`). Each
-stored run is listed in `run_outcomes` with its source and the check its reads passed
-(`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
-ticket retry that skips the run still reports it. Recorded before the run's read
-numbering is minted, it also keeps a retry of the ticket on the source the run's reads
-were numbered from (`_ReadSource`). A failed run's reason gives each source's answer.
+`read_ena_sequences` over its FASTQs. A run that has pairs, or that the Portal calls
+PAIRED, stores only its pairs, from either source (`_PAIRS_ONLY`), and the staged reads
+are checked against the ENA Portal's counts (`_check_portal_counts`). Run metadata stays
+on ENA. A run SRA cannot supply falls back to the next source: no object, a kind
+`read_ncbi_sra_sequences` refuses (cSRA, SRA Lite, consensus databases, unknown
+encodings), damage, a transient error that outlasted httpfs's retries
+(`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with the
+ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised errors
+those are, and a run the Portal has no record of is refused by both sources before
+either is read (`_no_portal_record`). Each stored run is listed in `run_outcomes` with
+its source and the check its reads passed (`IntegrityCheck`), kept beside its durable
+copy (`compute_read_source_path`) so a ticket retry that skips the run still reports it.
+Recorded before the run's read numbering is minted, it also keeps a retry of the ticket
+on the source the run's reads were numbered from (`_ReadSource`). A failed run's reason
+gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -72,6 +73,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -157,11 +159,13 @@ _ENA_INCOMPLETE_ANSWER_MARKER = "not all results may have been written"
 _EVERY_RUN_FAILED_MARKER = "every run failed"
 # miint's wording for a gzip that ends early, whichever transport read it.
 _GZIP_TRUNCATED_MARKER = "gzip stream truncated before end marker"
-# `write_sorted_reads` arguments that keep only a run's pairs, numbered densely. A run the
-# Portal calls PAIRED gets them whichever source supplied it: SRA's `split_3` also returns
-# its unpaired spots, with `sequence2` NULL, and the rest of the system assumes a
-# prep_sample is all single or all paired (a sharded alignment refuses a mixed batch).
-# Applied after the Portal check, which counts every spot the source returned.
+# `write_sorted_reads` arguments that keep only a run's pairs, numbered densely. A run that
+# has pairs, or that the Portal calls PAIRED, gets them whichever source supplied it:
+# SRA's `split_3` also returns its unpaired spots, with `sequence2` NULL, and the rest of
+# the system assumes a prep_sample is all single or all paired (a sharded alignment
+# refuses a mixed batch). The pairs decide, not the layout: the Portal calls some runs
+# SINGLE whose FASTQs hold pairs and unpaired spots (SRR30783722). Applied after the
+# Portal check, which counts every spot the source returned.
 _PAIRS_ONLY = {
     "where_sql": "sequence2 IS NOT NULL",
     "local_index_sql": "row_number() OVER (ORDER BY sequence_index)",
@@ -359,16 +363,27 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
     )
 
 
-def _portal_run(run_accession: str) -> tuple[int | None, int | None, str | None] | None:
-    """The ENA Portal's `(read_count, base_count, library_layout)` for the run, or None
-    when it has no record of it, on a connection of its own. Raises `duckdb.Error` when
-    the Portal cannot be read."""
+class _PortalRun(NamedTuple):
+    """The ENA Portal's record of a run: its counts, its `library_layout`, and how many
+    FASTQs its `fastq_ftp` lists."""
+
+    read_count: int | None
+    base_count: int | None
+    library_layout: str | None
+    fastq_files: int = 0
+
+
+def _portal_run(run_accession: str) -> _PortalRun | None:
+    """The ENA Portal's record of the run, or None when it has none, on a connection of
+    its own. Raises `duckdb.Error` when the Portal cannot be read."""
     with open_miint_conn() as conn:
-        return conn.execute(
-            "SELECT read_count, base_count, library_layout FROM read_ena(?, "
-            "fields => 'run_accession,read_count,base_count,library_layout')",
+        row = conn.execute(
+            "SELECT read_count, base_count, library_layout, coalesce(len(fastq_ftp), 0) "
+            "FROM read_ena(?, fields => "
+            "'run_accession,read_count,base_count,library_layout,fastq_ftp')",
             [run_accession],
         ).fetchone()
+    return None if row is None else _PortalRun(*row)
 
 
 def _stage_run_reads_sra(
@@ -689,7 +704,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     ) -> tuple[int, DownloadSource, IntegrityCheck, bool]:
         """Stage the run's reads from the first of `run_sources` that supplies them,
         each checked against the Portal's counts (`_check_portal_counts`). Returns the
-        count to store, the source, its check, and whether only pairs are stored
+        count to store, the source, its check, and whether unpaired spots are dropped
         (`_PAIRS_ONLY`). Raises `_RunFetchFailure` when no source supplies the run, and
         an unrecognized error as is."""
         try:
@@ -697,7 +712,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         except duckdb.Error as exc:
             # The Portal's failure, not a source's: no fallback (module docstring).
             raise _RunFetchFailure(_ena_failure_or_raise(run_accession, exc)) from exc
-        pairs_only = portal is not None and portal[2] == "PAIRED"
+        paired_layout = portal is not None and (portal.library_layout or "").upper() == "PAIRED"
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
             if portal is None:
@@ -726,8 +741,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     spots, paired, bases = await asyncio.to_thread(
                         _intermediate_counts, intermediate
                     )
-                # A paired run with no pairs here, such as an ERR run NCBI holds unpaired
-                # (ERR10360961), falls back to the next source.
+                # A paired run with no pairs here, such as an ERR run that NCBI holds
+                # unpaired (ERR10360961), falls back to the next source.
+                pairs_only = paired_layout or paired > 0
                 count = paired if pairs_only else spots
                 if count == 0:
                     failed.append(
@@ -737,12 +753,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # Not ENA's copy of a paired run: `read_ena_sequences` reads only its
-                # `_1`/`_2` FASTQs, md5-checked, without the unpaired spots the Portal counts.
+                # Not ENA's copy of a run whose Portal record lists a third FASTQ:
+                # `read_ena_sequences` reads only its `_1`/`_2` FASTQs, md5-checked, and
+                # not the unpaired spots that the Portal counts.
                 compared = False
-                if source is DownloadSource.SRA or not pairs_only:
+                if source is DownloadSource.SRA or portal.fastq_files <= 2:
                     compared = _check_portal_counts(
-                        source, run_accession, portal[:2], spots, paired, bases
+                        source,
+                        run_accession,
+                        (portal.read_count, portal.base_count),
+                        spots,
+                        paired,
+                        bases,
                     )
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
@@ -757,26 +779,27 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
+            drop_unpaired = pairs_only and spots > paired
             if source is DownloadSource.ENA:
                 # ENA's unpaired spots are never read (see above), so only the Portal shows
                 # them: a read_count above the pairs that isn't twice them, the read-count
-                # form `_check_portal_counts` accepts.
-                read_count = portal[0] or 0
+                # form that `_check_portal_counts` accepts.
+                read_count = portal.read_count or 0
                 if pairs_only and read_count > paired and read_count != 2 * paired:
                     print(
                         f"{YAML_STEP_NAME}: {run_accession}: dropping ENA's unpaired spots "
                         f"(Portal read_count {read_count}); storing {paired} pairs from ENA",
                         file=sys.stderr,
                     )
-                return count, source, IntegrityCheck.FASTQ_MD5, pairs_only
-            if pairs_only and spots > paired:
+                return count, source, IntegrityCheck.FASTQ_MD5, drop_unpaired
+            if drop_unpaired:
                 print(
                     f"{YAML_STEP_NAME}: {run_accession}: dropping {spots - paired} unpaired "
                     f"spots of {spots}; storing {paired} pairs from SRA",
                     file=sys.stderr,
                 )
             check = IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS
-            return count, source, check, pairs_only
+            return count, source, check, drop_unpaired
         raise _RunFetchFailure(_combine_sources(run_accession, failed))
 
     async def _process_run(
@@ -808,7 +831,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             try:
                 try:
-                    count, source, check, pairs_only = await _fetch(
+                    count, source, check, drop_unpaired = await _fetch(
                         prep_sample_idx,
                         run_accession,
                         intermediate,
@@ -852,7 +875,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     run_tmp,
                     memory_gb,
                     threads,
-                    **(_PAIRS_ONLY if pairs_only else {}),
+                    **(_PAIRS_ONLY if drop_unpaired else {}),
                 )
             finally:
                 intermediate.unlink(missing_ok=True)

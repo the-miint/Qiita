@@ -87,7 +87,8 @@ class IntegrityCheck(StrEnum):
     `qiita.sequenced_sample.download_integrity_check`.
 
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint, and,
-      unless the run is paired, the run's spot and base counts against the Portal's
+      unless the Portal lists a third FASTQ for the run (its unpaired spots, which miint
+      does not read), the run's spot and base counts against the Portal's
       `read_count` / `base_count` when it reports them. It does not record whether counts
       were compared, nor a FASTQ miint read unchecked because ENA lists no `fastq_md5`
       for it.
