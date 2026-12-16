@@ -1693,10 +1693,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--compress",
         action="store_true",
         help=(
-            "Ask the data plane to zstd-compress the DoGet stream. Off by"
-            " default because compression costs more time than it saves on a"
-            " fast link (break-even is around 4 Gbit/s), so it is a loss"
-            " on-host and a large win over the TLS edge from off-site. Output"
+            "Ask the data plane to zstd-compress the DoGet stream: faster over a"
+            " slow link, slower over a fast one (the break-even is in"
+            " docs/architecture/flight.md, 'DoGet stream compression'). Output"
             " files are identical either way."
         ),
     )
