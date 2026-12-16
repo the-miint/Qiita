@@ -23,7 +23,6 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#feat/user-masked-read-export) Run `make migrate` — adds `20261216200000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
 - `20261214120000_reference_derivation_genome_subset.sql`: `reference_derivation.method` admits
   `genome_subset`, and `qiita.reference_derivation_to_genome` holds a genome-subset derivation's
   genomes. Plain `make migrate`. (#1074)
@@ -31,6 +30,7 @@ _None yet._
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 - `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
+- `[operator]` (#feat/user-masked-read-export) Run `make migrate` — adds `20261216200000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
 
 ### 4. Deploy
 
@@ -91,13 +91,20 @@ _None yet._
   the ticket's `estimate_unknown`:
   ```bash
   curl -fsSO https://ftp.microbio.me/wol3/wol3_rc4_ftp/databases/sylph/wol3_rc4_95ani/wol3_rc4_ani95.syl2db
+  # After a fresh `qiita login` as a wet_lab_admin or system_admin. It exports each
+  # prep_sample on the run that is processed in mask 11's group, and publishes mask
+  # 11's handles, which locks its settings.
   qiita mask export --run <instrument_run_id of 30438's run> --mask-idx 11 \
     --format parquet --output-dir ani95-compare --data-plane-url <url> --allow-partial
-  # Every prep_sample on the run is exported. 30438's file is named
-  # <its biosample accession>.<its QM>.parquet, and masked-read-export.manifest.json
-  # records the mask it came from (export_processing_id), which should be mask 11's QP.
+  # 30438's file is the manifest entry carrying 30438's QL (in psql:
+  # SELECT export_prep_sample_id FROM qiita.exported_prep_sample
+  #  WHERE prep_sample_idx = 30438 AND NOT retired), and its export_processing_id
+  # should be mask 11's QP.
+  jq -r --arg ql QL<n of 30438> '.files | to_entries[]
+    | select(.value.export_prep_sample_id == $ql) | .key' \
+    ani95-compare/masked-read-export.manifest.json
   duckdb -c "LOAD miint; CREATE TABLE reads AS SELECT read_id, sequence1, sequence2
-    FROM 'ani95-compare/<30438's file name from the manifest>';
+    FROM 'ani95-compare/<the file name jq printed>';
     SELECT genome_name FROM sylph_profile('reads', 'wol3_rc4_ani95.syl2db',
     estimate_unknown := true) ORDER BY 1"
   ```
@@ -106,7 +113,7 @@ _None yet._
   processing_idx = <the ticket's>`). Each is named in the public database by its
   `qiita.genome.source_id`, perhaps with the `.fna.gz` the release's file names carry. The two
   sets should match.
-- `[operator]` (#feat/user-masked-read-export) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Remove `/tmp/mask-export-check` after.
+- `[operator]` (#feat/user-masked-read-export) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples), under a mask `<M>` that has been exported before (a roster read publishes a mask's handles, which locks its settings), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Remove `/tmp/mask-export-check` after.
 
 ### 6. After the deploy verifies green
 

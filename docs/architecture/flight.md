@@ -224,7 +224,7 @@ read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table d
 a client"), and a table only Postgres holds gets a lake mirror to be served from, as
 the reference genome map's `feature_genome` does.
 
-**The three mints are one namespace, not three conventions.** Each is a table
+**The mints are one namespace, not several conventions.** Each is a table
 whose public handle is a GENERATED, UNIQUE column, so the guarantee that two
 things never publish under one name is a database fact rather than a client
 assertion; each is idempotent, so a rebuild renames nobody; and each retires
@@ -244,6 +244,10 @@ biosample's accession and public handle on the row.
 `20261121000000_exported_identifier_processing.sql` adds the processing kind
 (amplicon) to `exported_identifier`, a handle keyed on the processing run that
 produced the sample; unlike the mask kind it adds no `exported_processing` arm.
+`20261216200000_exported_prep_sample.sql` adds `exported_prep_sample`, a
+prep_sample's own `QL<n>`, which tells apart the prep_samples of one biosample: minted
+when the prep_sample is inserted, and retired, with the biosample's accession and `QB`
+kept on the row, when it is deleted.
 
 **The exported identifier is the boundary where our identifiers stop.** A
 published table names its samples `QM<n>`, never `prep_sample_idx` — see the

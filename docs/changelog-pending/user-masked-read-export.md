@@ -5,24 +5,26 @@
   `--biosample QB<n>` (repeatable) and `--run <instrument_run_id>`, which covers every
   pool on the run. Several names intersect, and at least one is required. Each processed
   prep_sample is written to its own `<biosample_accession>.<QM…>` file set, in parquet or
-  fastq, as the admin export wrote it. Access follows the read rule at `viewer`: a grant
-  or a public default admits the caller, a prep_sample is kept only when every study it
-  links to admits them, and a name that selects nothing the caller may read is reported
-  as not found, whether it is unknown or unreadable. Two routes serve it:
-  `GET /read-masked/export` returns the roster, naming each prep_sample by its `QM`, its
-  mask's `QP`, its `QL`, and its biosample's `QB` and accession, and minting the `QM`
-  and `QP` on read. A roster read publishes them, so a mask that has been exported can
+  fastq, as the admin export wrote it, and the output directory's manifest records each
+  file's `QM`, `QL`, accession and mask handle. Access follows the read rule at `viewer`:
+  a grant or a public default admits the caller, a prep_sample is kept only when every
+  study that it links to admits them, and a name that selects nothing that the caller
+  may read is reported as not found, whether it is unknown or unreadable. Two routes serve it:
+  `GET /read-masked/export` returns the roster, naming each prep_sample by its `QL` and
+  its biosample's `QB` and accession, and each processed one also by its `QM` and its
+  mask's `QP`, which it mints on read. A roster read publishes them, so a mask that has been exported can
   no longer have its settings edited.
   `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
-  for a `QM` the caller may not read, as for an unknown one. Messages name a prep_sample
+  for a `QM` that the caller may not read, as for an unknown one. When its masking has
+  not finished or was withdrawn, the 409 says which. Messages name a prep_sample
   as `QL<n> (QB<n>, <accession>)`, never by its idx.
 - **A public handle for every prep_sample, `QL<n>` (#TBD).** A biosample's `QB` cannot
   tell its prep_samples apart. `qiita.exported_prep_sample` mints a `QL` when a
   prep_sample is created, and the migration backfills one for each existing prep_sample.
   Deleting a prep_sample retires its handle, which keeps the biosample's `QB` and
   accession, so a published `QL` still says what it named. A soft-retired prep_sample
-  keeps its live handle. Only the masked-read export uses it so far; #1083 adopts it on
-  the other surfaces.
+  keeps its live handle. The masked-read export's roster, messages and manifest carry
+  it.
 - **The `read_masked:export` scope (#TBD),** on every human role and on no service
   account. A token minted before a role carried it is refused with the stale-token
   marker; log in again or mint a new token.
@@ -30,7 +32,7 @@
 ### Removed
 
 - **`qiita-admin masked-read-export` and its routes (#TBD).** System and wet-lab admins
-  use `qiita mask export`, which reads every study for them. Gone with it:
+  use `qiita mask export`; the read rule admits them on every study. Gone with it:
   `GET /admin/sequenced-pool/{idx}/masked-read-export`,
   `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`,
   `POST /exported-processing/mask` (the roster mints those handles now), and the
