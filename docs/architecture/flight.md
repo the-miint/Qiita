@@ -63,7 +63,9 @@ it is derived from that filesystem's free space; else it is a 4GiB default
 order off, so a DoGet's rows arrive in no defined order; a client that needs one
 orders them itself. A DoAction that writes to the lake runs instead on one
 thread with order on, so what it writes keeps its source's order (`LakeWriter`
-in `qiita-data-plane/src/pool.rs` says why one thread). The size is a catalog budget
+in `qiita-data-plane/src/pool.rs` says why one thread); a DELETE, which adds no
+data rows, runs at the pool's threads.
+The size is a catalog budget
 too: each attached connection holds one lake-Postgres backend for as long as it
 lives, each of up to `LOCK_SESSIONS` lake lock sessions (`qiita-data-plane/src/lake_locks.rs`)
 holds one more while it is open, and every data-plane process on every host draws on

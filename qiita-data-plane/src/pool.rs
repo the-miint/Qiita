@@ -87,11 +87,14 @@ impl PoolSettings {
 
 #[cfg(test)]
 impl PoolSettings {
+    /// The threads a test pool, and a test's own lake writer, run at.
+    pub(crate) const TEST_THREADS: u32 = 2;
+
     /// Settings for a test pool: small, and spilling somewhere harmless.
     pub(crate) fn for_tests(size: usize, temp_directory: PathBuf) -> Self {
         Self {
             size,
-            threads: 2,
+            threads: Self::TEST_THREADS,
             memory_limit: "512MiB".to_string(),
             temp_directory,
             max_temp_directory_size: "256MiB".to_string(),
@@ -208,6 +211,7 @@ impl LakePool {
             .map_err(|e| Status::internal(format!("failed to set up a lake write: {e}")))?;
         Ok(LakeWriter {
             conn: WriterConnection::Pooled(pooled),
+            pool_threads: self.settings.threads,
         })
     }
 
@@ -308,7 +312,7 @@ impl LakePool {
     /// leaks it to the next borrower, so a new `SET` in a request path belongs in
     /// this list — except `temp_directory`, which cannot be re-applied (see
     /// `settle`), so no handler may set it. And this is the only place limits
-    /// are applied, apart from `LAKE_WRITE_SETTINGS` for a write's borrow, so a
+    /// are applied, apart from a write's borrow (`LakeWriter`), so a
     /// `Connection` built outside the pool — the boot connection in `main`, a
     /// test's own — runs at DuckDB's defaults.
     fn apply_settings(&self, member: &Member) -> Result<(), duckdb::Error> {
@@ -576,8 +580,9 @@ impl Drop for PooledConnection {
 /// was gone by 90 s. `LOAD postgres` first, because the setting is the extension's.
 const KEEP_CATALOG_BACKEND: &str = "LOAD postgres; SET pg_pool_idle_timeout_millis=0;";
 
-/// What a lake write runs at, for the length of its borrow; the reset on return
-/// puts back the pool's baseline.
+/// What a lake write runs at, for the length of its borrow except during the DELETE
+/// that `LakeWriter::delete_at_pool_threads` runs; the reset on return puts back the
+/// pool's baseline.
 ///
 /// One thread, because on DuckLake `d8a1881e` a multi-threaded `INSERT` into a
 /// lake table loses its rows' order whatever `preserve_insertion_order` or an
@@ -596,14 +601,12 @@ const LAKE_WRITE_SETTINGS: &str = "SET threads=1; SET preserve_insertion_order=t
 /// handed a read's connection; it does not stop SQL that writes being run on a
 /// `PooledConnection` directly.
 ///
-/// Deletes and registration are on it too, though neither writes rows — measured,
-/// a DuckLake `DELETE` adds delete files and leaves data files as they are, and
-/// `ducklake_add_data_files` leaves a registered file byte-identical and reads it
-/// back in order at eight threads — so that a
-/// row write added to either later is ordered without anyone choosing it. The
-/// cost is that they run on one thread as well.
+/// Every DELETE on the borrow runs at the pool's threads through
+/// `delete_at_pool_threads`; everything else runs at one.
 pub struct LakeWriter {
     conn: WriterConnection,
+    /// The pool's thread count, which `delete_at_pool_threads` runs at.
+    pool_threads: u32,
 }
 
 enum WriterConnection {
@@ -621,6 +624,48 @@ impl LakeWriter {
             .expect("apply the lake write settings");
         Self {
             conn: WriterConnection::Owned(conn),
+            pool_threads: PoolSettings::TEST_THREADS,
+        }
+    }
+
+    /// Run the DELETE `sql` at the pool's thread count, then return the borrow to one
+    /// thread, and give the rows deleted. A DuckLake DELETE adds delete files and leaves
+    /// data files as they are (measured), so it cannot reorder rows at rest; anything
+    /// else is refused, since an INSERT at more than one thread would. The return to
+    /// one thread is checked, and its failure is reported even when the DELETE failed
+    /// too: a borrow left at the pool's threads would run its next INSERT at them.
+    ///
+    /// A delete scans every file its keys do not prune, and one run under the lake-wide
+    /// lock holds that lock for the whole scan. Measured on DuckDB 2.0.0 with a
+    /// local Postgres catalog (Apple M4 Max), 200,000 keys spread over a 30M-row,
+    /// 100-file table deleted in 295 ms at one thread and 105 ms at six.
+    pub(crate) fn delete_at_pool_threads(
+        &self,
+        sql: &str,
+        params: &[&dyn duckdb::ToSql],
+    ) -> Result<usize, Status> {
+        if !sql.trim_start().starts_with("DELETE FROM ") {
+            return Err(Status::internal(format!(
+                "delete_at_pool_threads runs only a DELETE, got: {sql}"
+            )));
+        }
+        self.execute_batch(&format!("SET threads={}", self.pool_threads))
+            .map_err(|e| {
+                Status::internal(format!("failed to raise a lake write's threads: {e}"))
+            })?;
+        let deleted = self.execute(sql, params);
+        let reset = self.execute_batch(LAKE_WRITE_SETTINGS);
+        match (deleted, reset) {
+            (Ok(n), Ok(())) => Ok(n),
+            (Err(e), Ok(())) => Err(Status::internal(format!("{e}"))),
+            // Inside a transaction a failed DELETE aborts it and the reset fails
+            // too, so the DELETE's error leads.
+            (Err(e), Err(reset)) => Err(Status::internal(format!(
+                "{e} (and returning the lake write to one thread failed: {reset})"
+            ))),
+            (Ok(_), Err(reset)) => Err(Status::internal(format!(
+                "failed to return a lake write to one thread: {reset}"
+            ))),
         }
     }
 }
