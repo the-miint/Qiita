@@ -8,13 +8,13 @@ real FASTA writer (miint FORMAT FASTA) round-trip is the integration test's job
 (miint isn't guaranteed in the pure-unit tier)."""
 
 import base64
-import json
 from pathlib import Path
 
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 from qiita_common.api_paths import URL_REFERENCE_DOGET, URL_REFERENCE_GENOME_MEMBER
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.user import reference as ref
 
@@ -111,17 +111,9 @@ def test_write_genome_parquet_returns_distinct_feature_count(tmp_path):
     assert ref._write_genome_parquet(reader, out) == 3
 
 
-class _FakeStream:
-    def __init__(self, reader):
-        self._reader = reader
-
-    def to_reader(self):
-        return self._reader
-
-
 def _no_chunks():
     """A real, empty chunk stream: the dispatch tests stub the writers, so no row
-    is read, and the stream's count check needs a reader it can drain."""
+    is read, and the stream's row-count check needs a reader it can drain."""
     return pa.table(
         {
             "feature_idx": pa.array([], pa.int64()),
@@ -140,16 +132,9 @@ class _FakeFlightClient:
     def do_get(self, ticket, *options):
         # FASTA path passes FlightCallOptions (buffer realignment); parquet doesn't.
         self.tickets.append(ticket)
-        return _FakeStream(self._table.to_reader())
-
-    def do_action(self, action, *options):
-        """The `count_doget` the stream is checked against: the rows the DoGet of
-        the same ticket serves."""
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        assert action.type == "count_doget"
-        rows = self._table.num_rows if self._counted is None else self._counted
-        return [flight.Result(json.dumps({"count": rows}).encode())]
+        if self._counted is None:
+            return DoGetStream(self._table)
+        return DoGetStream(self._table, sent=self._counted)
 
 
 def test_export_one_genome_dispatch_parquet(monkeypatch, tmp_path):
@@ -395,9 +380,7 @@ def test_export_one_genome_leaves_no_file_when_the_stream_is_short(monkeypatch, 
     )
     fc = _FakeFlightClient(chunks.to_reader(), counted=2)
 
-    with pytest.raises(
-        StreamRowCountMismatch, match="delivered 1 rows, but the data plane counted 2"
-    ):
+    with pytest.raises(StreamRowCountMismatch, match="delivered 1 rows, but the data plane sent 2"):
         ref._export_one_genome(
             base_url="http://cp",
             token="tok",

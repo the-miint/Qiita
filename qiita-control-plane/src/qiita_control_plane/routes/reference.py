@@ -57,6 +57,7 @@ from qiita_common.assembly_constants import (
     BIN_QUALITY_TABLE,
 )
 from qiita_common.auth_constants import Scope
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
     CurrentPlacementRuns,
@@ -116,7 +117,7 @@ from ..auth.principal import (
     Principal,
     get_current_principal,
 )
-from ..auth.tickets import sign_ticket
+from ..auth.tickets import check_projection, sign_ticket
 from ..block_read import READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE, READ_MASKED_TABLE
 from ..deps import (
     TxConnFactory,
@@ -1039,8 +1040,8 @@ async def delete_reference(
     indexes. system_admin only (`reference:delete`).
 
     Gating (409): `assert_reference_deletable` says what blocks the delete, and which
-    blockers `force=true` overrides. Shared features (claimed by another reference) are
-    never deleted.
+    blockers `force=true` overrides. `qiita.feature` rows are never deleted
+    (`delete_reference_cascade` says why).
 
     Ordering is data-plane → orchestrator → Postgres, chosen so the operation
     is *retriable*: every step is idempotent and the `qiita.reference` row — the
@@ -1051,7 +1052,7 @@ async def delete_reference(
     re-issuing the DELETE re-runs every idempotent step. The one residual
     degraded state is a Postgres teardown that fails *after* the data is gone:
     the reference is then empty-but-listed until a retry completes the teardown
-    (Postgres membership is still intact, so its orphan GC stays correct).
+    (Postgres membership is still intact, so its orphan computation stays correct).
     Reclaiming DuckLake/disk bytes in that window is not yet automated.
     """
     # One transaction from the gate to the teardown, holding the reference row
@@ -1135,7 +1136,7 @@ async def delete_reference(
 # for why the members-scoped `read_block` selector is not a hole).
 _DOGET_ALLOWED_TABLES = frozenset(
     {
-        "reference_sequences",
+        REFERENCE_SEQUENCES_TABLE,
         "reference_sequence_chunks",
         # The exclusion-aware taxonomy VIEW, not the raw base table: taxonomy
         # reads go through the anti-join view so a curated exclusion can't be
@@ -1284,9 +1285,15 @@ async def create_doget_ticket(
     if body.feature_idx:
         filter["feature_idx"] = body.feature_idx
 
+    # Checked before signing so that only a caller's bad projection is a 422.
+    try:
+        check_projection(body.table, body.columns)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     ticket_bytes = sign_ticket(
         table=body.table,
         filter=filter,
+        columns=body.columns,
         secret=signing_key,
     )
     return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())

@@ -33,6 +33,7 @@ from qiita_common.actions import (
 )
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.models import (
     HOST_CONTIG_EXCLUSION,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -4983,9 +4984,10 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
 
     captured: dict = {}
 
-    def fake_sign(*, table, filter, secret):
+    def fake_sign(*, table, filter, columns, secret):
         captured["table"] = table
         captured["filter"] = filter
+        captured["columns"] = columns
         return b"ticket-bytes"
 
     def fake_doget(_url, _ticket, out_path):
@@ -5013,8 +5015,9 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
             signing_key=b"x" * 16,
             workspace=tmp_path,
         )
-        assert captured["table"] == "reference_sequences"
+        assert captured["table"] == REFERENCE_SEQUENCES_TABLE
         assert captured["filter"]["reference_idx"] == [reference_idx]
+        assert captured["columns"] == ["feature_idx", "sequence_length_bp"]
         # Exactly shard 0's features — not shard 1's, not the NULL-shard one.
         assert sorted(captured["filter"]["feature_idx"]) == sorted([fA, fB])
         assert out == {

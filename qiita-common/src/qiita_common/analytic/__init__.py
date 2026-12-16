@@ -202,6 +202,7 @@ from .sidecar import (
 )
 from .stage import (
     ALIGNMENT_COLUMNS,
+    LENGTH_COLUMNS,
     alignment_table_sql,
     feature_lengths_table_sql,
     genome_lengths_table_sql,
@@ -249,6 +250,7 @@ __all__ = [
     "LABELED_RELATION",
     "LABELED_SCHEMA",
     "LabelClearance",
+    "LENGTH_COLUMNS",
     "MAP_TABLE",
     "OGU_INPUT_TABLE",
     "OGU_OUTPUT_TABLE",

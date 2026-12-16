@@ -9,12 +9,12 @@ is exercised. The live data plane path is `tests/integration/test_assembly_expor
 
 import argparse
 import csv
-import json
 import random
 
 import pyarrow as pa
 import pytest
 from qiita_common.assembly_constants import BIN_QUALITY_COLUMN_NAMES
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.user import assembly as ax
 from qiita_control_plane.miint import connect_with_miint
@@ -114,14 +114,6 @@ def _quality(rows=_QUALITY, *, prep_sample_idx: int) -> pa.Table:
     )
 
 
-class _Stream:
-    def __init__(self, table: pa.Table):
-        self._table = table
-
-    def to_reader(self):
-        return self._table.to_reader()
-
-
 class _FakeFlight:
     """Serves each ticket from a table keyed by the `(prep_sample_idx, table)` the
     fake mint signed it for."""
@@ -133,17 +125,7 @@ class _FakeFlight:
     def do_get(self, ticket, *options):
         ps, table = ticket.ticket.decode().split(":")
         self.served.append((int(ps), table))
-        return _Stream(self._tables[(int(ps), table)])
-
-    def do_action(self, action, *options):
-        """The `count_doget` the stream is checked against: the rows the DoGet of
-        the same ticket serves."""
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        assert action.type == "count_doget"
-        ps, table = action.body.to_pybytes().decode().split(":")
-        rows = self._tables[(int(ps), table)].num_rows
-        return [flight.Result(json.dumps({"count": rows}).encode())]
+        return DoGetStream(self._tables[(int(ps), table)])
 
 
 def _sample(ps: int, accession: str | None = "SAMEA1", state: str = "completed") -> dict:

@@ -408,7 +408,7 @@ def _rust_projection_rules() -> dict[str, tuple[frozenset[str], bool]]:
     )
     parsed: dict[str, tuple[frozenset[str], bool]] = {}
     for table, const, required in entries:
-        body = re.search(rf"const {const}: &\[&str\] = &\[(.*?)\];", src, flags=re.DOTALL)
+        body = re.search(rf"const {const}: &\[&str\] =\s*&\[(.*?)\];", src, flags=re.DOTALL)
         assert body, f"{const} (named by PROJECTION_RULES for {table}) not found"
         parsed[table] = (frozenset(re.findall(r'"([^"]+)"', body.group(1))), required == "true")
     return parsed

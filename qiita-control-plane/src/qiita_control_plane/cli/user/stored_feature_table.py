@@ -219,7 +219,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "note": MANIFEST_NOTE,
             "kind": columns.method,
             "value_kind": columns.value_kind,
-            "parameters": columns.parameters,
+            "parameters": columns.model_dump(mode="json")["parameters"],
             # The reference that classified the lineage beside the table, when one did:
             # the same features classify differently under another reference, so this is
             # what makes the lineage reproducible.
