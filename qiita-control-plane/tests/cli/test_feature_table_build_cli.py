@@ -877,7 +877,7 @@ def test_a_genome_map_over_the_cap_stops_the_build_with_the_size(monkeypatch, tm
     """The route refuses over its cap rather than truncating, because a lookup table
     silently missing rows yields a WRONG table. The 413 and the real size it names
     have to reach the user."""
-    detail = "Genome map for reference 9 has 400000 entries, over the 250000 maximum"
+    detail = "Genome map for reference ref-9 1 has 400000 entries, over the 250000 maximum"
 
     def _too_big(*args, **kwargs):
         request = httpx.Request("GET", "http://cp/genome-map")

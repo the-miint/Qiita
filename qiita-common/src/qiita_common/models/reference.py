@@ -52,8 +52,9 @@ class ReferenceHandle(BaseModel):
         return f"{self.name} {self.version}"
 
 
-# How a message names a reference whose row is gone.
-DELETED_REFERENCE_LABEL = "(deleted reference)"
+# How a message names a reference_idx no row holds: a deleted reference, or an idx that
+# never named one.
+MISSING_REFERENCE_LABEL = "(no such reference)"
 
 
 class ReadMaskReason(StrEnum):

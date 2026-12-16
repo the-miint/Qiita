@@ -727,7 +727,7 @@ def _stage_response(
 
 
 def _stage_genome_map(
-    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_label: str
+    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_text: str
 ) -> None:
     """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
     it unless it holds the pair count and checksum the ticket route read from Postgres.
@@ -754,7 +754,7 @@ def _stage_genome_map(
     differs = genome_map.mismatch(minted, rows, checksum)
     if differs is not None:
         raise RuntimeError(
-            f"{reference_label}'s stored genome map is out of date: it"
+            f"{reference_text}'s stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
         )
@@ -2355,7 +2355,7 @@ def _run_build(
     # names but the caller cannot read, which is exactly what every reference DoGet ticket
     # below would then fail on.
     reference = _fetch_reference(args.base_url, token, reference_idx=reference_idx)
-    reference_label = f"reference {_reference_handle.reference_label(reference)}"
+    reference_text = f"reference {_reference_handle.reference_label(reference)}"
     exact = _reads_exactly(anchor_summary, flag=args.include_deprecated, role="alignment")
     resolved_cohort = _resolve_cohort(args.base_url, token, args, per_pool=per_pool, exact=exact)
     resolution, left_out = _skip_unprocessed(
@@ -2407,7 +2407,7 @@ def _run_build(
             con,
             map_client,
             _create_genome_map_ticket(args.base_url, token, reference_idx=reference_idx),
-            reference_label=reference_label,
+            reference_text=reference_text,
         )
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with
@@ -2670,7 +2670,7 @@ def _run_build(
         def no_current_placement(genomes: int) -> str:
             return (
                 f"{genomes} published de novo genome(s) come from assembly runs that have"
-                f" not been placed on {reference_label}'s tree with the current"
+                f" not been placed on {reference_text}'s tree with the current"
                 f" placement settings at cap fraction {cap}. The table's de novo assembly"
                 f" processings have {placements_under_other_settings} other placement(s):"
                 " under other settings, on another krepp build, or at another cap"
@@ -2704,7 +2704,7 @@ def _run_build(
             if tree.denovo_without_placement:
                 print(
                     f"note: {tree.denovo_without_placement} published de novo genome(s) have"
-                    f" no placement on {reference_label}'s tree and are"
+                    f" no placement on {reference_text}'s tree and are"
                     f" left out of it: {tree.denovo_stale_run} from runs placed before their"
                     " assembly last changed which contigs make up their genomes,"
                     f" {tree.denovo_no_current_placement} from assembly runs not placed with"

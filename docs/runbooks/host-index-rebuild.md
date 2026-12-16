@@ -169,7 +169,11 @@ To exclude more contigs later, flag them on `S` and derive again (`--version 1.2
 ```bash
 qiita reference derivation --reference HPRCr2-hg38-T2TCHM13v2.0-gencode49 1.1    # source S, and the flags excluded
 qiita reference list --host --active              # D is active
+qiita-admin reference list --name HPRCr2-hg38-T2TCHM13v2.0-gencode49 --version 1.1   # D's reference_idx
 ```
+
+The `qiita-admin` steps and the SQL below take `D`'s and `S`'s `reference_idx`, which
+`qiita-admin reference list` prints.
 
 In `make lake-shell`, check that `D` has `S`'s members less the ones left out (a
 masked contig is replaced by its masked copy, so it does not change the count), and

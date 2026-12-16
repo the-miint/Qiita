@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 from qiita_common.api_paths import PATH_REFERENCE_BY_IDX, PATH_REFERENCE_PREFIX
-from qiita_common.models.reference import DELETED_REFERENCE_LABEL, ReferenceHandle
+from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle
 
 from . import _common
 
@@ -36,9 +36,9 @@ _REFERENCE_IDX_KEY = "reference_idx"
 def reference_label(handle: Any) -> str:
     """`name version` of a reference, for a message: `handle` is a mapping with
     `name` and `version` (a reference row, or a handle `public_body` wrote), or None
-    for a deleted reference."""
+    when no reference holds the idx."""
     if handle is None:
-        return DELETED_REFERENCE_LABEL
+        return MISSING_REFERENCE_LABEL
     return ReferenceHandle(name=handle["name"], version=handle["version"]).label()
 
 
@@ -91,8 +91,8 @@ def lookup_reference_idx(base_url: str, token: str, name: str, version: str) -> 
 def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """For each reference flag the namespace carries, set `<dest>_idx` to the
     reference it names (None when the flag was not given). A pair that names no
-    reference, or a failed lookup, exits through `parser.error`. Reads the token
-    only when a flag was given."""
+    reference exits through `parser.error`; a failed lookup prints its error and
+    exits 1. Reads the token only when a flag was given."""
     given = {
         dest: flag
         for dest, flag in _REFERENCE_DESTS.items()
@@ -158,7 +158,7 @@ class ReferenceHandles:
 
 def public_body(body: Any, handles: ReferenceHandles) -> Any:
     """`body` with every `*reference_idx` key replaced by a `*reference` key holding
-    `{name, version}` (None for a deleted reference), at any depth.
+    `{name, version}` (None when no reference holds the idx), at any depth.
 
     A reference row itself (one that already carries `name` and `version` beside
     its `reference_idx`) only loses the key."""

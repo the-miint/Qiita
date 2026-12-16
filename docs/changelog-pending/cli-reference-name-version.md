@@ -10,7 +10,8 @@
 
 - **Messages an ordinary user can read name a reference by name and version (#TBD).** A
   refusal or failure reason of a workflow open to the `user` role (amplicon, fastq-to-parquet,
-  long-read-assembly, sylph-profile) and an error from a reference read route say
+  long-read-assembly, sylph-profile), and an error from a route the role reaches (the
+  reference read routes, `POST /exported-feature`, the SynDNA read-count read) say
   `reference <name> <version>` where they said `reference <reference_idx>`.
 - **The `qiita` CLI names a reference by its name and version, never its `reference_idx`
   (#TBD).** Each flag that took a `reference_idx` now takes `NAME VERSION`:

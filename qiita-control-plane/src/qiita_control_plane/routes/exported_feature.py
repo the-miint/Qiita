@@ -85,7 +85,7 @@ async def mint_exported_feature_map(
 
     A `reference_idx` that does not exist is a 404 instead, checked up front the way
     `/exported-identifier` checks its alignment: every feature would otherwise be
-    reported as "not in reference 99", which sends the caller to audit a membership
+    reported as not in the reference, which sends the caller to audit a membership
     table that was never the problem.
     """
     if body.reference_idx is not None:

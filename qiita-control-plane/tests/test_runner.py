@@ -5476,7 +5476,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         backend = FakeBackendClient()  # no step should run; resolution fails first
         # run_workflow marks the ticket FAILED AND re-raises (same as any
         # submission-stage failure), so assert both the raise and the row.
-        with pytest.raises(BackendFailure, match="999999999"):
+        with pytest.raises(BackendFailure, match="host_reference_idx does not exist"):
             await _run(work_ticket_idx, postgres_pool, backend, tmp_path / "ws")
 
         row = await postgres_pool.fetchrow(
@@ -5489,7 +5489,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         assert row["failure_type"] == "permanent"
         assert row["failure_stage"] == "submission"
         assert row["failure_step_name"] is None
-        assert "999999999" in row["failure_reason"]
+        assert "host_reference_idx does not exist" in row["failure_reason"]
         # Resolution failed before the step loop — no step was dispatched.
         assert backend.calls == []
     finally:

@@ -21,6 +21,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     ReferenceStatus,
 )
+from qiita_common.models.reference import ReferenceHandle
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE
 
 import qiita_control_plane.runner as _runner_pkg
@@ -69,7 +70,8 @@ async def _require_active_reference(
         raise ReferenceNotFound(reference_idx)
     if row["status"] != ReferenceStatus.ACTIVE.value:
         raise ValueError(
-            f"reference {row['name']} {row['version']} status is {row['status']!r}, must be "
+            f"reference {ReferenceHandle(name=row['name'], version=row['version']).label()}"
+            f" status is {row['status']!r}, must be "
             f"{ReferenceStatus.ACTIVE.value!r} {purpose}"
         )
     return row["kind"]
@@ -83,7 +85,7 @@ async def _require_active_reference_for_submission(
         return await _require_active_reference(pool, reference_idx, purpose=purpose)
     except ReferenceNotFound:
         raise _submission_bad_input(
-            f"the reference this ticket names no longer exists; it is needed {purpose}"
+            f"the reference does not exist; it is needed {purpose}"
         ) from None
     except ValueError as exc:
         raise _submission_bad_input(str(exc)) from None
@@ -184,9 +186,7 @@ async def _resolve_required_host_index(
     try:
         return Path(await _resolve_reference_index_path(pool, reference_idx, index_type))
     except ReferenceNotFound as exc:
-        raise _submission_bad_input(
-            f"{field}={reference_idx} references an unknown reference"
-        ) from exc
+        raise _submission_bad_input(f"the reference given as {field} does not exist") from exc
     except ValueError as exc:
         # Non-active reference OR ReferenceIndexNotBuilt (a ValueError subclass) —
         # both hard errors here (the reference was designated for this index).
@@ -346,7 +346,7 @@ async def _resolve_host_filter_legacy(
             )
         except ReferenceNotFound as exc:
             raise _submission_bad_input(
-                f"host_reference_idx={host_reference_idx} references an unknown reference"
+                "the reference given as host_reference_idx does not exist"
             ) from exc
         except ReferenceIndexNotBuilt:
             # This index type wasn't built for the reference — skip its stage.
@@ -356,7 +356,7 @@ async def _resolve_host_filter_legacy(
             raise _submission_bad_input(str(exc)) from exc
     if not bound:
         raise _submission_bad_input(
-            f"host_reference_idx={host_reference_idx} has neither a "
+            f"host reference {await reference_label(pool, host_reference_idx)} has neither a "
             f"{HOST_FILTER_INDEX_TYPE_RYPE!r} nor a {HOST_FILTER_INDEX_TYPE_MINIMAP2!r} index; "
             "a host reference must carry at least one host-filter index"
         )

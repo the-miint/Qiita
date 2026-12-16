@@ -178,4 +178,4 @@ def test_resolve_reports_a_filter_the_server_ignored_on_one_line(monkeypatch, ca
 
 def test_reference_label_names_a_reference_or_a_deleted_one():
     assert _reference_handle.reference_label({"name": "wol", "version": "3"}) == "wol 3"
-    assert _reference_handle.reference_label(None) == "(deleted reference)"
+    assert _reference_handle.reference_label(None) == "(no such reference)"
