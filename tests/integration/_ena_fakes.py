@@ -70,8 +70,8 @@ def portal_from(by_run: dict[str, list[tuple]]):
     def _portal_run(run_accession):
         rows = by_run.get(run_accession)
         if rows is None:
-            return _PortalRun(None, None, None)
-        return _PortalRun(len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows), None)
+            return _PortalRun(None, None, None, 0)
+        return _PortalRun(len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows), None, 0)
 
     return _portal_run
 
