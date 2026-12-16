@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import random
 import shutil
 import time
 from collections.abc import Iterator
@@ -411,18 +412,22 @@ MIINT_HTTP_RETRY_SETTINGS: dict[str, str] = {
 
 # Every native job LOADs miint and httpfs from the one extension directory the deploy
 # staged on the cluster's shared filesystem, so jobs on different nodes LOAD the same
-# files at the same moment. A LOAD by name reads the extension's `.info` under a
-# non-blocking shared fcntl lock (DuckDB 2.0.0: `TryReadInfoFile` opens it through
-# `BufferedFileReader`, whose lock defaults to READ_LOCK, and `F_SETLK` never waits), so
-# whenever the filesystem reports a conflicting lock the LOAD fails at once with "Could
-# not set lock on file". No Qiita or DuckDB runtime path takes an exclusive lock on a
-# staged `.info`, and the "Conflicting lock is held in PID 0" such a failure has shown
-# on the cluster names no process on the failing node: DuckDB prints the pid of its
-# follow-up F_GETLK, which stays at its zeroed 0 when the conflict is already gone (no
-# lock found leaves the pid untouched) or the holder is not a local process. So the
-# conflict is another node's and momentary, and the LOAD is retried after each of these
-# waits (15.5 s in all). A lock that outlasts them all is not contention, and DuckDB's
-# error is raised.
+# files at the same moment. When DuckDB loads an extension by name, it reads the
+# extension's `.info` file under a shared fcntl lock that it does not wait for. If the
+# filesystem reports a conflicting lock, the LOAD fails at once with "Could not set lock
+# on file" (read from DuckDB 2.0.0's source).
+#
+# The cluster's failures said "Conflicting lock is held in PID 0". DuckDB asks the
+# filesystem who holds the lock and prints that pid. PID 0 means either that no lock was
+# found by then, or that the holder is not a process on this node. Nothing in Qiita or
+# DuckDB takes an exclusive lock on a staged `.info` while jobs run; only the deploy's
+# INSTALL writes one, by renaming a new file into place. So the conflict comes from how
+# the shared filesystem reports other nodes' locks, and it clears.
+#
+# The LOAD is therefore retried after each of these waits, each shortened at random so
+# jobs that started together do not retry together. The waits are a starting point, not
+# a measured bound. When a lock is still held after the last wait, the job fails with
+# DuckDB's error.
 MIINT_LOAD_LOCK_RETRY_DELAYS_S: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0)
 
 
@@ -437,7 +442,7 @@ def _is_extension_lock_conflict(exc: duckdb.IOException) -> bool:
 def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
     """Run `miint_load_sql()` on `conn`, retrying a lock conflict on the staged
     extension per `MIINT_LOAD_LOCK_RETRY_DELAYS_S`. Repeating the statements is safe:
-    the conflict is raised before DuckDB opens the library, and a LOAD of an extension
+    DuckDB raises the conflict before it opens the library, and a LOAD of an extension
     already loaded does nothing."""
     for delay in MIINT_LOAD_LOCK_RETRY_DELAYS_S:
         try:
@@ -446,10 +451,11 @@ def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
         except duckdb.IOException as exc:
             if not _is_extension_lock_conflict(exc):
                 raise
+            wait = random.uniform(delay / 2, delay)
             _LOG.warning(
-                "LOAD miint met a lock on the staged extension; retrying in %ss: %s", delay, exc
+                "LOAD miint met a lock on the staged extension; retrying in %.1fs: %s", wait, exc
             )
-            time.sleep(delay)
+            time.sleep(wait)
     conn.execute(miint_load_sql())
 
 

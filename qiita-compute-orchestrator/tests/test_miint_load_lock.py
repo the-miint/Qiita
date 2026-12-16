@@ -1,13 +1,9 @@
-"""`open_miint_conn` survives a moment of lock contention on the staged extension.
+"""`open_miint_conn` waits out a lock conflict on the staged extension's `.info`, and
+fails at once on any other LOAD error. Why the conflict is waited out is stated at
+`MIINT_LOAD_LOCK_RETRY_DELAYS_S` in `miint.py`.
 
-On the cluster every native job LOADs miint from one extension directory shared over
-the parallel filesystem, so jobs on different nodes LOAD the same files at the same
-moment. DuckDB reads each extension's `.info` under a non-blocking file lock and fails
-the LOAD outright when the filesystem reports a conflict; that conflict belongs to
-another job and is gone a moment later, so it must not end the job that hit it.
-
-The conflict is produced here the way the filesystem reports it: another process holds
-a lock on the staged `miint.duckdb_extension.info`.
+Each test makes the conflict by having another process hold a lock on the staged
+`miint.duckdb_extension.info`.
 """
 
 from __future__ import annotations
@@ -55,8 +51,9 @@ def _hold_lock(seconds: float) -> subprocess.Popen:
 
 @pytest.fixture
 def fast_backoff(monkeypatch):
-    """Twenty 0.1 s waits: two seconds in all, so a lock held for half a second clears
-    well inside the window and the tests stay quick."""
+    """Twenty waits of at most 0.1 s, and at least 1 s in all once each is shortened at
+    random, so a lock held for half a second clears well inside the window and the
+    tests stay quick."""
     monkeypatch.setattr(miint, "MIINT_LOAD_LOCK_RETRY_DELAYS_S", (0.1,) * 20)
 
 
