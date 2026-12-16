@@ -1,11 +1,11 @@
 """DB test for the migration that lets the runs of one ENA experiment share its
 accession.
 
-The migration (db/migrations/20261217000000_sequenced_sample_ena_experiment_shared_by_runs.sql)
-replaces UNIQUE (ena_experiment_accession) on qiita.sequenced_sample with a
-claim per accession in qiita.ena_experiment, kept by triggers, that lets the
-accession repeat only within one biosample. Its down step restores UNIQUE, so it
-must refuse, naming the accessions, while two sequenced_samples share one.
+The migration replaces UNIQUE (ena_experiment_accession) on qiita.sequenced_sample
+with a claim per accession in qiita.ena_experiment, kept by triggers, that lets the
+accession repeat only within one biosample, and makes prep_sample.biosample_idx
+immutable so a claim's biosample stays its holders'. Its down step restores UNIQUE,
+so it must refuse, naming the accessions, while two sequenced_samples share one.
 
 The up- and down-SQL are read from the file, so the test tracks the real
 migration rather than a copy. The session database already has the migration
@@ -43,6 +43,7 @@ pytestmark = pytest.mark.db
 _MIGRATION = MIGRATIONS_DIR / "20261217000000_sequenced_sample_ena_experiment_shared_by_runs.sql"
 _UNIQUE = "sequenced_sample_ena_experiment_accession_unique"
 _ONE_BIOSAMPLE = "sequenced_sample_ena_experiment_accession_one_biosample"
+_BIOSAMPLE_IMMUTABLE = "prep_sample_reject_biosample_update"
 
 
 @pytest_asyncio.fixture
@@ -137,11 +138,13 @@ async def _constraint_exists(conn: asyncpg.Connection, name: str) -> bool:
     )
 
 
-async def _trigger_exists(conn: asyncpg.Connection, name: str) -> bool:
+async def _trigger_exists(
+    conn: asyncpg.Connection, name: str, table: str = "qiita.sequenced_sample"
+) -> bool:
     return await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM pg_trigger"
-        " WHERE tgname = $1 AND tgrelid = 'qiita.sequenced_sample'::regclass)",
+        "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = $1 AND tgrelid = $2::regclass)",
         name,
+        table,
     )
 
 
@@ -189,10 +192,12 @@ async def test_down_restores_unique_and_up_replaces_it_with_the_trigger(mig):
             await conn.execute(migrate_down(_MIGRATION.read_text()))
             assert await _constraint_exists(conn, _UNIQUE)
             assert not await _trigger_exists(conn, _ONE_BIOSAMPLE)
+            assert not await _trigger_exists(conn, _BIOSAMPLE_IMMUTABLE, "qiita.prep_sample")
 
             await conn.execute(migrate_up(_MIGRATION.read_text()))
             assert not await _constraint_exists(conn, _UNIQUE)
             assert await _trigger_exists(conn, _ONE_BIOSAMPLE)
+            assert await _trigger_exists(conn, _BIOSAMPLE_IMMUTABLE, "qiita.prep_sample")
             await _set_experiment(conn, mig["lane_2"], accession)
             # The up step claimed the accession lane_1 already held for its
             # biosample, so the rule binds rows written before the migration too.
@@ -380,55 +385,19 @@ async def test_a_claim_released_after_the_writers_insert_lost_is_taken_by_the_wr
     assert excinfo.value.constraint_name == _ONE_BIOSAMPLE
 
 
-async def test_a_prep_sample_holding_an_experiment_accession_cannot_change_biosample(mig):
-    """The claim names the biosample its holders are of. Moving a holder's
-    prep_sample to another biosample would leave the accession under a sample the
-    claim does not name, so the move is refused; with no accession held it is not
-    this rule's business."""
+async def test_a_prep_sample_cannot_change_biosample(mig):
+    """The claim names the biosample its holders are of, read once when each holder
+    is written. A prep_sample moved to another biosample would leave its
+    sequenced_samples' accessions under a sample the claim does not name, so the
+    move is refused; an UPDATE that writes the same biosample back is not a move."""
     move = "UPDATE qiita.prep_sample SET biosample_idx = $2 WHERE idx = $1"
-    accession = unique_accession("SRX")
     async with mig["pool"].acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
-            await conn.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
             await conn.execute(move, mig["lane_1_prep_sample"], mig["lanes_biosample_idx"])
-            await _set_experiment(conn, mig["lane_1"], accession)
-            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
+            with pytest.raises(asyncpg.RaiseError) as excinfo:
                 await conn.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
         finally:
             await tr.rollback()
-    assert excinfo.value.constraint_name == "prep_sample_biosample_held_by_ena_experiment"
-    assert accession in str(excinfo.value)
-
-
-async def test_a_move_of_the_prep_sample_waits_for_an_uncommitted_claim_and_is_refused(mig):
-    """A claim not yet committed is invisible to a move in another transaction, and
-    setting the accession does not touch the foreign key, so nothing else locks the
-    prep_sample. The claim holds it FOR SHARE: the move must wait, then see the
-    committed accession and be refused; otherwise both commit and the claim names a
-    biosample its holder has left."""
-    move = "UPDATE qiita.prep_sample SET biosample_idx = $2 WHERE idx = $1"
-    accession = unique_accession("SRX")
-    async with mig["pool"].acquire() as claimer, mig["pool"].acquire() as mover:
-        task, committed = None, False
-        claimer_tr = claimer.transaction()
-        await claimer_tr.start()
-        try:
-            await _set_experiment(claimer, mig["lane_1"], accession)
-            task = asyncio.create_task(
-                mover.execute(move, mig["lane_1_prep_sample"], mig["other_biosample_idx"])
-            )
-            await asyncio.wait_for(until_blocked_by(mig["pool"], claimer, task), timeout=10)
-            assert not task.done()
-            await claimer_tr.commit()
-            committed = True
-            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
-                await asyncio.wait_for(task, timeout=10)
-        finally:
-            await cancel_unfinished(task)
-            if not committed:
-                await claimer_tr.rollback()
-            await _clear_experiments(mig["pool"], mig["lane_1"])
-    assert excinfo.value.constraint_name == "prep_sample_biosample_held_by_ena_experiment"
-    assert accession in str(excinfo.value)
+    assert "prep_sample.biosample_idx is immutable" in str(excinfo.value)

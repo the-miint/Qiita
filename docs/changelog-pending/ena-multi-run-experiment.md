@@ -17,3 +17,7 @@
   another biosample still answers `409`, as ENA ties an experiment to one biosample; its
   detail now says why: `ena_experiment_accession is held by a sequenced_sample of another
   biosample`.
+- **A prep_sample's biosample is fixed once it is created (#1045).** An UPDATE that
+  changes `prep_sample.biosample_idx` is refused; no Qiita code path wrote it. A
+  prep_sample recorded under the wrong biosample is retired and a new one created
+  under the right biosample.

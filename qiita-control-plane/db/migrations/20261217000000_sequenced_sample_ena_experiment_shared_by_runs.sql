@@ -53,8 +53,8 @@ COMMENT ON COLUMN qiita.sequenced_sample.ena_experiment_accession IS
 -- new accession waits on the first's primary-key entry, and a writer of a claimed
 -- accession holds the row FOR KEY SHARE until it commits, so the release below
 -- cannot drop a claim this transaction is about to rely on. The loop retries when
--- a release deleted the row between the INSERT and the SELECT. FOR SHARE on the
--- prep_sample keeps its biosample_idx from changing under the claim until commit.
+-- a release deleted the row between the INSERT and the SELECT. The prep_sample's
+-- biosample_idx needs no lock: it is immutable (below).
 --
 -- The message names the accession and no biosample: it reaches the caller (an ENA
 -- import's failure_reason quotes it), and a biosample idx is internal.
@@ -69,8 +69,7 @@ BEGIN
   END IF;
 
   SELECT biosample_idx INTO this_biosample_idx
-    FROM qiita.prep_sample WHERE idx = NEW.prep_sample_idx
-     FOR SHARE;
+    FROM qiita.prep_sample WHERE idx = NEW.prep_sample_idx;
   IF this_biosample_idx IS NULL THEN
     -- No such prep_sample: the foreign key refuses the row, under its own name.
     RETURN NEW;
@@ -135,35 +134,23 @@ CREATE TRIGGER sequenced_sample_ena_experiment_release
   FOR EACH ROW EXECUTE FUNCTION qiita.sequenced_sample_ena_experiment_release();
 
 -- A prep_sample moved to another biosample would carry its sequenced_samples'
--- experiment accessions away from the biosample their claim names, so the move is
--- refused while any of them holds one.
-CREATE FUNCTION qiita.prep_sample_biosample_held_by_ena_experiment()
+-- experiment accessions away from the biosample their claim names. Nothing moves
+-- one: a prep_sample prepped from the wrong biosample is retired and a new one
+-- created under the right biosample, as with prep_sample_metadata's key columns.
+CREATE FUNCTION qiita.prep_sample_reject_biosample_update()
 RETURNS trigger AS $$
-DECLARE
-  held TEXT;
 BEGIN
-  IF NEW.biosample_idx IS NOT DISTINCT FROM OLD.biosample_idx THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT string_agg(DISTINCT ena_experiment_accession, ', ') INTO held
-    FROM qiita.sequenced_sample
-   WHERE prep_sample_idx = NEW.idx
-     AND ena_experiment_accession IS NOT NULL;
-  IF held IS NOT NULL THEN
-    RAISE EXCEPTION 'prep_sample % cannot move from biosample % to %: its sequenced_samples hold ENA experiment accession(s) %',
-        NEW.idx, OLD.biosample_idx, NEW.biosample_idx, held
-      USING ERRCODE = 'check_violation',
-            CONSTRAINT = 'prep_sample_biosample_held_by_ena_experiment';
+  IF NEW.biosample_idx IS DISTINCT FROM OLD.biosample_idx THEN
+    RAISE EXCEPTION 'prep_sample.biosample_idx is immutable; retire the prep_sample and create one under the right biosample instead';
   END IF;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER prep_sample_biosample_held_by_ena_experiment
+CREATE TRIGGER prep_sample_reject_biosample_update
   BEFORE UPDATE OF biosample_idx
   ON qiita.prep_sample
-  FOR EACH ROW EXECUTE FUNCTION qiita.prep_sample_biosample_held_by_ena_experiment();
+  FOR EACH ROW EXECUTE FUNCTION qiita.prep_sample_reject_biosample_update();
 
 -- migrate:down
 -- Re-adding UNIQUE fails once an experiment's runs share the accession. Refuse with
@@ -188,8 +175,8 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER prep_sample_biosample_held_by_ena_experiment ON qiita.prep_sample;
-DROP FUNCTION qiita.prep_sample_biosample_held_by_ena_experiment();
+DROP TRIGGER prep_sample_reject_biosample_update ON qiita.prep_sample;
+DROP FUNCTION qiita.prep_sample_reject_biosample_update();
 DROP TRIGGER sequenced_sample_ena_experiment_release ON qiita.sequenced_sample;
 DROP FUNCTION qiita.sequenced_sample_ena_experiment_release();
 DROP TRIGGER sequenced_sample_ena_experiment_accession_one_biosample

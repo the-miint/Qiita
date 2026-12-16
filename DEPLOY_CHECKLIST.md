@@ -30,7 +30,7 @@ _None yet._
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 - `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
-- `[operator]` (#1045) `make migrate` adds `20261217000000_sequenced_sample_ena_experiment_shared_by_runs`: drops the UNIQUE constraint on `sequenced_sample.ena_experiment_accession` and adds a table `qiita.ena_experiment`, backfilled with one row per accession held today and kept by triggers, that lets an accession repeat only within one biosample, plus an index on the column. No out-of-band setup. Its down step refuses, naming the accessions, once two sequenced_samples share one (the re-import in bucket 6 makes that so).
+- `[operator]` (#1045) `make migrate` adds `20261217000000_sequenced_sample_ena_experiment_shared_by_runs`: drops the UNIQUE constraint on `sequenced_sample.ena_experiment_accession` and adds a table `qiita.ena_experiment`, backfilled with one row per accession held today and kept by triggers, that lets an accession repeat only within one biosample, plus an index on the column; makes `prep_sample.biosample_idx` immutable. No out-of-band setup. Its down step refuses, naming the accessions, once two sequenced_samples share one (the re-import in bucket 6 makes that so).
 
 ### 4. Deploy
 
