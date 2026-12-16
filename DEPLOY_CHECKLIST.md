@@ -30,7 +30,7 @@ _None yet._
   terminology and sets its version to `2026-12-14`; it aborts if one of the terms already
   exists or the version is not `2026-08-27`. Plain `make migrate`. (#1079)
 - `[operator]` (#1037) Run `make migrate` — adds `20261216120000_sequenced_sample_fastq_md5_skipped`: `download_integrity_check` may hold `fastq_md5_skipped` (ENA runs only); replaces two CHECKs, no row changes, no out-of-band setup.
-- `[operator]` (#feat/user-masked-read-export) Run `make migrate` — adds `20261216200000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+- `[operator]` (#1095) Run `make migrate` — adds `20261216200000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
 
 ### 4. Deploy
 
@@ -119,7 +119,7 @@ _None yet._
   processing_idx = <the ticket's>`). Each is named in the public database by its
   `qiita.genome.source_id`, perhaps with the `.fna.gz` the release's file names carry. The two
   sets should match.
-- `[operator]` (#feat/user-masked-read-export) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Pick `<M>` from the masks already published (`SELECT DISTINCT mask_idx FROM qiita.exported_processing WHERE mask_idx IS NOT NULL AND NOT retired`): the export publishes a `QP` for each mask of `<M>`'s group that the run's prep_samples resolve to, which locks that mask's settings. Remove `/tmp/mask-export-check` after.
+- `[operator]` (#1095) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Pick `<M>` from the masks already published (`SELECT DISTINCT mask_idx FROM qiita.exported_processing WHERE mask_idx IS NOT NULL AND NOT retired`): the export publishes a `QP` for each mask of `<M>`'s group that the run's prep_samples resolve to, which locks that mask's settings. Remove `/tmp/mask-export-check` after.
 
 ### 6. After the deploy verifies green
 
@@ -161,7 +161,7 @@ _None yet._
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
-- (#feat/user-masked-read-export) `qiita mask export` replaces `qiita-admin masked-read-export`: any signed-in user exports the masked reads of the prep_samples they may read, named by `--study QS<n>`, `--biosample QB<n>` or `--run <instrument_run_id>` (`--sequenced-pool-idx` is gone). Its scope, `read_masked:export`, is on every human role; a token minted before this deploy lacks it, so users `qiita login` again (or mint a new PAT) before their first export, as the stale-token 403 tells them. Removed: `GET /admin/sequenced-pool/{idx}/masked-read-export`, `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`, `POST /exported-processing/mask` and the `admin:masked_read_export` scope; a token still carrying that scope keeps working. New: `GET /read-masked/export`, `POST /read-masked/export/ticket`.
+- (#1095) `qiita mask export` replaces `qiita-admin masked-read-export`: any signed-in user exports the masked reads of the prep_samples they may read, named by `--study QS<n>`, `--biosample QB<n>` or `--run <instrument_run_id>` (`--sequenced-pool-idx` is gone). Its scope, `read_masked:export`, is on every human role; a token minted before this deploy lacks it, so users `qiita login` again (or mint a new PAT) before their first export, as the stale-token 403 tells them. Removed: `GET /admin/sequenced-pool/{idx}/masked-read-export`, `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`, `POST /exported-processing/mask` and the `admin:masked_read_export` scope; a token still carrying that scope keeps working. New: `GET /read-masked/export`, `POST /read-masked/export/ticket`.
 
 ## Deployed history
 

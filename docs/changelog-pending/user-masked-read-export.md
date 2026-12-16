@@ -1,7 +1,7 @@
 ### Added
 
 - **`qiita mask export`: any signed-in user exports the masked reads they may read
-  (#TBD).** The prep_samples are named by public handles: `--study QS<n>`,
+  (#1095).** The prep_samples are named by public handles: `--study QS<n>`,
   `--biosample QB<n>` (repeatable) and `--run <instrument_run_id>`, which covers every
   pool on the run. Several names intersect, and at least one is required. Each processed
   prep_sample is written to its own `<biosample_accession>.<QM…>` file set, in parquet or
@@ -18,20 +18,20 @@
   for a `QM` that the caller may not read, as for an unknown one. When its masking has
   not finished or was withdrawn, the 409 says which. Messages name a prep_sample
   as `QL<n> (QB<n>, <accession>)`, never by its idx.
-- **A public handle for every prep_sample, `QL<n>` (#TBD).** A biosample's `QB` cannot
+- **A public handle for every prep_sample, `QL<n>` (#1095).** A biosample's `QB` cannot
   tell its prep_samples apart. `qiita.exported_prep_sample` mints a `QL` when a
   prep_sample is created, and the migration backfills one for each existing prep_sample.
   Deleting a prep_sample retires its handle, which keeps the biosample's `QB` and
   accession, so a published `QL` still says what it named. A soft-retired prep_sample
   keeps its live handle. The masked-read export's roster, messages and manifest carry
   it.
-- **The `read_masked:export` scope (#TBD),** on every human role and on no service
+- **The `read_masked:export` scope (#1095),** on every human role and on no service
   account. A token minted before a role carried it is refused with the stale-token
   marker; log in again or mint a new token.
 
 ### Removed
 
-- **`qiita-admin masked-read-export` and its routes (#TBD).** System and wet-lab admins
+- **`qiita-admin masked-read-export` and its routes (#1095).** System and wet-lab admins
   use `qiita mask export`; the read rule admits them on every study. Gone with it:
   `GET /admin/sequenced-pool/{idx}/masked-read-export`,
   `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`,
