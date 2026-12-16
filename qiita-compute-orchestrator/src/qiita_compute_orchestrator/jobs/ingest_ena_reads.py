@@ -41,9 +41,10 @@ Gotchas specific to the SRA source:
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
 
-The Portal's counts are read once per run, before any source, and a failure to read them
-fails the run as an ENA failure would, without falling back: ENA's FASTQs are found
-through the same Portal.
+The Portal's counts are read once per pool, for the ticket's study and before any run is
+fetched (`_study_portal_counts`). A failure to read them fails each run still to fetch as
+an ENA failure would, without falling back: ENA's FASTQs are found through the same
+Portal.
 
 Gotchas specific to the ENA source:
 - md5 verification is miint's for the FASTQs it reads, and this job's for the unpaired
@@ -92,6 +93,7 @@ from qiita_common.insdc_accession import (
     RUN_ACCESSION_FORM,
     InvalidInsdcAccessionError,
     validate_run_accession,
+    validate_study_accession,
 )
 from qiita_common.models import FailureType, WorkTicketFailureStage
 from qiita_common.models.ena_import import (
@@ -183,12 +185,15 @@ class Inputs(BaseModel):
     `compute_reads_staging_path`). `download_method` defaults to 'http', the only
     transport this environment supports, for ENA. `download_source` is the order the
     sources are tried in; the runner passes it as a comma-joined string (`sra,ena`).
+    `ena_study_accession` is the study the pool's runs were registered from, whose runs'
+    Portal counts are read in one request (`_study_portal_counts`).
     `sequenced_pool_idx` / `sequencing_run_idx` / `work_ticket_idx` are
     framework-injected scope scalars. `final_attempt` is True only on the ticket's last
     attempt."""
 
     ena_run_map: Path
     reads_staging_root: Path
+    ena_study_accession: str
     download_method: str = "http"
     download_source: tuple[DownloadSource, ...] = Field(DEFAULT_DOWNLOAD_SOURCES, min_length=1)
     run_concurrency: int = Field(_CONCURRENCY, ge=1, le=MAX_ENA_DOWNLOAD_RUN_CONCURRENCY)
@@ -196,6 +201,14 @@ class Inputs(BaseModel):
     sequencing_run_idx: int
     work_ticket_idx: int
     final_attempt: bool = False
+
+    @field_validator("ena_study_accession")
+    @classmethod
+    def _study_accession_only(cls, value: str) -> str:
+        """Refuse anything but a study accession: `read_ena` would answer a run or sample
+        accession with only its own runs, and the pool's others would read as unknown to
+        the Portal."""
+        return validate_study_accession(value)
 
     @field_validator("download_source", mode="before")
     @classmethod
@@ -360,16 +373,25 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
     )
 
 
-def _portal_counts(run_accession: str) -> tuple[int | None, int | None] | None:
-    """The ENA Portal's `(read_count, base_count)` for the run, or None when it has no
-    record of it, on a connection of its own. Raises `duckdb.Error` when the Portal
-    cannot be read."""
+def _study_portal_counts(study_accession: str) -> dict[str, tuple[int | None, int | None]]:
+    """The ENA Portal's `(read_count, base_count)` for each of the study's runs, by run
+    accession, in one Portal request, on a connection of its own. A run it leaves out is
+    one the Portal has no record of under the study. Raises `duckdb.Error` when the Portal
+    cannot be read.
+
+    One request per pool, not per run: each request is a chance of a transient failure,
+    and miint's ENA client does not retry a transport error, so a pool asking once per
+    run failed whenever any one of its lookups did. From the compute nodes a per-run
+    lookup took 0.6 to 220 s, while the study's took 6.5 s for 71 runs (PRJNA494824) and
+    6.6 s for 59 (PRJDB20343). Asked by study rather than by run list: miint's
+    `read_ena` sends one request per accession in a list."""
     with open_miint_conn() as conn:
-        return conn.execute(
-            "SELECT read_count, base_count "
+        rows = conn.execute(
+            "SELECT run_accession, read_count, base_count "
             "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
-            [run_accession],
-        ).fetchone()
+            [study_accession],
+        ).fetchall()
+    return {run: (read_count, base_count) for run, read_count, base_count in rows}
 
 
 def _stage_run_reads_sra(
@@ -662,7 +684,7 @@ def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
     """Classify a raised `duckdb.Error` from ENA: `_stage_run_reads`, or the Portal
-    read `_portal_counts` makes. Retriable: a
+    read `_study_portal_counts` makes. Retriable: a
     network-shaped error, a transient or zero HTTP status, ENA's incomplete answer,
     a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is BAD_INPUT, which
     `_is_permanent_fetch_error` then narrows to the recognized bad runs."""
@@ -897,6 +919,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     )
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
+    # Before the fan-out, once (`_study_portal_counts`). A failure is each run's to
+    # report, so a run an earlier attempt stored still lands; an unrecognized one is
+    # the job's own and raised here.
+    portal_error: duckdb.Error | None = None
+    try:
+        portal_counts = await asyncio.to_thread(_study_portal_counts, inputs.ena_study_accession)
+    except duckdb.Error as exc:
+        _ena_failure_or_raise(inputs.ena_study_accession, exc)
+        portal_counts, portal_error = {}, exc
+
     async def _fetch(
         prep_sample_idx: int,
         run_accession: str,
@@ -907,11 +939,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         """Stage the run's reads from the first of `run_sources` that supplies them,
         each checked against the Portal's counts (`_check_portal_counts`). Raises
         `_RunFetchFailure` when none does, and an unrecognized error as is."""
-        try:
-            portal = await asyncio.to_thread(_portal_counts, run_accession)
-        except duckdb.Error as exc:
+        if portal_error is not None:
             # The Portal's failure, not a source's: no fallback (module docstring).
-            raise _RunFetchFailure(_ena_failure_or_raise(run_accession, exc)) from exc
+            raise _RunFetchFailure(
+                _classify_ena_fetch_error(run_accession, portal_error, step_name=YAML_STEP_NAME)
+            ) from portal_error
+        portal = portal_counts.get(run_accession)
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
             if portal is None:

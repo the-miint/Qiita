@@ -46,9 +46,9 @@ context_schema:
   properties:
     # The ENA study accession this pool's runs belong to (e.g. a
     # PRJEB/PRJNA BioProject accession, or its ENA secondary study
-    # accession). Carried through for operator-visible provenance /
-    # logging; the actual run roster comes from `ena_run_map`, not this
-    # field — `ingest_ena_reads` never re-resolves the study.
+    # accession). `ingest_ena_reads` reads the ENA Portal's counts for the
+    # study's runs with it, in one request; the run roster comes from
+    # `ena_run_map`, not this field.
     ena_study_accession:
       type: string
       minLength: 1
@@ -93,11 +93,12 @@ steps:
     module: qiita_compute_orchestrator.jobs.ingest_ena_reads
     # `ena_run_map` and `reads_staging_root` are runner-resolved before the
     # loop (_stage_ena_run_roster / READS_STAGING_ROOT_BINDING).
-    # `download_method` and `download_source` ride through action_context via
-    # `params:` (scalars, not paths) — optional; the job defaults to 'http'
-    # and 'sra,ena' when a submitter omits them.
+    # `ena_study_accession` (required), `download_method` and `download_source`
+    # ride through action_context via `params:` (scalars, not paths); the job
+    # defaults the last two to 'http' and 'sra,ena' when a submitter omits them.
     inputs: [ena_run_map, reads_staging_root]
     params:
+      ena_study_accession: ena_study_accession
       download_method: download_method
       download_source: download_source
       run_concurrency: run_concurrency

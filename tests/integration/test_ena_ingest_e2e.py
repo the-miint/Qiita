@@ -159,6 +159,7 @@ _SINGLE_ROWS = [
 _PAIRED_RUN_ACCESSION = "ERR900000001"
 _SINGLE_RUN_ACCESSION = "ERR900000002"
 _WORK_TICKET_IDX = 91001
+_STUDY = "PRJNA1"
 
 
 async def test_ena_reads_land_in_ducklake_read_via_register_files(
@@ -215,7 +216,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
     }
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_study_portal_counts", portal_from(_STUDY, by_run))
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),
@@ -230,6 +231,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
         sequenced_pool_idx=1,
         sequencing_run_idx=1,
         work_ticket_idx=_WORK_TICKET_IDX,
+        ena_study_accession=_STUDY,
     )
 
     # --- Call execute() directly (Option A) ---

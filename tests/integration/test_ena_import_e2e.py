@@ -462,7 +462,7 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_study_portal_counts", portal_from(accession, by_run))
 
     mint_calls: list[tuple[int, int]] = []
 
@@ -494,6 +494,7 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
         sequenced_pool_idx=sequenced_pool_idx,
         sequencing_run_idx=sequencing_run_idx,
         work_ticket_idx=work_ticket_idx,
+        ena_study_accession=accession,
     )
 
     outputs = await ingest_ena_reads.execute(inputs, tmp_path / "ws1")
@@ -611,7 +612,7 @@ async def test_run_list_import_ingests_only_the_listed_runs(
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_study_portal_counts", portal_from(accession, by_run))
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -641,6 +642,7 @@ async def test_run_list_import_ingests_only_the_listed_runs(
             sequenced_pool_idx=sequenced_pool_idx,
             sequencing_run_idx=sequencing_run_idx,
             work_ticket_idx=work_ticket_idx,
+            ena_study_accession=accession,
         ),
         tmp_path / "ws1",
     )
@@ -717,7 +719,12 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _stage)
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from({good_run: _RUN1_ROWS}))
+    # The Portal knows both runs; it reports no reads for the bad one.
+    monkeypatch.setattr(
+        ingest_ena_reads,
+        "_study_portal_counts",
+        portal_from(accession, {good_run: _RUN1_ROWS, bad_run: []}),
+    )
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -747,6 +754,7 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
             sequenced_pool_idx=sequenced_pool_idx,
             sequencing_run_idx=sequencing_run_idx,
             work_ticket_idx=work_ticket_idx,
+            ena_study_accession=accession,
         ),
         tmp_path / "ws1",
     )

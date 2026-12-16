@@ -1456,6 +1456,7 @@ def test_load_actions_loads_on_disk_download_ena_study_yaml():
     assert ingest.container is None
     assert ingest.inputs == ["ena_run_map", "reads_staging_root"]
     assert ingest.params == {
+        "ena_study_accession": "ena_study_accession",
         "download_method": "download_method",
         "download_source": "download_source",
         "run_concurrency": "run_concurrency",

@@ -61,18 +61,21 @@ def no_sra_object(run_accession, *args):
     )
 
 
-def portal_from(by_run: dict[str, list[tuple]]):
-    """A `_portal_counts` fake whose `(read_count, base_count)` agree with each run's
-    faked rows, so the step's count check passes without reaching the ENA Portal; a run
-    it does not know gets no counts."""
+def portal_from(study_accession: str, by_run: dict[str, list[tuple]]):
+    """A `_study_portal_counts` fake for `study_accession`, whose `(read_count,
+    base_count)` agree with each run's faked rows, so the step's count check passes
+    without reaching the ENA Portal. Asked about another study it knows no runs, so a
+    step asking the wrong one refuses every run."""
 
-    def _portal_counts(run_accession):
-        rows = by_run.get(run_accession)
-        if rows is None:
-            return None, None
-        return len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows)
+    def _study_portal_counts(asked: str):
+        if asked != study_accession:
+            return {}
+        return {
+            run: (len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows))
+            for run, rows in by_run.items()
+        }
 
-    return _portal_counts
+    return _study_portal_counts
 
 
 def local_get_sequence_range(postgres_pool):
