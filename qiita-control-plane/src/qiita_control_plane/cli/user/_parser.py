@@ -89,6 +89,7 @@ from .._host_contig_flag import add_user_host_contig_flag_subparsers
 from .._host_filter_profile import add_user_host_filter_profile_subparsers
 from .._reference_derivation import add_user_reference_derivation_subparsers
 from .._reference_exclusion import add_user_exclusion_subparsers
+from .._reference_handle import add_reference_argument
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _OUTPUT_FLAG,
@@ -1718,7 +1719,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # `feature-table build` — the client-side recipe: two REST maps, two Flight
     # streams, the analytic, and the relabel to public handles, all on the caller's
-    # own machine. There is no --reference-idx: the alignment records
+    # own machine. There is no --reference: the alignment records
     # the reference it ran against.
     p_feature_table = sub.add_parser(
         "feature-table", help="Build a feature table from an alignment (client-side)"
@@ -2319,7 +2320,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "list",
         help=(
             "List references (idx/name/version/status/is_host + built index types),"
-            " with optional filters — discover the idx for --host-rype-reference-idx etc."
+            " with optional filters — discover the name and version for --host-rype-reference etc."
         ),
     )
     p_reference_list.add_argument(
@@ -2341,11 +2342,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "load",
         help=("Upload FASTA + optional inputs and run the reference-add workflow end-to-end"),
     )
-    # Reference selection — XOR enforced inside the handler so the help
-    # output reads cleanly; argparse's mutually_exclusive_group can't
-    # express "either A+B together, or C alone."
-    p_reference_load.add_argument("--name", help="New reference name (paired with --version)")
-    p_reference_load.add_argument("--version", help="New reference version (paired with --name)")
+    p_reference_load.add_argument(
+        "--name", required=True, help="Reference name (paired with --version)"
+    )
+    p_reference_load.add_argument(
+        "--version", required=True, help="Reference version (paired with --name)"
+    )
     p_reference_load.add_argument(
         "--kind",
         default="sequence_reference",
@@ -2353,9 +2355,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reference kind for newly-created references (default: sequence_reference)",
     )
     p_reference_load.add_argument(
-        "--reference-idx",
-        type=int,
-        help="Bind to an existing reference instead of creating one",
+        "--resume",
+        action="store_true",
+        help=(
+            "Load into the existing reference named by --name/--version instead of"
+            " creating it. Without --resume, a name and version already taken are refused."
+        ),
     )
     p_reference_load.add_argument(
         "--host",
@@ -2418,7 +2423,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " references, so the new name would become a second genome for the sequence"
             " in every reference that holds it. Use it when the new names are intended,"
             " such as a sequence shared by two organisms. To retry a refused load, pass"
-            " --reference-idx set to the reference_idx the refused load printed."
+            " the same --name and --version with --resume."
         ),
     )
     # Index selection + build params, scoped by index type: rype knobs apply to
@@ -2514,13 +2519,17 @@ def _build_parser() -> argparse.ArgumentParser:
     # Parquet. A user feature (reference:read — both the member route and the
     # reference DoGet ticket route accept it), and the end-to-end verification that
     # a genome round-trips with all its contigs incl. a shared plasmid. One output
-    # file per genome: <reference_idx>.<genome_idx>.{fasta.gz|parquet}.
+    # file per genome: <name>_<version>.<genome_idx>.{fasta.gz|parquet}.
     p_reference_export = p_reference_sub.add_parser(
         "export",
         help="Export one or more genomes' sequences (FASTA.gz or Parquet)",
     )
-    p_reference_export.add_argument(
-        "--reference-idx", type=int, required=True, dest="reference_idx"
+    add_reference_argument(
+        p_reference_export,
+        "--reference",
+        dest="reference",
+        required=True,
+        help="The reference holding the genomes, by name and version.",
     )
     p_reference_export.add_argument(
         "--genome-idx",
@@ -3012,7 +3021,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " as a read_mask over the reads bcl-convert already stored — this"
             " command does NOT parse FASTQ or re-store reads. The host reference"
             " is a property of THIS filtering config, not of the prep_sample:"
-            " --host-rype-reference-idx (with optional --host-minimap2-reference-idx)"
+            " --host-rype-reference (with optional --host-minimap2-reference)"
             " names the reference(s) every prep_sample in the pool is depleted against."
             " Omit them to run QC-only with host filtering disabled (a pass-through"
             " for the whole pool). Because reads are stored once and masks are"
@@ -3039,34 +3048,34 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose prep_samples to fan out over.",
     )
-    p_submit_hf.add_argument(
-        "--host-rype-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--host-rype-reference",
+        dest="host_rype_reference",
         help=(
-            "ACTIVE host reference_idx whose rype (.ryxdi) index every prep_sample in"
+            "ACTIVE host reference whose rype (.ryxdi) index every prep_sample in"
             " the pool is depleted against for this submission. Omit to run the"
             " whole pool QC-only with host filtering disabled. Checked ACTIVE +"
             " carrying a rype index up front. Re-submitting the same pool against a"
             " different reference produces a second, side-by-side read mask."
         ),
     )
-    p_submit_hf.add_argument(
-        "--host-minimap2-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--host-minimap2-reference",
+        dest="host_minimap2_reference",
         help=(
-            "Optional ACTIVE host reference_idx whose minimap2 (.mmi) index drives"
+            "Optional ACTIVE host reference whose minimap2 (.mmi) index drives"
             " the second host-filter pass on rype's survivors. Requires"
-            " --host-rype-reference-idx. Omit for a rype-only host filter."
+            " --host-rype-reference. Omit for a rype-only host filter."
         ),
     )
-    p_submit_hf.add_argument(
-        "--syndna-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--syndna-reference",
+        dest="syndna_reference",
         help=(
-            "ACTIVE reference_idx whose minimap2 (.mmi) index identifies SynDNA"
+            "ACTIVE reference whose minimap2 (.mmi) index identifies SynDNA"
             " spike-ins. REQUIRED for a PacBio absquant pool (sheet_type"
             " pacbio_absquant); rejected otherwise. Build it with --no-rype-index"
             " --minimap2-preset map-hifi (the spike-in inserts are the subject"
@@ -3078,7 +3087,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Bypass per-prep_sample host-filter resolution entirely and apply the given"
-            " --host-*-reference-idx pool-wide, blanks included (with none given,"
+            " --host-*-reference pool-wide, blanks included (with none given,"
             " disable host filtering pool-wide). The escape hatch for when a prep_sample's"
             " host_taxon_id metadata is wrong or absent and you know better."
         ),
@@ -3115,8 +3124,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Plan + submit a pool's read masking as bulk BLOCKS in a single server"
             " call. Same filtering semantics and preflight as"
-            " submit-host-filter-pool — --host-rype-reference-idx (with optional"
-            " --host-minimap2-reference-idx) names the reference(s) every prep_sample is"
+            " submit-host-filter-pool — --host-rype-reference (with optional"
+            " --host-minimap2-reference) names the reference(s) every prep_sample is"
             " depleted against, or omit both for a QC-only pass-through; each is"
             " checked ACTIVE + carrying its index up front — but the server"
             " partitions the pool by mask identity, tiles each partition into fixed"
@@ -3139,22 +3148,22 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose prep_samples to tile into blocks.",
     )
-    p_submit_block.add_argument(
-        "--host-rype-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_block,
+        "--host-rype-reference",
+        dest="host_rype_reference",
         help=(
-            "ACTIVE host reference_idx whose rype (.ryxdi) index every prep_sample in the"
+            "ACTIVE host reference whose rype (.ryxdi) index every prep_sample in the"
             " pool is depleted against. Omit to plan the whole pool QC-only."
         ),
     )
-    p_submit_block.add_argument(
-        "--host-minimap2-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_block,
+        "--host-minimap2-reference",
+        dest="host_minimap2_reference",
         help=(
-            "Optional ACTIVE host reference_idx whose minimap2 (.mmi) index drives"
-            " the second host-filter pass. Requires --host-rype-reference-idx."
+            "Optional ACTIVE host reference whose minimap2 (.mmi) index drives"
+            " the second host-filter pass. Requires --host-rype-reference."
         ),
     )
     p_submit_block.add_argument(
@@ -3162,7 +3171,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Bypass per-prep_sample host-filter resolution and apply the given"
-            " --host-*-reference-idx pool-wide (with none given, disable host"
+            " --host-*-reference pool-wide (with none given, disable host"
             " filtering pool-wide)."
         ),
     )
@@ -3187,7 +3196,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Plan + submit a pool's bulk-block sharded alignment. Aligns the prep_samples"
             " whose reads are masked-complete under --mask-idx against the sharded"
-            " --reference-idx, tiling them into blocks and dispatching one"
+            " --reference, tiling them into blocks and dispatching one"
             " work-ticket per block under the per-alignment fan-out throttle."
             " Alignment does NOT re-derive the mask config: you name the mask the"
             " reads were produced under, so a pool masked any way (per-prep_sample or"
@@ -3210,12 +3219,13 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose masked prep_samples to align.",
     )
-    p_submit_align.add_argument(
-        "--reference-idx",
-        type=int,
+    add_reference_argument(
+        p_submit_align,
+        "--reference",
+        dest="reference",
         required=True,
         help=(
-            "ACTIVE reference_idx to align against. Must be sharded (router +"
+            "ACTIVE reference to align against. Must be sharded (router +"
             " per-aligner shard indexes built); the server refuses with 409"
             " otherwise."
         ),

@@ -137,6 +137,13 @@ _None yet._
   now 0.01, are part of the placement's processing); their rows stay. In those made with
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 
+- (#TBD) `GET /reference` takes `name` and `version` filters. The `qiita` CLI's reference
+  flags take `NAME VERSION` instead of a `reference_idx` (`--reference`, `--source-reference`,
+  `--host-rype-reference`, `--host-minimap2-reference`, `--syndna-reference`; `reference load
+  --resume` replaces `--reference-idx`), and its answers print `{name, version}` in place of
+  each `*reference_idx`. Scripts calling `qiita` with the old flags need updating;
+  `qiita-admin` is unchanged.
+
 ## Deployed history
 
 Past deploys live one file each in [`docs/deploy-archive/`](docs/deploy-archive/) — newest

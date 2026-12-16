@@ -87,7 +87,7 @@ from qiita_control_plane.cli.user import main
 from qiita_control_plane.cli.user.pool import _read_preflight_rows
 from qiita_control_plane.preflight import SampleRefs
 
-from .conftest import _stub_post
+from .conftest import _stub_post, fake_reference
 
 _BASE = "https://q.example.test"
 _ILLUMINA_CSV = Path(__file__).resolve().parent / "data" / "good_standard_metagv100.csv"
@@ -3807,11 +3807,11 @@ def _run_submit_host_filter_pool(
         str(pool),
     ]
     if rype is not None:
-        argv += ["--host-rype-reference-idx", str(rype)]
+        argv += ["--host-rype-reference", *fake_reference(rype)]
     if minimap2 is not None:
-        argv += ["--host-minimap2-reference-idx", str(minimap2)]
+        argv += ["--host-minimap2-reference", *fake_reference(minimap2)]
     if syndna is not None:
-        argv += ["--syndna-reference-idx", str(syndna)]
+        argv += ["--syndna-reference", *fake_reference(syndna)]
     if force:
         argv += ["--force"]
     if only_missing:
@@ -4189,9 +4189,7 @@ def test_submit_host_filter_pool_minimap2_without_rype_errors(capsys):
     with pytest.raises(SystemExit) as exc_info:
         _run_submit_host_filter_pool(minimap2=8)
     assert exc_info.value.code == 2
-    assert "--host-minimap2-reference-idx requires --host-rype-reference-idx" in (
-        capsys.readouterr().err
-    )
+    assert "--host-minimap2-reference requires --host-rype-reference" in (capsys.readouterr().err)
 
 
 def test_submit_host_filter_pool_reference_not_active_no_posts(monkeypatch, capsys):
@@ -4417,9 +4415,9 @@ def _run_submit_block_mask_pool(
         str(pool),
     ]
     if rype is not None:
-        argv += ["--host-rype-reference-idx", str(rype)]
+        argv += ["--host-rype-reference", *fake_reference(rype)]
     if minimap2 is not None:
-        argv += ["--host-minimap2-reference-idx", str(minimap2)]
+        argv += ["--host-minimap2-reference", *fake_reference(minimap2)]
     if force:
         argv += ["--force"]
     if only_missing:
@@ -5668,7 +5666,8 @@ def test_reference_list_filters_by_index_type(monkeypatch, capsys):
     assert list_req["method"] == "GET"
     assert list_req["params"] == {"is_host": "true", "status": "active"}
     body = json.loads(capsys.readouterr().out)
-    assert [r["reference_idx"] for r in body] == [10]
+    assert [(r["name"], r["version"]) for r in body] == [("ref10", "v1")]
+    assert "reference_idx" not in body[0]
     assert body[0]["index_types"] == ["minimap2", "rype"]
 
 
@@ -5685,7 +5684,8 @@ def test_reference_list_no_filters_enriches_all(monkeypatch, capsys):
     list_req = next(r for r in requests if r["url"].endswith("/reference"))
     assert list_req["params"] is None
     body = json.loads(capsys.readouterr().out)
-    assert body[0]["reference_idx"] == 5
+    assert (body[0]["name"], body[0]["version"]) == ("ref5", "v1")
+    assert "reference_idx" not in body[0]
     assert body[0]["index_types"] == []
 
 
@@ -5816,7 +5816,7 @@ def test_pacbio_submission_requires_syndna_reference(capsys):
             syndna_reference_idx=None,
         )
     assert exc.value.code == 1
-    assert "--syndna-reference-idx is required" in capsys.readouterr().err
+    assert "--syndna-reference is required" in capsys.readouterr().err
 
 
 def test_pacbio_submission_rejects_a_resolved_minimap2_stage(capsys):
@@ -6324,8 +6324,8 @@ def _run_submit_align_pool(*, run=3, pool=5, reference=16, mask=10, only_missing
         str(run),
         "--sequenced-pool-idx",
         str(pool),
-        "--reference-idx",
-        str(reference),
+        "--reference",
+        *fake_reference(reference),
         "--mask-idx",
         str(mask),
     ]

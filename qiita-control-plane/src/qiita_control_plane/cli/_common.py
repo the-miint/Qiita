@@ -920,6 +920,26 @@ def print_request_error(exc: httpx.RequestError) -> None:
     )
 
 
+# Applied by `run_http_subcommand` to each body before it is printed or rendered.
+# The user CLI's `main` sets it (`set_output_rewriter`) so its answers name
+# references by name and version; `qiita-admin` leaves it unset.
+_output_rewriter: Callable[[dict | list, str], dict | list] | None = None
+
+
+def set_output_rewriter(rewriter: Callable[[dict | list, str], dict | list] | None) -> None:
+    """Install the function `run_http_subcommand` passes each body and the token through."""
+    global _output_rewriter
+    _output_rewriter = rewriter
+
+
+def rewrite_output(body: dict | list, token: str) -> dict | list:
+    """`body` as the installed output rewriter returns it, or unchanged when none is set.
+    For a handler that prints a body itself rather than through `run_http_subcommand`."""
+    if _output_rewriter is None:
+        return body
+    return _output_rewriter(body, token)
+
+
 def run_http_subcommand(
     fn: Callable[[str], dict | list],
     render: Callable[[dict | list], None] | None = None,
@@ -934,7 +954,8 @@ def run_http_subcommand(
     input — a request body, or a response from a control plane at a different
     version) is converted to a stderr message + exit code 1.
 
-    By default the body is pretty-printed as JSON. A verb whose payload is meant
+    The body passes through `rewrite_output` first. By default it is then
+    pretty-printed as JSON. A verb whose payload is meant
     to be *read* rather than parsed (e.g. a log tail, whose embedded newlines are
     useless JSON-escaped) passes `render` to print it its own way; `render` owns
     stdout entirely for the success path.
@@ -945,7 +966,7 @@ def run_http_subcommand(
         print(f"error: {exc}", file=sys.stderr)
         return 1
     try:
-        body = fn(token)
+        body = rewrite_output(fn(token), token)
     except httpx.HTTPStatusError as exc:
         print_http_status_error(exc.response)
         return 1

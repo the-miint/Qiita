@@ -28,6 +28,7 @@ from ~/.qiita/token (mode 0600).
 """
 
 from .. import _common
+from .._reference_handle import ReferenceHandles, public_body, resolve_reference_args
 from ._parser import _build_parser
 
 
@@ -35,7 +36,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     _common.validate_base_url(args, parser)
-    return args.handler(args, parser)
+    resolve_reference_args(args, parser)
+    _common.set_output_rewriter(
+        lambda body, token: public_body(body, ReferenceHandles(args.base_url, token))
+    )
+    try:
+        return args.handler(args, parser)
+    finally:
+        _common.set_output_rewriter(None)
 
 
 __all__ = ["main"]

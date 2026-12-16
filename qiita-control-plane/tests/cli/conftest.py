@@ -24,8 +24,42 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_PREFIX,
 )
 
-from qiita_control_plane.cli import _common
+from qiita_control_plane.cli import _common, _reference_handle
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+
+# The (name, version) the faked reference lookups give reference N: a test names
+# reference 7 on the command line as `--reference ref-7 1`.
+FAKE_REFERENCE_VERSION = "1"
+
+
+def fake_reference(idx: int) -> list[str]:
+    """The `NAME VERSION` argv pair naming reference `idx` under `fake_reference_handles`."""
+    return [f"ref-{idx}", FAKE_REFERENCE_VERSION]
+
+
+def fake_reference_handle(idx: int) -> dict[str, str]:
+    """The `{name, version}` the user CLI prints for reference `idx`."""
+    return {"name": f"ref-{idx}", "version": FAKE_REFERENCE_VERSION}
+
+
+@pytest.fixture(autouse=True)
+def fake_reference_handles(monkeypatch):
+    """Answer the user CLI's reference lookups without HTTP: `ref-N 1` is reference
+    N, and reference N prints as `fake_reference_handle(N)`. The tests' HTTP stubs
+    then see only the calls the command itself makes. `test__reference_handle.py`
+    overrides this fixture to exercise the real lookups."""
+
+    def lookup(base_url, token, name, version):
+        if not name.startswith("ref-") or version != FAKE_REFERENCE_VERSION:
+            return None
+        return int(name.removeprefix("ref-"))
+
+    monkeypatch.setattr(_reference_handle, "lookup_reference_idx", lookup)
+    monkeypatch.setattr(
+        _reference_handle.ReferenceHandles,
+        "handle",
+        lambda self, reference_idx: fake_reference_handle(reference_idx),
+    )
 
 
 class _FakeWriter:

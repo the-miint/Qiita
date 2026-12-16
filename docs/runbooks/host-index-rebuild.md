@@ -114,7 +114,7 @@ qiita-admin reference host-contig-flag add --reference-idx <S> \
     --contig 'GRCh38#0#chrEBV' --contig 'HG02738#2#JBJXQK010000057.1' \
     --mask-bed ebv-mask.bed \
     --reason "Epstein-Barr virus: GRCh38#0#chrEBV is the genome; HG02738 begins with 26 kb of it"
-qiita reference host-contig-flag list --reference-idx <S>
+qiita reference host-contig-flag list --reference <S-name> <S-version>
 ```
 
 `contaminated-contigs.fa` is any FASTA holding the two records, such as the two
@@ -143,7 +143,7 @@ Flags change nothing on their own. The built index and every mask stay as they a
 ## 3. Derive the clean reference
 
 ```bash
-qiita reference derive-host --source-reference-idx <S> \
+qiita reference derive-host --source-reference <S-name> <S-version> \
     --name HPRCr2-hg38-T2TCHM13v2.0-gencode49 --version 1.1
 ```
 
@@ -167,7 +167,7 @@ To exclude more contigs later, flag them on `S` and derive again (`--version 1.2
 ## 4. Verify the derived reference
 
 ```bash
-qiita reference derivation --reference-idx <D>    # source S, and the flags excluded
+qiita reference derivation --reference HPRCr2-hg38-T2TCHM13v2.0-gencode49 1.1    # source S, and the flags excluded
 qiita reference list --host --active              # D is active
 ```
 
@@ -260,8 +260,8 @@ A mask records its builds, not how it got them, so sort the list by its pair
   landing on the old mask; repoint it too (step 5) if it should move.
 
 - **Any other pair**, such as `S` with another second stage or none: minted with
-  explicit host references (a submission's `--host-rype-reference-idx` /
-  `--host-minimap2-reference-idx`), or attributed to no single profile above. Name
+  explicit host references (a submission's `--host-rype-reference` /
+  `--host-minimap2-reference`), or attributed to no single profile above. Name
   its successor's references yourself: its own pair with `D` in place of `S`. A later
   submission naming those references lands on it:
 

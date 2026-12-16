@@ -1,0 +1,20 @@
+### Added
+
+- **`GET /reference` filters by `name` and `version` (#TBD).** An exact match on each; the two
+  together select at most one reference.
+
+### Changed
+
+- **The `qiita` CLI names a reference by its name and version, never its `reference_idx`
+  (#TBD).** Each flag that took a `reference_idx` now takes `NAME VERSION`:
+  `--reference` (`reference export`, `reference derivation`, `reference exclusion list`,
+  `reference host-contig-flag list`, `submit-align-pool`), `--source-reference`
+  (`reference derive-host`, `reference derive-genome-subset`), `--host-rype-reference`,
+  `--host-minimap2-reference` (`submit-host-filter-pool`, `submit-block-mask-pool`) and
+  `--syndna-reference` (`submit-host-filter-pool`). `qiita reference load` always takes
+  `--name` and `--version`; `--resume` loads into the existing reference of that name and
+  version, replacing `--reference-idx`. Answers print each `*reference_idx` key as a
+  `*reference` key holding `{name, version}` (`null` for a deleted reference), and a
+  reference row printed by `reference list` drops its `reference_idx`. `reference export`
+  names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`. `qiita-admin`, the REST
+  routes and ticket contexts keep `reference_idx`.

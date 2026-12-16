@@ -754,7 +754,7 @@ def _stage_genome_map(
     differs = genome_map.mismatch(minted, rows, checksum)
     if differs is not None:
         raise RuntimeError(
-            f"reference {reference_idx}'s stored genome map is out of date: it"
+            f"the reference's stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
         )
@@ -2143,10 +2143,9 @@ def _parts(
         if part_reference != reference_idx:
             raise ValueError(
                 f"{len(samples)} prep_sample(s) resolve to alignment {alignment_idx}, which"
-                f" ran against reference {part_reference}; alignment"
-                f" {resolution.definition_idx} ran against reference {reference_idx}. A"
-                f" table is relabeled through one reference's genome map, so these cannot"
-                f" be built into one table."
+                " ran against a different reference than alignment"
+                f" {resolution.definition_idx}. A table is relabeled through one"
+                " reference's genome map, so these cannot be built into one table."
             )
         parts.append(_Part(alignment_idx, summary, tuple(sorted(samples))))
     return parts
@@ -2351,6 +2350,7 @@ def _run_build(
     # names but the caller cannot read, which is exactly what every reference DoGet ticket
     # below would then fail on.
     reference = _fetch_reference(args.base_url, token, reference_idx=reference_idx)
+    reference_label = f"reference {reference['name']} {reference['version']}"
     exact = _reads_exactly(anchor_summary, flag=args.include_deprecated, role="alignment")
     resolved_cohort = _resolve_cohort(args.base_url, token, args, per_pool=per_pool, exact=exact)
     resolution, left_out = _skip_unprocessed(
@@ -2660,14 +2660,14 @@ def _run_build(
         def no_current_placement(genomes: int) -> str:
             return (
                 f"{genomes} published de novo genome(s) come from assembly runs that have"
-                f" not been placed on reference {reference_idx}'s tree with the current"
+                f" not been placed on {reference_label}'s tree with the current"
                 f" placement settings at cap fraction {cap}. The table's de novo assembly"
                 f" processings have {placements_under_other_settings} other placement(s):"
                 " under other settings, on another krepp build, or at another cap"
                 " fraction. A placement at another cap fraction is read with"
                 " --placement-cap-fraction. An operator places them with"
-                " `qiita-admin backfill assembly-placement"
-                f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
+                " `qiita-admin backfill assembly-placement` for that reference at"
+                f" --cap-fraction {cap}; or re-run with"
                 " --tree-without-denovo-placement to build the tree without them."
             )
 
@@ -2694,7 +2694,7 @@ def _run_build(
             if tree.denovo_without_placement:
                 print(
                     f"note: {tree.denovo_without_placement} published de novo genome(s) have"
-                    f" no placement on reference {reference_idx}'s tree and are"
+                    f" no placement on {reference_label}'s tree and are"
                     f" left out of it: {tree.denovo_stale_run} from runs placed before their"
                     " assembly last changed which contigs make up their genomes,"
                     f" {tree.denovo_no_current_placement} from assembly runs not placed with"
