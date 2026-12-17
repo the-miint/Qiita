@@ -9,8 +9,8 @@ from qiita_common.actions import AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 
 from . import require_transaction
 
-# The gate tables `open_gate_rows_pending` opens rows in and `lock_run_and_read_gate` reads.
-OPEN_PENDING_GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
+# The gate tables the helpers below act on.
+RUN_GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
 
 
 async def open_gate_rows_pending(
@@ -29,9 +29,9 @@ async def open_gate_rows_pending(
     'completed' stays, since that run's rows are already in the lake and a later run
     finding none for the prep_sample must not remove them. `pending` and `no_data` are
     the gate's own state constants (`gate_state_literal`)."""
-    if table not in OPEN_PENDING_GATE_TABLES:
+    if table not in RUN_GATE_TABLES:
         raise ValueError(
-            f"{table!r} is not a gate table this opens rows in; have {OPEN_PENDING_GATE_TABLES}"
+            f"{table!r} is not a gate table these helpers act on; have {RUN_GATE_TABLES}"
         )
     require_transaction(conn)
     await conn.execute(
@@ -53,8 +53,10 @@ async def lock_run_and_read_gate(
     with no row. First holds the run's `qiita.processing` row `FOR SHARE`: a status
     change (`processing.transition_processing_status`) UPDATEs that row, so the run's
     status cannot change before a mint the caller runs next in the same transaction."""
-    if table not in OPEN_PENDING_GATE_TABLES:
-        raise ValueError(f"{table!r} is not a gate table; have {OPEN_PENDING_GATE_TABLES}")
+    if table not in RUN_GATE_TABLES:
+        raise ValueError(
+            f"{table!r} is not a gate table these helpers act on; have {RUN_GATE_TABLES}"
+        )
     require_transaction(conn)
     await conn.execute(
         "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
