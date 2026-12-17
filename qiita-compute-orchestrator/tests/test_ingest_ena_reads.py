@@ -1589,7 +1589,7 @@ def test_a_portal_outage_fails_the_run_without_falling_back(fake_mint, monkeypat
 def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
     fake_mint, monkeypatch, tmp_path
 ):
-    """The Portal read failing is the failure of each run it searched, not of the step:
+    """A failed Portal read is the failure of each run that it searched, not of the step:
     a run that an earlier attempt stored lands, and the run that needed the counts is
     recorded retriable, so a re-import fetches it again."""
     outage = _http_error(503, "HTTP Error: ENA request failed with HTTP 503 (URL: portal)")
@@ -1732,7 +1732,7 @@ def test_the_rosters_portal_counts_are_read_together(
 def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
     fake_mint, portal_searches, monkeypatch, tmp_path
 ):
-    """miint refuses an answer holding a row whose run was not searched for, and the
+    """miint refuses a batched answer holding a row whose run was not searched for, and the
     step retries every run searched (`_ENA_UNREQUESTED_RUN_MARKER` says why)."""
     counts, extra_rows, _ = portal_searches
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8)})

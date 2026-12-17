@@ -41,7 +41,7 @@ Gotchas specific to the SRA source:
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
 
-The Portal's counts are read once per attempt, for every run still to fetch together,
+The Portal's counts are read once per attempt, in one read for every run still to fetch,
 before any run is fetched (`_runs_portal_counts`). A failure to read them fails each run still to
 fetch as an ENA failure would, without falling back: ENA's FASTQs are found through the
 same Portal.
@@ -371,7 +371,7 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
 def _portal_rows_disagree(
     source: DownloadSource, run_accession: str, answers: list[tuple[int | None, int | None]]
 ) -> _SourceRefused:
-    """A source's refusal of a run the Portal answers for with differing counts: either
+    """A source's refusal of a run for which the Portal answers with differing counts: either
     could be the one its reads are checked against, and taking one would let the
     answer's row order decide, so neither is."""
     stated = "; ".join(f"read_count {r} and base_count {b}" for r, b in answers)
@@ -935,11 +935,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
     # Read once for the runs still to fetch, before the fan-out, rather than once per run:
-    # each Portal search can fail transiently, and a failed one fails the runs it was for
-    # and retries the ticket, so fewer searches mean fewer lost attempts. Searched one run
-    # at a time from the compute nodes (December 2026), a search took 0.6 to 220 s. A run
-    # an earlier attempt stored (`_process_run`'s fast path) needs no counts, so it is not
-    # searched and no Portal error can fail it; with every run stored there is no read. A
+    # each Portal search can fail transiently, and a failed one fails the runs that it
+    # named and retries the ticket, so fewer searches mean fewer lost attempts. Searched one
+    # run at a time from the compute nodes (December 2026), a search took 0.6 to 220 s. A
+    # run that an earlier attempt stored (`_process_run`'s fast path) needs no counts, so it
+    # is not searched and no Portal error can fail it; with every run stored there is no
+    # read. A
     # recognized ENA failure is recorded against each run searched; any other error fails
     # the step here.
     to_fetch = [

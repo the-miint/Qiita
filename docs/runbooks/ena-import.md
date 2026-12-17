@@ -553,7 +553,7 @@ damaged, it holds no reads, its counts disagree with the Portal's (below), or a 
 connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
 for which it answers with rows whose counts disagree, is read from neither source: SRA's copy is
 checked against the Portal and ENA's files are found through it. The Portal's counts are
-read once per download attempt, for all the ticket's runs still to fetch together
+read once per download attempt, in one read for all the ticket's runs still to fetch
 (`execute` in the job says why). A failure to read them is not a fallback: ENA's FASTQs
 are found through the same Portal, so every run still to fetch in that attempt fails as
 an ENA failure would. A run no source can supply fails with a reason giving each
