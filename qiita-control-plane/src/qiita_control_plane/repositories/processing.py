@@ -12,7 +12,7 @@ Mirrors repositories.mask_definition.
 
 The read side answers three questions a client otherwise needs a psql shell for:
 which runs exist (`list_processing`), what one run encodes
-(`fetch_processing_by_idx`), and which samples it processed
+(`fetch_processing_by_idx`), and which prep_samples it processed
 (`fetch_processing_prep_samples`), each read through the per-sample gates
 (`SAMPLE_GATES`). Both list reads narrow to the samples the
 caller may see through the shared `_sample_scope.sample_scope_sql`.
@@ -54,16 +54,21 @@ PROCESSING_RETURNING = (
     " deprecated_at, deprecated_by_idx, deprecation_reason, superseded_by"
 )
 
+
+def _gate_name(table: str) -> str:
+    """The gate a gate table holds: `qiita.<gate>_sample` → `<gate>`."""
+    return table.removeprefix("qiita.").removesuffix("_sample")
+
+
 # The per-sample completion gates, as (gate, table), one per table in
 # `PROCESSING_GATE_TABLES`, the gate named by its table (`qiita.<gate>_sample`). A
 # run's rows are in the one table its workflow's gate action writes (`ActionDefinition`
 # refuses a workflow declaring two), so the reads take the union, tagged with the gate,
 # rather than choosing a table per run.
 SAMPLE_GATES: tuple[tuple[str, str], ...] = tuple(
-    (table.removeprefix("qiita.").removesuffix("_sample"), table)
-    for table in PROCESSING_GATE_TABLES.values()
+    (_gate_name(table), table) for table in PROCESSING_GATE_TABLES.values()
 )
-ASSEMBLY_GATE = "assembly"
+ASSEMBLY_GATE = _gate_name(ASSEMBLY_SAMPLE_TABLE)
 
 # The states the tallies count, across every gate's states (`SampleGateState`).
 _GATE_COMPLETED = gate_state_literal("completed", SampleGateState)
@@ -297,7 +302,7 @@ async def fetch_processing_prep_samples(
     limit: int,
     gate: str | None = None,
 ) -> list[asyncpg.Record]:
-    """Return up to `limit` samples processed under `processing_idx`, ascending by
+    """Return up to `limit` prep_samples processed under `processing_idx`, ascending by
     prep_sample_idx, each with its gate state (`gate_state`, and `assembly_state` for
     an assembly run). `gate` reads only that gate's rows (`SAMPLE_GATES`); a caller
     that serves one kind of run names it, so a run of another kind has no samples.

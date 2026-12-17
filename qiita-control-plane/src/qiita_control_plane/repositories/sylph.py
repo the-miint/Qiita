@@ -13,7 +13,7 @@ from qiita_common.actions import SYLPH_SAMPLE_TABLE
 from qiita_common.models import SylphSampleState
 
 from . import gate_state_literal, require_transaction
-from ._sample_gate import open_gate_rows_pending
+from ._sample_gate import lock_run_and_read_gate, open_gate_rows_pending
 
 SYLPH_SAMPLE_PENDING = gate_state_literal("pending", SylphSampleState)
 SYLPH_SAMPLE_COMPLETED = gate_state_literal("completed", SylphSampleState)
@@ -88,16 +88,16 @@ async def close_sylph_sample_no_data(
 async def assert_sylph_sample_completed(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idx: int
 ) -> None:
-    """Raise unless the pair's row is 'completed'. Holds the processing row `FOR SHARE`
-    so the gate cannot move under a mint the caller runs next in the same transaction,
-    as `amplicon.assert_pool_samples_completed` does for its kind."""
-    require_transaction(conn)
-    await conn.execute(
-        "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
-    )
-    state = await fetch_sylph_sample_state(
-        conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
-    )
+    """Raise unless the pair's row is 'completed', holding the run as
+    `_sample_gate.lock_run_and_read_gate` says."""
+    [state] = (
+        await lock_run_and_read_gate(
+            conn,
+            table=SYLPH_SAMPLE_TABLE,
+            processing_idx=processing_idx,
+            prep_sample_idxs=[prep_sample_idx],
+        )
+    ).values()
     if state != SYLPH_SAMPLE_COMPLETED:
         raise RuntimeError(
             f"sylph_sample (processing={processing_idx}, prep_sample={prep_sample_idx}) is"

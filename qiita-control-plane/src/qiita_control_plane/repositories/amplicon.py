@@ -14,7 +14,7 @@ from qiita_common.actions import AMPLICON_SAMPLE_TABLE
 from qiita_common.models import AmpliconSampleState
 
 from . import gate_state_literal, require_transaction
-from ._sample_gate import open_gate_rows_pending
+from ._sample_gate import lock_run_and_read_gate, open_gate_rows_pending
 
 AMPLICON_SAMPLE_PENDING = gate_state_literal("pending", AmpliconSampleState)
 AMPLICON_SAMPLE_COMPLETED = gate_state_literal("completed", AmpliconSampleState)
@@ -37,25 +37,14 @@ async def assert_pool_samples_completed(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idxs: list[int]
 ) -> None:
     """Raise `AmpliconSampleNotCompleteError` unless every `prep_sample_idxs` row is
-    'completed' under this run. Holds the processing row `FOR SHARE` so the gate
-    cannot move under a mint the caller runs next in the same transaction — the
-    mask kind guards its mint the same way (`mint_exported_mask_identifiers`)."""
-    require_transaction(conn)
-    cohort = sorted(set(prep_sample_idxs))
-    await conn.execute(
-        "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
+    'completed' under this run, holding the run as `_sample_gate.lock_run_and_read_gate` says."""
+    states = await lock_run_and_read_gate(
+        conn,
+        table=AMPLICON_SAMPLE_TABLE,
+        processing_idx=processing_idx,
+        prep_sample_idxs=prep_sample_idxs,
     )
-    completed = {
-        r["prep_sample_idx"]
-        for r in await conn.fetch(
-            f"SELECT prep_sample_idx FROM {AMPLICON_SAMPLE_TABLE}"
-            " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[]) AND state = $3",
-            processing_idx,
-            cohort,
-            AMPLICON_SAMPLE_COMPLETED,
-        )
-    }
-    not_complete = [idx for idx in cohort if idx not in completed]
+    not_complete = [idx for idx, state in states.items() if state != AMPLICON_SAMPLE_COMPLETED]
     if not_complete:
         raise AmpliconSampleNotCompleteError(processing_idx, not_complete)
 

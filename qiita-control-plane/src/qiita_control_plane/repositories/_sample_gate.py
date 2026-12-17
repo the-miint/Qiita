@@ -9,7 +9,7 @@ from qiita_common.actions import AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 
 from . import require_transaction
 
-# The gate tables `open_gate_rows_pending` opens rows in.
+# The gate tables `open_gate_rows_pending` opens rows in and `lock_run_and_read_gate` reads.
 OPEN_PENDING_GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
 
 
@@ -44,3 +44,27 @@ async def open_gate_rows_pending(
         pending,
         no_data,
     )
+
+
+async def lock_run_and_read_gate(
+    conn: asyncpg.Connection, *, table: str, processing_idx: int, prep_sample_idxs: list[int]
+) -> dict[int, str | None]:
+    """Each of `prep_sample_idxs`' state in `table` under the run, None for a prep_sample
+    with no row. First holds the run's `qiita.processing` row `FOR SHARE`: a status
+    change (`processing.transition_processing_status`) UPDATEs that row, so the run's
+    status cannot change before a mint the caller runs next in the same transaction."""
+    if table not in OPEN_PENDING_GATE_TABLES:
+        raise ValueError(f"{table!r} is not a gate table; have {OPEN_PENDING_GATE_TABLES}")
+    require_transaction(conn)
+    await conn.execute(
+        "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
+    )
+    cohort = sorted(set(prep_sample_idxs))
+    rows = await conn.fetch(
+        f"SELECT prep_sample_idx, state FROM {table}"
+        " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[])",
+        processing_idx,
+        cohort,
+    )
+    states = {r["prep_sample_idx"]: r["state"] for r in rows}
+    return {idx: states.get(idx) for idx in cohort}

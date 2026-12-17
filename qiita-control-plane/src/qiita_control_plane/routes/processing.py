@@ -17,7 +17,7 @@ the sample-status PATCH refuse one (422). The single-run read and the config-sta
 take any kind.
 
 **The three GETs are the human read surface.** They answer which runs exist, what
-params a run encodes, and which samples it processed. They carry run metadata and
+params a run encodes, and which prep_samples it processed. They carry run metadata and
 per-sample gate state, never sequence data, so they sit at
 ``Scope.PREP_SAMPLE_READ`` (held by every human role) at ``require_human``, the
 same gating ``/mask-definition``'s reads use and for the same reason: a
