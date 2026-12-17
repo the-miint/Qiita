@@ -205,10 +205,10 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
         # submission leaves no run row behind.
         if args.sequenced_pool_idx is not None:
             role = _common.whoami(args.base_url, token).get("system_role")
-            if role is None or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
+            if role not in SystemRole or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
+                yours = f"your role: {role}" if role is not None else "you have no system role"
                 print(
-                    "--sequenced-pool-idx requires system_admin"
-                    f" (your role: {role}); nothing was created",
+                    f"--sequenced-pool-idx requires system_admin ({yours}); nothing was created",
                     file=sys.stderr,
                 )
                 sys.exit(1)

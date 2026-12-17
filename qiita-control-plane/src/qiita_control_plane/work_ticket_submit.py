@@ -223,8 +223,9 @@ async def _check_disallow_without_delete(
     backstop): a forced re-run legitimately creates a second ticket that itself
     reaches COMPLETED, so a `WHERE state='completed'` unique index would be
     wrong. Two concurrent non-forced submits racing past it is the same
-    accepted TOCTOU class as the rest of this check, and so are two different
-    demux actions racing on one pool: the in-flight index keys on one action."""
+    accepted TOCTOU class as the rest of this check, and so are two demux
+    submits on one pool that differ in action or version: the in-flight index
+    keys on one (action_id, action_version)."""
     (
         study_idx,
         prep_idx,
@@ -300,12 +301,18 @@ async def _check_disallow_without_delete(
             list(NON_TERMINAL_WORK_TICKET_STATES),
         )
     if existing is not None:
+        if (
+            scope_target["kind"] == ScopeTargetKind.SEQUENCED_POOL.value
+            and action_id in POOL_DEMUX_ACTION_IDS
+        ):
+            reason = (
+                f"a demux ticket ({', '.join(POOL_DEMUX_ACTION_IDS)}) for this pool is in flight"
+            )
+        else:
+            reason = "another ticket for this (scope_target, action) is in flight"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "another ticket for this (scope_target, action) is in flight",
-                "blocking_work_ticket_idx": existing,
-            },
+            detail={"reason": reason, "blocking_work_ticket_idx": existing},
         )
 
     # Sequenced-pool only: refuse a re-submit over an already-COMPLETED pool

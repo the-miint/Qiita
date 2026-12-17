@@ -1480,7 +1480,40 @@ async def test_submit_a_second_demux_action_on_a_pool_is_refused(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"]["blocking_work_ticket_idx"] == blocking_idx
+    detail = resp.json()["detail"]
+    assert detail["blocking_work_ticket_idx"] == blocking_idx
+    assert GOLAY_DEMUX_FASTQ_ACTION_ID in detail["reason"]
+
+
+@pytest.mark.parametrize("state", [WorkTicketState.COMPLETED, WorkTicketState.PENDING])
+async def test_submit_a_non_demux_pool_action_over_a_demux_ticket_is_accepted(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    two_demux_actions,
+    sequenced_pool_action,
+    sequenced_pool_for_wt,
+    ingest_dir,
+    state,
+):
+    """A demux ticket on the pool does not block a pool action outside the demux
+    set: only the demux actions gate as one."""
+    token, admin_idx = admin_token
+    (demux_id, demux_version), _ = two_demux_actions
+    other_id, other_version = sequenced_pool_action
+    run_idx, pool_idx = sequenced_pool_for_wt
+    demux_idx = await _insert_pool_ticket(
+        postgres_pool, demux_id, demux_version, admin_idx, pool_idx, state
+    )
+    wt_client._created_tickets.append(demux_idx)
+
+    resp = await wt_client.post(
+        URL_WORK_TICKET_PREFIX,
+        json=_sequenced_pool_body(other_id, other_version, pool_idx, run_idx, ingest_dir),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 202, resp.text
+    wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
 
 
 async def test_submit_force_requires_admin_403(

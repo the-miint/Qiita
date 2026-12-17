@@ -424,18 +424,24 @@ def test_submit_golay_demux_fastq_mode_refuses_an_incomplete_set(
     assert captured["requests"] == []
 
 
+@pytest.mark.parametrize("system_role", [SystemRole.WET_LAB_ADMIN, "future_role", None], ids=str)
 def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
-    monkeypatch, build_amplicon_preflight, capsys
+    monkeypatch, build_amplicon_preflight, capsys, system_role
 ):
-    """--sequenced-pool-idx from a wet_lab_admin is refused after whoami and before the
-    run POST, so nothing is created."""
-    captured: dict = {"system_role": SystemRole.WET_LAB_ADMIN}
+    """--sequenced-pool-idx from anyone but a system_admin (a wet_lab_admin, a role
+    this CLI does not know, or none) is refused after whoami and before the run
+    POST, so nothing is created."""
+    captured: dict = {"system_role": system_role}
     _stub_submit_flow(monkeypatch, captured)
     argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "1123"]
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 1
-    assert "--sequenced-pool-idx requires system_admin" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--sequenced-pool-idx requires system_admin" in err
+    assert (
+        "you have no system role" if system_role is None else f"your role: {system_role}"
+    ) in err
     assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
 
 
