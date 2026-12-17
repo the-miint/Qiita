@@ -31,7 +31,8 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- `[operator]` (#1097) `make verify-deploy`'s action list shows `sylph-profile` 1.1.0 enabled; the sync disables 1.0.0.
+- `[admin]` (#1097) Profile one prep_sample under `sylph-profile` 1.1.0 (`--action-version 1.1.0`, the same context as 1.0.0). Once it is `completed`, `qiita feature-table select --method sylph-profile --value taxonomic_abundance --biosample <its biosample's QB> --output t.biom --format biom` writes a table with one column, its rows genome handles.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +40,9 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#1097) `POST /feature-table` serves `sylph-profile`, with a new optional request field `value`; the data plane serves the lake table `sylph_profile` to the control plane's cohort-scoped tickets.
+- (#1097) The `/processing` roster and `/assembly/{idx}/prep-sample` entries gain `gate_state`; `assembly_state` is null for a run that is not an assembly. A client reading `assembly_state` from `/processing/{idx}/prep-sample` for any run should read `gate_state`.
+- (#1097) A `sylph-profile` 1.0.0 profile has no public identifier for its prep_sample, so `/feature-table` does not serve it.
 
 ## Deployed history
 

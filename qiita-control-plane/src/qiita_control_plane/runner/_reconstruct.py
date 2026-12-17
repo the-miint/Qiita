@@ -502,6 +502,18 @@ def _require_scope(entry_name: str, scope_target: dict[str, Any], kind: ScopeTar
         )
 
 
+async def _ticket_originator_idx(ctx: RunContext) -> int:
+    """The principal who submitted the ticket. The identifiers minted for the ticket
+    record this principal as their creator."""
+    originator_idx = await ctx.pool.fetchval(
+        "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        ctx.work_ticket_idx,
+    )
+    if originator_idx is None:
+        raise RuntimeError(f"work_ticket {ctx.work_ticket_idx} not found")
+    return originator_idx
+
+
 async def _ticket_alignment_idx(
     pool: asyncpg.Pool, work_ticket_idx: int, *, entry: str, scope_target: dict[str, Any]
 ) -> int:
@@ -717,12 +729,7 @@ async def _run_action_primitive(
             raise RuntimeError(
                 f"mint-amplicon-identifiers expects inputs [asv_counts]; got {entry.inputs!r}"
             )
-        originator_idx = await ctx.pool.fetchval(
-            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            ctx.work_ticket_idx,
-        )
-        if originator_idx is None:
-            raise RuntimeError(f"work_ticket {ctx.work_ticket_idx} not found")
+        originator_idx = await _ticket_originator_idx(ctx)
         samples = await LIBRARY[LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS](
             ctx.pool,
             processing_idx=bound[PROCESSING_IDX_BINDING],
@@ -811,10 +818,7 @@ async def _run_action_primitive(
             # shard tickets in PENDING until the next startup reconcile — fail
             # loud instead (dispatch always threads a callback in production).
             raise RuntimeError(f"{entry.name} requires a dispatch_cb to fan out shard tickets")
-        originator_principal_idx = await ctx.pool.fetchval(
-            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            ctx.work_ticket_idx,
-        )
+        originator_principal_idx = await _ticket_originator_idx(ctx)
         shard_context = {k: bound[k] for k in SHARD_BUILD_CONTEXT_KEYS if k in bound}
         summary = await plan_and_submit_shards(
             ctx.pool,
@@ -976,6 +980,19 @@ async def _run_action_primitive(
             ctx.pool,
             processing_idx=bound[PROCESSING_IDX_BINDING],
             prep_sample_idx=ctx.scope_target["prep_sample_idx"],
+        )
+        return {}
+
+    if entry.name == LibraryPrimitive.MINT_SYLPH_IDENTIFIERS:
+        # prep_sample_idx from the scope target and processing_idx from `bound`;
+        # identifiers are minted for the ticket's originator.
+        _require_scope(entry.name, ctx.scope_target, ScopeTargetKind.PREP_SAMPLE)
+        originator_idx = await _ticket_originator_idx(ctx)
+        await LIBRARY[LibraryPrimitive.MINT_SYLPH_IDENTIFIERS](
+            ctx.pool,
+            processing_idx=bound[PROCESSING_IDX_BINDING],
+            prep_sample_idx=ctx.scope_target["prep_sample_idx"],
+            created_by_idx=originator_idx,
         )
         return {}
 

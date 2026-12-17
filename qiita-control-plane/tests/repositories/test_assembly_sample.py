@@ -16,6 +16,7 @@ import secrets
 import asyncpg
 import pytest
 import pytest_asyncio
+from qiita_common.actions import ASSEMBLY_SAMPLE_TABLE
 
 from qiita_control_plane.repositories.assembly import (
     AssemblySampleInvalidated,
@@ -129,7 +130,7 @@ async def test_create_pending_reopens_no_data_but_not_completed(gate, closed, ex
     asymmetry it must hold is stated on `create_assembly_sample_pending`."""
     await _write_pending(gate)
     await gate["pool"].execute(
-        "UPDATE qiita.assembly_sample SET state = $3"
+        f"UPDATE {ASSEMBLY_SAMPLE_TABLE} SET state = $3"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2",
         gate["processing_idx"],
         gate["prep_sample_idx"],
@@ -238,7 +239,7 @@ async def _invalidate(gate) -> None:
     tests/routes/test_assembly_lifecycle.py; here the point is what the WRITERS do
     to a row already in that state, so the row is put there directly."""
     await gate["pool"].execute(
-        "UPDATE qiita.assembly_sample"
+        f"UPDATE {ASSEMBLY_SAMPLE_TABLE}"
         "   SET state = 'invalidated', invalidated_at = now(),"
         "       invalidated_by_idx = $3, invalidation_reason = 'withdrawn'"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2",
@@ -297,7 +298,7 @@ async def test_invalidation_provenance_is_biconditional(gate):
     await _write_pending(gate)
     with pytest.raises(asyncpg.CheckViolationError):
         await gate["pool"].execute(
-            "UPDATE qiita.assembly_sample SET state = 'invalidated'"
+            f"UPDATE {ASSEMBLY_SAMPLE_TABLE} SET state = 'invalidated'"
             " WHERE processing_idx = $1 AND prep_sample_idx = $2",
             gate["processing_idx"],
             gate["prep_sample_idx"],
@@ -305,7 +306,7 @@ async def test_invalidation_provenance_is_biconditional(gate):
     await _invalidate(gate)
     with pytest.raises(asyncpg.CheckViolationError):
         await gate["pool"].execute(
-            "UPDATE qiita.assembly_sample SET state = 'completed'"
+            f"UPDATE {ASSEMBLY_SAMPLE_TABLE} SET state = 'completed'"
             " WHERE processing_idx = $1 AND prep_sample_idx = $2",
             gate["processing_idx"],
             gate["prep_sample_idx"],
@@ -321,7 +322,7 @@ async def test_state_check_rejects_an_unknown_value(gate):
     await _write_pending(gate)
     with pytest.raises(asyncpg.CheckViolationError):
         await gate["pool"].execute(
-            "UPDATE qiita.assembly_sample SET state = 'withdrawn'"
+            f"UPDATE {ASSEMBLY_SAMPLE_TABLE} SET state = 'withdrawn'"
             " WHERE processing_idx = $1 AND prep_sample_idx = $2",
             gate["processing_idx"],
             gate["prep_sample_idx"],
@@ -331,7 +332,7 @@ async def test_state_check_rejects_an_unknown_value(gate):
 async def test_updated_at_trigger_bumps_on_the_terminal_flip(gate):
     await _write_pending(gate)
     created, before = await gate["pool"].fetchrow(
-        "SELECT created_at, updated_at FROM qiita.assembly_sample"
+        f"SELECT created_at, updated_at FROM {ASSEMBLY_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2",
         gate["processing_idx"],
         gate["prep_sample_idx"],
@@ -344,7 +345,7 @@ async def test_updated_at_trigger_bumps_on_the_terminal_flip(gate):
             prep_sample_idx=gate["prep_sample_idx"],
         )
     after = await gate["pool"].fetchval(
-        "SELECT updated_at FROM qiita.assembly_sample"
+        f"SELECT updated_at FROM {ASSEMBLY_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2",
         gate["processing_idx"],
         gate["prep_sample_idx"],

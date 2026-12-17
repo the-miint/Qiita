@@ -122,6 +122,33 @@ def test_duplicate_step_names_rejected():
     assert "duplicate step name" in str(exc_info.value)
 
 
+def test_two_per_sample_processing_gates_rejected():
+    """A run's prep_samples are read from the one gate its workflow declares, so a
+    workflow declaring two would have each counted twice. Control: one gate, with the
+    same threading, is accepted."""
+    from qiita_common.actions import ActionDefinition
+
+    step = {
+        "step_type": StepType.SINGLETON,
+        "container": "img:1",
+        "entrypoint": "/opt/qiita/x.sh",
+        "params": {"processing_idx": "processing_idx"},
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    }
+    kwargs = _minimal_action_kwargs()
+    kwargs["steps"] = [
+        {"step": "run", **step},
+        {"action": "finalize-assembly-sample"},
+        {"action": "finalize-sylph-sample"},
+    ]
+    with pytest.raises(ValidationError) as exc_info:
+        ActionDefinition(**kwargs)
+    assert "one per-sample processing gate" in str(exc_info.value)
+
+    kwargs["steps"] = [{"step": "run", **step}, {"action": "finalize-assembly-sample"}]
+    assert ActionDefinition(**kwargs).steps[-1].name == "finalize-assembly-sample"
+
+
 @pytest.mark.parametrize("gate", ["finalize-assembly-sample", "finalize-sylph-sample"])
 def test_processing_keyed_gate_without_a_threaded_processing_idx_rejected(gate):
     """An action declaring a gate keyed on `processing_idx` must thread it

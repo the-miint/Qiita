@@ -28,8 +28,18 @@ from qiita_common.models.biosample import (
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.study import StudyLookupKey
 
-# What a table's values are.
-FeatureTableValueKind = Literal["count"]
+# What a table's values are: a method stores one or more of these per (sample, feature),
+# and a request names which one when its method stores more than one.
+FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abundance"]
+
+# Each value kind's unit as the lake stores it, which a bundle's manifest records. sylph's
+# abundances are percent: the duckdb-miint#565 row of docs/duckdb-miint.md says so and
+# names the test that pins it.
+FEATURE_TABLE_VALUE_UNIT: dict[FeatureTableValueKind, str] = {
+    "count": "count",
+    "taxonomic_abundance": "percent",
+    "sequence_abundance": "percent",
+}
 
 # A method parameter's value. Strict, because a parameter matches a run's stored setting
 # as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
@@ -37,6 +47,8 @@ FeatureTableValueKind = Literal["count"]
 FeatureTableParameter = (
     StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
 )
+# A parameter or shared setting: a reference-valued one is the reference's public handle.
+FeatureTableSetting = FeatureTableParameter | ReferenceHandle
 
 
 class FeatureTableStudy(BaseModel):
@@ -77,7 +89,10 @@ class FeatureTableRequest(BaseModel):
 
     method: NonBlankText
     # A reference-valued parameter names the reference by its public handle.
-    parameters: dict[str, FeatureTableParameter | ReferenceHandle] = Field(default_factory=dict)
+    parameters: dict[str, FeatureTableSetting] = Field(default_factory=dict)
+    # Which of the method's stored values the table carries; may be omitted when the
+    # method stores only one.
+    value: FeatureTableValueKind | None = None
     study: FeatureTableStudy | None = None
     biosample: FeatureTableBiosamples | None = None
     # The reference to classify the table's features against, when the caller wants
@@ -112,7 +127,7 @@ class FeatureTableSamples(BaseModel):
     value_kind: FeatureTableValueKind
     # The settings the runs share, one per parameter the method takes, whether or not
     # the request named it; None where the runs store none.
-    parameters: dict[str, FeatureTableParameter | ReferenceHandle | None]
+    parameters: dict[str, FeatureTableSetting | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None
     samples: list[FeatureTableSample]

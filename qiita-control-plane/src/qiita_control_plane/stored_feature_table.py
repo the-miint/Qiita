@@ -2,9 +2,11 @@
 
 Unlike `feature-table build`, which computes its table from the whole cohort, this one
 selects values the lake already stores, one per (processed sample, feature), from the
-runs of a method in `SOURCES`. Features share one `feature_idx` space, so a feature
-two runs found is one row, named by its exported-feature handle; the sequences
-sidecar maps that handle to its sequence and md5.
+runs of a method in `SOURCES`. A method's features are either sequences it found (an
+amplicon run's ASVs, keyed by `feature_idx`) or reference genomes (a sylph profile's,
+keyed by `genome_idx`), its `Source.axis`. Either key is one space across runs, so a
+feature two runs found is one row, named by its exported-feature handle; for sequence
+features, the sequences sidecar maps that handle to its sequence and md5.
 
 The caller names a method, its parameters and a cohort, never a run: which runs answer
 is the server's to choose, and they merge only when their features compare
@@ -16,9 +18,10 @@ is the server's to choose, and they merge only when their features compare
   * `open_table` streams their values, or their features' sequences, under one signed
     scope, into a `StagedTable`;
   * when the request names a reference, `open_taxonomy` streams its lineage for the
-    table's features into the same `StagedTable`;
+    table's features into the same `StagedTable` (for genomes, the lineage of their
+    member features in that reference, `StagedTable.stage_members`);
   * `mint_feature_labels` names each feature, and `StagedTable.relabel` relabels the
-    reads on `ft.FEATURE_AXIS` into public handles only, through `stage_values` /
+    reads on the source's axis into public handles only, through `stage_values` /
     `stage_features`, before `StagedTable.chunks` streams the answer.
 
 Nothing is made dense. Internal idxs are join keys and never reach the output.
@@ -28,7 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 import asyncpg
@@ -36,6 +39,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.flight as flight
 from qiita_common import analytic as ft
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
@@ -53,16 +57,22 @@ from qiita_common.models.feature_table import (
     FeatureTableRequest,
     FeatureTableSample,
     FeatureTableSamples,
+    FeatureTableSetting,
     FeatureTableValueKind,
 )
 from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import ReferenceHandle
+from qiita_common.sylph_constants import (
+    SYLPH_PROFILE_TABLE,
+    SYLPH_REFERENCE_IDX_BINDING,
+    SYLPH_REFERENCE_PARAMETER,
+)
 from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank
 
 from .auth.tickets import sign_ticket
 from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
-from .repositories.exported_feature import mint_observed_features
+from .repositories.exported_feature import mint_genome_features, mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
@@ -73,12 +83,13 @@ class Source:
     """Where a method's runs keep their values, and what makes two comparable."""
 
     method: str
-    value_kind: FeatureTableValueKind
     values_table: str
-    # The values table's column holding a cell's value.
-    value_column: str
-    # The table holding each feature's sequence, keyed by feature_idx.
-    sequences_table: str
+    # Each kind of value the values table stores, to the column holding it. A request
+    # names one when there is more than one (`value_of`).
+    value_columns: dict[FeatureTableValueKind, str]
+    # The table holding each feature's sequence, keyed by feature_idx; None when the
+    # features are reference genomes, which the table carries no sequence for.
+    sequences_table: str | None
     # The run params whose difference makes two runs' features incomparable. A request
     # may narrow the runs by each, giving its value as the runs store it.
     merge_keys: tuple[str, ...]
@@ -90,8 +101,11 @@ class Source:
     noun: str
     # What a feature id is, for the bundle manifest.
     feature_id_note: str
+    # What a row is keyed by in the values table, and how the relabel names it.
+    axis: ft.RelabelAxis
     # The exported-feature mint that names this method's features
-    # (`repositories.exported_feature`), returning `feature_idx -> handle`.
+    # (`repositories.exported_feature`), taking the keys under `axis.feature_key` and
+    # returning `key -> handle`.
     mint: Callable[..., Awaitable[dict[int, str]]]
 
 
@@ -109,15 +123,38 @@ SOURCES: dict[str, Source] = {
     # which reads survive, not what an ASV is.
     "amplicon": Source(
         method="amplicon",
-        value_kind="count",
         values_table=AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
-        value_column="count",
+        value_columns={"count": "count"},
         sequences_table=AMPLICON_SEQUENCE_TABLE,
         merge_keys=(TRIM_BINDING, ORIENT_PRIMER_BINDING),
         reference_keys=((SORTMERNA_REFERENCE_PARAMETER, SORTMERNA_REFERENCE_IDX_BINDING),),
         noun="ASVs",
         feature_id_note="exported-feature handle (QF); the sequence companion maps it to md5",
+        axis=ft.FEATURE_AXIS,
         mint=mint_observed_features,
+    ),
+    # A genome is one `genome_idx` whichever reference's database found it, but only
+    # runs against the same reference were profiled against the same genomes, so the
+    # reference is what makes two runs' rows comparable. The mask, the database build
+    # and the profile settings change which genomes are found and their abundances,
+    # not what a genome is.
+    SYLPH_PROFILE_ACTION_ID: Source(
+        method=SYLPH_PROFILE_ACTION_ID,
+        values_table=SYLPH_PROFILE_TABLE,
+        value_columns={
+            "taxonomic_abundance": "taxonomic_abundance",
+            "sequence_abundance": "sequence_abundance",
+        },
+        sequences_table=None,
+        merge_keys=(),
+        reference_keys=((SYLPH_REFERENCE_PARAMETER, SYLPH_REFERENCE_IDX_BINDING),),
+        noun="genomes",
+        feature_id_note=(
+            "exported-feature handle of the reference genome: its accession where it has"
+            " one, else QF<n>"
+        ),
+        axis=ft.STORED_GENOME_AXIS,
+        mint=mint_genome_features,
     ),
 }
 
@@ -145,12 +182,20 @@ class ProcessedSample:
     column: FeatureTableSample
 
 
+def is_genome_keyed(source: Source) -> bool:
+    """Whether `source`'s rows are reference genomes, whose lineage is their member
+    features' (`StagedTable.stage_members`), rather than features carrying their own."""
+    return source.axis.feature_key == ft.STORED_GENOME_AXIS.feature_key
+
+
 @dataclass(frozen=True)
 class Cohort:
     source: Source
+    # Which of the source's values the table carries (`value_of`).
+    value_kind: FeatureTableValueKind
     runs: list[int]
     # The settings the runs share (`FeatureTableSamples.parameters`).
-    parameters: dict[str, FeatureTableParameter | ReferenceHandle | None]
+    parameters: dict[str, FeatureTableSetting | None]
     samples: list[ProcessedSample]
     # The reference to classify the features against, when the request named one.
     taxonomy: ReferenceHandle | None = None
@@ -220,6 +265,23 @@ def _shared_settings(
             f" so their {source.noun} are not comparable ({detail}); name one in parameters",
         )
     return dict(zip(source.merge_keys, found.pop(), strict=True))
+
+
+def value_of(source: Source, request: FeatureTableRequest) -> FeatureTableValueKind:
+    """The kind of value `request` asks `source` for, refusing (422) one the method does
+    not store, or none when it stores more than one."""
+    kinds = sorted(source.value_columns)
+    if request.value is None:
+        if len(kinds) > 1:
+            raise CohortError(
+                422,
+                f"{source.method} stores {', '.join(kinds)}; name one in the request's"
+                " `value` field",
+            )
+        return kinds[0]
+    if request.value not in source.value_columns:
+        raise CohortError(422, f"{source.method} stores {', '.join(kinds)}, not {request.value!r}")
+    return request.value
 
 
 async def _shared_references(
@@ -294,8 +356,9 @@ async def reference_by_handle(pool: asyncpg.Pool, handle: ReferenceHandle) -> as
 
 
 def source_of(request: FeatureTableRequest) -> Source:
-    """The method `request` names, refusing (422) one not in `SOURCES` or a parameter the
-    method does not take. Reads only the request, so it runs before any lookup."""
+    """The method `request` names, refusing (422) one not in `SOURCES`, a parameter the
+    method does not take, or a value it does not store (`value_of`). Reads only the
+    request, so it runs before any lookup."""
     source = SOURCES.get(request.method)
     if source is None:
         raise CohortError(
@@ -323,6 +386,7 @@ def source_of(request: FeatureTableRequest) -> Source:
             f"{', '.join(sorted(references))} each take a reference's name and version,"
             f" and no other parameter does; not {', '.join(mistyped)}",
         )
+    value_of(source, request)
     return source
 
 
@@ -333,7 +397,8 @@ async def resolve_cohort(
     name.
 
     A processed sample is a live QM (`exported_identifier`) of an active run of the
-    method whose params contain `request.parameters` (as JSON compares them), and whose
+    method whose params contain `request.parameters` (as JSON compares them, a named
+    reference as its reference_idx, `_run_params`), and whose
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
     with neither it nor its biosample retired, so a study cohort and a biosample cohort
     agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
@@ -413,6 +478,7 @@ async def resolve_cohort(
     ]
     cohort = Cohort(
         source=source,
+        value_kind=value_of(source, request),
         runs=runs,
         parameters=parameters,
         samples=samples,
@@ -475,12 +541,14 @@ VALUE_RELATION = "stored_value"
 async def mint_feature_labels(
     pool: asyncpg.Pool, *, source: Source, created_by_idx: int, feature_idx: list[int]
 ) -> pa.Table:
-    """`source`'s mint response as Arrow `(feature_idx, export_feature_id)`, minting any
-    handle that is absent; the relabel reads the result as the feature label."""
-    handles = await source.mint(pool, feature_idx=feature_idx, created_by_idx=created_by_idx)
+    """`source`'s mint response as Arrow `(<axis key>, export_feature_id)`, minting any
+    handle that is absent; the relabel reads the result as the feature label.
+    `feature_idx` holds the keys under `source.axis.feature_key`."""
+    key = source.axis.feature_key
+    handles = await source.mint(pool, **{key: feature_idx}, created_by_idx=created_by_idx)
     return pa.table(
         {
-            "feature_idx": pa.array(list(handles), pa.int64()),
+            key: pa.array(list(handles), pa.int64()),
             "export_feature_id": pa.array(list(handles.values()), pa.string()),
         }
     )
@@ -501,9 +569,10 @@ class ReferenceTaxonomyError(ValueError):
     retry fails the same way."""
 
 
-def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list[int]:
-    """Stage the cohort's values into `ft.FEATURE_OUTPUT_TABLE` and return the features
-    they name, the ones the mint must name.
+def stage_cohort_values(con, *, cohort: Cohort, names: str, values: str) -> list[int]:
+    """Stage the cohort's values of its value kind into `ft.FEATURE_OUTPUT_TABLE` and
+    return the features they name (keys under `source.axis.feature_key`), the ones the
+    mint must name.
 
     The data plane filters runs and prep_samples as two independent lists, so it can
     return a pair the cohort does not hold (a run's rows for a prep_sample it has no QM
@@ -511,14 +580,16 @@ def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list
     value is refused, not summed: the values table holds one per pair (it is
     replace-keyed on run and prep_sample, and a QM is one such pair), so a repeat is a
     fault upstream, and a sum would double a count silently."""
+    source = cohort.source
+    key = source.axis.feature_key
     con.execute(
         f"CREATE TABLE {ft.FEATURE_OUTPUT_TABLE} AS "
-        f"SELECT v.processing_idx, v.prep_sample_idx, v.feature_idx, "
-        f"v.{source.value_column} AS value "
+        f"SELECT v.processing_idx, v.prep_sample_idx, v.{key}, "
+        f"v.{source.value_columns[cohort.value_kind]} AS value "
         f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
     )
     [(repeated,)] = con.execute(
-        "SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, feature_idx))"
+        f"SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, {key}))"
         f" FROM {ft.FEATURE_OUTPUT_TABLE}"
     ).fetchall()
     if repeated:
@@ -526,12 +597,8 @@ def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list
             f"{repeated} stored value(s) repeat a processed sample and feature already"
             f" valued; {source.values_table} holds one value per pair"
         )
-    return [
-        f
-        for (f,) in con.execute(
-            f"SELECT DISTINCT feature_idx FROM {ft.FEATURE_OUTPUT_TABLE}"
-        ).fetchall()
-    ]
+    distinct = con.execute(f"SELECT DISTINCT {key} FROM {ft.FEATURE_OUTPUT_TABLE}").fetchall()
+    return [f for (f,) in distinct]
 
 
 def check_cohort_sequences(con, *, sequences: str) -> None:
@@ -568,25 +635,24 @@ def stage_features(con, *, sequences: str) -> None:
     )
 
 
-def _clear_relabel(con) -> ft.LabelClearance:
+def _clear_relabel(con, axis: ft.RelabelAxis) -> ft.LabelClearance:
     """The shared relabel diagnostics, returning the clearance `labeled_relation_sql`
     requires — the check that refuses a value whose sample has no QM or feature no handle."""
-    cur = con.execute(ft.relabel_diagnostics_sql(ft.FEATURE_AXIS))
+    cur = con.execute(ft.relabel_diagnostics_sql(axis))
     [row] = cur.fetchall()
     row = dict(zip((column[0] for column in cur.description), row, strict=True))
-    return ft.check_relabel_diagnostics(**row, axis=ft.FEATURE_AXIS)
+    return ft.check_relabel_diagnostics(**row, axis=axis)
 
 
-def stage_values(con, *, names: str, labels: str) -> None:
+def stage_values(con, *, axis: ft.RelabelAxis, names: str, labels: str) -> None:
     """Relabel the staged cohort values (`stage_cohort_values`) to public names into
     `VALUE_RELATION` (sample, feature, value) through the shared `analytic/label.py`
     relabel: the feature labels (`labels`, the mint response) and the sample labels
-    (`names`, each processed sample's QM) feed `labeled_relation_sql` on
-    `ft.FEATURE_AXIS`, held to the same `check_relabel_diagnostics` invariants as the
-    OGU table."""
-    con.execute(ft.feature_label_table_sql(labels, ft.FEATURE_AXIS))
-    con.execute(ft.sample_label_table_sql(names, ft.FEATURE_AXIS))
-    con.execute(ft.labeled_relation_sql(clearance=_clear_relabel(con), axis=ft.FEATURE_AXIS))
+    (`names`, each processed sample's QM) feed `labeled_relation_sql` on the source's
+    `axis`, held to the same `check_relabel_diagnostics` invariants as the OGU table."""
+    con.execute(ft.feature_label_table_sql(labels, axis))
+    con.execute(ft.sample_label_table_sql(names, axis))
+    con.execute(ft.labeled_relation_sql(clearance=_clear_relabel(con, axis), axis=axis))
     con.execute(
         f"CREATE TEMP TABLE {VALUE_RELATION} AS"
         " SELECT sample_id AS sample, feature_id AS feature, value::DOUBLE AS value"
@@ -622,6 +688,8 @@ class StagedTable:
 
     def __init__(self, cohort: Cohort) -> None:
         self.cohort = cohort
+        # Whether the answer carries each feature's sequence, read beside the values.
+        self.carries_sequences = cohort.source.sequences_table is not None
         self.con = duckdb_connect()
         self._dictionaries: pa.Table | None = None
         self.rows = 0
@@ -632,27 +700,65 @@ class StagedTable:
     def close(self) -> None:
         self.con.close()
 
-    def read(self, values: pa.RecordBatchReader, sequences: pa.RecordBatchReader) -> list[int]:
-        """Stage both reads and refuse what no relabel can fix, so nothing is minted for
-        a refused request; return the features the mint must name."""
+    def read(
+        self, values: pa.RecordBatchReader, sequences: pa.RecordBatchReader | None
+    ) -> list[int]:
+        """Stage the values and, when the answer carries them, their sequences, and refuse
+        what no relabel can fix, so nothing is minted for a refused request; return the
+        features the mint must name."""
+        if (sequences is not None) != self.carries_sequences:
+            expected = "with" if self.carries_sequences else "without"
+            raise RuntimeError(
+                f"{self.cohort.source.method} values are read {expected} their features' sequences"
+            )
         con = self.con
-        for name, reader in ((_STAGED_VALUES, values), (_STAGED_SEQUENCES, sequences)):
+        reads = [(_STAGED_VALUES, values)]
+        if sequences is not None:
+            reads.append((_STAGED_SEQUENCES, sequences))
+        for name, reader in reads:
             with registered(con, f"{name}_stream", reader):
                 con.execute(f"CREATE TABLE {name} AS SELECT * FROM {name}_stream")
         with registered(con, "names", names_table(self.cohort)):
             features = stage_cohort_values(
-                con, source=self.cohort.source, names="names", values=_STAGED_VALUES
+                con, cohort=self.cohort, names="names", values=_STAGED_VALUES
             )
         con.execute(f"DROP TABLE {_STAGED_VALUES}")
-        check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
+        if self.carries_sequences:
+            check_cohort_sequences(con, sequences=_STAGED_SEQUENCES)
         return features
+
+    def stage_members(self, members: Iterable[Mapping[str, int]]) -> list[int]:
+        """Stage the table's genomes' member features in the named reference, the
+        `(feature_idx, genome_idx)` rows of
+        `repositories.reference_membership.fetch_genome_members`, as `ft.MAP_TABLE`
+        (whose lineage `ft.taxonomy_sidecar_sql` reduces to each genome's), and return
+        the features whose lineage `read_taxonomy` must read.
+
+        The pairs come from Postgres, which the control plane reads directly; a client,
+        which cannot, reads the same pair set through the lake's genome-map ticket
+        (`feature-table build`). Their lineage is read from the lake either way."""
+        if not is_genome_keyed(self.cohort.source):
+            raise RuntimeError(f"{self.cohort.source.method} features have no members")
+        rows = list(members)
+        table = pa.table(
+            {
+                "contig_id": pa.array([r["feature_idx"] for r in rows], pa.int64()),
+                "genome_id": pa.array([r["genome_idx"] for r in rows], pa.int64()),
+            }
+        )
+        con = self.con
+        with registered(con, "members", table):
+            con.execute(f"CREATE TABLE {ft.MAP_TABLE} AS SELECT contig_id, genome_id FROM members")
+        distinct = con.execute(f"SELECT DISTINCT contig_id FROM {ft.MAP_TABLE}").fetchall()
+        return [f for (f,) in distinct]
 
     def read_taxonomy(
         self, reads: Iterable[contextlib.AbstractContextManager[pa.RecordBatchReader]]
     ) -> None:
-        """Stage the named reference's lineage for the table's features, from one read
-        per chunk of them, refusing a reference that holds two rows for one feature
-        before anything is minted."""
+        """Stage the named reference's lineage for the table's features (for genomes,
+        their members' `stage_members` returned), from one read per chunk of them,
+        refusing a reference that holds two rows for one feature before anything is
+        minted."""
         con = self.con
         i = -1
         for i, read in enumerate(reads):
@@ -662,8 +768,9 @@ class StagedTable:
                 else:
                     con.execute(ft.taxonomy_append_sql("taxonomy_stream"))
         if i < 0:
-            # No reads: the table names no feature, and a ticket cannot name none, so its
-            # rank columns come back empty.
+            # No reads: the table names no feature (or no genome with a member in the
+            # reference), and a ticket cannot name none, so its rank columns come back
+            # empty.
             return
         [(repeated,)] = con.execute(ft.repeated_features_sql()).fetchall()
         try:
@@ -675,16 +782,21 @@ class StagedTable:
     def relabel(self, labels: pa.Table) -> None:
         """Relabel the staged values and features, and code them for streaming."""
         con, cohort = self.con, self.cohort
+        genomes = is_genome_keyed(cohort.source)
         with registered(con, "names", names_table(cohort)), registered(con, "labels", labels):
-            stage_values(con, names="names", labels="labels")
-            stage_features(con, sequences=_STAGED_SEQUENCES)
+            stage_values(con, axis=cohort.source.axis, names="names", labels="labels")
+            if self.carries_sequences:
+                stage_features(con, sequences=_STAGED_SEQUENCES)
             if self._taxonomy_staged:
-                con.execute(ft.feature_taxonomy_sidecar_sql())
+                con.execute(
+                    ft.taxonomy_sidecar_sql() if genomes else ft.feature_taxonomy_sidecar_sql()
+                )
         # Only the relabeled relations are streamed; the rest would be held until the
         # client has read the whole answer.
         con.execute(f"DROP VIEW {ft.LABELED_RELATION}")
         con.execute(f"DROP TABLE {ft.FEATURE_OUTPUT_TABLE}")
-        con.execute(f"DROP TABLE {_STAGED_SEQUENCES}")
+        if self.carries_sequences:
+            con.execute(f"DROP TABLE {_STAGED_SEQUENCES}")
         samples = pa.table(
             {
                 "sample": pa.array([s.column.export_id for s in cohort.samples], pa.string()),
@@ -696,25 +808,37 @@ class StagedTable:
         ranks, lineage = "", ""
         if self._taxonomy_staged:
             # A feature the reference does not classify keeps its row, with NULL ranks. A
-            # blocked feature does not get here: the values view drops it through the same
-            # blocklist that hides its taxonomy. The two are read apart, so a feature
-            # blocked between the reads would read as unclassified in this one answer.
+            # blocked ASV does not get here: the amplicon values view drops it through the
+            # same blocklist that hides its taxonomy. The two are read apart, so a feature
+            # blocked between the reads would read as unclassified in this one answer. A
+            # genome's lineage is its classified members' (`ft.taxonomy_sidecar_sql`), and
+            # a blocked member has no taxonomy row, so it does not speak for the genome.
             ranks = "".join(f", t.{quote_rank(r)}" for r in RANK_COLUMNS)
             lineage = f" LEFT JOIN {ft.TAXONOMY_SIDECAR_RELATION} t ON t.feature_id = f.feature"
         elif self.lineage_requested:
             # A lineage was asked for, but the table names no feature, so `read_taxonomy`
             # read none.
             ranks = "".join(f", NULL::VARCHAR AS {quote_rank(r)}" for r in RANK_COLUMNS)
+        # Each feature the table names: from its sequence row when the answer carries
+        # one, else from its label.
+        if self.carries_sequences:
+            columns, features = "f.feature, f.sequence, f.length, f.md5", ft.FEATURE_SEQUENCE_TABLE
+        else:
+            features = f"(SELECT feature_id AS feature FROM {cohort.source.axis.feature_label})"
+            columns = "f.feature"
         con.execute(
             f"CREATE TEMP TABLE {_FEATURE_CODE} AS"
-            f" SELECT f.feature, f.sequence, f.length, f.md5{ranks},"
+            f" SELECT {columns}{ranks},"
             "        (row_number() OVER () - 1)::INTEGER AS code"
-            f" FROM {ft.FEATURE_SEQUENCE_TABLE} f{lineage}"
+            f" FROM {features} f{lineage}"
         )
         if self._taxonomy_staged:
             con.execute(f"DROP VIEW {ft.TAXONOMY_SIDECAR_RELATION}")
             con.execute(f"DROP TABLE {ft.TAXONOMY_TABLE}")
-        con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
+        if genomes:
+            con.execute(f"DROP TABLE IF EXISTS {ft.MAP_TABLE}")
+        if self.carries_sequences:
+            con.execute(f"DROP TABLE {ft.FEATURE_SEQUENCE_TABLE}")
         # Ordered by code because `batches` reads a feature's dictionary entries by
         # position: entry i must be the feature coded i.
         self._dictionaries = con.sql(
@@ -723,15 +847,17 @@ class StagedTable:
         [(self.rows,)] = con.execute(f"SELECT count(*) FROM {VALUE_RELATION}").fetchall()
 
     def batches(self) -> Iterator[pa.RecordBatch]:
-        """The relabeled values as `STREAM_SCHEMA` batches, each row coded against
+        """The relabeled values as `stream_schema` batches, each row coded against
         dictionaries fixed for the whole stream, so each is sent once."""
         if self._dictionaries is None:
             raise RuntimeError("relabel the staged table before streaming it")
         features = self._dictionaries
         sample_names = pa.array([s.column.export_id for s in self.cohort.samples], pa.string())
-        feature_names, sequences, lengths, md5s = (
-            features.column(c).combine_chunks() for c in ("feature", "sequence", "length", "md5")
-        )
+        feature_names = features.column("feature").combine_chunks()
+        if self.carries_sequences:
+            sequences, lengths, md5s = (
+                features.column(c).combine_chunks() for c in ("sequence", "length", "md5")
+            )
         reader = self.con.sql(
             "SELECT s.code AS sample, f.code AS feature, v.value"
             f" FROM {VALUE_RELATION} v"
@@ -741,17 +867,26 @@ class StagedTable:
         rank_names = [
             features.column(r).combine_chunks() for r in RANK_COLUMNS if self.lineage_requested
         ]
-        schema = stream_schema(_samples(self.cohort), self.rows)
+        schema = stream_schema(
+            _samples(self.cohort), self.rows, carries_sequences=self.carries_sequences
+        )
         for batch in reader:
             samples, codes = batch.column("sample"), batch.column("feature")
+            sequence_columns = (
+                [
+                    pa.DictionaryArray.from_arrays(codes, sequences),
+                    lengths.take(codes),
+                    pa.DictionaryArray.from_arrays(codes, md5s),
+                ]
+                if self.carries_sequences
+                else []
+            )
             yield pa.RecordBatch.from_arrays(
                 [
                     pa.DictionaryArray.from_arrays(samples, sample_names),
                     pa.DictionaryArray.from_arrays(codes, feature_names),
                     batch.column("value"),
-                    pa.DictionaryArray.from_arrays(codes, sequences),
-                    lengths.take(codes),
-                    pa.DictionaryArray.from_arrays(codes, md5s),
+                    *sequence_columns,
                     *(_coded(codes, names) for names in rank_names),
                 ],
                 schema=schema,
@@ -760,7 +895,10 @@ class StagedTable:
     def chunks(self) -> Iterator[bytes]:
         """The answer's bytes, for a streamed response; closes the connection."""
         try:
-            yield from ipc_chunks(stream_schema(_samples(self.cohort), self.rows), self.batches())
+            schema = stream_schema(
+                _samples(self.cohort), self.rows, carries_sequences=self.carries_sequences
+            )
+            yield from ipc_chunks(schema, self.batches())
         finally:
             self.close()
 
@@ -778,7 +916,7 @@ def _samples(cohort: Cohort) -> FeatureTableSamples:
     """The table's columns, as the answer's metadata carries them."""
     return FeatureTableSamples(
         method=cohort.source.method,
-        value_kind=cohort.source.value_kind,
+        value_kind=cohort.value_kind,
         parameters=cohort.parameters,
         taxonomy=cohort.taxonomy,
         samples=[s.column for s in cohort.samples],

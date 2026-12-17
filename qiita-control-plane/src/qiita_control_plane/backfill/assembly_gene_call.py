@@ -35,7 +35,11 @@ from pathlib import Path
 
 import asyncpg
 import httpx
-from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID, MINT_FEATURES_OUTPUT_BASENAME
+from qiita_common.actions import (
+    ASSEMBLY_SAMPLE_TABLE,
+    LONG_READ_ASSEMBLY_ACTION_ID,
+    MINT_FEATURES_OUTPUT_BASENAME,
+)
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -91,17 +95,17 @@ _SOURCE_TICKET_KEY = "source_work_ticket_idx"
 # how the runner resolved it. `_build_processing_params` (runner/_processing.py)
 # writes `processing.params` under keys equal to `MASK_IDX_BINDING` and
 # `ASSEMBLER_BINDING`, so the query reads it with those.
-_RUNS_SQL = """
+_RUNS_SQL = f"""
 SELECT s.prep_sample_idx, s.processing_idx, s.state AS sample_state,
        p.status AS processing_status,
        t.work_ticket_idx AS source_ticket,
-       COALESCE(st.entries, '{}'::text[]) AS entries,
-       COALESCE(st.attempts, '{}'::int[]) AS attempts,
+       COALESCE(st.entries, '{{}}'::text[]) AS entries,
+       COALESCE(st.attempts, '{{}}'::int[]) AS attempts,
        COALESCE(gc.called, false) AS called_genes,
        m.total AS membership_rows, m.missing AS membership_without_genome,
        r.work_ticket_idx AS recover_ticket, r.state AS recover_state,
        r.failure_reason AS recover_failure
-  FROM qiita.assembly_sample s
+  FROM {ASSEMBLY_SAMPLE_TABLE} s
   JOIN qiita.processing p USING (processing_idx)
   LEFT JOIN LATERAL (
         SELECT wt.work_ticket_idx

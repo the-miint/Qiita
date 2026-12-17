@@ -15,6 +15,7 @@ data plane serves exactly the cohort the ticket carries, so that gate is the
 authorization boundary.
 """
 
+import contextlib
 import logging
 
 import asyncpg
@@ -41,6 +42,7 @@ from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
+from ..repositories.reference_membership import fetch_genome_members
 from ..stored_feature_table import (
     Cohort,
     CohortError,
@@ -48,6 +50,7 @@ from ..stored_feature_table import (
     ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
+    is_genome_keyed,
     mint_feature_labels,
     open_table,
     open_taxonomy,
@@ -99,12 +102,11 @@ async def _authorized_cohort(
     return cohort
 
 
-def _stage(
-    staged: StagedTable, reference_idx: int | None, data_plane_url: str, signing_key: bytes
-) -> list[int]:
-    """Read the cohort's values and sequences into `staged`, and the named reference's
-    lineage for their features; return the features that the mint must name."""
+def _stage(staged: StagedTable, data_plane_url: str, signing_key: bytes) -> list[int]:
+    """Read the cohort's values, and their sequences when the features have them, into
+    `staged`; return the features that the mint must name."""
     cohort = staged.cohort
+    sequences_table = cohort.source.sequences_table
 
     def opened(table: str):
         return open_table(
@@ -113,22 +115,29 @@ def _stage(
 
     with (
         opened(cohort.source.values_table) as values,
-        opened(cohort.source.sequences_table) as sequences,
+        opened(sequences_table) if sequences_table else contextlib.nullcontext() as sequences,
     ):
-        features = staged.read(values, sequences)
-    # One read per chunk of features, each within the cap every feature-scoped ticket
-    # takes.
-    if reference_idx is not None:
-        staged.read_taxonomy(
-            open_taxonomy(
-                data_plane_url=data_plane_url,
-                signing_key=signing_key,
-                reference_idx=reference_idx,
-                feature_idxs=features[i : i + MAX_DOGET_FEATURE_IDX],
-            )
-            for i in range(0, len(features), MAX_DOGET_FEATURE_IDX)
+        return staged.read(values, sequences)
+
+
+def _stage_taxonomy(
+    staged: StagedTable,
+    reference_idx: int,
+    feature_idx: list[int],
+    data_plane_url: str,
+    signing_key: bytes,
+) -> None:
+    """Read the named reference's lineage for `feature_idx` into `staged`, one read per
+    chunk of them, each within the cap every feature-scoped ticket takes."""
+    staged.read_taxonomy(
+        open_taxonomy(
+            data_plane_url=data_plane_url,
+            signing_key=signing_key,
+            reference_idx=reference_idx,
+            feature_idxs=feature_idx[i : i + MAX_DOGET_FEATURE_IDX],
         )
-    return features
+        for i in range(0, len(feature_idx), MAX_DOGET_FEATURE_IDX)
+    )
 
 
 @raises(*CohortError.STATUSES)
@@ -178,8 +187,26 @@ async def feature_table(
     try:
         try:
             feature_idx = await run_on_connection(
-                staged.con, _stage, staged, reference_idx, data_plane_url, signing_key
+                staged.con, _stage, staged, data_plane_url, signing_key
             )
+            if reference_idx is not None:
+                # A genome's lineage is its member features' in the reference, so those
+                # are what the taxonomy is read for.
+                classified = feature_idx
+                if is_genome_keyed(cohort.source):
+                    members = await fetch_genome_members(
+                        pool, reference_idx=reference_idx, genome_idx=feature_idx
+                    )
+                    classified = await run_on_connection(staged.con, staged.stage_members, members)
+                await run_on_connection(
+                    staged.con,
+                    _stage_taxonomy,
+                    staged,
+                    reference_idx,
+                    classified,
+                    data_plane_url,
+                    signing_key,
+                )
         except (flight.FlightError, StreamRowCountMismatch) as exc:
             raise HTTPException(
                 status_code=502,
@@ -199,13 +226,16 @@ async def feature_table(
                 feature_idx=feature_idx,
             )
         except IncompleteMintError as exc:
-            # A stored value names a feature with no qiita.feature row: the lake and the
-            # registry disagree, a server fault. The idxs go to the log, not the caller.
-            unnamed = exc.missing["feature_idx"]
-            _log.error("feature table: no feature row for feature_idx %s", unnamed)
+            # A stored value names a feature (or genome) with no registry row: the lake
+            # and the registry disagree, a server fault. The idxs go to the log, not the
+            # caller.
+            key = cohort.source.axis.feature_key
+            unnamed = exc.missing[key]
+            _log.error("feature table: no registry row for %s %s", key, unnamed)
+            noun = cohort.source.axis.feature_noun
             raise HTTPException(
                 status_code=500,
-                detail=f"{len(unnamed)} of the table's features have no feature"
+                detail=f"{len(unnamed)} of the table's {noun}s have no {noun}"
                 " record to name them, so the table cannot be published; the server log"
                 " names them.",
             ) from exc

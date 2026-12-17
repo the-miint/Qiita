@@ -20,6 +20,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE, ASSEMBLY_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 from qiita_common.api_paths import (
     URL_ASSEMBLY_PREP_SAMPLE,
     URL_PROCESSING_BY_IDX,
@@ -94,7 +95,7 @@ async def lifecycle(postgres_pool, human_admin_session):
     ]
     (bs_done, ps_done), (bs_pend, ps_pend), (bs_nd, ps_nd) = seeded
     await postgres_pool.executemany(
-        "INSERT INTO qiita.assembly_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {ASSEMBLY_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, $3)",
         [
             (processing_idx, ps_done, "completed"),
@@ -385,7 +386,7 @@ async def test_invalidating_a_run_reports_every_bucket(client, postgres_pool, li
 
     row = await postgres_pool.fetchrow(
         "SELECT state, invalidation_reason, invalidated_by_idx, invalidated_at"
-        "  FROM qiita.assembly_sample WHERE processing_idx = $1 AND prep_sample_idx = $2",
+        f"  FROM {ASSEMBLY_SAMPLE_TABLE} WHERE processing_idx = $1 AND prep_sample_idx = $2",
         lifecycle["processing_idx"],
         lifecycle["ps_done"],
     )
@@ -398,7 +399,7 @@ async def test_invalidating_a_run_reports_every_bucket(client, postgres_pool, li
     states = {
         r["prep_sample_idx"]: r["state"]
         for r in await postgres_pool.fetch(
-            "SELECT prep_sample_idx, state FROM qiita.assembly_sample"
+            f"SELECT prep_sample_idx, state FROM {ASSEMBLY_SAMPLE_TABLE}"
             " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[])",
             lifecycle["processing_idx"],
             [lifecycle["ps_pending"], lifecycle["ps_no_data"]],
@@ -424,7 +425,7 @@ async def test_restoring_a_run_clears_the_invalidation_provenance(client, postgr
     assert resp.status_code == 200, resp.text
     row = await postgres_pool.fetchrow(
         "SELECT state, invalidation_reason, invalidated_by_idx, invalidated_at"
-        "  FROM qiita.assembly_sample WHERE processing_idx = $1 AND prep_sample_idx = $2",
+        f"  FROM {ASSEMBLY_SAMPLE_TABLE} WHERE processing_idx = $1 AND prep_sample_idx = $2",
         lifecycle["processing_idx"],
         lifecycle["ps_done"],
     )
@@ -453,7 +454,7 @@ async def test_restoring_never_reaches_a_pending_or_no_data_row(client, postgres
     states = {
         r["prep_sample_idx"]: r["state"]
         for r in await postgres_pool.fetch(
-            "SELECT prep_sample_idx, state FROM qiita.assembly_sample WHERE processing_idx = $1",
+            f"SELECT prep_sample_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE processing_idx = $1",
             lifecycle["processing_idx"],
         )
     }
@@ -542,6 +543,58 @@ async def test_the_roster_reports_every_gated_sample_and_its_state(client, lifec
     )
     states = {s["prep_sample_idx"]: s["assembly_state"] for s in after.json()["samples"]}
     assert states[lifecycle["ps_done"]] == "invalidated"
+    # The gate-agnostic field carries the same state for an assembly run.
+    assert all(s["gate_state"] == s["assembly_state"] for s in after.json()["samples"])
+
+
+@pytest.mark.parametrize(
+    ("workflow", "gate"),
+    [("sylph-profile", SYLPH_SAMPLE_TABLE), ("amplicon", AMPLICON_SAMPLE_TABLE)],
+)
+async def test_a_run_of_another_kind_is_tallied_and_rostered_from_its_own_gate(
+    postgres_pool, client, lifecycle, workflow, gate
+):
+    """A sylph or amplicon run's samples are read from the gate that kind writes: the
+    tally counts them, and the roster reports `gate_state` with no `assembly_state`.
+    The assembly export roster reads the assembly gate only, so it lists none of them.
+    Control: the fixture's samples gated under it too."""
+    async with postgres_pool.acquire() as conn:
+        row = await mint_processing(
+            conn,
+            workflow=workflow,
+            version="1.0.0",
+            params={"workflow": workflow, "nonce": secrets.token_hex(4)},
+        )
+    run = row["processing_idx"]
+    try:
+        await postgres_pool.executemany(
+            f"INSERT INTO {gate} (processing_idx, prep_sample_idx, state) VALUES ($1, $2, $3)",
+            [(run, lifecycle["ps_done"], "completed"), (run, lifecycle["ps_no_data"], "no_data")],
+        )
+        listed = (await client.get(URL_PROCESSING_PREFIX)).json()["processing"]
+        [summary] = [p for p in listed if p["processing_idx"] == run]
+        assert (
+            summary["samples_completed"],
+            summary["samples_pending"],
+            summary["samples_no_data"],
+            summary["samples_invalidated"],
+        ) == (1, 0, 1, 0)
+
+        roster = await client.get(URL_PROCESSING_PREP_SAMPLE.format(processing_idx=run))
+        assert roster.status_code == 200, roster.text
+        samples = {s["prep_sample_idx"]: s for s in roster.json()["samples"]}
+        assert {p: s["gate_state"] for p, s in samples.items()} == {
+            lifecycle["ps_done"]: "completed",
+            lifecycle["ps_no_data"]: "no_data",
+        }
+        assert all(s["assembly_state"] is None for s in samples.values())
+
+        export = await client.get(URL_ASSEMBLY_PREP_SAMPLE.format(processing_idx=run))
+        assert export.status_code == 200, export.text
+        assert export.json()["samples"] == []
+    finally:
+        await postgres_pool.execute(f"DELETE FROM {gate} WHERE processing_idx = $1", run)
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
 
 
 async def test_a_plain_user_sees_only_the_runs_over_samples_they_may_see(
@@ -877,7 +930,7 @@ async def test_a_run_completing_over_a_withdrawal_fails_as_bad_input(
     # The withdrawal stands; the redrive did not re-complete it.
     assert (
         await postgres_pool.fetchval(
-            "SELECT state FROM qiita.assembly_sample"
+            f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE}"
             " WHERE processing_idx = $1 AND prep_sample_idx = $2",
             lifecycle["processing_idx"],
             lifecycle["ps_done"],
@@ -945,7 +998,7 @@ async def test_deprecation_does_not_touch_its_runs(client, postgres_pool, lifecy
     states = {
         r["prep_sample_idx"]: r["state"]
         for r in await postgres_pool.fetch(
-            "SELECT prep_sample_idx, state FROM qiita.assembly_sample WHERE processing_idx = $1",
+            f"SELECT prep_sample_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE processing_idx = $1",
             lifecycle["processing_idx"],
         )
     }
@@ -1012,7 +1065,7 @@ async def test_a_live_sample_cannot_hold_some_invalidation_fields(
     assignments = set_provenance(INVALIDATION_FIELDS, subset, lifecycle["principal_idx"])
     with pytest.raises(asyncpg.CheckViolationError):
         await postgres_pool.execute(
-            f"UPDATE qiita.assembly_sample SET {assignments}"
+            f"UPDATE {ASSEMBLY_SAMPLE_TABLE} SET {assignments}"
             f" WHERE processing_idx = $1 AND state = $2",
             lifecycle["processing_idx"],
             state,

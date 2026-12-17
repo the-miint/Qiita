@@ -33,7 +33,10 @@ from qiita_common.sylph_constants import (
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
-from qiita_control_plane.actions.library import finalize_sylph_sample_gate
+from qiita_control_plane.actions.library import (
+    finalize_sylph_sample_gate,
+    mint_sylph_identifiers,
+)
 from qiita_control_plane.actions.reference import (
     ReferenceDeleteBlocked,
     assert_reference_deletable,
@@ -388,6 +391,46 @@ async def test_finalize_refuses_a_missing_gate_row(seeded):
             processing_idx=bound["processing_idx"],
             prep_sample_idx=seeded["prep_sample_idx"],
         )
+
+
+async def _qms(pool, processing_idx: int) -> list:
+    return await pool.fetch(
+        "SELECT prep_sample_idx, export_id, created_by_idx FROM qiita.exported_identifier"
+        " WHERE processing_idx = $1 AND NOT retired",
+        processing_idx,
+    )
+
+
+async def test_the_mint_refuses_a_sample_its_gate_has_not_completed(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
+    mint = {**key, "created_by_idx": seeded["principal_idx"]}
+    with pytest.raises(RuntimeError, match="is missing, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    await _create_sylph_gate_pending(pool, **key)
+    with pytest.raises(RuntimeError, match="is pending, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    await _record_sylph_gate_no_data(pool, **key)
+    with pytest.raises(RuntimeError, match="is no_data, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    assert await _qms(pool, key["processing_idx"]) == []
+
+
+async def test_the_mint_names_a_completed_sample_once(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
+    await _create_sylph_gate_pending(pool, **key)
+    await finalize_sylph_sample_gate(pool, **key)
+    mint = {**key, "created_by_idx": seeded["principal_idx"]}
+    await mint_sylph_identifiers(pool, **mint)
+    [qm] = await _qms(pool, key["processing_idx"])
+    assert qm["prep_sample_idx"] == seeded["prep_sample_idx"]
+    assert qm["created_by_idx"] == seeded["principal_idx"]
+    # A retried step mints nothing new and keeps the handle.
+    await mint_sylph_identifiers(pool, **mint)
+    assert await _qms(pool, key["processing_idx"]) == [qm]
 
 
 async def test_accepts_a_database_built_above_the_profile_rate(seeded):

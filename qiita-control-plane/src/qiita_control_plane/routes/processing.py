@@ -10,13 +10,14 @@ gated per sample by `qiita.assembly_sample`), an amplicon run's (gated by
 `qiita.amplicon_sample`), a sylph profile's (`sylph-profile`, gated by
 `qiita.sylph_sample`), and a placement's (`workflow`
 `qiita_common.placement_constants.PLACEMENT_PROCESSING_WORKFLOW`), which has no
-per-sample gate. The tallies, the roster and the sample-status PATCH read and write
-`qiita.assembly_sample`. The run list leaves placements out, and the roster and the
-sample-status PATCH refuse one (422). The single-run read and the config-status PATCH
+per-sample gate. The tallies and the roster read the gate the run writes
+(`repositories.processing.SAMPLE_GATES`); the sample-status PATCH writes
+`qiita.assembly_sample` only. The run list leaves placements out, and the roster and
+the sample-status PATCH refuse one (422). The single-run read and the config-status PATCH
 take any kind.
 
 **The three GETs are the human read surface.** They answer which runs exist, what
-params a run encodes, and which samples it assembled. They carry run metadata and
+params a run encodes, and which prep_samples it processed. They carry run metadata and
 per-sample gate state, never sequence data, so they sit at
 ``Scope.PREP_SAMPLE_READ`` (held by every human role) at ``require_human``, the
 same gating ``/mask-definition``'s reads use and for the same reason: a
@@ -236,10 +237,10 @@ async def list_processing_prep_samples_route(
         description="Only samples on this sequenced_pool.",
     ),
 ) -> ProcessingPrepSampleListResponse:
-    """The samples assembled under one run, ascending by prep_sample_idx, each
+    """The prep_samples processed under one run, ascending by prep_sample_idx, each
     with its gate state. 404 if the run does not exist.
 
-    Reads the `assembly_sample` gate and nothing else. Where the mask roster
+    Reads the run's per-sample gate (`SAMPLE_GATES`) and nothing else. Where the mask roster
     falls back to a sample's own masking ticket for pairs the gate cannot
     represent, there is no such fallback here: no `work_ticket` column carries a
     `processing_idx`, so a ticket cannot be attributed to a run. A sample with no

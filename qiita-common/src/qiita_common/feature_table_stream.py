@@ -1,9 +1,11 @@
 """The `POST /feature-table` answer on the wire: one Arrow IPC stream, written by the
 control plane and read by its clients.
 
-A row per stored value carries its feature's sequence, length and md5, and, when the
-request named a reference, its lineage under it: one column per rank (`RANK_COLUMNS`),
-with its `d__`/`p__`/… prefix, NULL where the reference does not classify it. The table's
+A row per stored value carries, for a method whose features are sequences (an ASV), its
+feature's sequence, length and md5 (`SEQUENCE_FIELDS`), and, when the request named a
+reference, its lineage under it: one column per rank (`RANK_COLUMNS`), with its
+`d__`/`p__`/… prefix, NULL where the reference does not classify it. A method whose
+features are reference genomes (sylph) has no sequence columns. The table's
 columns (`FeatureTableSamples`) and its row count ride as JSON in the schema's metadata,
 so they arrive before the first row and include a processed sample with no values.
 
@@ -35,10 +37,13 @@ STREAM_SCHEMA = pa.schema(
         ("sample", _NAME),
         ("feature", _NAME),
         ("value", pa.float64()),
-        ("sequence", _NAME),
-        ("length", pa.int32()),
-        ("md5", _NAME),
     ]
+)
+# Each feature's sequence, for a method whose features are sequences.
+SEQUENCE_FIELDS = (
+    pa.field("sequence", _NAME),
+    pa.field("length", pa.int32()),
+    pa.field("md5", _NAME),
 )
 
 
@@ -46,10 +51,13 @@ class FeatureTableCutShort(ValueError):
     """A feature-table answer that ended before the rows it states."""
 
 
-def stream_schema(samples: FeatureTableSamples, rows: int) -> pa.Schema:
-    """`STREAM_SCHEMA`, with a column per rank when `samples` names a reference, carrying
-    the table's columns and its row count."""
+def stream_schema(samples: FeatureTableSamples, rows: int, *, carries_sequences: bool) -> pa.Schema:
+    """`STREAM_SCHEMA`, with `SEQUENCE_FIELDS` when it `carries_sequences` and a
+    column per rank when `samples` names a reference, carrying the table's columns and
+    its row count."""
     schema = STREAM_SCHEMA
+    if carries_sequences:
+        schema = pa.schema([*schema, *SEQUENCE_FIELDS])
     if samples.taxonomy is not None:
         schema = pa.schema([*schema, *(pa.field(rank, _NAME) for rank in RANK_COLUMNS)])
     return schema.with_metadata(

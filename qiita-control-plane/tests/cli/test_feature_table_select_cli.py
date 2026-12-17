@@ -45,7 +45,7 @@ def _body(values, features, taxonomy=None):
         }
         for v in values.to_pylist()
     ]
-    schema = stream_schema(samples, len(rows))
+    schema = stream_schema(samples, len(rows), carries_sequences=True)
     plain = pa.schema(
         [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
     )
@@ -168,6 +168,7 @@ def test_parameters_are_sent_typed_and_recorded(monkeypatch, tmp_path):
     ]
     manifest = json.loads(out.with_name("table.manifest.json").read_text())
     assert manifest["kind"] == "amplicon"
+    assert manifest["value_unit"] == "count"
     assert manifest["parameters"] == _PARAMETERS
 
 
@@ -471,3 +472,141 @@ def test_an_unsequenced_feature_is_refused_even_where_classified_only_would_drop
     )
     assert "no sequence row" in capsys.readouterr().err
     assert not out.exists()
+
+
+def _sylph_body(values, value_kind="taxonomic_abundance", taxonomy=None, carries_sequences=False):
+    """A sylph-profile answer: values only, with no sequence columns unless it
+    `carries_sequences` (an answer the client must refuse)."""
+    samples = FeatureTableSamples(
+        method="sylph-profile",
+        value_kind=value_kind,
+        parameters={"sylph_reference": {"name": "wol", "version": "3"}},
+        samples=_SAMPLES,
+        taxonomy=None if taxonomy is None else taxonomy[0],
+    )
+    lineage = {} if taxonomy is None else taxonomy[1]
+    sequence = {"sequence": "ACGT", "length": 4, "md5": "x"} if carries_sequences else {}
+    rows = [{**v, **sequence, **lineage.get(v["feature"], {})} for v in values.to_pylist()]
+    schema = stream_schema(samples, len(rows), carries_sequences=carries_sequences)
+    plain = pa.schema(
+        [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
+    )
+    batch = pa.RecordBatch.from_pylist(rows, schema=plain).cast(schema)
+    return b"".join(ipc_chunks(schema, iter([batch])))
+
+
+def _run_sylph(monkeypatch, tmp_path, body, extra=(), rc=0):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.user._parser import _build_parser
+
+    sent = []
+
+    def answer(base_url, token, path, *, accept, json=None, **_):
+        sent.append(json)
+        return body, FEATURE_TABLE_MEDIA_TYPE
+
+    monkeypatch.setattr(_common, "read_token", lambda *a, **k: "qk_tok")
+    monkeypatch.setattr(_common, "fetch_binary", answer)
+    out = tmp_path / "table.parquet"
+    parser = _build_parser()
+    args = parser.parse_args(
+        [
+            "--base-url",
+            "http://cp",
+            "feature-table",
+            "select",
+            "--method",
+            "sylph-profile",
+            "--study",
+            "QS3",
+            "--output",
+            str(out),
+            "--format",
+            "parquet",
+            *extra,
+        ]
+    )
+    assert args.handler(args, parser) == rc
+    return out, sent
+
+
+def test_a_sylph_bundle_has_no_sequence_companion_and_records_its_value(monkeypatch, tmp_path):
+    out, sent = _run_sylph(
+        monkeypatch,
+        tmp_path,
+        _sylph_body(_values([("QM1", "GCF_1", 60.0), ("QM2", "GCF_1", 100.0)])),
+        extra=["--value", "taxonomic_abundance"],
+    )
+    assert sent == [
+        {"method": "sylph-profile", "value": "taxonomic_abundance", "study": {"value": "QS3"}}
+    ]
+    with duckdb.connect() as con:
+        table = con.execute(
+            "SELECT feature_id, sample_id, value FROM read_parquet(?) ORDER BY sample_id",
+            [str(out)],
+        ).fetchall()
+    assert table == [("GCF_1", "QM1", 60.0), ("GCF_1", "QM2", 100.0)]
+    assert not out.with_name("table.sequences.parquet").exists()
+    manifest = json.loads(out.with_name("table.manifest.json").read_text())
+    assert manifest["kind"] == "sylph-profile"
+    assert manifest["value_kind"] == "taxonomic_abundance"
+    assert manifest["value_unit"] == "percent"
+    assert "reference genome" in manifest["feature_id"]
+    assert "table.sequences.parquet" not in manifest["files"]
+
+
+def test_the_sylph_reference_is_sent_and_answered_by_handle(monkeypatch, tmp_path):
+    handle = '{"name": "wol", "version": "3"}'
+    out, sent = _run_sylph(
+        monkeypatch,
+        tmp_path,
+        _sylph_body(_values([("QM1", "GCF_1", 60.0)])),
+        extra=["--value", "taxonomic_abundance", "--parameter", f"sylph_reference={handle}"],
+    )
+    assert sent[0]["parameters"] == {"sylph_reference": {"name": "wol", "version": "3"}}
+    manifest = json.loads(out.with_name("table.manifest.json").read_text())
+    assert manifest["parameters"] == {"sylph_reference": {"name": "wol", "version": "3"}}
+
+
+def test_a_sylph_bundle_carries_each_genomes_lineage(monkeypatch, tmp_path):
+    from qiita_common.models.reference import ReferenceHandle
+
+    lineage = {
+        "GCF_1": {"domain": "d__Bacteria", "phylum": "p__Bacillota"},
+        "GCF_2": {},
+    }
+    out, _ = _run_sylph(
+        monkeypatch,
+        tmp_path,
+        _sylph_body(
+            _values([("QM1", "GCF_1", 60.0), ("QM1", "GCF_2", 40.0)]),
+            taxonomy=(ReferenceHandle(name="wol", version="3"), lineage),
+        ),
+        extra=["--value", "taxonomic_abundance", "--taxonomy", "wol", "3", "--classified-only"],
+    )
+    with duckdb.connect() as con:
+        kept = con.execute("SELECT DISTINCT feature_id FROM read_parquet(?)", [str(out)]).fetchall()
+        ranks = con.execute(
+            "SELECT feature_id, domain FROM read_parquet(?)",
+            [str(out.with_name("table.taxonomy.parquet"))],
+        ).fetchall()
+    # --classified-only drops the genome the reference does not classify.
+    assert kept == [("GCF_1",)]
+    assert ranks == [("GCF_1", "d__Bacteria")]
+
+
+def test_an_answer_whose_sequences_disagree_with_the_method_is_refused(
+    monkeypatch, tmp_path, capsys
+):
+    """A sylph answer carrying sequence columns is not one this client knows how to
+    write, so it is refused rather than written without its companion."""
+    body = _sylph_body(_values([("QM1", "GCF_1", 5.0)]), carries_sequences=True)
+    _run_sylph(monkeypatch, tmp_path, body, extra=["--value", "taxonomic_abundance"], rc=1)
+    assert "sylph-profile rows with sequences" in capsys.readouterr().err
+    assert not (tmp_path / "table.parquet").exists()
+
+
+def test_an_answer_for_another_method_is_refused(monkeypatch, tmp_path, capsys):
+    body = _body(_values([("QM1", "QF1", 5.0)]), _features([("QF1", "ACGT")]))
+    _run_sylph(monkeypatch, tmp_path, body, extra=["--value", "taxonomic_abundance"], rc=1)
+    assert "answered amplicon, not sylph-profile" in capsys.readouterr().err
