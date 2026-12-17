@@ -1360,17 +1360,8 @@ async def test_submit_sequenced_pool_completed_blocks_without_force(
     run_idx, pool_idx = sequenced_pool_for_wt
     headers = {"Authorization": f"Bearer {token}"}
 
-    completed_idx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.work_ticket"
-        " (action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, state)"
-        " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5::qiita.work_ticket_state)"
-        " RETURNING work_ticket_idx",
-        action_id,
-        version,
-        admin_idx,
-        pool_idx,
-        WorkTicketState.COMPLETED.value,
+    completed_idx = await _insert_pool_ticket(
+        postgres_pool, action_id, version, admin_idx, pool_idx, WorkTicketState.COMPLETED
     )
     wt_client._created_tickets.append(completed_idx)
 
@@ -1397,17 +1388,8 @@ async def test_submit_sequenced_pool_completed_force_allows(
     run_idx, pool_idx = sequenced_pool_for_wt
     headers = {"Authorization": f"Bearer {token}"}
 
-    completed_idx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.work_ticket"
-        " (action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, state)"
-        " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5::qiita.work_ticket_state)"
-        " RETURNING work_ticket_idx",
-        action_id,
-        version,
-        admin_idx,
-        pool_idx,
-        WorkTicketState.COMPLETED.value,
+    completed_idx = await _insert_pool_ticket(
+        postgres_pool, action_id, version, admin_idx, pool_idx, WorkTicketState.COMPLETED
     )
     wt_client._created_tickets.append(completed_idx)
 
