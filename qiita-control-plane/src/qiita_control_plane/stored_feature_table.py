@@ -10,7 +10,7 @@ features, the sequences sidecar maps that handle to its sequence and md5.
 
 The caller names a method, its parameters and a cohort, never a run: which runs answer
 is the server's to choose, and they merge only when their features compare
-(`Source.merge_keys`). The steps, each testable alone:
+(`Source.merge_keys`, `Source.reference_keys`). The steps, each testable alone:
   * `source_of` checks the method and its parameters, `resolve_scope` looks up the study
     or biosamples the request names by any of their identifiers, and `resolve_cohort`
     picks the processed samples of the matching runs among them, each a column under
@@ -44,6 +44,8 @@ from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
     ORIENT_PRIMER_BINDING,
+    SORTMERNA_REFERENCE_IDX_BINDING,
+    SORTMERNA_REFERENCE_PARAMETER,
     TRIM_BINDING,
 )
 from qiita_common.duckdb_relation import registered
@@ -51,6 +53,7 @@ from qiita_common.feature_table_stream import ipc_chunks, stream_schema
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.models.feature_table import (
+    FeatureTableParameter,
     FeatureTableRequest,
     FeatureTableSample,
     FeatureTableSamples,
@@ -59,7 +62,11 @@ from qiita_common.models.feature_table import (
 )
 from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import ReferenceHandle
-from qiita_common.sylph_constants import SYLPH_PROFILE_TABLE, SYLPH_REFERENCE_IDX_BINDING
+from qiita_common.sylph_constants import (
+    SYLPH_PROFILE_TABLE,
+    SYLPH_REFERENCE_IDX_BINDING,
+    SYLPH_REFERENCE_PARAMETER,
+)
 from qiita_common.taxonomy import RANK_COLUMNS, TAXONOMY_SOURCE_TABLE, quote_rank
 
 from .auth.tickets import sign_ticket
@@ -67,7 +74,6 @@ from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_genome_features, mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
-from .repositories.reference import reference_exists
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
@@ -84,9 +90,13 @@ class Source:
     # The table holding each feature's sequence, keyed by feature_idx; None when the
     # features are reference genomes, which the table carries no sequence for.
     sequences_table: str | None
-    # The run params whose difference makes two runs' features incomparable: the
-    # parameters a request may narrow the runs by.
+    # The run params whose difference makes two runs' features incomparable. A request
+    # may narrow the runs by each, giving its value as the runs store it.
     merge_keys: tuple[str, ...]
+    # Run params that hold a reference_idx and must agree too, each as (the parameter a
+    # request names it by, the run param). A request and the answer name the reference
+    # by its (name, version), never its idx.
+    reference_keys: tuple[tuple[str, str], ...]
     # What a feature is, for refusals ("... so their ASVs are not comparable").
     noun: str
     # What a feature id is, for the bundle manifest.
@@ -97,11 +107,6 @@ class Source:
     # (`repositories.exported_feature`), taking the keys under `axis.feature_key` and
     # returning `key -> handle`.
     mint: Callable[..., Awaitable[dict[int, str]]]
-    # Each merge key that stores a reference_idx, under the name an answer gives it. A
-    # request names the reference by its reference_idx under the merge key; the answer
-    # names it by its public handle (`ReferenceHandle`), so no idx the caller did not
-    # send leaves.
-    reference_parameters: dict[str, str] = field(default_factory=dict)
 
 
 # The registry of methods `/feature-table` can answer. A method belongs here when its
@@ -112,15 +117,17 @@ class Source:
 SOURCES: dict[str, Source] = {
     # The trim length is the ASV's length, and orientation decides which strand it
     # is read on: ASVs from runs differing in these are different features, so
-    # merging them would yield disjoint blocks under one table's name. Other params
-    # (the SortMeRNA reference, the workflow version) change which reads survive,
-    # not what an ASV is.
+    # merging them would yield disjoint blocks under one table's name. The SortMeRNA
+    # reference is a positive filter for one target gene, so runs over two references
+    # may hold two genes, and they do not merge either. The workflow version changes
+    # which reads survive, not what an ASV is.
     "amplicon": Source(
         method="amplicon",
         values_table=AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         value_columns={"count": "count"},
         sequences_table=AMPLICON_SEQUENCE_TABLE,
         merge_keys=(TRIM_BINDING, ORIENT_PRIMER_BINDING),
+        reference_keys=((SORTMERNA_REFERENCE_PARAMETER, SORTMERNA_REFERENCE_IDX_BINDING),),
         noun="ASVs",
         feature_id_note="exported-feature handle (QF); the sequence companion maps it to md5",
         axis=ft.FEATURE_AXIS,
@@ -139,8 +146,8 @@ SOURCES: dict[str, Source] = {
             "sequence_abundance": "sequence_abundance",
         },
         sequences_table=None,
-        merge_keys=(SYLPH_REFERENCE_IDX_BINDING,),
-        reference_parameters={"sylph_reference": SYLPH_REFERENCE_IDX_BINDING},
+        merge_keys=(),
+        reference_keys=((SYLPH_REFERENCE_PARAMETER, SYLPH_REFERENCE_IDX_BINDING),),
         noun="genomes",
         feature_id_note=(
             "exported-feature handle of the reference genome: its accession where it has"
@@ -241,99 +248,23 @@ def _params(row: asyncpg.Record) -> dict:
     return json.loads(params) if isinstance(params, str) else (params or {})
 
 
-def setting_names(source: Source) -> list[str]:
-    """The settings an answer names for `source`: its merge keys, a reference's under its
-    answer name (`Source.reference_parameters`)."""
-    public = {stored: name for name, stored in source.reference_parameters.items()}
-    return [public.get(k, k) for k in source.merge_keys]
-
-
-def _is_reference_key(source: Source, key: str) -> bool:
-    return key in source.reference_parameters.values()
-
-
-def _rendered(value: FeatureTableSetting | None) -> str:
-    """A setting as it appears in a refusal: a reference by its handle, as JSON."""
-    if isinstance(value, ReferenceHandle):
-        return value.model_dump_json()
-    return str(value)
-
-
 def _shared_settings(
-    source: Source,
-    processed: list[asyncpg.Record],
-    references: dict[int, ReferenceHandle],
-) -> dict[str, FeatureTableSetting | None]:
-    """The merge-key settings every run in `processed` shares, under their answer names
-    (a reference by its handle, from `references`), or a refusal listing each setting
-    found. A request chooses one by naming it in `parameters`: a setting as listed, a
-    reference by its reference_idx under its merge key."""
-
-    def public(key: str, row: asyncpg.Record) -> FeatureTableSetting | None:
-        value = _params(row).get(key)
-        if _is_reference_key(source, key) and value is not None:
-            return references[value]
-        return value
-
-    names = setting_names(source)
-    found = {tuple(public(k, r) for k in source.merge_keys) for r in processed}
+    source: Source, processed: list[asyncpg.Record]
+) -> dict[str, FeatureTableParameter | None]:
+    """The merge-key settings every run in `processed` shares, or a refusal listing each
+    setting found, which the caller can name in `parameters` to choose one."""
+    found = {tuple(_params(r).get(k) for k in source.merge_keys) for r in processed}
     if len(found) > 1:
         detail = "; ".join(
-            ", ".join(f"{n}={_rendered(v)}" for n, v in zip(names, setting, strict=True))
+            ", ".join(f"{k}={v}" for k, v in zip(source.merge_keys, setting, strict=True))
             for setting in sorted(found, key=repr)
-        )
-        keys = ", ".join(source.reference_parameters.values())
-        by_idx = (
-            f"; a reference is named by its reference_idx ({keys}), as `qiita reference"
-            " list` shows it"
-            if keys
-            else ""
         )
         raise CohortError(
             409,
-            f"the cohort's {source.method} runs disagree on {', '.join(names)},"
-            f" so their {source.noun} are not comparable ({detail}); name one in"
-            f" parameters{by_idx}",
+            f"the cohort's {source.method} runs disagree on {', '.join(source.merge_keys)},"
+            f" so their {source.noun} are not comparable ({detail}); name one in parameters",
         )
-    return dict(zip(names, found.pop(), strict=True))
-
-
-async def _check_references(
-    pool: asyncpg.Pool, source: Source, request: FeatureTableRequest
-) -> None:
-    """Refuse (404) a reference parameter whose reference_idx names no reference."""
-    for key, value in request.parameters.items():
-        if _is_reference_key(source, key) and not await reference_exists(pool, value):
-            raise CohortError(404, f"no reference with reference_idx {value} for {key}")
-
-
-async def _reference_handles(
-    pool: asyncpg.Pool, source: Source, processed: list[asyncpg.Record]
-) -> dict[int, ReferenceHandle]:
-    """The public handle of each reference the runs in `processed` store under a
-    reference merge key."""
-    idxs = sorted(
-        {
-            _params(r)[stored]
-            for r in processed
-            for stored in source.reference_parameters.values()
-            if _params(r).get(stored) is not None
-        }
-    )
-    if not idxs:
-        return {}
-    rows = await pool.fetch(
-        "SELECT reference_idx, name, version FROM qiita.reference"
-        " WHERE reference_idx = ANY($1::bigint[])",
-        idxs,
-    )
-    handles = {
-        r["reference_idx"]: ReferenceHandle(name=r["name"], version=r["version"]) for r in rows
-    }
-    missing = [i for i in idxs if i not in handles]
-    if missing:
-        raise RuntimeError(f"{source.method} runs name references that do not exist: {missing}")
-    return handles
+    return dict(zip(source.merge_keys, found.pop(), strict=True))
 
 
 def value_of(source: Source, request: FeatureTableRequest) -> FeatureTableValueKind:
@@ -353,6 +284,77 @@ def value_of(source: Source, request: FeatureTableRequest) -> FeatureTableValueK
     return request.value
 
 
+async def _shared_references(
+    pool: asyncpg.Pool, source: Source, processed: list[asyncpg.Record]
+) -> dict[str, ReferenceHandle | None]:
+    """The reference each of `source.reference_keys` names in every run of `processed`,
+    by its handle, or a refusal (409) naming each reference found."""
+    shared: dict[str, ReferenceHandle | None] = {}
+    for parameter, key in source.reference_keys:
+        found = {_params(r).get(key) for r in processed}
+        rows = await pool.fetch(
+            "SELECT reference_idx, name, version FROM qiita.reference"
+            " WHERE reference_idx = ANY($1::bigint[])",
+            [idx for idx in found if idx is not None],
+        )
+        handles = {
+            r["reference_idx"]: ReferenceHandle(name=r["name"], version=r["version"]) for r in rows
+        }
+        if len(found) > 1:
+            named = sorted(
+                "none recorded"
+                if idx is None
+                else f"{handles[idx].name} {handles[idx].version}"
+                if idx in handles
+                else "a reference since deleted"
+                for idx in found
+            )
+            raise CohortError(
+                409,
+                f"the cohort's {source.method} runs disagree on {parameter}"
+                f" ({'; '.join(named)}), so their {source.noun} are not comparable;"
+                " name one in parameters",
+            )
+        [idx] = found
+        if idx is not None and idx not in handles:
+            raise CohortError(
+                409,
+                f"the cohort's {source.method} runs used a {parameter} since deleted,"
+                " so the table cannot name it",
+            )
+        shared[parameter] = None if idx is None else handles[idx]
+    return shared
+
+
+async def _run_params(
+    pool: asyncpg.Pool, source: Source, request: FeatureTableRequest
+) -> dict[str, FeatureTableParameter | int]:
+    """`request.parameters` as runs store them: a named reference as its reference_idx
+    (`reference_by_handle`)."""
+    run_key = dict(source.reference_keys)
+    run_params: dict[str, FeatureTableParameter | int] = {}
+    for parameter, value in request.parameters.items():
+        if not isinstance(value, ReferenceHandle):
+            run_params[parameter] = value
+            continue
+        run_params[run_key[parameter]] = (await reference_by_handle(pool, value))["reference_idx"]
+    return run_params
+
+
+async def reference_by_handle(pool: asyncpg.Pool, handle: ReferenceHandle) -> asyncpg.Record:
+    """The reference that `handle` names (its idx, status, kind and is_host), refused
+    (404) when no reference carries that (name, version)."""
+    row = await pool.fetchrow(
+        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
+        " WHERE name = $1 AND version = $2",
+        handle.name,
+        handle.version,
+    )
+    if row is None:
+        raise CohortError(404, f"no reference named ({handle.name!r}, {handle.version!r})")
+    return row
+
+
 def source_of(request: FeatureTableRequest) -> Source:
     """The method `request` names, refusing (422) one not in `SOURCES`, a parameter the
     method does not take, or a value it does not store (`value_of`). Reads only the
@@ -364,19 +366,26 @@ def source_of(request: FeatureTableRequest) -> Source:
             f"a feature table of stored values serves {', '.join(sorted(SOURCES))},"
             f" not {request.method!r}",
         )
-    names = list(source.merge_keys)
-    unknown = sorted(set(request.parameters) - set(names))
+    references = {parameter for parameter, _ in source.reference_keys}
+    takes = [*source.merge_keys, *sorted(references)]
+    unknown = sorted(set(request.parameters) - set(takes))
     if unknown:
         raise CohortError(
             422,
-            f"{source.method} takes the parameters {', '.join(names)}; not {', '.join(unknown)}",
+            f"{source.method} takes the parameters {', '.join(takes)}; not {', '.join(unknown)}",
         )
-    for key, value in request.parameters.items():
-        # `type`, not `isinstance`: a bool is an int, and true is not a reference_idx.
-        if _is_reference_key(source, key) and type(value) is not int:
-            raise CohortError(
-                422, f"{source.method}'s parameter {key} takes a reference_idx, not {value!r}"
-            )
+    # A reference is named by its handle only, so an idx is never matched against runs.
+    mistyped = sorted(
+        p
+        for p, v in request.parameters.items()
+        if (p in references) != isinstance(v, ReferenceHandle)
+    )
+    if mistyped:
+        raise CohortError(
+            422,
+            f"{', '.join(sorted(references))} each take a reference's name and version,"
+            f" and no other parameter does; not {', '.join(mistyped)}",
+        )
     value_of(source, request)
     return source
 
@@ -388,17 +397,17 @@ async def resolve_cohort(
     name.
 
     A processed sample is a live QM (`exported_identifier`) of an active run of the
-    method whose params contain `request.parameters` (as JSON compares them; a
-    reference_idx that names no reference is refused, `_check_references`), and whose
+    method whose params contain `request.parameters` (as JSON compares them, a named
+    reference as its reference_idx, `_run_params`), and whose
     prep_sample is in the study (live link) or among the named biosamples' prep_samples,
     with neither it nor its biosample retired, so a study cohort and a biosample cohort
     agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
     prep_sample that it reported on, so a prep_sample two matching runs processed, or a
     biosample with two processed prep_samples, is two columns. The runs must agree on the
-    method's merge keys (`_shared_settings`). A named biosample that no matching run
-    processed is refused rather than trimmed.
+    method's merge keys (`_shared_settings`) and references (`_shared_references`). A
+    named biosample that no matching run processed is refused rather than trimmed.
     """
-    await _check_references(pool, source, request)
+    run_params = await _run_params(pool, source, request)
     # Ordered so the columns' order is the same on every request.
     processed = await pool.fetch(
         "SELECT ei.processing_idx, ei.prep_sample_idx, ps.biosample_idx, ei.export_id, p.params,"
@@ -417,7 +426,7 @@ async def resolve_cohort(
         "   AND ($4::bigint[] IS NULL OR ps.idx = ANY($4::bigint[]))"
         " ORDER BY ei.prep_sample_idx, ei.processing_idx",
         source.method,
-        json.dumps(request.parameters),
+        json.dumps(run_params),
         scope.study_idx,
         None if scope.biosample_idx is None else scope.prep_sample_idxs,
         ProcessingStatus.ACTIVE,
@@ -451,9 +460,10 @@ async def resolve_cohort(
         )
     if any(r["biosample"] is None for r in processed):
         raise RuntimeError("a processed sample's biosample has no accession and no QB")
-    parameters = _shared_settings(
-        source, processed, await _reference_handles(pool, source, processed)
-    )
+    parameters = {
+        **_shared_settings(source, processed),
+        **await _shared_references(pool, source, processed),
+    }
     # No cap on runs: a processing is one distinct parameter set fleet-wide, so a cohort
     # matches a handful, and the cohort cap below already bounds the signed scope.
     runs = sorted({r["processing_idx"] for r in processed})
@@ -593,9 +603,10 @@ def stage_cohort_values(con, *, cohort: Cohort, names: str, values: str) -> list
 
 def check_cohort_sequences(con, *, sequences: str) -> None:
     """Refuse the staged values unless each of their features has exactly one sequence
-    row, before anything is minted, through the sequences sidecar's own check on
-    internal keys. A missing row means the two reads saw different lake states
-    (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`)."""
+    row, holding a sequence, before anything is minted, through the sequences sidecar's
+    own check on internal keys. A missing row means the two reads saw different lake
+    states (`ReadSkewError`); a repeated row, or one with no sequence, is a stored-data
+    fault (`StoredDataError`)."""
     cur = con.execute(
         ft.sequences_diagnostics_sql(
             ft.FEATURE_OUTPUT_TABLE, "feature_idx", sequences, "feature_idx"

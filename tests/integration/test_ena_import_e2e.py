@@ -19,17 +19,14 @@ import duckdb
 import pytest
 import pytest_asyncio
 import yaml
-from qiita_common.actions import ActionDefinition, WorkflowAction
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID, ActionDefinition, WorkflowAction
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import FailureType, WorkTicketState
 from qiita_common.models.ena_import import BatchItemState, DownloadSource, IntegrityCheck
 from qiita_control_plane.auth.principal import HumanUser
 from qiita_control_plane.dispatch import build_dispatch_semaphore
-from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import (
     _process_one_study,
     build_ena_import_study_semaphore,
@@ -465,7 +462,7 @@ async def test_batch_driver_to_register_files_to_ducklake_full_span(
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_runs_portal_counts", portal_from(by_run))
 
     mint_calls: list[tuple[int, int]] = []
 
@@ -614,7 +611,7 @@ async def test_run_list_import_ingests_only_the_listed_runs(
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_runs_portal_counts", portal_from(by_run))
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(
@@ -720,7 +717,9 @@ async def test_pool_with_a_permanently_failed_run_lands_the_rest_and_reads_compl
 
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", _stage)
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from({good_run: _RUN1_ROWS}))
+    monkeypatch.setattr(
+        ingest_ena_reads, "_runs_portal_counts", portal_from({good_run: _RUN1_ROWS})
+    )
 
     async def _local_mint(*, http, prep_sample_idx, count, work_ticket_idx):
         row = await postgres_pool.fetchrow(

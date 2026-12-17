@@ -240,6 +240,32 @@ async def test_list_references_filters_status(client):
     assert idx not in {row["reference_idx"] for row in resp_active.json()}
 
 
+async def test_list_references_filters_name_and_version(client):
+    """GET /reference?name=&version= returns exactly the one reference holding that
+    pair; a name alone returns every version of it; an unknown pair returns []."""
+    v1 = await _create_ref(client, "test-list-handle", version="1.0")
+    v2 = await _create_ref(client, "test-list-handle", version="2.0")
+    other = await _create_ref(client, "test-list-handle-other", version="1.0")
+    v1_idx = v1.json()["reference_idx"]
+    v2_idx = v2.json()["reference_idx"]
+
+    resp = await client.get(
+        URL_REFERENCE_PREFIX, params={"name": "test-list-handle", "version": "1.0"}
+    )
+    assert resp.status_code == 200
+    assert [row["reference_idx"] for row in resp.json()] == [v1_idx]
+
+    by_name = await client.get(URL_REFERENCE_PREFIX, params={"name": "test-list-handle"})
+    assert {row["reference_idx"] for row in by_name.json()} == {v1_idx, v2_idx}
+    assert other.json()["reference_idx"] not in {row["reference_idx"] for row in by_name.json()}
+
+    none = await client.get(
+        URL_REFERENCE_PREFIX, params={"name": "test-list-handle", "version": "9.9"}
+    )
+    assert none.status_code == 200
+    assert none.json() == []
+
+
 async def test_list_references_rejects_bad_status(client):
     """An out-of-enum status filter is a 422."""
     resp = await client.get(URL_REFERENCE_PREFIX, params={"status": "bogus"})
@@ -573,6 +599,26 @@ async def test_doget_feature_idx_omitted_signs_whole_reference(doget_ctx):
     assert resp.status_code == 201, resp.text
     payload = _decode_ticket_payload(resp.json()["ticket"])
     assert payload["filter"] == {"reference_idx": [ref]}
+
+
+async def test_doget_columns_sign_a_projection_where_the_table_takes_one(doget_ctx):
+    """`columns` ⇒ the ticket projects to them; a table that takes no projection, or a
+    column the table does not have, is refused (422) rather than signed."""
+    ref = await doget_ctx["seed_reference"]("active")
+    url = URL_REFERENCE_DOGET.format(reference_idx=ref)
+    resp = await doget_ctx["sa"].post(
+        url, json={"table": "reference_sequences", "columns": ["feature_idx", "sequence_length_bp"]}
+    )
+    assert resp.status_code == 201, resp.text
+    payload = _decode_ticket_payload(resp.json()["ticket"])
+    assert payload["columns"] == ["feature_idx", "sequence_length_bp"]
+    assert payload["filter"] == {"reference_idx": [ref]}
+    for body in (
+        {"table": "reference_sequence_chunks", "columns": ["feature_idx"]},
+        {"table": "reference_sequences", "columns": ["chunk_data"]},
+    ):
+        resp = await doget_ctx["sa"].post(url, json=body)
+        assert resp.status_code == 422, (body, resp.text)
 
 
 async def test_doget_indexing_reference_yields_ticket(doget_ctx):

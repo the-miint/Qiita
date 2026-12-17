@@ -14,6 +14,7 @@ from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.hashing import canonical_params_hash
 
 from ..actions.library import complete_empty_mask_sample
+from ..actions.reference import NamedReferenceMissing, hold_named_references
 from ..repositories.block import (
     MASK_SAMPLE_COMPLETED,
     MaskSampleInvalidated,
@@ -31,6 +32,7 @@ from ..repositories.mask_definition import (
     lock_active_mask,
     mint_mask_definition,
 )
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_membership import reference_sequence_set_hash
 from ._base import _log, _workflow_declares_action
 from ._record import fail_exhausted_hold, record_minted
@@ -230,9 +232,9 @@ async def _adapter_set_hashes(
     current = await reference_sequence_set_hash(db, reference_idx)
     if current is None:
         raise _submission_bad_input(
-            f"adapter reference {reference_idx} has no members in "
-            "qiita.reference_membership, but its adapter set materialized to "
-            f"{adapter_parquet}"
+            f"adapter reference {await reference_label(db, reference_idx)} has no members"
+            " in qiita.reference_membership, but its adapter set materialized to"
+            f" {adapter_parquet}"
         )
     return AdapterSetHashes(current=current, legacy=_adapter_set_hash_legacy(adapter_parquet))
 
@@ -549,6 +551,7 @@ async def _mint_read_mask(
 
     try:
         async with pool.acquire() as conn, conn.transaction():
+            await hold_named_references(conn, params)
             mask_row = await mint_and_hold(
                 conn,
                 mint=lambda: mint_mask_definition(
@@ -579,6 +582,8 @@ async def _mint_read_mask(
         # unhandled it reaches run_workflow's catch-all and is recorded as
         # UNKNOWN_PERMANENT, which tells the operator nothing.
         raise _submission_bad_input(exc.detail) from exc
+    except NamedReferenceMissing as exc:
+        raise _submission_bad_input(str(exc)) from exc
     except asyncpg.ForeignKeyViolationError as exc:
         raise _submission_bad_input(
             f"could not mint read mask: originator principal "

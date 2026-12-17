@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 
 import duckdb
+import pytest
+from qiita_common.parquet import parquet_source
 
 from qiita_compute_orchestrator import read_staging
 
@@ -60,7 +62,7 @@ def test_under_slurm_detected_ram_is_irrelevant(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# write_sorted_reads: the shared per-prep_sample writer.
+# write_read_parts: the shared per-prep_sample writer.
 #   - default mode (sequence_index verbatim): ingest_reads / ingest_ena_reads,
 #     whose intermediate is already per-prep_sample.
 #   - golay mode (ROW_NUMBER + per-prep_sample filter): golay_demux, whose demux
@@ -76,6 +78,9 @@ _OUT_COLS = [
     "sequence2",
     "qual2",
 ]
+
+
+_SOURCE_COLS = ["prep_sample_idx", "sequence_index", *_OUT_COLS[2:]]
 
 
 def _write_source(path: Path, rows: list[tuple], columns: list[str]) -> None:
@@ -95,13 +100,14 @@ def _write_source(path: Path, rows: list[tuple], columns: list[str]) -> None:
 def _read_out(path: Path) -> list[dict]:
     with duckdb.connect() as conn:
         cur = conn.execute(
-            f"SELECT {', '.join(_OUT_COLS)} FROM read_parquet('{path}') ORDER BY sequence_idx"
+            f"SELECT {', '.join(_OUT_COLS)} FROM read_parquet('{parquet_source(path)}') "
+            "ORDER BY sequence_idx"
         )
         names = [d[0] for d in cur.description]
         return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
-def test_write_sorted_reads_default_mode(tmp_path):
+def test_write_read_parts_default_mode(tmp_path):
     """ingest shape: sequence_idx = sequence_index + start - 1, verbatim."""
     src = tmp_path / "intermediate.parquet"
     _write_source(
@@ -114,7 +120,7 @@ def test_write_sorted_reads_default_mode(tmp_path):
         ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
     )
     out = tmp_path / "read.parquet"
-    read_staging.write_sorted_reads(src, 42, 100, out, tmp_path, 1, 1)
+    assert read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1) == 1
     rows = _read_out(out)
     assert [r["sequence_idx"] for r in rows] == [100, 101, 102]
     assert all(r["prep_sample_idx"] == 42 for r in rows)
@@ -123,7 +129,7 @@ def test_write_sorted_reads_default_mode(tmp_path):
     assert not (tmp_path / "read.parquet.partial").exists()
 
 
-def test_write_sorted_reads_golay_mode_renumbers_per_sample(tmp_path):
+def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
     """golay's pooled intermediate (numbered across ALL prep_samples) is re-numbered
     densely 1..count per prep_sample via ROW_NUMBER + a per-prep_sample filter, regardless
     of the gappy global sequence_index."""
@@ -137,18 +143,10 @@ def test_write_sorted_reads_golay_mode_renumbers_per_sample(tmp_path):
             (7, 4, "s7b", "TTTT", "IIII", None, None),
             (7, 5, "s7c", "ACAC", "IIII", None, None),
         ],
-        [
-            "prep_sample_idx",
-            "sequence_index",
-            "read_id",
-            "sequence1",
-            "qual1",
-            "sequence2",
-            "qual2",
-        ],
+        _SOURCE_COLS,
     )
     out = tmp_path / "read.parquet"
-    read_staging.write_sorted_reads(
+    read_staging.write_read_parts(
         src,
         7,
         500,
@@ -156,13 +154,105 @@ def test_write_sorted_reads_golay_mode_renumbers_per_sample(tmp_path):
         tmp_path,
         1,
         1,
-        local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
-        where_sql="prep_sample_idx = 7",
+        pooled=True,
     )
     rows = _read_out(out)
     assert [r["read_id"] for r in rows] == ["s7a", "s7b", "s7c"]
     assert [r["sequence_idx"] for r in rows] == [500, 501, 502]
     assert all(r["prep_sample_idx"] == 7 for r in rows)
+
+
+def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
+    """The pooled slice is `prep_sample_idx = ?` with the writer's own argument bound,
+    not caller SQL: a prep_sample absent from the pool fails loudly and publishes
+    nothing, and a present one gets only its own rows."""
+    src = tmp_path / "demuxed.parquet"
+    _write_source(
+        src,
+        [(70, 1, "s70", "AAAA", "IIII", None, None), (7, 2, "s7", "CCCC", "IIII", None, None)],
+        _SOURCE_COLS,
+    )
+    out = tmp_path / "read.parquet"
+    with pytest.raises(ValueError, match="no reads to write for prep_sample 8"):
+        read_staging.write_read_parts(src, 8, 1, out, tmp_path, 1, 1, pooled=True)
+    assert not out.exists()
+    read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, pooled=True)
+    assert [r["read_id"] for r in _read_out(out)] == ["s7"]
+
+
+def _many_reads(path: Path, n: int, *, gap_at: int | None = None) -> None:
+    """`n` reads with a dense 1..n `sequence_index`, written out of order, or with one
+    index skipped at `gap_at`."""
+    gap = gap_at if gap_at is not None else n + 1
+    with duckdb.connect() as conn:
+        conn.execute(
+            f"COPY (SELECT i + (CASE WHEN i >= {gap} THEN 1 ELSE 0 END) "
+            f"AS sequence_index, 'r' || i AS read_id, repeat(md5(i::VARCHAR), 4) AS sequence1, "
+            f"NULL::UTINYINT[] AS qual1, NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2 "
+            f"FROM range(1, {n} + 1) t(i) ORDER BY hash(i)) TO '{path}' (FORMAT PARQUET)"
+        )
+
+
+def test_write_read_parts_writes_ordered_parts_with_disjoint_ranges(tmp_path, monkeypatch):
+    """Each part is sorted, every part's range sits below the next one's, and together
+    they hold every read once, even from an intermediate written out of order."""
+    src = tmp_path / "intermediate.parquet"
+    _many_reads(src, 20_000)
+    monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 500_000)
+    out = tmp_path / "read.parquet"
+    parts = read_staging.write_read_parts(src, 42, 1_000, out, tmp_path, 1, 2)
+    assert parts > 2
+    with duckdb.connect() as conn:
+        conn.execute("SET preserve_insertion_order=true")
+        ranges = conn.execute(
+            f"SELECT min(sequence_idx), max(sequence_idx), count(*) "
+            f"FROM read_parquet('{out}/*.parquet', filename=true) "
+            "GROUP BY filename ORDER BY filename"
+        ).fetchall()
+        steps = conn.execute(
+            f"SELECT count(*) FILTER (WHERE d <> 1) FROM (SELECT sequence_idx - lag(sequence_idx) "
+            f"OVER (ORDER BY filename, file_row_number) AS d FROM read_parquet('{out}/*.parquet', "
+            "filename=true, file_row_number=true))"
+        ).fetchone()[0]
+    assert len(ranges) == parts
+    assert ranges[0][0] == 1_000 and ranges[-1][1] == 20_999
+    assert all(a[1] < b[0] for a, b in zip(ranges, ranges[1:]))
+    assert sum(r[2] for r in ranges) == 20_000
+    assert steps == 0, "rows at rest are not in sequence_idx order"
+    assert not (tmp_path / "read.parquet.partial").exists()
+
+
+def test_write_read_parts_refuses_an_index_with_a_gap_and_publishes_nothing(tmp_path, monkeypatch):
+    """The slicing assumes a dense local index; a gap would drop a read silently, so
+    the row count is checked and nothing is published."""
+    src = tmp_path / "intermediate.parquet"
+    _many_reads(src, 5_000, gap_at=2_500)
+    monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 100_000)
+    out = tmp_path / "read.parquet"
+    with pytest.raises(ValueError, match="dropped rows"):
+        read_staging.write_read_parts(src, 42, 1, out, tmp_path, 1, 2)
+    assert not out.exists()
+    assert not (tmp_path / "read.parquet.partial").exists()
+
+
+def test_link_read_parts_links_each_part_or_a_single_file(tmp_path):
+    parts = tmp_path / "durable" / "read.parquet"
+    parts.mkdir(parents=True)
+    for name in ("part_00000.parquet", "part_00001.parquet"):
+        (parts / name).write_bytes(name.encode())
+    single = tmp_path / "older" / "read.parquet"
+    single.parent.mkdir()
+    single.write_bytes(b"one file")
+    register = tmp_path / "register"
+    register.mkdir()
+    read_staging.link_read_parts(parts, register, 7)
+    read_staging.link_read_parts(single, register, 8)
+    assert sorted(p.name for p in register.iterdir()) == [
+        "7_part_00000.parquet",
+        "7_part_00001.parquet",
+        "8.parquet",
+    ]
+    assert os.stat(register / "8.parquet").st_ino == os.stat(single).st_ino
 
 
 def test_hardlink_shares_inode(tmp_path):

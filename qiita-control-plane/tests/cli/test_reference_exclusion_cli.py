@@ -17,6 +17,8 @@ from qiita_common.api_paths import (
     URL_REFERENCE_EXCLUSION_SYNC,
 )
 
+from .conftest import fake_reference
+
 
 def _fake_request_capturing(captured, response_json):
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
@@ -130,7 +132,7 @@ def test_admin_parser_has_no_list_subcommand():
 
     parser = _build_parser()
     with pytest.raises(SystemExit):
-        parser.parse_args(["reference", "exclusion", "list", "--reference-idx", "3"])
+        parser.parse_args(["reference", "exclusion", "list", "--reference", *fake_reference(3)])
 
 
 def test_user_parser_wires_exclusion_list():
@@ -138,9 +140,9 @@ def test_user_parser_wires_exclusion_list():
     from qiita_control_plane.cli.user._parser import _build_parser
 
     parser = _build_parser()
-    lst = parser.parse_args(["reference", "exclusion", "list", "--reference-idx", "3"])
+    lst = parser.parse_args(["reference", "exclusion", "list", "--reference", *fake_reference(3)])
     assert lst.handler is rex._handle_exclusion_list
-    assert lst.reference_idx == 3
+    assert lst.reference == fake_reference(3)
 
 
 def test_user_parser_has_no_write_subcommands():

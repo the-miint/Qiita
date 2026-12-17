@@ -34,6 +34,7 @@ from qiita_common.actions import (
 )
 from qiita_common.api_paths import LibraryPrimitive
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.models import (
     HOST_CONTIG_EXCLUSION,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
@@ -4539,7 +4540,8 @@ async def test_resolve_host_filter_two_reference_minimap2_missing_its_index(
 
 
 async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres_pool):
-    """An unknown host_rype_reference_idx → BAD_INPUT naming the field."""
+    """An unknown host_rype_reference_idx → BAD_INPUT naming the field, not the idx:
+    fastq-to-parquet is open to the `user` role, whose CLI never shows a reference_idx."""
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     with pytest.raises(BackendFailure) as ei:
@@ -4551,7 +4553,8 @@ async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres
             },
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
-    assert "host_rype_reference_idx" in ei.value.reason
+    assert "the reference given as host_rype_reference_idx does not exist" in ei.value.reason
+    assert "999999999" not in ei.value.reason
 
 
 async def test_resolve_host_filter_two_reference_rejects_mixed_layouts(
@@ -4696,6 +4699,34 @@ async def test_resolve_qc_adapters_writes_parquet(
     assert rows == [(7, "AGATGGGG"), (9, "CTGTCTC")]
 
 
+async def test_resolve_qc_adapters_fetch_failure_names_the_reference(
+    postgres_pool, reference_idx, tmp_path, monkeypatch
+):
+    """A DoGet failure's reason names the adapter reference by name and version: the
+    ticket is fastq-to-parquet's, a workflow the `user` role runs."""
+    from qiita_control_plane import runner
+
+    await _make_adapter_reference(postgres_pool, reference_idx)
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+
+    def fail(_url, _ticket):
+        raise RuntimeError("data plane down")
+
+    monkeypatch.setattr(runner, "_do_get_reference_sequence_chunks", fail)
+    with pytest.raises(BackendFailure) as ei:
+        await runner._resolve_qc_adapters(
+            postgres_pool,
+            default_adapter_reference_idx=reference_idx,
+            data_plane_url="grpc://unused",
+            signing_key=b"x" * 32,
+            workspace=tmp_path,
+        )
+    assert f"adapter sequences for reference {name} {version} from" in ei.value.reason
+    assert f"reference {reference_idx} " not in ei.value.reason
+
+
 async def test_resolve_qc_adapters_unconfigured(postgres_pool, tmp_path):
     """No configured default → SUBMISSION BAD_INPUT (no DB lookup needed)."""
     from qiita_control_plane import runner
@@ -4804,6 +4835,11 @@ async def test_resolve_sortmerna_ref_non_active(postgres_pool, reference_idx, tm
     )
     assert "'pending'" in failure.reason
     assert "SortMeRNA" in failure.reason
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    # amplicon is open to users, so the refusal names the reference as they do.
+    assert f"reference {name} {version} status is 'pending'" in failure.reason
 
 
 async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tmp_path):
@@ -4987,9 +5023,10 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
 
     captured: dict = {}
 
-    def fake_sign(*, table, filter, secret):
+    def fake_sign(*, table, filter, columns, secret):
         captured["table"] = table
         captured["filter"] = filter
+        captured["columns"] = columns
         return b"ticket-bytes"
 
     def fake_doget(_url, _ticket, out_path):
@@ -5017,8 +5054,9 @@ async def test_stage_shard_roster_scopes_ticket_to_shard(
             signing_key=b"x" * 16,
             workspace=tmp_path,
         )
-        assert captured["table"] == "reference_sequences"
+        assert captured["table"] == REFERENCE_SEQUENCES_TABLE
         assert captured["filter"]["reference_idx"] == [reference_idx]
+        assert captured["columns"] == ["feature_idx", "sequence_length_bp"]
         # Exactly shard 0's features — not shard 1's, not the NULL-shard one.
         assert sorted(captured["filter"]["feature_idx"]) == sorted([fA, fB])
         assert out == {
@@ -5475,7 +5513,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         backend = FakeBackendClient()  # no step should run; resolution fails first
         # run_workflow marks the ticket FAILED AND re-raises (same as any
         # submission-stage failure), so assert both the raise and the row.
-        with pytest.raises(BackendFailure, match="999999999"):
+        with pytest.raises(BackendFailure, match="host_reference_idx does not exist"):
             await _run(work_ticket_idx, postgres_pool, backend, tmp_path / "ws")
 
         row = await postgres_pool.fetchrow(
@@ -5488,7 +5526,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         assert row["failure_type"] == "permanent"
         assert row["failure_stage"] == "submission"
         assert row["failure_step_name"] is None
-        assert "999999999" in row["failure_reason"]
+        assert "host_reference_idx does not exist" in row["failure_reason"]
         # Resolution failed before the step loop — no step was dispatched.
         assert backend.calls == []
     finally:

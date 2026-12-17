@@ -8,10 +8,10 @@ two seams are faked: `_stage_run_reads` (the whole `read_ena_sequences` seam —
 ENA resolution + HTTP download) is replaced with an inline DuckDB COPY (no
 network, no fixture), and `mint_sequence_range` calls `qiita.mint_sequence_range`
 directly via `postgres_pool` so the minted range is REAL. Everything else
-(write_sorted_reads/hardlink, register-files against a real data plane) is real.
+(write_read_parts/link_read_parts, register-files against a real data plane) is real.
 
 Parity note: `ingest_ena_reads` and `ingest_reads` share
-`read_staging.write_sorted_reads`/`hardlink` verbatim, so the "identical to the
+`read_staging.write_read_parts`/`link_read_parts` verbatim, so the "identical to the
 bcl-convert path" claim is CODE IDENTITY. The real ENA network fetch is out of
 scope here — that is `test_ingest_ena_reads.py`'s job (plus its live smoke).
 """
@@ -171,8 +171,8 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
 ):
     """End-to-end: two runs (one paired, one single-end) fetched via the
     monkeypatched `_stage_run_reads` seam, minted through the real
-    `qiita.mint_sequence_range`, written by the real `write_sorted_reads` /
-    `hardlink` pipeline, and registered into the real DuckLake `read` table.
+    `qiita.mint_sequence_range`, written by the real `write_read_parts` /
+    `link_read_parts` pipeline, and registered into the real DuckLake `read` table.
     Then proves STORED ONCE: re-registering under the SAME work_ticket_idx is
     refused by the data plane (colliding lake filename), row count unchanged."""
     from qiita_compute_orchestrator import sequence_range_retry
@@ -215,7 +215,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
     }
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_runs_portal_counts", portal_from(by_run))
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),
@@ -320,7 +320,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
     finally:
         conn.close()
 
-    # A re-run of the same ticket reuses the durable read.parquet and replaces the
+    # A re-run of the same ticket reuses the durable read parts and replaces the
     # ticket's own lake rows, so the reads are stored once.
     outputs2 = await ingest_ena_reads.execute(inputs, tmp_path / "ws2")
     assert sorted(mint_calls) == [

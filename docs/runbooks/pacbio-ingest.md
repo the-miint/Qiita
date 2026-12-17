@@ -61,16 +61,12 @@ qiita submit-pacbio-ingest \
   name they create a second pool. A prep_sample whose reads a completed job
   already loaded is reported `skipped` too, naming that job.
 
-## `pool-completion` will not tell you the load finished
+## Reading `pool-completion` for a PacBio pool
 
-It reports on two later things, not on the load. Its per-sequenced_sample counts are
-about read masking — PacBio runs **are** host-filtered, exactly like Illumina
-ones, via `qiita submit-host-filter-pool`; you just have not done it yet at this
-point. Its `demux_state` is about Illumina demultiplexing, which PacBio never
-does at all, because the instrument delivers the reads already demultiplexed.
-
-So a freshly loaded PacBio pool reads `samples_not_submitted: N` and
-`demux_state: not_submitted`. The first means "not masked yet" and changes once
-you mask; the second never changes. Because it never changes, **`fully_processed`
-stays `false` for a PacBio pool forever** — use `complete` as the signal that the
-sequenced_samples are done instead.
+The `ingest_*` counts say whether the load finished: `ingest_complete` is `true`
+once every prep_sample's reads are stored or were found empty. `demux_state` reads
+`not_applicable`, since the instrument delivers the reads already demultiplexed.
+PacBio metagenomic runs **are** host-filtered, exactly like Illumina ones, via
+`qiita submit-host-filter-pool`, so `fully_processed` turns `true` only once that
+masking finishes; an amplicon pool is done once loaded. A pool whose prep_samples
+were all found empty is not done.

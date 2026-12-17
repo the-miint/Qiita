@@ -21,7 +21,8 @@ _SAMPLES = [
     {"export_id": "QM1", "biosample": "QB1"},
     {"export_id": "QM2", "biosample": "QB2"},
 ]
-_PARAMETERS = {"trim": 150, "orient_primer": False}
+_REFERENCE = {"name": "silva", "version": "138"}
+_PARAMETERS = {"trim": 150, "orient_primer": False, "sortmerna_reference": _REFERENCE}
 
 
 def _body(values, features, taxonomy=None):
@@ -142,18 +143,26 @@ def test_an_amplicon_bundle_maps_each_handle_to_sequence_and_md5(monkeypatch, tm
 
 def test_parameters_are_sent_typed_and_recorded(monkeypatch, tmp_path):
     """`--parameter KEY=VALUE` reads VALUE as JSON where it parses (150, false) and as a
-    string otherwise; the manifest records the settings the table's runs share."""
+    string otherwise, a reference as its handle; the manifest records the settings the
+    table's runs share."""
     out, sent = _run(
         monkeypatch,
         tmp_path,
         _values([("QM1", "QF1", 5.0)]),
         _features([("QF1", "ACGT")]),
-        extra=["--parameter", "trim=150", "--parameter", "orient_primer=false"],
+        extra=[
+            "--parameter",
+            "trim=150",
+            "--parameter",
+            "orient_primer=false",
+            "--parameter",
+            f"sortmerna_reference={json.dumps(_REFERENCE)}",
+        ],
     )
     assert sent == [
         {
             "method": "amplicon",
-            "parameters": {"trim": 150, "orient_primer": False},
+            "parameters": _PARAMETERS,
             "study": {"value": "QS3"},
         }
     ]
@@ -544,39 +553,17 @@ def test_a_sylph_bundle_has_no_sequence_companion_and_records_its_value(monkeypa
     assert "table.sequences.parquet" not in manifest["files"]
 
 
-def test_sylph_reference_idx_is_sent_as_the_parameter_and_answered_by_handle(monkeypatch, tmp_path):
+def test_the_sylph_reference_is_sent_and_answered_by_handle(monkeypatch, tmp_path):
+    handle = '{"name": "wol", "version": "3"}'
     out, sent = _run_sylph(
         monkeypatch,
         tmp_path,
         _sylph_body(_values([("QM1", "GCF_1", 60.0)])),
-        extra=["--value", "taxonomic_abundance", "--sylph-reference-idx", "18"],
+        extra=["--value", "taxonomic_abundance", "--parameter", f"sylph_reference={handle}"],
     )
-    assert sent[0]["parameters"] == {"sylph_reference_idx": 18}
+    assert sent[0]["parameters"] == {"sylph_reference": {"name": "wol", "version": "3"}}
     manifest = json.loads(out.with_name("table.manifest.json").read_text())
     assert manifest["parameters"] == {"sylph_reference": {"name": "wol", "version": "3"}}
-    assert "18" not in json.dumps(manifest)
-
-
-def test_sylph_reference_idx_named_twice_is_refused(monkeypatch, tmp_path, capsys):
-    extra = ["--sylph-reference-idx", "18", "--parameter", "sylph_reference_idx=19"]
-    _, sent = _run_sylph(
-        monkeypatch,
-        tmp_path,
-        _sylph_body(_values([])),
-        extra=["--value", "taxonomic_abundance", *extra],
-        rc=1,
-    )
-    assert sent == []
-    assert "--parameter names sylph_reference_idx more than once" in capsys.readouterr().err
-
-
-def test_sylph_reference_idx_is_refused_for_another_method(monkeypatch, tmp_path, capsys):
-    _, sent = _run(monkeypatch, tmp_path, None, None, ["--sylph-reference-idx", "18"], rc=1)
-    assert sent == []
-    assert (
-        "--sylph-reference-idx is for --method sylph-profile, not amplicon"
-        in capsys.readouterr().err
-    )
 
 
 def test_a_sylph_bundle_carries_each_genomes_lineage(monkeypatch, tmp_path):

@@ -332,7 +332,7 @@ async def test_wet_lab_admin_cannot_mint_a_successor(ctx):
 
 
 async def test_a_mask_minted_with_explicit_references_takes_explicit_ones(ctx):
-    """(S, no second stage) is a submission's explicit `--host-rype-reference-idx S`,
+    """(S, no second stage) is a submission's explicit `--host-rype-reference` naming S,
     which no profile named. Named explicitly, its successor is the mask that the same
     submission naming D mints."""
     original = await ctx["submit"](ctx["old"], None, adapters=True)

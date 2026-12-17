@@ -48,6 +48,15 @@ class ReferenceHandle(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]
     version: Annotated[str, Field(min_length=1, max_length=MAX_VERSION_LENGTH)]
 
+    def label(self) -> str:
+        """`name version`, how a message names the reference."""
+        return f"{self.name} {self.version}"
+
+
+# How a message names a reference_idx no row holds: a deleted reference, or an idx that
+# never named one.
+MISSING_REFERENCE_LABEL = "(no such reference)"
+
 
 class ReadMaskReason(StrEnum):
     """Why a read is kept or dropped by a read mask.
@@ -469,19 +478,11 @@ class SylphDatabaseDeleteResponse(BaseModel):
 class ReferenceDeleteResponse(BaseModel):
     """Summary of a full reference purge across Postgres, DuckLake, and disk.
 
-    Counts are the Postgres rows removed by the cascade; `orphan_feature_count`
-    is the subset of this reference's features that nothing else still claimed,
-    and so were deleted from `qiita.feature`. `artifacts_removed` reflects the
-    orchestrator cleanup.
-
-    A reference claims a feature in two ways, and `orphan_feature_count` spans
-    both: as a MEMBER (`membership_deleted`) and as an ANNOTATED INTERVAL
-    (`annotation_deleted`). An assembly claims one too — a contig whose bytes match
-    a reference sequence carries the same `feature_idx` — and such a feature is
-    retained, so it is outside this count. The DuckLake sequence tables are purged
-    on the narrower rule of no surviving REFERENCE claim, so a feature retained for
-    an assembly still loses its `reference_sequences` rows (its contig bytes live in
-    `assembled_sequence`); this count does not report that.
+    The `*_deleted` counts are the Postgres rows removed by the cascade;
+    `orphan_feature_count` counts this reference's features that no other reference
+    and no assembly claims; their genome links were removed (see
+    `delete_reference_cascade`). No `qiita.feature` row is deleted.
+    `artifacts_removed` reflects the orchestrator cleanup.
 
     `annotation_term_deleted` counts ORPHANED terms — a term is global, shared across
     every reference that cites it, so it goes only once no surviving annotation

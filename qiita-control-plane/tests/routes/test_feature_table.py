@@ -26,13 +26,18 @@ from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.auth_constants import Scope
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
+from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import CLASSIFYING_REFERENCE_KINDS, ReferenceStatus
 from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories import IncompleteMintError
-from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.repositories.processing import (
+    mint_processing,
+    transition_processing_status,
+)
 from qiita_control_plane.testing.db_seeds import (
+    seed_bare_reference,
     seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
 )
@@ -62,6 +67,18 @@ async def _mint_run(db, owner_idx, prep_sample_idxs, **params):
         owner_idx,
     )
     return run["processing_idx"]
+
+
+async def _deprecate(db, processing_idxs, by_idx):
+    for processing_idx in processing_idxs:
+        await transition_processing_status(
+            db,
+            processing_idx=processing_idx,
+            status=ProcessingStatus.DEPRECATED,
+            reason="test",
+            superseded_by=None,
+            principal_idx=by_idx,
+        )
 
 
 @pytest.fixture
@@ -228,7 +245,11 @@ async def test_one_answer_carries_the_columns_values_and_features(role_keyed_cli
     assert samples["method"] == "amplicon"
     assert samples["value_kind"] == "count"
     # The settings the table's runs share, whether or not the request named them.
-    assert samples["parameters"] == {"trim": 150, "orient_primer": False}
+    assert samples["parameters"] == {
+        "trim": 150,
+        "orient_primer": False,
+        "sortmerna_reference": None,
+    }
     assert samples["samples"] == [
         {"export_id": qm, "biosample": await _qb(db, p)} for qm, p in zip(qms, cohort, strict=True)
     ]
@@ -270,24 +291,121 @@ async def test_a_column_is_its_qm_and_the_accession_names_its_biosample(
         await _set_accession(db, run["ps_a"], None)
 
 
-async def test_one_prep_sample_in_two_matching_runs_is_two_columns(
-    role_keyed_clients, amplicon_run
+@pytest.fixture
+async def sortmerna_references(role_keyed_clients, pool_alignment_seed):
+    """Two SortMeRNA references, each named by its public (name, version)."""
+    db, seed = role_keyed_clients["pool"], pool_alignment_seed
+    refs = [
+        dict(
+            await db.fetchrow(
+                "SELECT reference_idx, name, version FROM qiita.reference WHERE reference_idx = $1",
+                await seed_bare_reference(db, label="sortmerna", created_by_idx=seed["owner_idx"]),
+            )
+        )
+        for _ in range(2)
+    ]
+    yield refs
+    # A run's params hold no foreign key, so the references go in any order with them.
+    await db.execute(
+        "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])",
+        [r["reference_idx"] for r in refs],
+    )
+
+
+def _handle(ref):
+    return {"name": ref["name"], "version": ref["version"]}
+
+
+async def test_one_prep_sample_in_two_runs_over_one_reference_is_two_columns(
+    role_keyed_clients, amplicon_run, sortmerna_references
 ):
-    """Two comparable runs that both processed ps_a: two processed samples, so two
-    columns, each under its own QM."""
+    """Two runs over one SortMeRNA reference, of two workflow versions, that both
+    processed ps_a: two processed samples, so two columns, each under its own QM. Naming
+    the reference leaves out the fixture's run, which records none, and the answer
+    reports it by its handle."""
     run, db = amplicon_run, role_keyed_clients["pool"]
-    second = await _mint_run(db, run["owner_idx"], [run["ps_a"]])
-    run["runs"].append(second)
-    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
+    ref = sortmerna_references[0]
+    first, second = [
+        await _mint_run(
+            db,
+            run["owner_idx"],
+            [run["ps_a"]],
+            version=version,
+            sortmerna_reference_idx=ref["reference_idx"],
+        )
+        for version in ("1.0.0", "1.1.0")
+    ]
+    run["runs"] += [first, second]
+    body = _body(biosamples=_qbs(run, "ps_a"), sortmerna_reference=_handle(ref))
+    resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 200, resp.text
-    assert set(_answer(resp)[1].column("sample").to_pylist()) == {
-        await _qm(db, run["processing_idx"], run["ps_a"]),
+    samples, values, _ = _answer(resp)
+    assert samples["parameters"]["sortmerna_reference"] == _handle(ref)
+    assert set(values.column("sample").to_pylist()) == {
+        await _qm(db, first, run["ps_a"]),
         await _qm(db, second, run["ps_a"]),
     }
     assert {(t, tuple(r)) for t, r, _ in run["fetched"]} == {
-        (t, tuple(sorted([run["processing_idx"], second])))
-        for t in (AMPLICON_MEMBERSHIP_VISIBLE_TABLE, AMPLICON_SEQUENCE_TABLE)
+        (t, (first, second)) for t in (AMPLICON_MEMBERSHIP_VISIBLE_TABLE, AMPLICON_SEQUENCE_TABLE)
     }
+
+
+async def test_runs_over_different_sortmerna_references_are_refused_by_name(
+    role_keyed_clients, amplicon_run, sortmerna_references
+):
+    """A SortMeRNA reference filters for one target gene, so runs over two may hold two
+    genes: the refusal names each reference by its name and version, never its idx."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    for ref in sortmerna_references:
+        run["runs"].append(
+            await _mint_run(
+                db, run["owner_idx"], [run["ps_a"]], sortmerna_reference_idx=ref["reference_idx"]
+            )
+        )
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    for ref in sortmerna_references:
+        assert f"{ref['name']} {ref['version']}" in detail, detail
+    assert "none recorded" in detail and "sortmerna_reference_idx" not in detail, detail
+    assert run["fetched"] == []
+
+
+async def test_a_reference_since_deleted_is_refused_as_one(
+    role_keyed_clients, amplicon_run, sortmerna_references
+):
+    """A run's params keep a deleted reference's idx, which names nothing to cite: alone
+    it is refused, and among other references it is named as deleted."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    gone, kept = sortmerna_references
+    for ref in (gone, kept):
+        run["runs"].append(
+            await _mint_run(
+                db, run["owner_idx"], [run["ps_a"]], sortmerna_reference_idx=ref["reference_idx"]
+            )
+        )
+    await db.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", gone["reference_idx"])
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
+    assert resp.status_code == 409, resp.text
+    assert "a reference since deleted" in resp.json()["detail"], resp.text
+
+    await _deprecate(db, [run["processing_idx"], run["runs"][-1]], run["owner_idx"])
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
+    assert resp.status_code == 409, resp.text
+    assert "since deleted, so the table cannot name it" in resp.json()["detail"], resp.text
+    assert run["fetched"] == []
+
+
+async def test_a_reference_no_reference_carries_404s(role_keyed_clients, amplicon_run):
+    run = amplicon_run
+    body = _body(
+        biosamples=_qbs(run, "ps_a"),
+        sortmerna_reference={"name": f"sortmerna-{uuid.uuid4().hex[:8]}", "version": "1.0"},
+    )
+    resp = await _post(role_keyed_clients["wet"], body)
+    assert resp.status_code == 404, resp.text
+    assert "no reference named" in resp.json()["detail"], resp.text
+    assert run["fetched"] == []
 
 
 async def test_values_outside_the_cohorts_run_and_prep_sample_pairs_are_dropped(
@@ -363,13 +481,7 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     run, db = amplicon_run, role_keyed_clients["pool"]
     other = await _mint_run(db, run["owner_idx"], [run["ps_a"]], trim=100)
     run["runs"].append(other)
-    await db.execute(
-        "UPDATE qiita.processing SET status = 'deprecated', deprecated_at = now(),"
-        " deprecated_by_idx = $2, deprecation_reason = 'test'"
-        " WHERE processing_idx = $1",
-        other,
-        run["owner_idx"],
-    )
+    await _deprecate(db, [other], run["owner_idx"])
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
     assert resp.status_code == 200, resp.text
     assert set(_answer(resp)[1].column("sample").to_pylist()) == {
@@ -382,8 +494,10 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     [
         ({"method": "long-read-assembly"}, "serves amplicon"),
         ({"reference": "gg2"}, "takes the parameters"),
+        ({"sortmerna_reference": 7}, "take a reference's name and version"),
+        ({"trim": {"name": "a", "version": "1"}}, "take a reference's name and version"),
     ],
-    ids=["unserved method", "unknown parameter"],
+    ids=["unserved method", "unknown parameter", "reference by idx", "reference for a value"],
 )
 async def test_refuses_what_the_method_does_not_take(
     role_keyed_clients, amplicon_run, body, fragment
@@ -745,28 +859,48 @@ async def test_values_and_sequences_read_at_different_times_502_to_retry(
     assert "retry" in resp.json()["detail"]
 
 
-async def test_a_refused_table_mints_nothing(role_keyed_clients, amplicon_run, monkeypatch):
+def _repeated(sequences: pa.Table) -> pa.Table:
+    return pa.concat_tables([sequences, sequences])
+
+
+def _no_sequence(value):
+    def _strip(sequences: pa.Table) -> pa.Table:
+        return sequences.set_column(
+            2, "sequence", pa.array([value] * sequences.num_rows, pa.string())
+        )
+
+    return _strip
+
+
+@pytest.mark.parametrize(
+    ("fault", "detail"),
+    [
+        (_repeated, "more than one sequence row"),
+        (_no_sequence(None), "with no sequence"),
+        (_no_sequence(""), "with no sequence"),
+    ],
+    ids=["repeated row", "NULL sequence", "empty sequence"],
+)
+async def test_a_refused_table_mints_nothing(
+    role_keyed_clients, amplicon_run, monkeypatch, fault, detail
+):
     """A stored-data fault is refused before the mint, so no permanent handle is left for
-    a table that was never published: a repeated sequence row is a 500 saying so."""
+    a table that was never published: a 500 saying which fault."""
     fetch, minted = amplicon_run["fetch"], []
 
-    def _repeated(**kwargs):
+    def _faulty(**kwargs):
         table = fetch(**kwargs)
-        return (
-            pa.concat_tables([table, table])
-            if kwargs["table"] == AMPLICON_SEQUENCE_TABLE
-            else table
-        )
+        return fault(table) if kwargs["table"] == AMPLICON_SEQUENCE_TABLE else table
 
     async def _mint(*_, **kwargs):
         minted.append(kwargs["feature_idx"])
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_repeated))
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_faulty))
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
     run = amplicon_run
     resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 500, resp.text
-    assert "more than one sequence row" in resp.json()["detail"]
+    assert detail in resp.json()["detail"]
     assert minted == []
 
 

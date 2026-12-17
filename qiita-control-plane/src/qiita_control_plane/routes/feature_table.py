@@ -42,7 +42,6 @@ from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
-from ..repositories.reference import fetch_reference_by_handle
 from ..repositories.reference_membership import fetch_genome_members
 from ..stored_feature_table import (
     Cohort,
@@ -55,6 +54,7 @@ from ..stored_feature_table import (
     mint_feature_labels,
     open_table,
     open_taxonomy,
+    reference_by_handle,
     resolve_cohort,
     resolve_scope,
     source_of,
@@ -140,16 +140,16 @@ def _stage_taxonomy(
     )
 
 
+@raises(*CohortError.STATUSES)
 async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
     """The `reference_idx` of the reference that `handle` names, refused unless its data
     is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
     `CLASSIFYING_REFERENCE_KINDS`, and it is not a host reference, which is used to remove
     host reads and has no taxonomy."""
-    row = await fetch_reference_by_handle(pool, handle)
-    if row is None:
-        raise HTTPException(
-            status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
-        )
+    try:
+        row = await reference_by_handle(pool, handle)
+    except CohortError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     require_servable_reference(row["status"])
     if row["kind"] not in CLASSIFYING_REFERENCE_KINDS or row["is_host"]:
         what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"

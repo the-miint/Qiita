@@ -32,14 +32,13 @@ from qiita_common.models.study import StudyLookupKey
 # and a request names which one when its method stores more than one.
 FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abundance"]
 
-# A method parameter's value in a request. Strict, because a parameter matches a run's
-# stored setting as JSON compares them: "150" is not 150, and true is not 1. Finite,
-# because Postgres JSON has no NaN or Infinity to compare against. A parameter naming a
-# reference takes its reference_idx, as the run stores it.
+# A method parameter's value. Strict, because a parameter matches a run's stored setting
+# as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
+# JSON has no NaN or Infinity to compare against.
 FeatureTableParameter = (
     StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
 )
-# A setting the runs share, as an answer names it: a reference by its public handle.
+# A parameter or shared setting: a reference-valued one is the reference's public handle.
 FeatureTableSetting = FeatureTableParameter | ReferenceHandle
 
 
@@ -80,7 +79,8 @@ class FeatureTableRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     method: NonBlankText
-    parameters: dict[str, FeatureTableParameter] = Field(default_factory=dict)
+    # A reference-valued parameter names the reference by its public handle.
+    parameters: dict[str, FeatureTableSetting] = Field(default_factory=dict)
     # Which of the method's stored values the table carries; may be omitted when the
     # method stores only one.
     value: FeatureTableValueKind | None = None
@@ -116,10 +116,8 @@ class FeatureTableSamples(BaseModel):
     # The runs' method (`qiita.processing.workflow`) and what its values are.
     method: str
     value_kind: FeatureTableValueKind
-    # The settings the runs share, one per setting the method merges on, whether or not
-    # the request named it; None where the runs store none. A reference is keyed by the
-    # answer's name for it (`sylph_reference`), not the request's (`sylph_reference_idx`),
-    # and valued by its handle.
+    # The settings the runs share, one per parameter the method takes, whether or not
+    # the request named it; None where the runs store none.
     parameters: dict[str, FeatureTableSetting | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None

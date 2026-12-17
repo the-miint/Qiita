@@ -58,14 +58,12 @@ from qiita_common.models import (
 
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
+from .._reference_handle import ReferenceHandles, argument_label, reference_label
 from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 
-# The bundled bcl-convert submission flow's action_id. Its version, below, is pinned
-# here so it does not drift from the workflow YAML the operator's deploy
-# syncs into qiita.action; bumping the workflow major version is a coordinated
-# change.
-_BCL_CONVERT_ACTION_ID = BCL_CONVERT_ACTION_ID
-
+# The bcl-convert version the bundled submission flow submits, pinned so it does
+# not drift from the workflow YAML the operator's deploy syncs into qiita.action;
+# bumping the workflow major version is a coordinated change.
 _BCL_CONVERT_ACTION_VERSION = "1.0.0"
 
 # action_id for the submit-host-filter-pool fan-out — imported from the shared
@@ -470,7 +468,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
             for r in per_sample_results
         ]
         ticket_body = WorkTicketCreateRequest(
-            action_id=_BCL_CONVERT_ACTION_ID,
+            action_id=BCL_CONVERT_ACTION_ID,
             action_version=_BCL_CONVERT_ACTION_VERSION,
             scope_target={
                 "kind": ScopeTargetKind.SEQUENCED_POOL.value,
@@ -551,7 +549,7 @@ def _assert_host_reference_ready(
     )
     if reference.get("status") != ReferenceStatus.ACTIVE.value:
         sys.stderr.write(
-            f"{flag} host reference {reference_idx} is not active"
+            f"{flag} host reference {reference_label(reference)} is not active"
             f" (status={reference.get('status')!r}); load it to completion"
             " before host-filtering\n"
         )
@@ -565,7 +563,7 @@ def _assert_host_reference_ready(
     index_types = {row["index_type"] for row in indexes}
     if index_type not in index_types:
         sys.stderr.write(
-            f"{flag} host reference {reference_idx} has no {index_type!r} index"
+            f"{flag} host reference {reference_label(reference)} has no {index_type!r} index"
             f" (has {sorted(index_types)}); build it with host-reference-add\n"
         )
         sys.exit(1)
@@ -602,6 +600,7 @@ def _dry_run_summary(
     samples: list[dict],
     decisions: dict[str, SampleHostFilter],
     sequenced_pool_idx: int,
+    handles: ReferenceHandles,
 ) -> dict:
     """Print what the submission WOULD do, per sample, and return the summary dict.
 
@@ -623,9 +622,9 @@ def _dry_run_summary(
     for decision, item_ids in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         blanks = sum(1 for i in item_ids if is_control.get(i))
         if decision.enabled:
-            what = f"host_filter -> rype {decision.rype_reference_idx}"
+            what = f"host_filter -> rype {handles.label(decision.rype_reference_idx)}"
             if decision.minimap2_reference_idx is not None:
-                what += f" + minimap2 {decision.minimap2_reference_idx}"
+                what += f" + minimap2 {handles.label(decision.minimap2_reference_idx)}"
         else:
             what = "no host filtering (QC-only pass-through)"
         blank_note = f" (incl. {blanks} blank(s), inheriting the pool's host)" if blanks else ""
@@ -664,18 +663,18 @@ def _validate_host_ref_override_args(args, parser: argparse.ArgumentParser) -> b
 
     minimap2 is the optional second stage and never runs without rype. And the
     references are no longer INPUTS to the decision — each sample's host is
-    resolved from its own metadata — so a bare `--host-rype-reference-idx` is an
+    resolved from its own metadata — so a bare `--host-rype-reference` is an
     OVERRIDE that requires `--force`. Without it the flag would either be silently
     dropped (block path) or silently ignored (fan-out path); an override that does
     nothing is the worst outcome, so it errors. Both submitters must enforce this
     identically, which is why it lives here.
     """
     if args.host_minimap2_reference_idx is not None and args.host_rype_reference_idx is None:
-        parser.error("--host-minimap2-reference-idx requires --host-rype-reference-idx")
+        parser.error("--host-minimap2-reference requires --host-rype-reference")
     overriding = args.host_rype_reference_idx is not None
     if overriding and not args.force:
         parser.error(
-            "--host-rype-reference-idx / --host-minimap2-reference-idx are overrides:"
+            "--host-rype-reference / --host-minimap2-reference are overrides:"
             " host filtering is normally resolved per sample from its host_taxon_id"
             " metadata. Pass --force to apply the given reference(s) pool-wide"
             " instead, bypassing resolution."
@@ -697,7 +696,7 @@ def _assert_resolved_references_ready(
     The references now come from `host_filter_profile`, not from an operator flag —
     so a profile pointing at a reference whose index was never built is precisely
     the failure this catches, and it is a CONFIG error, not a typo. The error text
-    says so, because "check --host-rype-reference-idx" would send an operator
+    says so, because "check --host-rype-reference" would send an operator
     looking at a flag they never passed.
     """
     rype = {d.rype_reference_idx for d in decisions.values() if d.enabled}
@@ -767,7 +766,7 @@ def _resolved_decisions(
             + "\n\nFix the samples' host_taxon_id metadata (`qiita biosample"
             " patch-metadata-by-unique-field` replaces a stored value, such as an ENA"
             " import's 'not provided'), or pass --force with an explicit"
-            " --host-rype-reference-idx to override resolution pool-wide."
+            " --host-rype-reference to override resolution pool-wide."
         )
     if plan.refusal is PoolPlanRefusal.MULTI_HOST:
         _abort(
@@ -775,7 +774,7 @@ def _resolved_decisions(
             f" (established by e.g. {list(plan.offending[:5])}). Its blanks have no"
             " single reference to be depleted against, and filtering them against the"
             " union of the pool's hosts is not supported yet. Submit a single-host"
-            " subset, or pass --force with an explicit --host-rype-reference-idx."
+            " subset, or pass --force with an explicit --host-rype-reference."
         )
 
     filtered = sum(1 for d in plan.decisions.values() if d.enabled)
@@ -822,13 +821,13 @@ def _assert_pacbio_submission_coherent(
     ]
     if with_minimap2:
         # The stage can come from a resolved profile OR from a forced
-        # --host-minimap2-reference-idx; name both remedies rather than assuming
+        # --host-minimap2-reference; name both remedies rather than assuming
         # the profile, because --force could be how we got here.
         _abort(
             f"sequenced_pool {sequenced_pool_idx}: long-read host filtering is"
             " rype-only, but a minimap2 stage is set for"
             f" {len(with_minimap2)} sample(s) (e.g. {with_minimap2[:3]}). The long-read"
-            " chain cannot bind it. Drop --host-minimap2-reference-idx, or NULL the"
+            " chain cannot bind it. Drop --host-minimap2-reference, or NULL the"
             " pacbio_smrt profile's minimap2_reference_idx if it came from resolution."
         )
     gates = [g for g in (_pacbio_gates(s) for s in samples) if g is not None]
@@ -836,11 +835,11 @@ def _assert_pacbio_submission_coherent(
         _abort(
             f"sequenced_pool {sequenced_pool_idx}: sheet_type is"
             f" {SHEET_TYPE_PACBIO_ABSQUANT!r}, so its samples carry SynDNA spike-ins;"
-            " --syndna-reference-idx is required"
+            " --syndna-reference is required"
         )
     if not any(g["syndna_enabled"] for g in gates) and syndna_reference_idx is not None:
         _abort(
-            "--syndna-reference-idx given but no sample in this pool carries SynDNA"
+            "--syndna-reference given but no prep_sample in this pool carries SynDNA"
             f" spike-ins (sheet_type is not {SHEET_TYPE_PACBIO_ABSQUANT!r})"
         )
 
@@ -857,7 +856,7 @@ def _handle_submit_host_filter_pool(
     recorded as a read_mask over the stored reads.
 
     Host filtering is a property of the filtering config, not of the sample:
-    --host-rype-reference-idx (with optional --host-minimap2-reference-idx) names
+    --host-rype-reference (with optional --host-minimap2-reference) names
     the reference(s) every sample in the pool is depleted against for this
     submission, parameterizing the read mask the run produces. Omitting both runs
     the whole pool QC-only with host filtering disabled (a pass-through). Because
@@ -965,7 +964,7 @@ def _handle_submit_host_filter_pool(
         # so the branch collapses.
         is_pacbio_pool = any(s.get("sheet_type") for s in samples)
         if not is_pacbio_pool and args.syndna_reference_idx is not None:
-            parser.error("--syndna-reference-idx applies only to a PacBio pool")
+            parser.error("--syndna-reference applies only to a PacBio pool")
 
         if args.force:
             # The escape hatch: ignore what the samples say and apply the operator's
@@ -982,7 +981,7 @@ def _handle_submit_host_filter_pool(
                 for s in samples
             }
             applied = (
-                f"host reference {args.host_rype_reference_idx}"
+                f"host reference {argument_label(args.host_rype_reference)}"
                 if overriding
                 else "NO host filtering"
             )
@@ -1052,7 +1051,12 @@ def _handle_submit_host_filter_pool(
         # the command line, and this is where an operator sees that derivation before
         # it acts.
         if args.dry_run:
-            return _dry_run_summary(samples, decisions, args.sequenced_pool_idx)
+            return _dry_run_summary(
+                samples,
+                decisions,
+                args.sequenced_pool_idx,
+                ReferenceHandles(args.base_url, token),
+            )
 
         # Step 2: pre-flight the host reference(s) the plan actually resolved to,
         # before any ticket — one actionable error instead of N FAILED tickets.
@@ -1072,7 +1076,7 @@ def _handle_submit_host_filter_pool(
                 token,
                 args.syndna_reference_idx,
                 HOST_FILTER_INDEX_TYPE_MINIMAP2,
-                "--syndna-reference-idx",
+                "--syndna-reference",
             )
 
         # Step 5: one read-mask ticket per sample — always-on QC plus that sample's
@@ -1193,7 +1197,7 @@ def _handle_submit_host_filter_pool(
             # partial fan-out isn't mistaken for full success by an operator or a
             # script. Print the summary here since the exit skips the default
             # success printer.
-            print(json.dumps(summary, indent=2))
+            print(json.dumps(_common.rewrite_output(summary, token), indent=2))
             sys.exit(1)
         return summary
 
@@ -1334,13 +1338,10 @@ def _handle_submit_align_pool(args: argparse.Namespace, parser: argparse.Argumen
 
 
 def _render_pool_completion(body: dict | list) -> None:
-    """Print the PoolCompletionStatus JSON, then a one-line human summary that
-    surfaces the three questions an operator actually asks — is the pool done and
-    clean (`fully_processed`), what is the demux stage at (`demux_state`), and how
-    many samples were never submitted (`samples_not_submitted`) — so the answer
-    doesn't have to be picked out of the raw body. JSON to stdout (the
-    machine-readable channel); the summary to stderr. Mirrors the render= +
-    stderr-summary pattern in `cli/admin/mask.py`.
+    """Print the PoolCompletionStatus JSON, then a one-line human summary: is the
+    pool done and clean (`fully_processed`), and where each stage stands. JSON to
+    stdout (the machine-readable channel); the summary to stderr. Mirrors the
+    render= + stderr-summary pattern in `cli/admin/mask.py`.
     """
     print(json.dumps(body, indent=2))
     # Only summarize a recognized PoolCompletionStatus body — gate on its
@@ -1352,8 +1353,15 @@ def _render_pool_completion(body: dict | list) -> None:
     verdict = "DONE and clean" if body.get("fully_processed") else "NOT fully processed"
     print(
         f"pool {body.get('sequenced_pool_idx')}: {verdict}"
-        f" — demux {body.get('demux_state')};"
-        f" host-masking {body.get('samples_completed')}/{body.get('sample_count')} completed,"
+        f" — {body.get('samples_processed')}/{body.get('sample_count')} processed;"
+        f" ingest {body.get('ingest_completed')} completed,"
+        f" {body.get('ingest_no_data')} no-data,"
+        f" {body.get('ingest_in_flight')} in-flight,"
+        f" {body.get('ingest_failed')} failed,"
+        f" {body.get('ingest_cancelled')} cancelled,"
+        f" {body.get('ingest_not_submitted')} never-submitted;"
+        f" demux {body.get('demux_state')};"
+        f" host-masking {body.get('samples_completed')} completed,"
         f" {body.get('samples_invalidated')} withdrawn samples,"
         f" {body.get('samples_no_data')} no-data,"
         f" {body.get('samples_in_flight')} in-flight,"
@@ -1366,9 +1374,7 @@ def _render_pool_completion(body: dict | list) -> None:
 
 def _handle_pool_completion(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """GET the pool's end-to-end processing rollup and print its JSON body plus a
-    human summary line: the demux (bcl-convert) `demux_state`, the per-sample
-    read-mask buckets with the host-masking `complete` flag, and `fully_processed`
-    (demux + masking).
+    human summary line (`_render_pool_completion`).
 
     Dedicated (rather than the generic `read` command) because the route is keyed
     on two ids — sequencing_run_idx and sequenced_pool_idx — which `read` (single

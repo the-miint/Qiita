@@ -1,10 +1,10 @@
-"""Native job: ingest a bcl-convert pool's per-sample FASTQs into the
+"""Native job: ingest a bcl-convert pool's per-prep_sample FASTQs into the
 DuckLake `read` table, once.
 
 Runs as the read-storage tail of the bcl-convert workflow, after the
-`bcl_convert` demux step. For every sample in the pool it parses that
-sample's FASTQ(s) ONCE, mints a contiguous `sequence_idx` range from the
-control plane, and writes the FULL reads as `read.parquet` keyed by the
+`bcl_convert` demux step. For every prep_sample in the pool it parses that
+prep_sample's FASTQ(s) ONCE, mints a contiguous `sequence_idx` range from the
+control plane, and writes the FULL reads as a directory of parts keyed by the
 minted `sequence_idx`. The read count needed to size the mint comes from
 the staged intermediate's row count, not a second FASTQ parse. The reads
 are stored ONCE here, independent of any mask; the repeatable read-mask
@@ -13,36 +13,36 @@ read-storage half of what used to be the single `fastq-to-parquet`
 workflow — split out so a new host reference is a new mask over the same
 reads, never a re-parse of FASTQ.
 
-**Pool-level, not per-sample.** The bcl-convert work-ticket is
-sequenced_pool-scoped, so this one step fans over every sample. The
+**Pool-level, not per-prep_sample.** The bcl-convert work-ticket is
+sequenced_pool-scoped, so this one step fans over every prep_sample. The
 `{prep_sample_idx, pool_item_id}` roster arrives as a runner-staged
 `sample_map.parquet`: the orchestrator has no DB access, so the CP
 embeds the roster in the bcl-convert ticket's action_context and the
 runner materializes it (`_resolve_sample_map`), exactly as it
 materializes the QC adapter set.
 
-**Two write targets per sample** (one inode, hardlinked):
-  1. `<read_staging_dir>/read/<prep_sample_idx>.parquet` — a part file a
-     downstream `register-files` step loads into the DuckLake `read`
+**Two write targets per prep_sample** (hardlinked, one inode per part):
+  1. `<read_staging_dir>/read/<prep_sample_idx>_part_NNNNN.parquet` — the part
+     files a downstream `register-files` step loads into the DuckLake `read`
      table (its subdir-of-parts -> one-table convention).
   2. `compute_reads_staging_path(reads_staging_root, prep_sample_idx)` —
-     `<root>/reads/<prep_sample_idx>/read.parquet`, the durable,
-     prep_sample-addressable copy the read-mask workflow binds as
-     `reads`. Written first; (1) is `os.link`ed to it, so registration
-     and the durable copy share one inode and a register-time unlink of
-     the part can't drop the durable read.
+     `<root>/reads/<prep_sample_idx>/read.parquet/`, the durable,
+     prep_sample-addressable directory of parts the read-mask workflow binds
+     as `reads`. Written first; each part of (1) is `os.link`ed to one of it
+     (`read_staging.link_read_parts`), so a register-time unlink of a part
+     can't drop the durable read.
 
-**Idempotent / re-runnable.** A sample whose durable `read.parquet`
+**Idempotent / re-runnable.** A prep_sample whose durable `read.parquet`
 already exists is skipped (its range was minted and reads written on a
 prior attempt), so a bcl-convert ticket retry never re-mints (which
 would 409) or re-parses. The hardlink into the register staging dir is
 re-created from the existing durable copy so the retry still registers
-every sample.
+every prep_sample.
 
 **Transparent retry of a mint-then-crash partial.** If a prior attempt
-minted a sample's range but crashed before publishing its durable
-`read.parquet` (the classic case: OOM-killed mid-write on an oversized
-sample), the durable copy is absent, so the retry does NOT skip — it
+minted a prep_sample's range but crashed before publishing its durable
+copy (the classic case: OOM-killed mid-write on an oversized
+prep_sample), the durable copy is absent, so the retry does NOT skip — it
 re-mints, which 409s. Rather than fail and demand operator recovery,
 this step reads the existing range back (`get_sequence_range`), validates
 it still covers exactly the FASTQ's read count, and reuses its start.
@@ -52,11 +52,11 @@ mint contract. The only durable mutation a crashed attempt leaves is the
 `sequence_range` row, and reuse consumes it — no orphan, no manual
 DELETE.
 
-**Empty wells are first-class.** A sample whose FASTQ has zero records
+**Empty wells are first-class.** A prep_sample whose FASTQ has zero records
 is skipped — no range minted, no reads written. An empty / no-template /
 failed-yield well is expected and numerous on a real plate. A *missing*
 required R1 (no file at all) is a broken pool, not an empty well: all
-such samples are collected and the step fails BAD_INPUT so nothing is
+such prep_samples are collected and the step fails BAD_INPUT so nothing is
 silently dropped. A pool with no non-empty wells at all raises
 StepNoData (the whole ticket is no-data).
 """
@@ -80,7 +80,7 @@ from ..miint import (
     duckdb_tmp_dir,
     open_miint_conn,
 )
-from ..read_staging import hardlink, per_slot_caps, read_roster_parquet, write_sorted_reads
+from ..read_staging import link_read_parts, per_slot_caps, read_roster_parquet, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 # YAML step name this module implements. Hard-coded because execute()
@@ -89,12 +89,12 @@ from ..sequence_range_retry import mint_or_reuse_sequence_range
 # diverges from the `- step: ingest_reads` YAML entry fails loudly.
 YAML_STEP_NAME = "ingest_reads"
 
-# Bounded-concurrent pool loop: up to _CONCURRENCY samples are staged / minted /
+# Bounded-concurrent pool loop: up to _CONCURRENCY prep_samples are staged / minted /
 # written at once (asyncio.gather + a Semaphore; the DuckDB work runs in worker
 # threads, which is real parallelism because DuckDB releases the GIL in its C++
 # COPY). Each slot gets _DUCKDB_THREADS DuckDB threads. The read_fastx parse is
 # serial (~1 core; measured parse CPU-time ≈ wall-time) but the sort phase
-# parallelizes ~2x, so 2 threads/slot keeps each sample's turnaround fast — the
+# parallelizes ~2x, so 2 threads/slot keeps each prep_sample's turnaround fast — the
 # priority is clearing wells quickly — at the cost of underusing the 2nd core
 # during the parse. Total cores wanted = _CONCURRENCY * _DUCKDB_THREADS. Per-slot
 # memory is divided from the real SLURM cgroup by the shared `per_slot_caps`
@@ -108,11 +108,11 @@ _DUCKDB_THREADS = 2
 class Inputs(BaseModel):
     """Typed input contract for ingest_reads.
 
-    `convert_dir` is the `bcl_convert` step's output directory (per-sample
+    `convert_dir` is the `bcl_convert` step's output directory (per-prep_sample
     FASTQs nested under Sample_Project subdirs). `sample_map` is the
     runner-staged Parquet roster `(prep_sample_idx BIGINT, pool_item_id
     VARCHAR)`. `reads_staging_root` is the scratch staging root the durable
-    per-sample `read.parquet` copies hang under (via
+    per-prep_sample copies (directories of parts) hang under (via
     `compute_reads_staging_path`). `sequenced_pool_idx` / `sequencing_run_idx`
     / `work_ticket_idx` are the framework-injected scope scalars for the
     sequenced_pool-scoped bcl-convert ticket.
@@ -128,10 +128,10 @@ class Inputs(BaseModel):
 
 def _match_fastq(convert_dir: Path, pool_item_id: str, read_tag: str) -> Path | None:
     """Resolve the single `<pool_item_id>_*_<read_tag>_*.fastq.gz` under
-    convert_dir (recursive — bcl-convert nests per-sample FASTQs under a
+    convert_dir (recursive — bcl-convert nests per-prep_sample FASTQs under a
     Sample_Project subdir). The trailing `_` anchors the prefix so `12`
     never matches `120_...`. Returns the Path on a unique match, None when
-    none match. >1 match (lane-split) raises ValueError — the per-sample
+    none match. >1 match (lane-split) raises ValueError — the per-prep_sample
     pipeline takes a single fastq_path.
 
     INVARIANT: `pool_item_id` == the bcl-convert FASTQ basename prefix. It
@@ -159,14 +159,14 @@ def _stage_intermediate_reads(
     memory_gb: int,
     threads: int,
 ) -> int:
-    """Parse one sample's FASTQ(s) ONCE into a transient intermediate Parquet at
+    """Parse one prep_sample's FASTQ(s) ONCE into a transient intermediate Parquet at
     `intermediate_path`, keyed by miint's 1-based per-file `sequence_index`, and
     return the read count.
 
-    This is the *single* FASTQ parse of the per-sample pipeline. The count is the
+    This is the *single* FASTQ parse of the per-prep_sample pipeline. The count is the
     COPY's row-count return value, NOT a second streaming `read_fastx` pass —
     FASTQ parsing is slow and inherently serial, so the mint that sits between
-    this and `write_sorted_reads` (../read_staging.py) rides on the parse we have
+    this and `write_read_parts` (../read_staging.py) rides on the parse we have
     to do anyway. Paired
     input is staged in lockstep, one row per pair, so the count is the pair
     count."""
@@ -188,8 +188,8 @@ def _stage_intermediate_reads(
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """Ingest every pool sample's reads, up to `_CONCURRENCY` at once. See the
-    module docstring for the per-sample pipeline and idempotency model."""
+    """Ingest every pool prep_sample's reads, up to `_CONCURRENCY` at once. See the
+    module docstring for the per-prep_sample pipeline and idempotency model."""
     if not inputs.convert_dir.is_dir():
         raise FileNotFoundError(f"convert_dir not found: {inputs.convert_dir}")
     roster = read_roster_parquet(
@@ -207,22 +207,21 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     sem = asyncio.Semaphore(_CONCURRENCY)
 
     async def _process_sample(http: object, prep_sample_idx: int, pool_item_id: str) -> object:
-        """Store one sample's reads. Returns ``"registered"``, ``"empty"``, or a
+        """Store one prep_sample's reads. Returns ``"registered"``, ``"empty"``, or a
         ``("missing_r1", message)`` tuple; raises (→ dispatcher) on a hard error.
-        Each sample is independent of every other (its own FASTQ, atomic mint,
-        and output file), so samples run concurrently under the semaphore. The
+        Each prep_sample is independent of every other (its own FASTQ, atomic mint,
+        and output), so prep_samples run concurrently under the semaphore. The
         DuckDB stage / write run in worker threads (the GIL is released in C++);
         the mint stays on the event loop, where many overlap on the one shared CP
         client."""
         async with sem:
             durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
-            part = register_dir / f"{prep_sample_idx}.parquet"
 
             # Idempotent fast path: reads already stored on a prior attempt.
-            # Re-create the register hardlink (the prior workspace is gone) so the
-            # retry still registers this sample.
+            # Re-create the register hardlinks (the prior workspace is gone) so the
+            # retry still registers this prep_sample.
             if durable.exists():
-                hardlink(durable, part)
+                link_read_parts(durable, register_dir, prep_sample_idx)
                 return "registered"
 
             r1 = _match_fastq(inputs.convert_dir, pool_item_id, "R1")
@@ -240,7 +239,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
             durable.parent.mkdir(parents=True, exist_ok=True)
             intermediate = durable.parent / "_intermediate_reads.parquet"
-            # Per-sample DuckDB temp dir so concurrent slots never collide on spill.
+            # Per-prep_sample DuckDB temp dir so concurrent slots never collide on spill.
             sample_tmp = duckdb_tmp / str(prep_sample_idx)
             sample_tmp.mkdir(parents=True, exist_ok=True)
             try:
@@ -250,7 +249,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 # The intermediate is mint-independent (keyed by the per-file
                 # sequence_index), so staging it before the mint is safe and lets
                 # the count come for free. DuckDB work runs off the event loop so
-                # sibling samples progress while this one parses/sorts.
+                # sibling prep_samples progress while this one parses/sorts.
                 count = await asyncio.to_thread(
                     _stage_intermediate_reads, r1, r2, intermediate, sample_tmp, memory_gb, threads
                 )
@@ -262,7 +261,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     step_name=YAML_STEP_NAME,
                 )
                 await asyncio.to_thread(
-                    write_sorted_reads,
+                    write_read_parts,
                     intermediate,
                     prep_sample_idx,
                     sequence_idx_start,
@@ -273,7 +272,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
             finally:
                 intermediate.unlink(missing_ok=True)
-            hardlink(durable, part)
+            link_read_parts(durable, register_dir, prep_sample_idx)
             return "registered"
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
@@ -285,7 +284,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
     # Surface the first hard error in roster order — matches the old sequential
     # abort-on-first behavior and preserves the dispatcher's wrapping of bare
-    # ValueError / duckdb.Error. Independent samples that already completed have
+    # ValueError / duckdb.Error. Independent prep_samples that already completed have
     # only written their own durable copy, which is harmless.
     for outcome in outcomes:
         if isinstance(outcome, BaseException):
@@ -300,7 +299,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             stage=WorkTicketFailureStage.STEP_RUN,
             step_name=YAML_STEP_NAME,
             reason=(
-                "could not resolve a required R1 FASTQ for every pool sample; "
+                "could not resolve a required R1 FASTQ for every pool prep_sample; "
                 "no reads registered:\n" + "\n".join(missing_r1)
             ),
         )
@@ -313,5 +312,5 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     # `read_staging_dir` is the workspace: register-files finds the `read/`
-    # subdir of per-sample parts and loads them all into the `read` table.
+    # subdir of per-prep_sample parts and loads them all into the `read` table.
     return {"read_staging_dir": workspace}

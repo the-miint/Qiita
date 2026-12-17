@@ -13,8 +13,8 @@ use crate::lake_locks::LakeLocks;
 use crate::pool::LakeWriter;
 
 use super::export::validate_export_dest;
-use super::query::block_read_where_clause;
-use super::registration::{sql_i64_list, transact_with_retry};
+use super::query::{block_read_where_clause, member_of};
+use super::registration::transact_with_retry;
 use super::QiitaFlightService;
 
 impl QiitaFlightService {
@@ -276,8 +276,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
         // slice explicitly so the same helper serves the 1- and 2-param calls.
         let boxed: Vec<&dyn duckdb::ToSql> =
             params.iter().map(|p| p as &dyn duckdb::ToSql).collect();
-        conn.execute(sql, boxed.as_slice())
-            .map_err(|e| Status::internal(format!("delete failed ({sql}): {e}")))
+        conn.delete_at_pool_threads(sql, boxed.as_slice())
+            .map_err(|e| Status::internal(format!("delete failed ({sql}): {}", e.message())))
     };
 
     // All the deletes are one DuckLake transaction so the action is
@@ -304,9 +304,9 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
     // still annotates.
     //
     // These two claim sets MUST match the Postgres-side orphan computation in
-    // qiita_control_plane.actions.reference.delete_reference_cascade — the two
-    // stores GC the same features independently, so a change to one query must
-    // change the other or sequences/features desync across stores. That query
+    // qiita_control_plane.actions.reference.delete_reference_cascade, which
+    // releases the same features' genome links (and keeps their `qiita.feature`
+    // rows), so a change to one query must change the other. That query
     // carries one further term this filter omits (`qiita.assembly_membership`);
     // its comment holds the rationale for the asymmetry.
     let orphan_filter = "feature_idx IN (
@@ -355,8 +355,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
             // Annotation ROWS delete by reference_idx (they carry it directly), not by
             // the orphan filter — but they must go AFTER the sequence/chunk deletes
             // above, which read this table as one of the two claim sets in
-            // `orphan_filter`. The annotated FEATURES themselves are GC'd through that
-            // filter, like any other orphan.
+            // `orphan_filter`. The annotated features' sequence rows are purged through
+            // that filter, like any other orphan's.
             let annotations_deleted = exec(
                 "DELETE FROM qiita_lake.reference_annotation WHERE reference_idx = ?",
                 &[reference_idx],
@@ -527,11 +527,8 @@ fn replace_mirror(
         .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
 
     let loaded = (|| -> Result<i64, Status> {
-        conn.execute(
-            &format!("DELETE FROM qiita_lake.{table}"),
-            duckdb::params![],
-        )
-        .map_err(|e| Status::internal(format!("failed to clear {table}: {e}")))?;
+        conn.delete_at_pool_threads(&format!("DELETE FROM qiita_lake.{table}"), &[])
+            .map_err(|e| Status::internal(format!("failed to clear {table}: {}", e.message())))?;
         // `dest_str` is the canonicalized path, verified above to resolve under
         // the scratch root and to carry no single quote, so inlining it into the
         // read_parquet literal is safe. The columns are projected by name so the
@@ -1003,12 +1000,12 @@ fn mint_phylogeny_edge_id(
 /// owns file lifecycle; orphan parquets are reclaimed by a future maintenance
 /// pass). Idempotent: an empty set, or a set whose rows are already gone,
 /// returns zero counts. The `prep_sample_idxs` are `i64` parsed from the
-/// Ed25519-signed payload and inlined through `sql_i64_list`.
+/// Ed25519-signed payload and inlined through `member_of`.
 fn delete_pool_reads(
     conn: &LakeWriter,
     prep_sample_idxs: &[i64],
 ) -> Result<serde_json::Value, Status> {
-    // Empty set: nothing to do, and `IN ()` is not valid SQL. Return the
+    // Empty set: nothing to do, and `member_of` needs a value. Return the
     // zero-count shape without touching the catalog.
     if prep_sample_idxs.is_empty() {
         return Ok(serde_json::json!({
@@ -1018,7 +1015,7 @@ fn delete_pool_reads(
         }));
     }
 
-    let in_list = sql_i64_list(prep_sample_idxs);
+    let preps = member_of("prep_sample_idx", prep_sample_idxs);
 
     // Both deletes run in one transaction so the action is all-or-nothing and
     // retriable: a mid-delete failure rolls both tables back rather than
@@ -1028,17 +1025,16 @@ fn delete_pool_reads(
 
     let deletes = (|| -> Result<(usize, usize), Status> {
         let read_rows_deleted = conn
-            .execute(
-                &format!("DELETE FROM qiita_lake.read WHERE prep_sample_idx IN ({in_list})"),
-                [],
-            )
-            .map_err(|e| Status::internal(format!("delete from read failed: {e}")))?;
+            .delete_at_pool_threads(&format!("DELETE FROM qiita_lake.read WHERE {preps}"), &[])
+            .map_err(|e| Status::internal(format!("delete from read failed: {}", e.message())))?;
         let read_mask_rows_deleted = conn
-            .execute(
-                &format!("DELETE FROM qiita_lake.read_mask WHERE prep_sample_idx IN ({in_list})"),
-                [],
+            .delete_at_pool_threads(
+                &format!("DELETE FROM qiita_lake.read_mask WHERE {preps}"),
+                &[],
             )
-            .map_err(|e| Status::internal(format!("delete from read_mask failed: {e}")))?;
+            .map_err(|e| {
+                Status::internal(format!("delete from read_mask failed: {}", e.message()))
+            })?;
         Ok((read_rows_deleted, read_mask_rows_deleted))
     })();
 
@@ -1069,8 +1065,7 @@ fn delete_pool_reads(
 ///
 /// The WHERE clause is the SAME exact-by-construction footprint selector
 /// the `read_block` selector emits (`block_read_where_clause`), scoped further by
-/// `mask_idx = ?`: `mask_idx = {m} AND prep_sample_idx IN (...) AND sequence_idx
-/// BETWEEN block_min AND block_max AND (per-member OR)`. The per-member OR
+/// `mask_idx = ?`: `mask_idx = {m} AND <block_read_where_clause>`. Its per-member
 /// residual makes it exact — a split member deletes ONLY its own sub-range, so a
 /// sibling block's rows for a shared prep_sample survive (independent of tiling
 /// order). The coarse `IN + BETWEEN` pair is a pushdown hint (see
@@ -1108,9 +1103,9 @@ fn delete_read_mask_block(
     conn.execute_batch("BEGIN TRANSACTION")
         .map_err(|e| Status::internal(format!("failed to begin transaction: {e}")))?;
 
-    let deleted = conn.execute(
+    let deleted = conn.delete_at_pool_threads(
         &format!("DELETE FROM qiita_lake.read_mask WHERE {where_clause}"),
-        [],
+        &[],
     );
 
     let rows_deleted = match deleted {
@@ -1119,7 +1114,8 @@ fn delete_read_mask_block(
             // Best-effort rollback; surface the original delete error.
             let _ = conn.execute_batch("ROLLBACK");
             return Err(Status::internal(format!(
-                "delete failed (DELETE FROM qiita_lake.read_mask WHERE {where_clause}): {e}"
+                "delete failed (DELETE FROM qiita_lake.read_mask WHERE {where_clause}): {}",
+                e.message()
             )));
         }
     };
@@ -1184,8 +1180,8 @@ fn delete_lake_rows(
         .iter()
         .map(|table| {
             let sql = format!("DELETE FROM qiita_lake.{table} WHERE {where_clause}");
-            conn.execute(&sql, params)
-                .map_err(|e| Status::internal(format!("delete failed ({sql}): {e}")))
+            conn.delete_at_pool_threads(&sql, params)
+                .map_err(|e| Status::internal(format!("delete failed ({sql}): {}", e.message())))
         })
         .collect::<Result<Vec<usize>, Status>>();
 
@@ -1211,7 +1207,7 @@ fn delete_lake_rows(
 ///
 /// The alignment twin of `delete_read_mask_block`: same exact-by-construction
 /// footprint selector (`block_read_where_clause`) scoped further by
-/// `alignment_idx = ?`. The per-member OR residual makes it exact — a split member
+/// `alignment_idx = ?`. Its per-member residual makes it exact — a split member
 /// deletes ONLY its own sub-range, so a sibling block's rows for a shared prep_sample
 /// survive (independent of tiling order). The selector is on `(prep_sample_idx,
 /// sequence_idx)` and is feature_idx-agnostic, so it clears ALL of a read's

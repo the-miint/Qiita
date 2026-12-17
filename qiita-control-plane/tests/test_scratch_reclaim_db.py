@@ -8,15 +8,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import WorkTicketState
 
 from qiita_control_plane import scratch_reclaim
 from qiita_control_plane.backfill.syndna_read_count import BackfillPlan, Pair
 from qiita_control_plane.cli import admin as cli
-from qiita_control_plane.ena_import import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.scratch_reclaim import (
     RECLAIM_LOCK_KEY,
     ReclaimLockHeld,

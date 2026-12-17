@@ -298,6 +298,12 @@ async def test_refuses_a_reference_with_no_database(seeded):
         _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_REFERENCE_IDX_BINDING: bare})
     )
     assert "has no sylph database" in reason
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", bare
+    )
+    # A user submits sylph-profile, so the refusal names the reference as they do.
+    assert f"reference {name} {version} has no sylph database" in reason
+    assert f"reference {bare} " not in reason
 
 
 async def test_refuses_a_reference_that_is_not_active(seeded):
@@ -309,19 +315,38 @@ async def test_refuses_a_reference_that_is_not_active(seeded):
     assert "must be 'active'" in reason
 
 
-async def test_refuses_a_database_built_below_the_profile_rate(seeded):
+async def test_refuses_a_database_built_below_the_profile_rate(seeded, caplog):
     """A database below the reads' c ends the process inside sylph (duckdb-miint#566),
     so it is refused here."""
     low = await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
-    reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {low} was built at k={SYLPH_PROFILE_K}, c=10" in reason
+    with caplog.at_level("WARNING", logger="qiita_control_plane.runner"):
+        reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    # The reason names the reference; the log names the row, for the operator.
+    assert f"reference_index_idx={low} was built at" in caplog.text
+    label = await _reference_label_of(seeded)
+    assert (
+        f"the sylph database this ticket uses, of reference {label}, was built at"
+        f" k={SYLPH_PROFILE_K}, c=10"
+    ) in reason
 
 
 async def test_refuses_a_database_built_at_another_k(seeded):
     """sylph ends the process on a k mismatch too (its `get_stats` exits on either)."""
-    other_k = await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
+    await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {other_k} was built at k=21" in reason
+    label = await _reference_label_of(seeded)
+    assert f"the sylph database this ticket uses, of reference {label}, was built at k=21" in (
+        reason
+    )
+
+
+async def _reference_label_of(seeded) -> str:
+    """`name version` of the seeded reference, how a failure reason names it."""
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1",
+        seeded["reference_idx"],
+    )
+    return f"{name} {version}"
 
 
 async def test_gate_pending_then_completed(seeded):
@@ -477,17 +502,23 @@ async def test_the_newest_build_ticket_wins_over_a_later_registration(seeded):
     assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
 
 
-async def test_a_database_without_its_build_ticket_fails_loud(seeded):
+async def test_a_database_without_its_build_ticket_fails_loud(seeded, caplog):
+    """The error names the reference; the log names the row, for the operator."""
     pool, ref = seeded["pool"], seeded["reference_idx"]
-    await pool.execute(
+    broken = await pool.fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
-        " VALUES ($1, $2, '/x.syl2db', $3::jsonb)",
+        " VALUES ($1, $2, '/x.syl2db', $3::jsonb) RETURNING reference_index_idx",
         ref,
         INDEX_TYPE_SYLPH,
         json.dumps({SYLPH_PARAM_K: SYLPH_PROFILE_K, SYLPH_PARAM_C: SYLPH_PROFILE_C}),
     )
-    with pytest.raises(RuntimeError, match="records no work_ticket_idx"):
+    with (
+        caplog.at_level("ERROR", logger="qiita_control_plane.runner"),
+        pytest.raises(RuntimeError, match="records no work_ticket_idx") as exc_info,
+    ):
         await _resolve(seeded, await _seed_ticket(seeded))
+    assert f"reference {await _reference_label_of(seeded)} records" in str(exc_info.value)
+    assert f"reference_index_idx={broken} records no work_ticket_idx" in caplog.text
 
 
 async def test_a_redispatch_waits_out_a_removal_of_its_database(seeded):

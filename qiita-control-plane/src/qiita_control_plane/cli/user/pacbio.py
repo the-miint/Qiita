@@ -55,11 +55,10 @@ from .. import _common
 from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
 from .pool import _provision_run_pool_roster
 
-# action_id + version for the per-sample read loader this command fans out to.
-# The version is pinned here so the CLI does not drift from the workflow YAML the
-# operator's deploy syncs into qiita.action; PacBio ingest reuses `bam-to-parquet`
+# The version of the per-sample read loader this command fans out to, pinned here
+# so the CLI does not drift from the workflow YAML the operator's deploy syncs into
+# qiita.action; PacBio ingest reuses `bam-to-parquet`
 # verbatim (a pre-demuxed uBAM -> the DuckLake `read` table) rather than a bespoke job.
-_BAM_TO_PARQUET_ACTION_ID = BAM_TO_PARQUET_ACTION_ID
 _BAM_TO_PARQUET_ACTION_VERSION = "1.0.0"
 
 # Preflight sheet_type values (kl-run-preflight [Header] SheetType). syndna is
@@ -455,7 +454,7 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
                         params={
                             "all": "true",
                             "prep_sample_idx": entry["prep_sample_idx"],
-                            "action_id": _BAM_TO_PARQUET_ACTION_ID,
+                            "action_id": BAM_TO_PARQUET_ACTION_ID,
                             "state": WorkTicketState.COMPLETED.value,
                             "limit": 1,
                         },
@@ -470,7 +469,7 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
                     )
                     continue
             ticket_body = WorkTicketCreateRequest(
-                action_id=_BAM_TO_PARQUET_ACTION_ID,
+                action_id=BAM_TO_PARQUET_ACTION_ID,
                 action_version=_BAM_TO_PARQUET_ACTION_VERSION,
                 scope_target={
                     "kind": ScopeTargetKind.PREP_SAMPLE.value,
@@ -523,7 +522,7 @@ def _handle_submit_pacbio_ingest(args: argparse.Namespace, parser: argparse.Argu
             # Partial fan-out: emit the summary to stderr (it's an error report —
             # the success path returns it for stdout) and exit non-zero so a
             # scripted caller can't mistake a partial run for success.
-            print(json.dumps(summary, indent=2), file=sys.stderr)
+            print(json.dumps(_common.rewrite_output(summary, token), indent=2), file=sys.stderr)
             sys.exit(1)
         return summary
 

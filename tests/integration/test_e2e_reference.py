@@ -76,7 +76,7 @@ async def synced_reference_add_action(postgres_pool, tmp_path):
 
 @pytest.fixture
 async def fresh_reference(postgres_pool, human_admin_session):
-    """Create a reference at status='pending'. The CLI's `--reference-idx`
+    """Create a reference at status='pending'. `do_reference_load(reference_idx=…)`
     binds to this row instead of creating its own — keeps the test's
     cleanup scoped to a single row."""
     idx = await postgres_pool.fetchval(

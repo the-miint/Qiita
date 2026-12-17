@@ -56,7 +56,11 @@ from typing import Any
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from qiita_common.actions import STEP_STDERR_FILENAME, STEP_STDOUT_FILENAME
+from qiita_common.actions import (
+    DOWNLOAD_ENA_STUDY_ACTION_ID,
+    STEP_STDERR_FILENAME,
+    STEP_STDOUT_FILENAME,
+)
 from qiita_common.api_paths import (
     PATH_WORK_TICKET_BY_IDX,
     PATH_WORK_TICKET_CANCEL,
@@ -104,7 +108,6 @@ from ..dispatch import (
     schedule_dispatch,
 )
 from ..ena_import.registration import download_ticket_has_live_job, fetch_pool_download_ticket
-from ..ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_ID
 from ..error_responses import error_responses
 from ..fanout_dispatch import (
     COHORT_BUILDERS,
@@ -122,6 +125,7 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.block import BLOCK_ABANDONED
 from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active_mask
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import removed_build_of_ticket
 from ..runner import _fetch_action
 from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
@@ -1073,8 +1077,10 @@ async def run_work_ticket(
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        f"work_ticket {work_ticket_idx} is fixed to krepp build"
-                        f" {removed_build}, which was removed; it is not redriven."
+                        f"work_ticket {work_ticket_idx} is fixed to a krepp build of"
+                        " reference"
+                        f" {await reference_label(conn, removed_build['reference_idx'])};"
+                        " that build was removed, so the ticket is not redriven."
                         " Submit the work again"
                     ),
                 )

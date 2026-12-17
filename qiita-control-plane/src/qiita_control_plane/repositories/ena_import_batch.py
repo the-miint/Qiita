@@ -19,7 +19,7 @@ from qiita_common.models.ena_import import BatchItemState, DownloadSource, Integ
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from . import require_transaction
-from .sequenced_sample import ACTIVE_ROSTER_ROW
+from .sequenced_sample import ACTIVE_POOL_SAMPLE
 
 _NO_STORED_READS = (
     "NOT EXISTS (SELECT 1 FROM qiita.sequence_range sr"
@@ -241,7 +241,7 @@ async def fetch_sequenced_pool_download_states(
         "       EXISTS (SELECT 1 FROM qiita.sequenced_sample ss"
         "               JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         "               WHERE ss.sequenced_pool_idx = sp.idx"
-        f"                 AND {ACTIVE_ROSTER_ROW})"
+        f"                 AND {ACTIVE_POOL_SAMPLE})"
         "         AS has_sequenced_sample,"
         "       EXISTS (SELECT 1 FROM qiita.work_ticket c"
         "               WHERE c.action_id = $2 AND c.action_version = $3"
@@ -276,7 +276,7 @@ async def fetch_runs_needing_download(
         " FROM qiita.sequenced_sample ss"
         " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
         " WHERE ss.idx = ANY($1::bigint[])"
-        f"   AND {ACTIVE_ROSTER_ROW}"
+        f"   AND {ACTIVE_POOL_SAMPLE}"
         "   AND (ss.download_failure_type IS NULL"
         "        OR ss.download_failure_type = $2::qiita.failure_type)"
         f"   AND {_NO_REGISTERED_READS}"

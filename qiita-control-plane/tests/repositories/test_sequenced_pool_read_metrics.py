@@ -139,7 +139,7 @@ async def test_sums_across_processed_samples(pool_ctx):
 
 
 async def test_spikein_sums_only_over_non_retired_samples(pool_ctx):
-    """The spikein SUM carries the same `FILTER (WHERE ps.retired IS NOT TRUE)`
+    """The spikein SUM carries the same `FILTER (WHERE ACTIVE_POOL_SAMPLE)`
     as its three siblings — a retired sample's spike-ins must not inflate the
     pool's spike-in masking total (NOT the cell-count model's input — that
     is per-insert coverage depth)."""
@@ -191,7 +191,7 @@ async def test_all_retired_pool_still_returns_a_zeroed_row(pool_ctx):
     not read as a missing pool.
 
     This is the one case that distinguishes the per-aggregate
-    `FILTER (WHERE ps.retired IS NOT TRUE)` from the same predicate hoisted into a
+    `FILTER (WHERE ACTIVE_POOL_SAMPLE)` from the same predicate hoisted into a
     plain `WHERE`. With `WHERE`, every joined row is eliminated, the `GROUP BY sp.idx`
     group disappears, `fetchrow` returns None, and the route reports the pool as
     missing (404) rather than empty. With `FILTER`, the pool row survives and the

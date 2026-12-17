@@ -17,6 +17,8 @@ SYLPH_PROFILE_BASENAME = f"{SYLPH_PROFILE_TABLE}.parquet"
 # workflow consumes one.
 SYLPH_MASK_IDX_BINDING = "sylph_mask_idx"
 SYLPH_REFERENCE_IDX_BINDING = "sylph_reference_idx"
+# The `/feature-table` parameter naming that reference by its (name, version).
+SYLPH_REFERENCE_PARAMETER = "sylph_reference"
 
 # Bound by the runner before the step loop: the sylph database the ticket profiles
 # against, and its `qiita.reference_index` row, which the processing params hash.

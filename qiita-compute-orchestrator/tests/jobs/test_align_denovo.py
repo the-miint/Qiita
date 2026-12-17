@@ -26,6 +26,7 @@ from qiita_common.analytic import MAX_SECONDARY
 from qiita_common.duckdb_relation import registered
 from qiita_common.flight_stream import StreamRowCountMismatch, counted_reader
 from qiita_common.testing.bounded import run_bounded
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_compute_orchestrator.jobs import align_denovo
 from qiita_compute_orchestrator.jobs.align_denovo import Inputs, execute
@@ -128,7 +129,7 @@ def _install_streams(monkeypatch, genome, *, contigs=None, reads=None, delivered
     `contigs` / `reads` override what the corresponding stream carries, for the cases
     that need an empty or reduced one. The read stream is registered through
     `counted_reader`, the check `open_read_masked_stream` applies, with the data plane's
-    count taken as every read; `delivered` keeps only that many of them on the wire,
+    row count naming every read; `delivered` keeps only that many of them on the wire,
     a stream that ends early without an error.
     """
     contig_rows = [
@@ -167,8 +168,7 @@ def _install_streams(monkeypatch, genome, *, contigs=None, reads=None, delivered
         assert (prep_sample_idx, mask_idx) == (_PREP_SAMPLE_IDX, _MASK_IDX)
         with (
             counted_reader(
-                _reader(_READ_SCHEMA, on_wire),
-                expected_rows=len(read_rows),
+                DoGetStream(_reader(_READ_SCHEMA, on_wire), sent=len(read_rows)),
                 name=relation,
                 require_drained=True,
             ) as counted,
@@ -536,9 +536,7 @@ def test_a_read_stream_that_ends_early_fails_the_job_and_leaves_no_output(
     real aligner; the job fails on the count and writes nothing."""
     workspace = tmp_path / "ws"
     _install_streams(monkeypatch, genome, delivered=2)
-    with pytest.raises(
-        StreamRowCountMismatch, match="delivered 2 rows, but the data plane counted 5"
-    ):
+    with pytest.raises(StreamRowCountMismatch, match="delivered 2 rows, but the data plane sent 5"):
         asyncio.run(execute(_inputs(), workspace))
     assert not (workspace / "alignment.parquet").exists()
     assert not (workspace / "alignment_origin_spanning.parquet").exists()

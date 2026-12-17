@@ -15,6 +15,8 @@ from qiita_common.api_paths import (
     URL_REFERENCE_HOST_CONTIG_FLAG_UNFLAG,
 )
 
+from .conftest import fake_reference
+
 
 def _fake_request_capturing(captured, response_json):
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
@@ -155,8 +157,11 @@ def test_user_parser_wires_list_only():
     from qiita_control_plane.cli.user._parser import _build_parser
 
     parser = _build_parser()
-    lst = parser.parse_args(["reference", "host-contig-flag", "list", "--reference-idx", "4"])
+    lst = parser.parse_args(
+        ["reference", "host-contig-flag", "list", "--reference", *fake_reference(4)]
+    )
     assert lst.handler is hcf._handle_list
+    assert lst.reference == fake_reference(4)
     assert lst.include_unflagged is False
 
     with pytest.raises(SystemExit):

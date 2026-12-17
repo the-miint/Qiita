@@ -9,11 +9,13 @@ from typing import Any
 
 import asyncpg
 import duckdb
-from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY
+from qiita_common.actions import BCL_CONVERT_SAMPLE_MAP_KEY, GOLAY_DEMUX_BARCODE_MAP_KEY
+from qiita_common.analytic import LENGTH_COLUMNS
 from qiita_common.api_paths import (
     compute_reads_staging_path,
 )
 from qiita_common.backend_failure import StepNoData
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.flight_stream import counted_doget, read_all_counted
 from qiita_common.models import ScopeTargetKind
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE, validate_parquet_path
@@ -59,7 +61,7 @@ _log = logging.getLogger(__name__)
 SAMPLE_MAP_BINDING = BCL_CONVERT_SAMPLE_MAP_KEY
 # golay-demux's per-sample barcode roster, materialized to a parquet like
 # `sample_map`. each entry carries its own barcodes_are_rc flag.
-BARCODE_MAP_BINDING = "barcode_map"
+BARCODE_MAP_BINDING = GOLAY_DEMUX_BARCODE_MAP_KEY
 STAGED_READS_BINDING = "reads"
 PREP_PROTOCOL_BINDING = "prep_protocol"
 # A workflow that consumes ready-for-consumption reads (assembly) declares
@@ -92,7 +94,6 @@ ENA_RUN_MAP_BINDING = "ena_run_map"
 # (build_rype/minimap2/bowtie2_index) resolve them as their `Inputs`.
 SHARD_FEATURES_BINDING = "shard_features"
 SHARD_ID_BINDING = "shard_id"
-_REFERENCE_SEQUENCES_TABLE = "reference_sequences"
 
 # Binding the plan-shards arm sets to gate the whole-reference rype_router build
 # entries (build_routing_index → register-index → finalize-shard) that follow it
@@ -115,7 +116,7 @@ def _do_get_reference_sequences_roster(
     data_plane_url: str, ticket_bytes: bytes, out_path: Path
 ) -> int:
     """Synchronous Flight DoGet of a feature-scoped `reference_sequences` slice,
-    written to a `(feature_idx BIGINT, sequence_length_bp BIGINT)` roster Parquet
+    projected to and written as a `(feature_idx BIGINT, sequence_length_bp BIGINT)` roster Parquet
     at `out_path`. Runs in a thread executor (pyarrow.flight is sync); isolated
     so `_stage_shard_roster`'s unit test stubs the whole seam. Returns the row
     count (the shard's feature count that has a sequence)."""
@@ -123,11 +124,7 @@ def _do_get_reference_sequences_roster(
     import pyarrow.parquet as pq  # noqa: PLC0415
 
     with flight.FlightClient(data_plane_url) as client:
-        table = read_all_counted(client, ticket_bytes, name="reference_sequences")
-    # Project to exactly the roster columns the build jobs expect (drop
-    # sequence_hash) — the shard build reads `feature_idx` to scope its own chunk
-    # stream and `sequence_length_bp` for plan() sizing.
-    roster = table.select(["feature_idx", "sequence_length_bp"])
+        roster = read_all_counted(client, ticket_bytes, name=REFERENCE_SEQUENCES_TABLE)
     pq.write_table(roster, str(out_path), compression=PARQUET_COMPRESSION_INTERMEDIATE)
     return roster.num_rows
 
@@ -172,8 +169,11 @@ async def _stage_shard_roster(
     try:
         await run_signed_flight_call(
             lambda: sign_ticket(
-                table=_REFERENCE_SEQUENCES_TABLE,
+                table=REFERENCE_SEQUENCES_TABLE,
                 filter={"reference_idx": [reference_idx], "feature_idx": feature_idxs},
+                # The shard build reads `feature_idx` to scope its own chunk stream
+                # and `sequence_length_bp` for plan() sizing.
+                columns=list(LENGTH_COLUMNS),
                 secret=signing_key,
             ),
             lambda ticket: _runner_pkg._do_get_reference_sequences_roster(

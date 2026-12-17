@@ -8,13 +8,14 @@ real FASTA writer (miint FORMAT FASTA) round-trip is the integration test's job
 (miint isn't guaranteed in the pure-unit tier)."""
 
 import base64
-import json
 from pathlib import Path
 
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from qiita_common.api_paths import URL_REFERENCE_DOGET, URL_REFERENCE_GENOME_MEMBER
+from qiita_common.testing.flight import DoGetStream
 
 from qiita_control_plane.cli.user import reference as ref
 
@@ -74,11 +75,11 @@ def _chunk_reader(rows):
 
 def test_write_genome_parquet_streams_reader(tmp_path):
     reader = _chunk_reader([(10, 0, "ACGT"), (10, 1, "TTTT"), (11, 0, "GGGG")])
-    out = tmp_path / "5.10.parquet"
+    out = tmp_path / "wol_3.10.parquet"
     ref._write_genome_parquet(reader, out)
 
     assert out.exists()
-    assert not (tmp_path / "5.10.parquet.partial").exists()  # atomic: no leftover
+    assert not (tmp_path / "wol_3.10.parquet.partial").exists()  # atomic: no leftover
     table = pq.read_table(out)
     assert table.column("feature_idx").to_pylist() == [10, 10, 11]
     assert table.column("chunk_data").to_pylist() == ["ACGT", "TTTT", "GGGG"]
@@ -93,13 +94,13 @@ def test_write_genome_parquet_cleans_partial_on_failure(tmp_path):
         def __iter__(self):
             raise RuntimeError("stream died")
 
-    out = tmp_path / "5.10.parquet"
+    out = tmp_path / "wol_3.10.parquet"
     try:
         ref._write_genome_parquet(_Boom(), out)
     except RuntimeError:
         pass
     assert not out.exists()
-    assert not (tmp_path / "5.10.parquet.partial").exists()
+    assert not (tmp_path / "wol_3.10.parquet.partial").exists()
 
 
 def test_write_genome_parquet_returns_distinct_feature_count(tmp_path):
@@ -107,21 +108,13 @@ def test_write_genome_parquet_returns_distinct_feature_count(tmp_path):
     scale, not chunk-scale — three features across four chunk rows) so the caller
     can detect a short export."""
     reader = _chunk_reader([(10, 0, "A"), (10, 1, "C"), (11, 0, "G"), (12, 0, "T")])
-    out = tmp_path / "5.10.parquet"
+    out = tmp_path / "wol_3.10.parquet"
     assert ref._write_genome_parquet(reader, out) == 3
-
-
-class _FakeStream:
-    def __init__(self, reader):
-        self._reader = reader
-
-    def to_reader(self):
-        return self._reader
 
 
 def _no_chunks():
     """A real, empty chunk stream: the dispatch tests stub the writers, so no row
-    is read, and the stream's count check needs a reader it can drain."""
+    is read, and the stream's row-count check needs a reader it can drain."""
     return pa.table(
         {
             "feature_idx": pa.array([], pa.int64()),
@@ -140,16 +133,9 @@ class _FakeFlightClient:
     def do_get(self, ticket, *options):
         # FASTA path passes FlightCallOptions (buffer realignment); parquet doesn't.
         self.tickets.append(ticket)
-        return _FakeStream(self._table.to_reader())
-
-    def do_action(self, action, *options):
-        """The `count_doget` the stream is checked against: the rows the DoGet of
-        the same ticket serves."""
-        import pyarrow.flight as flight  # noqa: PLC0415
-
-        assert action.type == "count_doget"
-        rows = self._table.num_rows if self._counted is None else self._counted
-        return [flight.Result(json.dumps({"count": rows}).encode())]
+        if self._counted is None:
+            return DoGetStream(self._table)
+        return DoGetStream(self._table, sent=self._counted)
 
 
 def test_export_one_genome_dispatch_parquet(monkeypatch, tmp_path):
@@ -182,14 +168,15 @@ def test_export_one_genome_dispatch_parquet(monkeypatch, tmp_path):
         flight_client=fc,
         con=None,
         reference_idx=5,
+        file_stem="wol_3",
         genome_idx=10,
         fmt="parquet",
         output_dir=tmp_path,
     )
-    assert out == tmp_path / "5.10.parquet"
+    assert out == tmp_path / "wol_3.10.parquet"
     reader, target = calls["parquet"]
     assert reader.schema.names == ["feature_idx", "chunk_index", "chunk_data"]
-    assert target == tmp_path / "5.10.parquet"
+    assert target == tmp_path / "wol_3.10.parquet"
     assert "fasta" not in calls
 
 
@@ -220,14 +207,15 @@ def test_export_one_genome_dispatch_fasta(monkeypatch, tmp_path):
         flight_client=fc,
         con=sentinel_con,
         reference_idx=5,
+        file_stem="wol_3",
         genome_idx=11,
         fmt="fasta",
         output_dir=tmp_path,
     )
-    assert out == tmp_path / "5.11.fasta.gz"
+    assert out == tmp_path / "wol_3.11.fasta.gz"
     reader, acc, target, con = calls["fasta"]
     assert acc == {10: "NZ_A.1", 11: None}  # accession map from the member list
-    assert target == tmp_path / "5.11.fasta.gz"
+    assert target == tmp_path / "wol_3.11.fasta.gz"
     assert con is sentinel_con
     assert "parquet" not in calls
 
@@ -247,7 +235,7 @@ def test_export_one_genome_raises_and_removes_file_on_short_export(monkeypatch, 
     monkeypatch.setattr(ref, "_resolve_genome_members", lambda *a, **k: members)
     monkeypatch.setattr(ref, "_create_chunks_doget_ticket", lambda *a, **k: b"tkt")
 
-    target = tmp_path / "5.10.parquet"
+    target = tmp_path / "wol_3.10.parquet"
 
     def _short_writer(reader, tgt, verify=None):
         tgt.write_bytes(b"incomplete")  # the committed-but-short file
@@ -263,6 +251,7 @@ def test_export_one_genome_raises_and_removes_file_on_short_export(monkeypatch, 
             flight_client=fc,
             con=None,
             reference_idx=5,
+            file_stem="wol_3",
             genome_idx=10,
             fmt="parquet",
             output_dir=tmp_path,
@@ -293,6 +282,7 @@ def test_handle_export_returns_1_on_short_export(monkeypatch, tmp_path):
 
     args = argparse.Namespace(
         reference_idx=5,
+        reference=["wol", "3"],
         genome_idx=[10],
         format="parquet",  # con stays None -> no miint needed
         output_dir=tmp_path,
@@ -327,6 +317,7 @@ def test_handle_export_reports_an_unreachable_control_plane_on_one_line(
 
     args = argparse.Namespace(
         reference_idx=5,
+        reference=["wol", "3"],
         genome_idx=[10],
         format="parquet",  # con stays None -> no miint needed
         output_dir=tmp_path,
@@ -347,8 +338,9 @@ def test_parser_wires_export():
         [
             "reference",
             "export",
-            "--reference-idx",
-            "5",
+            "--reference",
+            "wol",
+            "3",
             "--genome-idx",
             "10",
             "--genome-idx",
@@ -360,7 +352,7 @@ def test_parser_wires_export():
         ]
     )
     assert args.handler is ref._handle_reference_genome_export
-    assert args.reference_idx == 5
+    assert args.reference == ["wol", "3"]
     assert args.genome_idx == [10, 11]  # repeatable -> list
     assert args.format == "fasta"  # default
     assert args.output_dir == Path("/tmp/out")
@@ -373,7 +365,7 @@ def test_parser_export_rejects_missing_required():
     import pytest
 
     with pytest.raises(SystemExit):
-        parser.parse_args(["reference", "export", "--genome-idx", "10"])  # no --reference-idx
+        parser.parse_args(["reference", "export", "--genome-idx", "10"])  # no --reference
 
 
 def test_export_one_genome_leaves_no_file_when_the_stream_is_short(monkeypatch, tmp_path):
@@ -395,17 +387,39 @@ def test_export_one_genome_leaves_no_file_when_the_stream_is_short(monkeypatch, 
     )
     fc = _FakeFlightClient(chunks.to_reader(), counted=2)
 
-    with pytest.raises(
-        StreamRowCountMismatch, match="delivered 1 rows, but the data plane counted 2"
-    ):
+    with pytest.raises(StreamRowCountMismatch, match="delivered 1 rows, but the data plane sent 2"):
         ref._export_one_genome(
             base_url="http://cp",
             token="tok",
             flight_client=fc,
             con=None,
             reference_idx=5,
+            file_stem="wol_3",
             genome_idx=10,
             fmt="parquet",
             output_dir=tmp_path,
         )
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [("wol/3", "1"), ("wol", "../x"), (".hidden", "1"), ("wol", "a\0b")],
+)
+def test_export_file_stem_refuses_a_name_that_leaves_the_output_directory(name, version):
+    """A reference name or version holding '/' or NUL, or a name starting with '.',
+    cannot name an export file: it would write outside --output-dir or hide the file."""
+    with pytest.raises(ValueError, match="cannot name an export file"):
+        ref._export_file_stem(name, version)
+
+
+def test_export_file_stem_joins_name_and_version():
+    assert ref._export_file_stem("web-of-life", "3-rc4-ani95") == "web-of-life_3-rc4-ani95"
+
+
+def test_export_file_stem_keeps_two_references_apart():
+    """`a_b 1` and `a b_1` joined plainly are both `a_b_1`, and the second export
+    would replace the first's files."""
+    assert ref._export_file_stem("a_b", "1") == "a%5Fb_1"
+    assert ref._export_file_stem("a", "b_1") == "a_b_1"
+    assert ref._export_file_stem("a%5Fb", "1") == "a%255Fb_1"

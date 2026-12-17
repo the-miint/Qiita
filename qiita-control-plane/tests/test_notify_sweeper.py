@@ -16,12 +16,10 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.models import FailureType
 
-from qiita_control_plane.ena_import.submit import (
-    DOWNLOAD_ENA_STUDY_ACTION_ID,
-    DOWNLOAD_ENA_STUDY_ACTION_VERSION,
-)
+from qiita_control_plane.ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.notify import sweep_once
 from qiita_control_plane.notify.transport import CaptureTransport, RenderedEmail
 from qiita_control_plane.repositories.ena_import_batch import (

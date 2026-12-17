@@ -305,7 +305,13 @@ async def test_check_rejects_a_row_with_only_one_source_column(pools, column, va
 
 
 @pytest.mark.parametrize(
-    ("source", "check"), [("ena", "portal_counts"), ("ena", "sra_checksums"), ("sra", "fastq_md5")]
+    ("source", "check"),
+    [
+        ("ena", "portal_counts"),
+        ("ena", "sra_checksums"),
+        ("sra", "fastq_md5"),
+        ("sra", "fastq_md5_skipped"),
+    ],
 )
 async def test_check_rejects_a_check_from_the_other_source(pools, source, check):
     """Each check belongs to one source (`IntegrityCheck`): a row claiming ENA's reads
@@ -323,7 +329,13 @@ async def test_check_rejects_a_check_from_the_other_source(pools, source, check)
 
 
 @pytest.mark.parametrize(
-    ("source", "check"), [("ena", "fastq_md5"), ("sra", "portal_counts"), ("sra", "sra_checksums")]
+    ("source", "check"),
+    [
+        ("ena", "fastq_md5"),
+        ("ena", "fastq_md5_skipped"),
+        ("sra", "portal_counts"),
+        ("sra", "sra_checksums"),
+    ],
 )
 async def test_check_accepts_each_source_with_its_own_check(pools, source, check):
     pool, members, _ = pools

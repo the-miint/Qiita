@@ -18,7 +18,7 @@ from qiita_common.models import (
     WorkTicketFollowOn,
 )
 
-from .. import _common
+from .. import _common, _reference_handle
 
 _OUTPUT_FLAG = "--output"
 # The namespace attribute that holds the internal_name given to create-field's
@@ -182,6 +182,9 @@ def _follow_on_from_args(
         return None
     if action_id is None or action_version is None:
         parser.error("a follow-on needs both --then-action-id and --then-action-version")
+    context = _reference_handle.resolve_context_references(
+        context, args, parser, flag="--then-context-json"
+    )
     try:
         return WorkTicketFollowOn(
             action_id=action_id, action_version=action_version, action_context=context or {}

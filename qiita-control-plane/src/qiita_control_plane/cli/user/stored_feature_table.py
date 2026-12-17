@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any, get_args
 
 from qiita_common import analytic as ft
-from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.duckdb_relation import registered
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
@@ -30,7 +29,6 @@ from qiita_common.models import EXPORT_ENTITY_ID
 from qiita_common.models.feature_table import FeatureTableRequest, FeatureTableValueKind
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.study import StudyLookupKey
-from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 from qiita_common.taxonomy import QUOTED_RANK_COLUMNS, rank_columns_sql
 
 from ...stored_feature_table import SOURCES
@@ -99,13 +97,6 @@ def _request(args: argparse.Namespace) -> FeatureTableRequest:
         else ReferenceHandle(name=args.taxonomy[0], version=args.taxonomy[1])
     )
     parameters = [_parameter(p) for p in args.parameter or ()]
-    if args.sylph_reference_idx is not None:
-        if args.method != SYLPH_PROFILE_ACTION_ID:
-            raise ValueError(
-                f"--sylph-reference-idx is for --method {SYLPH_PROFILE_ACTION_ID},"
-                f" not {args.method}"
-            )
-        parameters.append((SYLPH_REFERENCE_IDX_BINDING, args.sylph_reference_idx))
     repeated = sorted(k for k, n in Counter(k for k, _ in parameters).items() if n > 1)
     if repeated:
         raise ValueError(f"--parameter names {', '.join(repeated)} more than once")
@@ -263,7 +254,6 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "note": MANIFEST_NOTE,
             "kind": columns.method,
             "value_kind": columns.value_kind,
-            # A reference parameter is its public handle, written as JSON.
             "parameters": columns.model_dump(mode="json")["parameters"],
             # The reference that classified the lineage beside the table, when one did:
             # the same features classify differently under another reference, so this is

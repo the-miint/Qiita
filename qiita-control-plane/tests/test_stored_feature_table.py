@@ -232,6 +232,20 @@ def test_a_feature_with_two_sequence_rows_is_a_stored_data_fault_not_a_read_skew
         )
 
 
+@pytest.mark.parametrize("sequence", [None, ""])
+def test_a_feature_whose_stored_row_has_no_sequence_is_refused_before_the_mint(sequence):
+    # A retry reads the same row, so it is a stored-data fault, not a read skew.
+    sequences = _sequences([(10, "ACGT")]).set_column(
+        2, "sequence", pa.array([sequence], pa.string())
+    )
+    staged = StagedTable(_cohort("QM1"))
+    try:
+        with pytest.raises(StoredDataError, match="with no sequence"):
+            staged.read(_reader(_membership([(1, 10, 5)])), _reader(sequences))
+    finally:
+        staged.close()
+
+
 def test_only_the_tables_features_are_named_and_carried():
     """The sequences read is scoped by runs and prep_samples as independent lists, so it
     can return a feature no cohort value names (20, held by a pair outside the cohort).
@@ -583,32 +597,32 @@ def _request(**fields):
         ({"method": "amplicon", "value": "taxonomic_abundance"}, "not 'taxonomic_abundance'"),
         (
             {"method": "sylph-profile", "value": "sequence_abundance", "parameters": {"trim": 1}},
-            "takes the parameters sylph_reference_idx;",
+            "takes the parameters sylph_reference;",
         ),
         (
-            # The answer's name for the setting is not a parameter a request takes.
+            # The run's key is not a parameter a request takes: no idx is matched.
+            {
+                "method": "sylph-profile",
+                "value": "sequence_abundance",
+                "parameters": {"sylph_reference_idx": 18},
+            },
+            "takes the parameters sylph_reference; not sylph_reference_idx",
+        ),
+        (
             {
                 "method": "sylph-profile",
                 "value": "sequence_abundance",
                 "parameters": {"sylph_reference": 18},
             },
-            "takes the parameters sylph_reference_idx; not sylph_reference",
+            "each take a reference's name and version",
         ),
         (
             {
                 "method": "sylph-profile",
                 "value": "sequence_abundance",
-                "parameters": {"sylph_reference_idx": True},
+                "parameters": {"sylph_reference": "18"},
             },
-            "sylph_reference_idx takes a reference_idx, not True",
-        ),
-        (
-            {
-                "method": "sylph-profile",
-                "value": "sequence_abundance",
-                "parameters": {"sylph_reference_idx": "18"},
-            },
-            "sylph_reference_idx takes a reference_idx, not '18'",
+            "each take a reference's name and version",
         ),
         (
             {"method": "amplicon", "parameters": {"sylph_reference_idx": 18}},
@@ -624,16 +638,16 @@ def test_a_value_or_parameter_the_method_does_not_store_is_refused(fields, detai
     assert exc.value.status == 422
 
 
-def test_a_request_parameter_does_not_take_a_reference_handle():
-    """A request names a reference by its reference_idx; the handle is the answer's."""
-    from pydantic import ValidationError
+def test_a_sylph_request_names_its_reference_by_handle():
+    from qiita_control_plane.stored_feature_table import source_of
 
-    with pytest.raises(ValidationError):
-        _request(
-            method="sylph-profile",
-            value="sequence_abundance",
-            parameters={"sylph_reference_idx": {"name": "wol", "version": "3"}},
-        )
+    request = _request(
+        method="sylph-profile",
+        value="sequence_abundance",
+        parameters={"sylph_reference": {"name": "wol", "version": "3"}},
+    )
+    assert source_of(request).method == "sylph-profile"
+    assert request.parameters["sylph_reference"] == ReferenceHandle(name="wol", version="3")
 
 
 @pytest.mark.parametrize(
@@ -649,30 +663,3 @@ def test_the_value_defaults_only_when_the_method_stores_one(fields, kind):
 
     request = _request(**fields)
     assert value_of(source_of(request), request) == kind
-
-
-def _run_row(reference_idx):
-    return {"params": {"workflow": "sylph-profile", "sylph_reference_idx": reference_idx}}
-
-
-def test_runs_against_one_reference_share_its_handle():
-    from qiita_control_plane.stored_feature_table import _shared_settings
-
-    wol = ReferenceHandle(name="wol", version="3")
-    shared = _shared_settings(SOURCES["sylph-profile"], [_run_row(18), _run_row(18)], {18: wol})
-    assert shared == {"sylph_reference": wol}
-
-
-def test_runs_against_two_references_are_refused_naming_each_handle():
-    from qiita_control_plane.stored_feature_table import CohortError, _shared_settings
-
-    handles = {
-        18: ReferenceHandle(name="wol", version="3"),
-        19: ReferenceHandle(name="gtdb", version="220"),
-    }
-    with pytest.raises(CohortError) as exc:
-        _shared_settings(SOURCES["sylph-profile"], [_run_row(18), _run_row(19)], handles)
-    assert exc.value.status == 409
-    assert '"name":"wol"' in exc.value.detail and '"name":"gtdb"' in exc.value.detail
-    assert "18" not in exc.value.detail and "19" not in exc.value.detail
-    assert "named by its reference_idx (sylph_reference_idx)" in exc.value.detail

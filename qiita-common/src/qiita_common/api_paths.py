@@ -510,9 +510,9 @@ def compute_upload_staging_path(staging_root: Path, upload_idx: int) -> Path:
 def compute_reads_staging_path(staging_root: Path, prep_sample_idx: int) -> Path:
     """Canonical filesystem path for a prep_sample's durable staged reads.
 
-    The bcl-convert ``ingest_reads`` step writes each sample's full
-    ``read.parquet`` here once (in addition to registering it into the
-    DuckLake ``read`` table). It is the input the repeatable read-mask
+    A read-storage job writes each prep_sample's full reads here once, as a
+    directory of parts (in addition to registering them into the DuckLake
+    ``read`` table). It is the input the repeatable read-mask
     workflow binds as ``reads`` — masks read the stored sequences from
     this stable, prep_sample-addressable copy rather than re-deriving
     them from FASTQ, so a second host reference is a new mask over the
@@ -986,10 +986,7 @@ PATH_SEQUENCED_POOL_BY_IDX = "/{sequencing_run_idx}/sequenced-pool/{sequenced_po
 PATH_SEQUENCED_POOL_QC_REPORT = (
     "/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/qc-report"
 )
-# GET the pool's end-to-end processing rollup: the demux (bcl-convert) stage
-# state plus per-sample read-mask (host-masking) state bucketed into completed /
-# in-flight / no-data / failed / not-submitted counts, with `complete` (host
-# masking) and `fully_processed` (demux + masking) flags.
+# GET the pool's end-to-end processing rollup (`PoolCompletionStatus`).
 PATH_SEQUENCED_POOL_COMPLETION = (
     "/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion"
 )

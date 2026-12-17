@@ -24,6 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.hashing import canonical_json
 
 from ..block_read import READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE, READ_MASKED_TABLE
@@ -42,6 +43,7 @@ _MEMBERS_TABLES = frozenset({READ_BLOCK_TABLE, READ_MASKED_BLOCK_TABLE})
 # A table absent from this mapping takes no projection at all: the data plane
 # streams every column and rejects a list outright.
 _PROJECTION_COLUMNS: dict[str, frozenset[str]] = {
+    REFERENCE_SEQUENCES_TABLE: frozenset({"feature_idx", "sequence_hash", "sequence_length_bp"}),
     "alignment_visible": frozenset(
         {
             "alignment_idx",
@@ -167,6 +169,44 @@ async def run_signed_flight_call[T](sign: Callable[[], bytes], call: Callable[[b
     return await asyncio.get_running_loop().run_in_executor(None, lambda: call(sign()))
 
 
+def check_projection(table: str, columns: list[str] | None) -> None:
+    """Raise `ValueError` when `columns` is not a projection `table` takes: a list on
+    a table that takes none, none on a table that requires one, or an empty,
+    unknown or repeated column."""
+    if columns is None and table in _PROJECTION_REQUIRED:
+        # A projection-required table must carry its list, because the data plane
+        # refuses a ticket for one that arrives without it. Signing anyway would mint a 201
+        # ticket that can only ever fail at DoGet — the failure arrives one hop
+        # later, at a client holding a signed ticket, instead of here where the
+        # caller can see what it got wrong. Both halves of the mirrored rule
+        # belong at the same boundary.
+        raise ValueError(
+            f"table {table!r} requires a projection column list "
+            f"(the data plane rejects a ticket for it without one)"
+        )
+    if columns is not None:
+        allowed = _PROJECTION_COLUMNS.get(table)
+        if allowed is None:
+            raise ValueError(
+                f"table {table!r} takes no projection column list "
+                f"(only {sorted(_PROJECTION_COLUMNS)} are projectable)"
+            )
+        if not columns:
+            # Distinct from "no columns at all", and this is the only layer that
+            # can tell them apart: the data plane's `#[serde(default)]` renders
+            # an omitted field as an empty list, so on the wire the two are one
+            # value. A caller that computed a projection and got nothing has a
+            # bug, and must not silently receive every column instead.
+            raise ValueError("empty projection column list: name at least one column")
+        unknown = sorted(set(columns) - allowed)
+        if unknown:
+            raise ValueError(f"unknown projection column(s) {unknown} for {table!r}")
+        if len(set(columns)) != len(columns):
+            # Two identically-named Arrow fields, which consumers collapse or
+            # reject inconsistently — refuse rather than pick for them.
+            raise ValueError(f"duplicate projection column(s) in {columns}")
+
+
 def sign_ticket(
     *,
     table: str,
@@ -196,7 +236,7 @@ def sign_ticket(
     ``columns`` is the orthogonal, *projection* scope: it narrows what each
     returned row carries rather than which rows are returned. It is **only
     accepted for** the tables in ``_PROJECTION_COLUMNS``, and **required for**
-    those in ``_PROJECTION_REQUIRED`` (why: the guard below). Validating it here
+    those in ``_PROJECTION_REQUIRED`` (why: ``check_projection``). Validating it here
     rather than at the route is the same choice ``members`` makes above — this is
     the one place every ticket passes through, so a future caller cannot mint an
     unvalidated projection by forgetting a route-level guard.
@@ -227,38 +267,7 @@ def sign_ticket(
             "sign_ticket requires a scope: a non-empty filter, a non-empty "
             "members selector, or both"
         )
-    if columns is None and table in _PROJECTION_REQUIRED:
-        # A projection-required table must carry its list, because the data plane
-        # refuses a ticket for one that arrives without it. Signing anyway would mint a 201
-        # ticket that can only ever fail at DoGet — the failure arrives one hop
-        # later, at a client holding a signed ticket, instead of here where the
-        # caller can see what it got wrong. Both halves of the mirrored rule
-        # belong at the same boundary.
-        raise ValueError(
-            f"sign_ticket: table {table!r} requires a projection column list "
-            f"(the data plane rejects a ticket for it without one)"
-        )
-    if columns is not None:
-        allowed = _PROJECTION_COLUMNS.get(table)
-        if allowed is None:
-            raise ValueError(
-                f"sign_ticket: table {table!r} takes no projection column list "
-                f"(only {sorted(_PROJECTION_COLUMNS)} are projectable)"
-            )
-        if not columns:
-            # Distinct from "no columns at all", and this is the ONLY layer that
-            # can tell them apart: the data plane's `#[serde(default)]` renders
-            # an omitted field as an empty list, so on the wire the two are one
-            # value. A caller that computed a projection and got nothing has a
-            # bug, and must not silently receive every column instead.
-            raise ValueError("sign_ticket rejects an empty projection column list")
-        unknown = sorted(set(columns) - allowed)
-        if unknown:
-            raise ValueError(f"sign_ticket: unknown projection column(s) {unknown} for {table!r}")
-        if len(set(columns)) != len(columns):
-            # Two identically-named Arrow fields, which consumers collapse or
-            # reject inconsistently — refuse rather than pick for them.
-            raise ValueError(f"sign_ticket: duplicate projection column(s) in {columns}")
+    check_projection(table, columns)
 
     payload: dict[str, Any] = {"filter": filter, "table": table}
     if members:

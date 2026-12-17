@@ -51,6 +51,7 @@ sequenced_sample bulk-id read, and the single-sequenced-sample read/PATCH live i
 the sibling sequenced_sample route module.
 """
 
+import asyncio
 import base64
 import json
 from collections.abc import Mapping
@@ -991,28 +992,12 @@ async def get_sequenced_pool_completion(
         ),
     ),
 ) -> PoolCompletionStatus:
-    """Read the pool's end-to-end processing rollup: the demux (bcl-convert)
-    stage state plus the host-masking stage. `demux_state` is the pool-scoped
-    bcl-convert ticket's state; the per-sample buckets classify each non-retired
-    sequenced_sample — completed / invalidated / in-flight / no-data / failed /
-    cancelled / not-submitted — with a pool-level `complete` flag for
-    host-masking (every sample masked or NO_DATA and the pool non-empty, so a
-    plate of real data with empty wells still reaches `complete=True`) and
-    `fully_processed` = demux completed AND `complete` (the single "this pool is
-    done and clean" signal). Whether a sample is masked comes from the
-    `qiita.mask_sample` gate; see `fetch_sequenced_pool_completion` for how the
-    gate and the work tickets are resolved. Surfaced alongside the read-metric
-    and QC rollups.
-
-    Everything is compute-on-read, so it never drifts when a sample is
-    re-processed, re-submitted, withdrawn, or deleted. Same read gate as the
-    QC report, and for the same reason: a HumanUser with `Scope.PREP_SAMPLE_READ` at
-    system_role wet_lab_admin+, NOT the run's creator. Every row carries a
-    `biosample_accession` and the ENA accessions, unnarrowed across the pool's
-    studies. Narrowing then admitting the run's creator is Qiita#529.
-    `require_sequenced_pool_in_run` fronts
-    404 (no such pool) / 422 (pool not under this run); a pool with no non-retired
-    samples reads as all-zero counts and `complete=False`."""
+    """Read the pool's end-to-end processing rollup: per-stage counts of its
+    sequenced_samples and the flags derived from them, as `PoolCompletionStatus` defines
+    them; no per-sample rows. The run's creator or a wet_lab_admin+ may read it
+    (`require_caller_owns_run`). `require_sequenced_pool_in_run` fronts 404 (no
+    such pool) / 422 (pool not under this run); a pool with no non-retired sequenced_samples
+    reads as all-zero counts."""
     row = await fetch_sequenced_pool_completion(
         pool, sequenced_pool_idx, reference_idx=reference_idx
     )
@@ -1022,14 +1007,7 @@ async def get_sequenced_pool_completion(
         sequencing_run_idx=sequencing_run_idx,
         reference_idx=reference_idx,
         demux_state=demux_state,
-        sample_count=row["sample_count"],
-        samples_completed=row["samples_completed"],
-        samples_invalidated=row["samples_invalidated"],
-        samples_in_flight=row["samples_in_flight"],
-        samples_no_data=row["samples_no_data"],
-        samples_failed=row["samples_failed"],
-        samples_cancelled=row["samples_cancelled"],
-        samples_not_submitted=row["samples_not_submitted"],
+        **row,
     )
 
 
@@ -1536,7 +1514,8 @@ async def delete_sequenced_pool(
     # Durable per-sample staged read copies — reaped only AFTER the teardown
     # commits, so an aborted teardown (re-gate 409) never strips the staged
     # inputs from a surviving in-flight job. Best-effort; never fails the delete.
-    staged_reads_reaped = reap_staged_reads(staging_root, prep_sample_idxs)
+    # Off the event loop: each copy is a directory of parts to remove.
+    staged_reads_reaped = await asyncio.to_thread(reap_staged_reads, staging_root, prep_sample_idxs)
 
     return SequencedPoolDeleteResponse(
         sequenced_pool_idx=sequenced_pool_idx,
