@@ -320,9 +320,9 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
     """Create one biosample per row of a TSV file on a study, in one
     all-or-nothing request, then write each created biosample's identifiers to
     the TSV file named by --output. A file whose report needs approval gets the
-    report on stderr and exit 1, and a file over the proxy's body limit (HTTP
-    413) is told to be split by rows and exits 1; either way nothing is created
-    or written."""
+    report on stderr and exit 1. A file over the proxy's body limit (HTTP 413)
+    gets a message that it is too large and should be split by rows, and exit
+    1. Either way nothing is created or written."""
     owner_biosample_id_column = args.owner_biosample_id_field_name.strip()
     folded_refused_names = {name.casefold() for name in _REFUSED_OWNER_BIOSAMPLE_ID_COLUMN_NAMES}
     if owner_biosample_id_column.casefold() in folded_refused_names:
