@@ -208,8 +208,8 @@ async def _resolve_placement_build(
             if row["state"] == ReferenceIndexState.REMOVED:
                 raise _submission_bad_input(
                     f"work ticket {work_ticket_idx} is fixed to a krepp build of reference"
-                    f" {await reference_label(conn, reference_idx)} that was removed; submit"
-                    " the work again"
+                    f" {await reference_label(conn, reference_idx)}; that build was removed,"
+                    " so submit the work again"
                 )
     params = json.loads(row["params"])
     return {

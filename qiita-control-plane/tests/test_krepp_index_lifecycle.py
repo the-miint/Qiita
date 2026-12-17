@@ -394,7 +394,11 @@ async def test_remove_allows_finished_tickets_and_keeps_their_build(world, ticke
         == a
     )
     async with pool.acquire() as conn, conn.transaction():
-        assert await removed_build_of_ticket(conn, ticket) == a
+        removed = await removed_build_of_ticket(conn, ticket)
+        assert (removed["reference_index_idx"], removed["reference_idx"]) == (
+            a,
+            world["reference_idx"],
+        )
 
 
 async def test_remove_refuses_while_a_cancelled_tickets_reap_is_pending(world):
@@ -627,7 +631,9 @@ async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_
         "SELECT name, version FROM qiita.reference WHERE reference_idx = $1",
         world["reference_idx"],
     )
-    assert f"a krepp build of reference {name} {version} that was removed" in exc_info.value.reason
+    assert f"a krepp build of reference {name} {version}; that build was removed" in (
+        exc_info.value.reason
+    )
     assert f"krepp build {a}" not in exc_info.value.reason
 
 

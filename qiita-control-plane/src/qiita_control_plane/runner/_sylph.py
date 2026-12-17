@@ -129,8 +129,9 @@ async def _resolve_sylph_database(
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
     if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
         raise _submission_bad_input(
-            f"the sylph database of reference {await reference_label(pool, row['reference_idx'])}"
-            f" was built at k={k!r}, c={c!r};"
+            "the sylph database this ticket uses, of reference"
+            f" {await reference_label(pool, row['reference_idx'])}, was built at"
+            f" k={k!r}, c={c!r};"
             f" sylph_profile sketches reads at k={SYLPH_PROFILE_K}, c={SYLPH_PROFILE_C} and"
             " needs a database built at that k and at that c or above"
         )

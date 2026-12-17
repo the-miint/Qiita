@@ -318,9 +318,10 @@ async def test_refuses_a_database_built_below_the_profile_rate(seeded):
     await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
     label = await _reference_label_of(seeded)
-    assert f"the sylph database of reference {label} was built at k={SYLPH_PROFILE_K}, c=10" in (
-        reason
-    )
+    assert (
+        f"the sylph database this ticket uses, of reference {label}, was built at"
+        f" k={SYLPH_PROFILE_K}, c=10"
+    ) in reason
 
 
 async def test_refuses_a_database_built_at_another_k(seeded):
@@ -328,7 +329,9 @@ async def test_refuses_a_database_built_at_another_k(seeded):
     await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
     label = await _reference_label_of(seeded)
-    assert f"the sylph database of reference {label} was built at k=21" in reason
+    assert f"the sylph database this ticket uses, of reference {label}, was built at k=21" in (
+        reason
+    )
 
 
 async def _reference_label_of(seeded) -> str:
