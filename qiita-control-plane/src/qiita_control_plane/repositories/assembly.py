@@ -20,6 +20,7 @@ Its contract lives on `fetch_assembly_sample_state` below.
 from dataclasses import dataclass
 
 import asyncpg
+from qiita_common.actions import ASSEMBLY_SAMPLE_TABLE
 from qiita_common.api_paths import URL_PROCESSING_SAMPLE_STATUS
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG
 from qiita_common.hashing import canonical_params_hash
@@ -210,10 +211,10 @@ async def create_assembly_sample_pending(
     """
     require_transaction(conn)
     await conn.execute(
-        "INSERT INTO qiita.assembly_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {ASSEMBLY_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, $3)"
         " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
-        "   WHERE qiita.assembly_sample.state = $4",
+        f"   WHERE {ASSEMBLY_SAMPLE_TABLE}.state = $4",
         processing_idx,
         prep_sample_idx,
         ASSEMBLY_SAMPLE_PENDING,
@@ -270,10 +271,10 @@ async def upsert_assembly_sample_completed(
     """
     require_transaction(conn)
     written = await conn.fetchval(
-        "INSERT INTO qiita.assembly_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {ASSEMBLY_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, $3)"
         " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
-        "   WHERE qiita.assembly_sample.state <> $4"
+        f"   WHERE {ASSEMBLY_SAMPLE_TABLE}.state <> $4"
         " RETURNING prep_sample_idx",
         processing_idx,
         prep_sample_idx,
@@ -319,10 +320,10 @@ async def upsert_assembly_sample_no_data(
     """
     require_transaction(conn)
     written = await conn.fetchval(
-        "INSERT INTO qiita.assembly_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {ASSEMBLY_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, $3)"
         " ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
-        "   WHERE qiita.assembly_sample.state NOT IN ($4, $5)"
+        f"   WHERE {ASSEMBLY_SAMPLE_TABLE}.state NOT IN ($4, $5)"
         " RETURNING prep_sample_idx",
         processing_idx,
         prep_sample_idx,
@@ -395,7 +396,7 @@ async def fetch_assembly_sample_state(
     a pool or a connection — it gates a read, it does not finalize.
     """
     return await conn.fetchval(
-        "SELECT state FROM qiita.assembly_sample"
+        f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 AND prep_sample_idx = $2",
         processing_idx,
         prep_sample_idx,
@@ -417,7 +418,7 @@ async def fetch_assembly_sample_states(
     `fetch_assembly_sample_state` and is not repeated here.
     """
     rows = await db.fetch(
-        "SELECT prep_sample_idx, state FROM qiita.assembly_sample"
+        f"SELECT prep_sample_idx, state FROM {ASSEMBLY_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2)",
         processing_idx,
         prep_sample_idx,

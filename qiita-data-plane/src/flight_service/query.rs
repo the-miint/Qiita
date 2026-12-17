@@ -115,6 +115,11 @@ pub(super) const ALLOWED_TABLES: &[&str] = &[
     // `build_amplicon_sequence_query`.
     "amplicon_membership_visible",
     "amplicon_sequence",
+    // The sylph feature-table surface: one row per (prep_sample, run, genome) a sylph
+    // profile reported, scoped like the amplicon counts (`stored_cohort_where`). Served
+    // as stored, with no `_visible` view: why is under `sylph is excluded at build
+    // time` in docs/architecture/reference-data.md.
+    "sylph_profile",
     // The placements of a cohort's runs that a ticket names
     // (`ducklake::ensure_placement_current_macros` says which rows). It carries a
     // subject's `genome_idx` and where the subject sits on a reference tree, no sequence
@@ -582,9 +587,10 @@ fn is_placement_candidate_surface(table: &str) -> bool {
     table == "placement_genome_candidate"
 }
 
-/// The amplicon feature-table surfaces, each scoped by `amplicon_cohort_where`.
-fn is_amplicon_counts_surface(table: &str) -> bool {
-    table == "amplicon_membership_visible"
+/// The stored-values feature-table surfaces (amplicon counts, sylph profiles), each
+/// scoped by `stored_cohort_where`.
+fn is_stored_values_surface(table: &str) -> bool {
+    matches!(table, "amplicon_membership_visible" | "sylph_profile")
 }
 
 fn is_amplicon_sequence_surface(table: &str) -> bool {
@@ -687,8 +693,8 @@ pub(super) fn build_query(
         return build_assembly_membership_query(table, filter);
     }
 
-    if is_amplicon_counts_surface(table) {
-        let cohort = amplicon_cohort_where(table, filter)?;
+    if is_stored_values_surface(table) {
+        let cohort = stored_cohort_where(table, filter)?;
         return Ok((
             format!("SELECT * FROM {full_table} WHERE {cohort}"),
             full_table,
@@ -930,7 +936,7 @@ fn build_assembly_run_query(
     ))
 }
 
-/// The WHERE clause an amplicon ticket selects its cohort by: the ticket's
+/// The WHERE clause a stored-values ticket selects its cohort by: the ticket's
 /// `processing_idx` runs over its `prep_sample_idx`s, both lists, and nothing else.
 ///
 /// Both halves are required, as for `bin_quality`: either alone widens past the
@@ -938,7 +944,7 @@ fn build_assembly_run_query(
 /// `prep_sample_idx` alone is every run those prep_samples ever had), and a
 /// `feature_idx` riding along would name ASVs across every study holding them. The
 /// `filter.len()` check is what stops a third column from riding along unnoticed.
-fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<String, Status> {
+fn stored_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<String, Status> {
     let processing = i64_list_filter(filter, "processing_idx")?;
     let preps = i64_list_filter(filter, "prep_sample_idx")?;
     if filter.len() != 2 {
@@ -961,12 +967,12 @@ fn amplicon_cohort_where(table: &str, filter: &auth::TicketFilter) -> Result<Str
 /// `amplicon_sequence` has no cohort column — a sequence is stored once,
 /// content-deduped by `feature_idx` — so the cohort is resolved through the
 /// membership VIEW, which also anti-joins the blocklist, so a blocked ASV's bytes are
-/// never streamed. No ticket names sequences directly (`amplicon_cohort_where`).
+/// never streamed. No ticket names sequences directly (`stored_cohort_where`).
 ///
 /// A `SEMI JOIN`, not a literal roster, for the dynamic-filter plan
 /// `build_assembly_run_query` documents.
 fn build_amplicon_sequence_query(filter: &auth::TicketFilter) -> Result<(String, String), Status> {
-    let cohort = amplicon_cohort_where("amplicon_sequence", filter)?;
+    let cohort = stored_cohort_where("amplicon_sequence", filter)?;
     let full_table = "qiita_lake.amplicon_sequence".to_string();
     Ok((
         format!(

@@ -270,6 +270,7 @@ from qiita_common.models.processing import (
     ProcessingStatus,
     ProcessingStatusUpdate,
     ProcessingSummary,
+    SampleGateState,
     SylphSampleState,
 )
 from qiita_common.models.reference import (
@@ -1037,6 +1038,7 @@ __all__ = [
     "AssemblySampleStatusUpdate",
     "AssemblySampleStatusUpdateResponse",
     "SylphSampleState",
+    "SampleGateState",
     "Processing",
     "ProcessingListResponse",
     "ProcessingPrepSample",

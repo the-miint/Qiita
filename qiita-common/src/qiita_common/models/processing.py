@@ -63,6 +63,10 @@ under the mask; `'pending'` means it has not finished. The gate contract lives o
 `qiita_control_plane.repositories.sylph`.
 """
 
+SampleGateState = Literal[AssemblySampleState, AmpliconSampleState, SylphSampleState]
+"""A prep_sample's state in whichever per-sample gate its run writes: any member of
+`AssemblySampleState`, `AmpliconSampleState` or `SylphSampleState`."""
+
 
 class ProcessingStatus(StrEnum):
     """Lifecycle of a processing CONFIG (`qiita.processing.status`), of any kind
@@ -121,10 +125,12 @@ class ProcessingSummary(Processing):
     list was called with, narrowed to the samples the caller may see, and
     excluding entity-retired prep_samples.
 
-    `samples_completed` are assembled and registered — the set a de novo
-    alignment can be submitted against. `samples_pending` have not finished.
-    `samples_no_data` finished having assembled no contig. `samples_invalidated`
-    completed and were withdrawn.
+    The tally counts prep_samples in the run's own per-sample gate (assembly,
+    amplicon or sylph). `samples_completed` finished with output that may be read: for
+    an assembly run, assembled and registered, the set a de novo alignment can be
+    submitted against. `samples_pending` have not finished. `samples_no_data` finished
+    having produced nothing. `samples_invalidated` completed and were withdrawn (an
+    assembly run's state only).
     """
 
     samples_completed: Annotated[int, Field(ge=0)]
@@ -153,18 +159,30 @@ class ProcessingListResponse(BaseModel):
 
 
 class ProcessingPrepSample(BaseModel):
-    """One sample in an assembly run's per-sample roster.
+    """One prep_sample in a run's per-sample roster.
 
-    `assembly_state` answers "may this sample's contigs be read?" — `'completed'`
-    if so. Unlike the mask roster there is no second source to reconcile: the
-    `assembly_sample` gate row is the only record of a (run, sample), because no
-    `work_ticket` column carries a `processing_idx` to attribute a ticket by. So
-    a sample with no gate row does not appear here at all.
+    `gate_state` is the prep_sample's state in the gate its run writes
+    (`assembly_sample`, `amplicon_sample` or `sylph_sample`): `'completed'` when the
+    run's output for it may be read. `assembly_state` holds the same value for an
+    assembly run and None for a run of another kind. Unlike the mask roster there is
+    no second source to reconcile: the gate row is the only record of a (run,
+    prep_sample), because no `work_ticket` column carries a `processing_idx` to
+    attribute a ticket by. So a prep_sample with no gate row does not appear here.
     """
 
     prep_sample_idx: Annotated[int, Field(gt=0)]
     biosample_accession: str | None = None
-    assembly_state: AssemblySampleState
+    gate_state: SampleGateState
+    assembly_state: AssemblySampleState | None = None
+
+    @model_validator(mode="after")
+    def _assembly_state_is_the_gate_state(self) -> ProcessingPrepSample:
+        if self.assembly_state not in (None, self.gate_state):
+            raise ValueError(
+                f"assembly_state {self.assembly_state!r} differs from gate_state"
+                f" {self.gate_state!r}"
+            )
+        return self
 
 
 class ProcessingPrepSampleListResponse(BaseModel):

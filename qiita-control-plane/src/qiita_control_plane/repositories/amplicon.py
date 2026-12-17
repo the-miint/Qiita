@@ -10,10 +10,11 @@ sample carries is a count over the lake's `amplicon_membership`, not kept here.
 from __future__ import annotations
 
 import asyncpg
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE
 from qiita_common.models import AmpliconSampleState
 
 from . import gate_state_literal, require_transaction
-from ._sample_gate import open_gate_rows_pending
+from ._sample_gate import lock_run_and_read_gate, open_gate_rows_pending
 
 AMPLICON_SAMPLE_PENDING = gate_state_literal("pending", AmpliconSampleState)
 AMPLICON_SAMPLE_COMPLETED = gate_state_literal("completed", AmpliconSampleState)
@@ -36,25 +37,14 @@ async def assert_pool_samples_completed(
     conn: asyncpg.Connection, *, processing_idx: int, prep_sample_idxs: list[int]
 ) -> None:
     """Raise `AmpliconSampleNotCompleteError` unless every `prep_sample_idxs` row is
-    'completed' under this run. Holds the processing row `FOR SHARE` so the gate
-    cannot move under a mint the caller runs next in the same transaction — the
-    mask kind guards its mint the same way (`mint_exported_mask_identifiers`)."""
-    require_transaction(conn)
-    cohort = sorted(set(prep_sample_idxs))
-    await conn.execute(
-        "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
+    'completed' under this run, holding the run as `_sample_gate.lock_run_and_read_gate` says."""
+    states = await lock_run_and_read_gate(
+        conn,
+        table=AMPLICON_SAMPLE_TABLE,
+        processing_idx=processing_idx,
+        prep_sample_idxs=prep_sample_idxs,
     )
-    completed = {
-        r["prep_sample_idx"]
-        for r in await conn.fetch(
-            "SELECT prep_sample_idx FROM qiita.amplicon_sample"
-            " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[]) AND state = $3",
-            processing_idx,
-            cohort,
-            AMPLICON_SAMPLE_COMPLETED,
-        )
-    }
-    not_complete = [idx for idx in cohort if idx not in completed]
+    not_complete = [idx for idx, state in states.items() if state != AMPLICON_SAMPLE_COMPLETED]
     if not_complete:
         raise AmpliconSampleNotCompleteError(processing_idx, not_complete)
 
@@ -66,7 +56,7 @@ async def create_amplicon_samples_pending(
     (`_sample_gate.open_gate_rows_pending` says what re-entry does)."""
     await open_gate_rows_pending(
         conn,
-        table="qiita.amplicon_sample",
+        table=AMPLICON_SAMPLE_TABLE,
         processing_idx=processing_idx,
         prep_sample_idxs=prep_sample_idxs,
         pending=AMPLICON_SAMPLE_PENDING,
@@ -96,7 +86,7 @@ async def close_amplicon_samples(
     require_transaction(conn)
     completed = await conn.fetchval(
         "WITH written AS ("
-        "  INSERT INTO qiita.amplicon_sample (processing_idx, prep_sample_idx, state)"
+        f"  INSERT INTO {AMPLICON_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         "  SELECT $1, unnest($2::bigint[]), $3"
         "  ON CONFLICT (processing_idx, prep_sample_idx) DO UPDATE SET state = $3"
         "  RETURNING 1"
@@ -107,7 +97,7 @@ async def close_amplicon_samples(
     )
     no_data = await conn.fetchval(
         "WITH written AS ("
-        "  UPDATE qiita.amplicon_sample SET state = $3"
+        f"  UPDATE {AMPLICON_SAMPLE_TABLE} SET state = $3"
         "   WHERE processing_idx = $1 AND state = $2"
         "     AND prep_sample_idx = ANY($5::bigint[])"
         "     AND prep_sample_idx <> ALL($4::bigint[])"

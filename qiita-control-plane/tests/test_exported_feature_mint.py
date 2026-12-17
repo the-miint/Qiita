@@ -26,6 +26,7 @@ from qiita_control_plane.repositories import IncompleteMintError
 from qiita_control_plane.repositories.exported_feature import (
     _SOURCE_ID_IS_EXTERNAL_ACCESSION,
     mint_exported_features,
+    mint_genome_features,
     mint_observed_features,
 )
 from qiita_control_plane.testing.db_seeds import (
@@ -126,6 +127,32 @@ async def test_the_source_decides_whether_source_id_is_published(postgres_pool, 
             biosample_idxs=[biosample_idx],
             prep_sample_idxs=[prep_sample_idx],
         )
+        await delete_principal(postgres_pool, [principal_idx])
+
+
+@pytest.mark.db
+async def test_a_genome_mint_maps_each_genome_to_its_handle_and_is_idempotent(postgres_pool):
+    """The genome kind's `genome_idx -> handle`: the accession of a genome with one,
+    the same answer on a re-mint, and nothing to mint for no genome."""
+    principal_idx = await seed_user_principal(
+        postgres_pool, prefix="genome-mint", suffix=str(uuid.uuid4())[:8]
+    )
+    genome_idx, source_id = await seed_genome(postgres_pool, source=GenomeSource.REFSEQ)
+    try:
+        handles = await mint_genome_features(
+            postgres_pool, genome_idx=[genome_idx], created_by_idx=principal_idx
+        )
+        assert handles == {genome_idx: source_id}
+        again = await mint_genome_features(
+            postgres_pool, genome_idx=[genome_idx], created_by_idx=principal_idx
+        )
+        assert again == handles
+        assert await mint_genome_features(postgres_pool, genome_idx=[], created_by_idx=1) == {}
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE genome_idx = $1", genome_idx
+        )
+        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
         await delete_principal(postgres_pool, [principal_idx])
 
 

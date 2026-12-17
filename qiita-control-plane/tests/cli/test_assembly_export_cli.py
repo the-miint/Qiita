@@ -129,7 +129,12 @@ class _FakeFlight:
 
 
 def _sample(ps: int, accession: str | None = "SAMEA1", state: str = "completed") -> dict:
-    return {"prep_sample_idx": ps, "biosample_accession": accession, "assembly_state": state}
+    return {
+        "prep_sample_idx": ps,
+        "biosample_accession": accession,
+        "gate_state": state,
+        "assembly_state": state,
+    }
 
 
 def _tables(ps: int, *, seqs=_SEQ, streamed=None, repeat=None, quality=_QUALITY):

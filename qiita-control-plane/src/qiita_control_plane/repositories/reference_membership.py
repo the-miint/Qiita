@@ -97,9 +97,8 @@ async def reference_sequence_set_hash(
 
 
 # The (feature, genome) pair set for one reference — THE definition: every reader of
-# the pair set in Postgres composes its query from this text, so the compute job's
-# Parquet, the capped map, and the counts the routes answer describe the same pairs
-# rather than promising to in each reader's docstring.
+# the pair set in Postgres composes its query from this text, so the readers describe
+# the same pairs rather than promising to in each reader's docstring.
 # `$1` is the reference_idx; callers bind it in that position. Split in two only
 # because SQL puts every JOIN ahead of the WHERE and the fetch has one more.
 _GENOME_MAP_PAIRS_FROM = (
@@ -107,6 +106,7 @@ _GENOME_MAP_PAIRS_FROM = (
 )
 _GENOME_MAP_PAIRS_WHERE = " WHERE rm.reference_idx = $1"
 GENOME_MAP_PAIRS_SQL = _GENOME_MAP_PAIRS_FROM + _GENOME_MAP_PAIRS_WHERE
+
 
 # Only the fetch needs the genome row, for its provenance columns. Deliberately
 # NOT folded into the fragment above: `feature_genome.genome_idx` is NOT NULL and
@@ -147,6 +147,22 @@ async def fetch_genome_map(
     row per genome — this returns PAIRS, not features.
     """
     return await db.fetch(GENOME_MAP_ROWS_SQL + " LIMIT $2", reference_idx, limit)
+
+
+async def fetch_genome_members(
+    db: asyncpg.Pool | asyncpg.Connection, *, reference_idx: int, genome_idx: list[int]
+) -> list[asyncpg.Record]:
+    """The `(feature_idx, genome_idx)` pairs of `GENOME_MAP_PAIRS_SQL` for `genome_idx`
+    only: each named genome's member features in the reference. A genome with no member
+    there has no row. Unordered; a feature shared by several genomes is one pair per
+    genome."""
+    return await db.fetch(
+        "SELECT rm.feature_idx, fg.genome_idx"
+        + GENOME_MAP_PAIRS_SQL
+        + " AND fg.genome_idx = ANY($2::bigint[])",
+        reference_idx,
+        genome_idx,
+    )
 
 
 async def count_genome_map(db: asyncpg.Pool | asyncpg.Connection, reference_idx: int) -> int:

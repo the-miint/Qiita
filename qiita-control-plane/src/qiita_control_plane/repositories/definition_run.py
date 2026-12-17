@@ -14,6 +14,7 @@ import asyncpg
 from qiita_common.actions import (
     ALIGN_ACTION_ID,
     ALIGN_DENOVO_ACTION_ID,
+    ASSEMBLY_SAMPLE_TABLE,
     BLOCK_MASK_ACTION_ID,
     LONG_READ_ASSEMBLY_ACTION_ID,
     PER_SAMPLE_MASK_ACTION_IDS,
@@ -80,7 +81,7 @@ _KIND_TABLES: dict[DefinitionKind, _KindTables] = {
         block_actions=(ALIGN_ACTION_ID,),
     ),
     DefinitionKind.PROCESSING: _KindTables(
-        gate_table="qiita.assembly_sample",
+        gate_table=ASSEMBLY_SAMPLE_TABLE,
         gate_column="processing_idx",
         ticket_column="processing_idx",
         sample_actions=PROCESSING_RUN_WORKFLOWS,

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE
 
 from qiita_control_plane.actions.library import finalize_amplicon_sample
 from qiita_control_plane.repositories.amplicon import (
@@ -63,7 +64,7 @@ async def run(postgres_pool):
         "owner_idx": owner,
     }
     await postgres_pool.execute(
-        "DELETE FROM qiita.amplicon_sample WHERE processing_idx = $1",
+        f"DELETE FROM {AMPLICON_SAMPLE_TABLE} WHERE processing_idx = $1",
         processing["processing_idx"],
     )
     await postgres_pool.execute(
@@ -82,7 +83,7 @@ async def run(postgres_pool):
 
 async def _states(pool, processing_idx):
     rows = await pool.fetch(
-        "SELECT prep_sample_idx, state FROM qiita.amplicon_sample"
+        f"SELECT prep_sample_idx, state FROM {AMPLICON_SAMPLE_TABLE}"
         " WHERE processing_idx = $1 ORDER BY prep_sample_idx",
         processing_idx,
     )
