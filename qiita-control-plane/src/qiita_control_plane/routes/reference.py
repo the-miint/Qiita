@@ -135,6 +135,7 @@ from ..repositories.reference_exclusion import (
     list_for_reference,
     remove_exclusion,
 )
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import (
     KreppBuildNotFound,
     KreppBuildTransitionRefused,
@@ -216,10 +217,14 @@ async def list_references(
     kind: ReferenceKind | None = None,
     is_host: bool | None = None,
     status: ReferenceStatus | None = None,
+    name: str | None = None,
+    version: str | None = None,
     limit: int = Query(default=_DEFAULT_LIST_LIMIT, ge=1, le=_MAX_LIST_LIMIT),
 ) -> list[ReferenceResponse]:
     """Anonymous-OK list of references, optionally filtered by `kind`,
-    `is_host`, and `status`. Ordered by reference_idx, bounded by `limit`
+    `is_host`, `status`, `name` and `version` (exact match; a name and version
+    together select at most one row, by the table's UNIQUE (name, version)).
+    Ordered by reference_idx, bounded by `limit`
     (default 1000) so the anonymous endpoint can't be made to return an
     unbounded payload. Row-level visibility (e.g. hiding private references) is
     not yet implemented — same posture as the single-reference GET."""
@@ -234,6 +239,12 @@ async def list_references(
     if status is not None:
         args.append(str(status))
         clauses.append(f"status = ${len(args)}")
+    if name is not None:
+        args.append(name)
+        clauses.append(f"name = ${len(args)}")
+    if version is not None:
+        args.append(version)
+        clauses.append(f"version = ${len(args)}")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     args.append(limit)
     rows = await pool.fetch(
@@ -533,7 +544,10 @@ async def get_reference_genome_members(
     if not rows:
         raise HTTPException(
             status_code=404,
-            detail=f"No members for genome {genome_idx} in reference {reference_idx}",
+            detail=(
+                f"No members for genome {genome_idx} in reference"
+                f" {await reference_label(pool, reference_idx)}"
+            ),
         )
     return [ReferenceGenomeMember.model_validate(dict(r)) for r in rows]
 
@@ -579,7 +593,8 @@ async def get_reference_genome_map(
         raise HTTPException(
             status_code=413,
             detail=(
-                f"Genome map for reference {reference_idx} has {total} entries,"
+                f"Genome map for reference {await reference_label(pool, reference_idx)} has"
+                f" {total} entries,"
                 f" over the {GENOME_MAP_HARD_CAP} maximum this endpoint serves."
             ),
         )

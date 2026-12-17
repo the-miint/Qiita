@@ -25,7 +25,11 @@ import duckdb
 import pytest
 import yaml
 from pydantic import ValidationError
-from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
+from qiita_common.api_paths import (
+    LOOPBACK_HOST,
+    compute_read_source_path,
+    compute_reads_staging_path,
+)
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.duckdb_miint import MIINT_ENA_PORTAL_URL_BASE_VAR
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
@@ -60,13 +64,18 @@ def _run(inputs: Inputs, workspace) -> dict:
 def _portal_without_counts(request, monkeypatch):
     """The Portal reports no counts for a run unless a test says otherwise (`_Sources`),
     so a test about something else is not also a count check, and none reaches the
-    network. The live tests (marked `_LIVE`) read the real Portal."""
+    network. The live tests (marked `_LIVE`) read the real Portal, and a test using
+    `portal_searches` reads its stand-in."""
     live = any(
         LIVE_OPT_IN in str(mark.kwargs.get("reason", ""))
         for mark in request.node.iter_markers("skipif")
     )
-    if not live:
-        monkeypatch.setattr(ingest_module, "_portal_counts", lambda run_accession: (None, None))
+    if not live and "portal_searches" not in request.fixturenames:
+        monkeypatch.setattr(
+            ingest_module,
+            "_runs_portal_counts",
+            lambda run_accessions: {run: [(None, None)] for run in run_accessions},
+        )
 
 
 async def _no_range(*, http, prep_sample_idx):
@@ -1223,13 +1232,14 @@ class _Sources:
 
     `sra` / `ena` map a run to its outcome there: rows, or an exception to raise. A
     run missing from a map fails that source's test loudly (it was not expected to be
-    asked). `portal` maps a run to the Portal's `(read_count, base_count)`, None (no
-    record) or an exception; a run it leaves out gets counts that agree with its SRA
-    rows, or its ENA rows when SRA has none. `md5_skipped` names the runs whose ENA read
-    skipped an md5 check."""
+    asked). `portal` maps a run to the Portal's `(read_count, base_count)`, or None (no
+    record); a run it leaves out gets counts that agree with its SRA rows, or its ENA
+    rows when SRA has none. `portal_error`, when given, is what reading the counts
+    raises. `md5_skipped` names the runs whose ENA read skipped an md5 check."""
 
-    def __init__(self, *, sra=None, ena=None, portal=None, md5_skipped=()):
+    def __init__(self, *, sra=None, ena=None, portal=None, portal_error=None, md5_skipped=()):
         self.sra, self.ena, self.portal = sra or {}, ena or {}, portal or {}
+        self.portal_error = portal_error
         self.md5_skipped = set(md5_skipped)
         self.calls: list[tuple[str, str]] = []
         self.portal_calls: list[str] = []
@@ -1242,23 +1252,22 @@ class _Sources:
         _write_intermediate(intermediate_path, outcome)
         return outcome
 
-    def portal_counts(self, run_accession):
-        self.portal_calls.append(run_accession)
-        if run_accession not in self.portal:
+    def portal_counts(self, run_accessions):
+        self.portal_calls.append(list(run_accessions))
+        if self.portal_error is not None:
+            raise self.portal_error
+        counts = {}
+        for run in run_accessions:
+            if run in self.portal:
+                counts[run] = self.portal[run]
+                continue
             rows = next(
-                (
-                    r
-                    for r in (self.sra.get(run_accession), self.ena.get(run_accession))
-                    if isinstance(r, list)
-                ),
+                (r for r in (self.sra.get(run), self.ena.get(run)) if isinstance(r, list)),
                 [],
             )
             spots, paired, bases = _counts(rows)
-            return spots, bases
-        answer = self.portal[run_accession]
-        if isinstance(answer, BaseException):
-            raise answer
-        return answer
+            counts[run] = (spots, bases)
+        return {run: [answer] for run, answer in counts.items() if answer is not None}
 
     def stage_sra(self, run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
         return _counts(self._answer("sra", self.sra, run_accession, intermediate_path))
@@ -1270,7 +1279,7 @@ class _Sources:
         return run_accession in self.md5_skipped
 
     def install(self, monkeypatch):
-        monkeypatch.setattr(ingest_module, "_portal_counts", self.portal_counts)
+        monkeypatch.setattr(ingest_module, "_runs_portal_counts", self.portal_counts)
         monkeypatch.setattr(ingest_module, "_stage_run_reads_sra", self.stage_sra)
         monkeypatch.setattr(ingest_module, "_stage_run_reads", self.stage_ena)
         return self
@@ -1443,7 +1452,7 @@ def test_a_run_the_portal_has_no_record_of_is_read_from_no_source(fake_mint, mon
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert fakes.portal_calls == ["SRR001"]
+    assert fakes.portal_calls == [["SRR001"]]
     assert fakes.calls == []
     assert exc.value.kind is FailureKind.BAD_INPUT
     assert "SRA run SRR001" in exc.value.reason and "ENA run SRR001" in exc.value.reason
@@ -1567,7 +1576,7 @@ def test_a_portal_outage_fails_the_run_without_falling_back(fake_mint, monkeypat
     Portal's failure, not SRA's: the run is not fetched from ENA, which finds its
     FASTQs through the same Portal, and the ticket retries."""
     outage = _http_error(503, "HTTP Error: ENA request failed with HTTP 503 (URL: portal)")
-    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, portal={"SRR001": outage}).install(monkeypatch)
+    fakes = _Sources(sra={"SRR001": _SRA_ROWS}, portal_error=outage).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
     with pytest.raises(BackendFailure) as exc:
@@ -1575,6 +1584,191 @@ def test_a_portal_outage_fails_the_run_without_falling_back(fake_mint, monkeypat
     assert exc.value.transient is True
     assert exc.value.reason.startswith("ENA run SRR001")
     assert fakes.calls == []
+
+
+def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
+    fake_mint, monkeypatch, tmp_path
+):
+    """A failed Portal read is the failure of each run that it searched, not of the step:
+    a run that an earlier attempt stored lands, and the run that needed the counts is
+    recorded retriable, so a re-import fetches it again."""
+    outage = _http_error(503, "HTTP Error: ENA request failed with HTTP 503 (URL: portal)")
+    fakes = _Sources(ena={"ERR001": _ENA_ROWS}, portal_error=outage).install(monkeypatch)
+    inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
+    durable = compute_reads_staging_path(inputs.reads_staging_root, 11)
+    durable.parent.mkdir(parents=True)
+    _write_intermediate(durable, [(1, "r1", "ACGT", None, None, None)])
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.calls == []
+    assert fakes.portal_calls == [["ERR001"]]
+    assert [p.name for p in (outputs["read_staging_dir"] / "read").iterdir()] == ["11.parquet"]
+    (failed,) = _failed_run_outcomes(outputs)
+    assert failed["ena_run_accession"] == "ERR001"
+    assert failed["failure_type"] == FailureType.RETRIABLE.value
+
+
+def test_a_retry_with_every_run_stored_reads_no_portal_counts(fake_mint, monkeypatch, tmp_path):
+    """The counts are only for runs still to fetch: when an earlier attempt stored every
+    run, the Portal is not searched, so a Portal error of any kind cannot fail a retry
+    that has nothing left to download, nor lose the stored runs on the final attempt."""
+    error = duckdb.BinderException("Binder Error: no such column")
+    fakes = _Sources(portal_error=error).install(monkeypatch)
+    inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
+    for psi in (10, 11):
+        durable = compute_reads_staging_path(inputs.reads_staging_root, psi)
+        durable.parent.mkdir(parents=True)
+        _write_intermediate(durable, [(1, "r1", "ACGT", None, None, None)])
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.portal_calls == []
+    assert sorted(p.name for p in (outputs["read_staging_dir"] / "read").iterdir()) == [
+        "10.parquet",
+        "11.parquet",
+    ]
+    assert _failed_run_outcomes(outputs) == []
+
+
+def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp_path):
+    """An error that is neither ENA being unavailable nor a bad run is the job's own: the
+    step fails with it, before any run is fetched."""
+    error = duckdb.BinderException("Binder Error: no such column")
+    fakes = _Sources(ena={"ERR001": _ENA_ROWS}, portal_error=error).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "ERR001")])
+
+    with pytest.raises(duckdb.BinderException):
+        _run(inputs, tmp_path / "ws")
+    assert fakes.calls == []
+
+
+def _portal_search_body(path: str, rows_for) -> bytes:
+    """A Portal stand-in's answer to miint's `read_run` search at `path`: the TSV header
+    of the fields it asks for, then the rows `rows_for(accession)` gives for each
+    accession its query names (each row the fields' values; none for an accession the
+    stand-in has no record of)."""
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    qs = parse_qs(urlparse(path).query)
+    names = qs["fields"][0].split(",")
+    lines = ["\t".join(names)]
+    for accession in re.findall(r'"([^"]+)"', qs["query"][0]):
+        for row in rows_for(accession):
+            lines.append("\t".join(str(row.get(name, "")) for name in names))
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.fixture
+def portal_searches(monkeypatch):
+    """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE` that answers miint's
+    `read_run` searches for the runs it knows. Yields `(counts, extra_rows, searches)`:
+    the test fills `counts` (a run to its `(read_count, base_count)`) and, for an answer
+    the Portal should not give, `extra_rows` (a searched run to further
+    `(run_accession, read_count, base_count)` rows answered after its own), and
+    `searches` records each search's query as the stand-in received it."""
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs, urlparse
+
+    from qiita_common.testing.loopback import serve_on_loopback
+
+    counts: dict[str, tuple[int, int]] = {}
+    extra_rows: dict[str, list[tuple[str, int, int]]] = {}
+    searches: list[str] = []
+
+    def _rows(run):
+        rows = [(run, *counts[run])] if run in counts else []
+        return [
+            {"run_accession": acc, "read_count": read_count, "base_count": base_count}
+            for acc, read_count, base_count in [*rows, *extra_rows.get(run, [])]
+        ]
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            searches.append(parse_qs(urlparse(self.path).query)["query"][0])
+            body = _portal_search_body(self.path, _rows)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with serve_on_loopback(_Handler) as port:
+        url = f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, url)
+        yield counts, extra_rows, searches
+
+
+def test_the_rosters_portal_counts_are_read_together(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """The roster's counts are read together, not in one search per run
+    (`execute` says why), and each run is still checked against its own: the
+    run whose counts disagree is refused, the run the Portal has no record of is refused
+    (by ENA, the only source asked under the stand-in), and their siblings are
+    stored."""
+    counts, _, searches = portal_searches
+    counts.update({"SRR001": (1, 8), "SRR002": (1, 8), "SRR003": (2, 12)})
+    by_run = {run: _ENA_ROWS for run in [*counts, "SRR004"]}
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    # The run with no record sits mid-roster, so counts assigned by position rather than
+    # by accession would hand its neighbors' counts down the roster.
+    roster = [(10, "SRR001"), (11, "SRR004"), (12, "SRR002"), (13, "SRR003")]
+    inputs = _inputs(tmp_path, roster)
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert len(searches) == 1, searches
+    assert sorted(fake_mint) == [(10, 1), (12, 1)]
+    reasons = {o["ena_run_accession"]: o["failure_reason"] for o in _failed_run_outcomes(outputs)}
+    assert reasons.keys() == {"SRR003", "SRR004"}
+    assert "read_count 2 and base_count 12" in reasons["SRR003"]
+    assert "no record" in reasons["SRR004"]
+
+
+def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """miint refuses a batched answer holding a row whose run was not searched for, and the
+    step retries every run searched (`_ENA_UNREQUESTED_RUN_MARKER` says why)."""
+    counts, extra_rows, _ = portal_searches
+    counts.update({"SRR001": (1, 8), "SRR002": (1, 8)})
+    extra_rows["SRR002"] = [("SRR999", 1, 8)]
+    by_run = {"SRR001": _ENA_ROWS, "SRR002": _ENA_ROWS}
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002")])
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+    assert exc.value.transient is True
+    assert "matches no requested run" in exc.value.reason
+    assert fake_mint == []
+
+
+def test_a_run_whose_portal_rows_disagree_is_refused(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """A run with Portal rows whose counts differ is refused even though one row agrees
+    with its reads (`_portal_rows_disagree` says why); identical rows are one answer, so
+    that run is stored."""
+    counts, extra_rows, _ = portal_searches
+    counts.update({"SRR001": (2, 12), "SRR002": (1, 8)})
+    extra_rows.update({"SRR001": [("SRR001", 1, 8)], "SRR002": [("SRR002", 1, 8)]})
+    by_run = {"SRR001": _ENA_ROWS, "SRR002": _ENA_ROWS}
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002")])
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(11, 1)]
+    (failed,) = _failed_run_outcomes(outputs)
+    assert failed["ena_run_accession"] == "SRR001"
+    assert failed["failure_type"] == FailureType.PERMANENT.value
+    assert "read_count 2 and base_count 12" in failed["failure_reason"]
+    assert "read_count 1 and base_count 8" in failed["failure_reason"]
 
 
 def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp_path):
@@ -1613,7 +1807,7 @@ def test_ena_alone_never_asks_sra(fake_mint, monkeypatch, tmp_path):
 def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
     """`MIINT_ENA_PORTAL_URL_BASE` points miint's ENA reads at a stand-in whose local
     copy is meant to win, so SRA is not asked even when the order names it first."""
-    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:9/portal/api")
     fakes = _Sources(ena={"SRR001": _ENA_ROWS}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra,ena")
 
@@ -1626,7 +1820,7 @@ def test_the_ena_portal_override_skips_sra(fake_mint, monkeypatch, tmp_path):
 def test_sra_alone_under_the_portal_override_is_refused_before_any_download(
     fake_mint, monkeypatch, tmp_path
 ):
-    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, "http://127.0.0.1:9/portal/api")
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:9/portal/api")
     fakes = _Sources().install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
 
@@ -1991,7 +2185,7 @@ def _ena_files(*names):
     ("entry", "url"),
     [
         ("ftp://h/R.fastq.gz", "https://h/R.fastq.gz"),
-        ("http://127.0.0.1:9/R.fastq.gz", "http://127.0.0.1:9/R.fastq.gz"),
+        (f"http://{LOOPBACK_HOST}:9/R.fastq.gz", f"http://{LOOPBACK_HOST}:9/R.fastq.gz"),
         ("https://h/R.fastq.gz", "https://h/R.fastq.gz"),
     ],
     ids=["ftp-scheme", "http-kept", "https-kept"],
@@ -2096,7 +2290,9 @@ def test_a_skipped_fastq_download_retries_a_transient_status(tmp_path):
     server, served = _serve_sequence([(503, b"", {}), (200, body, {})])
     with server as port:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz",
+            hashlib.md5(body).hexdigest(),
+            tmp_path / "R",
         )
     assert served == [503, 200]
     assert (tmp_path / "R").read_bytes() == body
@@ -2112,7 +2308,9 @@ def test_a_skipped_fastq_md5_is_over_the_stored_bytes(tmp_path):
     server, _ = _serve_sequence([(200, body, {"Content-Encoding": "gzip"})])
     with server as port:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz",
+            hashlib.md5(body).hexdigest(),
+            tmp_path / "R",
         )
     assert (tmp_path / "R").read_bytes() == body
 
@@ -2122,11 +2320,11 @@ def test_a_skipped_fastq_that_cannot_be_reached_is_retried_as_unreachable(tmp_pa
     import socket
 
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((LOOPBACK_HOST, 0))
         port = sock.getsockname()[1]
     with pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R"
         )
     assert exc.value.status_code == 0
     assert ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s").transient
@@ -2140,7 +2338,7 @@ def test_a_skipped_fastq_is_downloaded_and_checked_against_its_md5(tmp_path):
     with _serve(body) as port:
         dest = tmp_path / "R.fastq.gz"
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), dest
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", hashlib.md5(body).hexdigest(), dest
         )
     assert dest.read_bytes() == body
 
@@ -2150,7 +2348,7 @@ def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
     alike, so the run retries, bounded by the ticket."""
     with _serve(b"some gzip bytes") as port, pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
         )
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient and "fastq_md5" in failure.reason
@@ -2161,7 +2359,7 @@ def test_a_skipped_fastq_whose_bytes_disagree_with_its_md5_is_retried(tmp_path):
 def test_a_skipped_fastq_http_error_classifies_as_an_ena_fetch(tmp_path, status, transient):
     with _serve(b"", status) as port, pytest.raises(duckdb.Error) as exc:
         ingest_module._download_verified(
-            f"http://127.0.0.1:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
+            f"http://{LOOPBACK_HOST}:{port}/R.fastq.gz", "0" * 32, tmp_path / "R.fastq.gz"
         )
     failure = ingest_module._classify_ena_fetch_error("R", exc.value, step_name="s")
     assert failure.transient is transient
@@ -2373,28 +2571,25 @@ def _portal_stand_in(layout: str, files: dict[str, bytes], md5s: list[str]):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE`: answers miint's `read_run`
     search for any run with `layout`, `files` (FASTQ name to bytes, served under
     `/fastq/`) and `md5s` as its `fastq_md5`; any other path answers 404."""
-    import re
     from http.server import BaseHTTPRequestHandler
-    from urllib.parse import parse_qs, urlparse
 
     from qiita_common.testing.loopback import serve_on_loopback
 
     class _Handler(BaseHTTPRequestHandler):
         def _search(self):
-            qs = parse_qs(urlparse(self.path).query)
-            names = qs["fields"][0].split(",")
             host, port = self.server.server_address[:2]
-            lines = ["\t".join(names)]
-            for acc in re.findall(r'"([^"]+)"', qs["query"][0]):
-                row = {
-                    "run_accession": acc,
-                    "library_layout": layout,
-                    "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
-                    "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
-                    "fastq_md5": ";".join(md5s),
-                }
-                lines.append("\t".join(row.get(name, "") for name in names))
-            return ("\n".join(lines) + "\n").encode()
+            return _portal_search_body(
+                self.path,
+                lambda acc: [
+                    {
+                        "run_accession": acc,
+                        "library_layout": layout,
+                        "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
+                        "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
+                        "fastq_md5": ";".join(md5s),
+                    }
+                ],
+            )
 
         def _respond(self, head_only: bool):
             if self.path.startswith("/portal/api/search"):
@@ -2477,7 +2672,9 @@ def test_a_file_miint_read_without_its_md5_is_reported(
     intermediate = tmp_path / "ERR1.parquet"
     files = _run_files(layout, empty_r2)
     with _portal_stand_in(layout, files, md5s(files)) as port:
-        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        monkeypatch.setenv(
+            MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        )
         md5_skipped = ingest_module._stage_run_reads(
             "ERR1", "http", intermediate, tmp_path / "tmp", 1, 1
         )
@@ -2491,7 +2688,9 @@ def test_another_runs_md5_skip_does_not_count(monkeypatch):
     warning. No other test reads ERR99, so this holds whether `miint_warnings()` is
     scoped to the database or the process."""
     with _portal_stand_in("SINGLE", _run_files("SINGLE"), [""]) as port:
-        monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://127.0.0.1:{port}/portal/api")
+        monkeypatch.setenv(
+            MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:{port}/portal/api"
+        )
         with ingest_module.open_miint_conn() as conn:
             conn.execute(
                 "SELECT count(*) FROM read_ena_sequences('ERR990', download_method => 'http')"
@@ -2584,7 +2783,7 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
         run, intermediate, tmp_path / "tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
     assert staged == counts
-    portal = ingest_module._portal_counts(run)
+    (portal,) = ingest_module._runs_portal_counts([run])[run]
     assert not ingest_module._check_portal_counts(DownloadSource.SRA, run, portal, *staged)
     with duckdb.connect(":memory:") as conn:
         assert conn.execute(
@@ -2607,7 +2806,7 @@ def test_sra_reads_equal_enas_fastqs_live(tmp_path, run):
     SRR18979563 (3 of 7,770) and SRR14651869 (33,449 of 47,970). Slow where ENA's file
     server is: the Nanopore FASTQ took 19 minutes on 2026-11-30."""
     sra, ena = tmp_path / "sra.parquet", tmp_path / "ena.parquet"
-    portal = ingest_module._portal_counts(run)
+    (portal,) = ingest_module._runs_portal_counts([run])[run]
     staged = ingest_module._stage_run_reads_sra(
         run, sra, tmp_path / "sra-tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
