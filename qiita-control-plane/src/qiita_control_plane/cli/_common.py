@@ -38,7 +38,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import NoReturn
@@ -910,6 +910,22 @@ def call_with_structured_refusal[M: BaseModel](
             raise
         on_refusal(refusal)
     return body
+
+
+@contextlib.contextmanager
+def exit_on_proxy_body_limit(what: str, advice: str | None = None) -> Iterator[None]:
+    """Print that `what` is larger than the server accepts, then `advice` if
+    given, and exit 1 when a call inside answers 413; any other error passes
+    through. For routes that set no size cap of their own, where a 413 is the
+    proxy's request-body limit."""
+    try:
+        yield
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 413:
+            raise
+        message = f"error: {what} is larger than the server accepts (HTTP 413)"
+        print(message if advice is None else f"{message}; {advice}", file=sys.stderr)
+        sys.exit(1)
 
 
 def validation_messages(exc: ValidationError) -> str:

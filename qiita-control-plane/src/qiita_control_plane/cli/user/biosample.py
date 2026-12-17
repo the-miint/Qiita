@@ -320,7 +320,9 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
     """Create one biosample per row of a TSV file on a study, in one
     all-or-nothing request, then write each created biosample's identifiers to
     the TSV file named by --output. A file whose report needs approval gets the
-    report on stderr and exit 1, with nothing created or written."""
+    report on stderr and exit 1, and a file over the proxy's body limit (HTTP
+    413) is told to be split by rows and exits 1; either way nothing is created
+    or written."""
     owner_biosample_id_column = args.owner_biosample_id_field_name.strip()
     folded_refused_names = {name.casefold() for name in _REFUSED_OWNER_BIOSAMPLE_ID_COLUMN_NAMES}
     if owner_biosample_id_column.casefold() in folded_refused_names:
@@ -354,7 +356,10 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
         bulk_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}".format(
             study_idx=args.study_idx
         )
-        try:
+        with _common.exit_on_proxy_body_limit(
+            "the file",
+            advice="split it by rows into several files and run the command once for each",
+        ):
             created_raw = _common.call_with_structured_refusal(
                 "POST",
                 args.base_url,
@@ -366,16 +371,6 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
                 model=BiosampleBulkImportPreview,
                 on_refusal=partial(_exit_with_bulk_import_preview, sent_code=args.approval_code),
             )
-        except _common.httpx.HTTPStatusError as exc:
-            # The route sets no size cap of its own, so a 413 is the proxy's body limit.
-            if exc.response.status_code != 413:
-                raise
-            print(
-                "error: the file is larger than the server accepts (HTTP 413); split it"
-                " by rows into several files and run the command once for each",
-                file=sys.stderr,
-            )
-            sys.exit(1)
         created = BiosampleBulkImportResponse.model_validate(created_raw)
         if len(created.results) != len(tsv_rows):
             print(
