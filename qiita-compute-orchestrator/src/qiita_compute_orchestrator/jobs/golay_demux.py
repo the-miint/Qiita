@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import math
+import stat
 from pathlib import Path
 
 from pydantic import BaseModel, model_validator
@@ -318,8 +319,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     inputs.barcode_map = inputs.barcode_map.resolve()
     if inputs.convert_dir is not None:
         inputs.convert_dir = inputs.convert_dir.resolve()
-        if not inputs.convert_dir.is_dir():
-            raise FileNotFoundError(f"golay_demux convert_dir not found: {inputs.convert_dir}")
+        # stat, not is_dir(): see the input check below.
+        try:
+            mode = inputs.convert_dir.stat().st_mode
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"golay_demux convert_dir not found: {inputs.convert_dir}"
+            ) from None
+        if not stat.S_ISDIR(mode):
+            raise ValueError(f"golay_demux convert_dir is not a directory: {inputs.convert_dir}")
         reads = _find_undetermined(inputs.convert_dir)
     else:
         assert inputs.index_reads_path is not None and inputs.forward_reads_path is not None

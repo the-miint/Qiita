@@ -177,3 +177,31 @@ def test_execute_reports_a_file_under_an_unsearchable_directory_as_a_permission_
             asyncio.run(golay.execute(inputs, tmp_path / "ws"))
     finally:
         locked.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+def test_execute_reports_a_convert_dir_under_an_unsearchable_directory_as_a_permission_error(
+    tmp_path,
+):
+    """A convert_dir whose parent may not be searched is a PermissionError, not
+    "not found"."""
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    locked = tmp_path / "locked"
+    (locked / "convert").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        inputs = _inputs(tmp_path, convert_dir=locked / "convert")
+        with pytest.raises(PermissionError):
+            asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+    finally:
+        locked.chmod(0o700)
+
+
+def test_execute_names_a_convert_dir_that_is_a_file(tmp_path):
+    """A convert_dir that is a regular file is refused as bad input (ValueError)."""
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    not_a_dir = tmp_path / "convert"
+    not_a_dir.write_bytes(b"")
+    inputs = _inputs(tmp_path, convert_dir=not_a_dir)
+    with pytest.raises(ValueError, match="not a directory"):
+        asyncio.run(golay.execute(inputs, tmp_path / "ws"))
