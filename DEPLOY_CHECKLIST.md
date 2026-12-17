@@ -31,7 +31,10 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- The bulk biosample route takes a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location); expect any code but `413` (#TBD):
+  ```
+  head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://qiita-miint.ucsd.edu/api/v1/study/1/biosample/bulk
+  ```
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +42,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- A bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`, `qiita biosample bulk-create`) accepts up to 2,000 columns. The CLI checks the limit before sending, so users need an updated `qiita` CLI to send a file over 200 columns (#TBD).
+- A bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`, `qiita biosample bulk-create`) accepts up to 2,000 columns, and nginx takes a body up to 4m on that route (it was nginx's 1m default, which a file with legacy Qiita column names exceeds before reaching the 25,000-value cap). The CLI checks the column limit before sending, so users need an updated `qiita` CLI to send a file over 200 columns (#TBD).
 
 ## Deployed history
 

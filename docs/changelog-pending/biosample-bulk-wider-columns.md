@@ -9,3 +9,13 @@
   unchanged, so a file over those limits is still split by rows into several files. The
   CLI checks the limit before sending, so a `qiita` CLI installed before this change
   still refuses a file over 200 columns until it is updated.
+
+### Fixed
+
+- **A bulk biosample import under the row and value limits is no longer refused by nginx
+  with a 413 (#TBD).** nginx took at most 1 MiB of request body on the route, its
+  default, while a file within the limits can be larger: each value carries its column
+  name, and the American Gut Project's legacy template comes to 56-59 bytes per value,
+  ~1.41 MiB at the 25,000-value limit. A 30-row file of that template (1.16 MB) was
+  refused before it reached Qiita. Any file over 1 MiB was refused the same way, under
+  the 200-column limit too. The route now takes up to 4 MiB.

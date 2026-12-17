@@ -156,15 +156,14 @@ class BiosampleStudyLinkResponse(BaseModel):
 
 
 # Size caps for one bulk biosample import. A batch runs in one request and one
-# transaction, so it must fit nginx's default 1 MiB request body on the REST
-# location, finish well inside the gateway's 60 s read timeout, and not hold the
-# per-owner insert lock (taken by each biosample INSERT until commit) past the
-# pool's 10 s command timeout, which would fail other imports for that owner.
-# The request body binds first: a real file runs ~34 bytes per metadata value,
-# so 25,000 values is ~0.85 MiB. With the batch writing its metadata in a few
-# statements, a 75-column file imports at ~9 ms per row, so that is ~3 s. The
-# row cap bounds batches of very narrow rows. A file over either cap is sent
-# in several requests.
+# transaction, so it must fit the route's nginx body limit (sized from the value
+# cap in `deploy/nginx/qiita.conf`), finish well inside the gateway's 60 s read
+# timeout, and not hold the per-owner insert lock (taken by each biosample INSERT
+# until commit) past the pool's 10 s command timeout, which would fail other
+# imports for that owner. With the batch writing its metadata in a few
+# statements, a 75-column file imports at ~9 ms per row, so 25,000 values is
+# ~3 s. The row cap bounds batches of very narrow rows. A file over either cap
+# is sent in several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
 BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
 
