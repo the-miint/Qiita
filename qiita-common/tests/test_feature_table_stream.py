@@ -2,6 +2,7 @@
 whole."""
 
 import hashlib
+from typing import get_args
 
 import pyarrow as pa
 import pytest
@@ -13,7 +14,11 @@ from qiita_common.feature_table_stream import (
     read_feature_table,
     stream_schema,
 )
-from qiita_common.models.feature_table import FeatureTableSamples
+from qiita_common.models.feature_table import (
+    FEATURE_TABLE_VALUE_UNIT,
+    FeatureTableSamples,
+    FeatureTableValueKind,
+)
 
 _SAMPLES = FeatureTableSamples(
     method="amplicon",
@@ -105,3 +110,7 @@ def test_a_named_reference_adds_a_column_per_rank():
     )
     assert classified.names == [*plain.names, *RANK_COLUMNS]
     assert all(pa.types.is_dictionary(classified.field(r).type) for r in RANK_COLUMNS)
+
+
+def test_every_value_kind_has_a_unit():
+    assert set(FEATURE_TABLE_VALUE_UNIT) == set(get_args(FeatureTableValueKind))

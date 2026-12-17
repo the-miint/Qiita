@@ -26,7 +26,11 @@ from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE
 from qiita_common.duckdb_relation import registered
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.models import EXPORT_ENTITY_ID
-from qiita_common.models.feature_table import FeatureTableRequest, FeatureTableValueKind
+from qiita_common.models.feature_table import (
+    FEATURE_TABLE_VALUE_UNIT,
+    FeatureTableRequest,
+    FeatureTableValueKind,
+)
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.study import StudyLookupKey
 from qiita_common.taxonomy import QUOTED_RANK_COLUMNS, rank_columns_sql
@@ -254,6 +258,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "note": MANIFEST_NOTE,
             "kind": columns.method,
             "value_kind": columns.value_kind,
+            "value_unit": FEATURE_TABLE_VALUE_UNIT[columns.value_kind],
             "parameters": columns.model_dump(mode="json")["parameters"],
             # The reference that classified the lineage beside the table, when one did:
             # the same features classify differently under another reference, so this is

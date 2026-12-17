@@ -3,7 +3,8 @@
 - **Sylph profiles can be read as a feature table (#TBD).** `POST /feature-table` and
   `qiita feature-table select` take the method `sylph-profile`. A request names which of
   sylph's two values it wants with the new `value` field (`--value` on the CLI):
-  `taxonomic_abundance` or `sequence_abundance`. A method that stores one value, such as
+  `taxonomic_abundance` or `sequence_abundance`, both in percent, which the bundle's
+  manifest records as its new `value_unit` (`count` for amplicon). A method that stores one value, such as
   `amplicon` with its `count`, needs none. The table's rows are reference genomes, named
   by their exported-feature handle (the genome's accession where it has one, else a
   `QF`), and carry no sequence, so the bundle has no `<stem>.sequences.parquet`. With

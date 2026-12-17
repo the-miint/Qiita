@@ -32,6 +32,15 @@ from qiita_common.models.study import StudyLookupKey
 # and a request names which one when its method stores more than one.
 FeatureTableValueKind = Literal["count", "taxonomic_abundance", "sequence_abundance"]
 
+# Each value kind's unit as the lake stores it, which a bundle's manifest records. sylph's
+# abundances are percent: the duckdb-miint#565 row of docs/duckdb-miint.md says so and
+# names the test that pins it.
+FEATURE_TABLE_VALUE_UNIT: dict[FeatureTableValueKind, str] = {
+    "count": "count",
+    "taxonomic_abundance": "percent",
+    "sequence_abundance": "percent",
+}
+
 # A method parameter's value. Strict, because a parameter matches a run's stored setting
 # as JSON compares them: "150" is not 150, and true is not 1. Finite, because Postgres
 # JSON has no NaN or Infinity to compare against.

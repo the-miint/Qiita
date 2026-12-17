@@ -168,6 +168,7 @@ def test_parameters_are_sent_typed_and_recorded(monkeypatch, tmp_path):
     ]
     manifest = json.loads(out.with_name("table.manifest.json").read_text())
     assert manifest["kind"] == "amplicon"
+    assert manifest["value_unit"] == "count"
     assert manifest["parameters"] == _PARAMETERS
 
 
@@ -549,6 +550,7 @@ def test_a_sylph_bundle_has_no_sequence_companion_and_records_its_value(monkeypa
     manifest = json.loads(out.with_name("table.manifest.json").read_text())
     assert manifest["kind"] == "sylph-profile"
     assert manifest["value_kind"] == "taxonomic_abundance"
+    assert manifest["value_unit"] == "percent"
     assert "reference genome" in manifest["feature_id"]
     assert "table.sequences.parquet" not in manifest["files"]
 
