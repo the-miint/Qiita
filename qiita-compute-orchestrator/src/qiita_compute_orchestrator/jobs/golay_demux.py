@@ -153,12 +153,12 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
-    golay_error_threshold: a read is assigned when its barcode's Golay bit-errors
-        are below this (the `golay_codes` filter in `_run_demux`), which also
-        bounds the decode cloud's radius. the default, 3.5, reaches
-        `_MAX_CORRECTABLE`, the radius q2-demux decodes to. it is the value a
-        ticket that omits the threshold runs with: the runner does not apply the
-        workflow YAML's `default:`.
+    golay_error_threshold: a read is assigned when its index read's barcode is
+        fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
+        filter in `_run_demux`); it also bounds the decode cloud's radius. the
+        default, 3.5, reaches `_MAX_CORRECTABLE`. it is the value a ticket that
+        omits the threshold runs with: the runner passes the threshold only when
+        the ticket sets it.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
     """
 
