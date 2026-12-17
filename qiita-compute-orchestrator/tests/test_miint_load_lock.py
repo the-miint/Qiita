@@ -1,4 +1,4 @@
-"""`open_miint_conn` waits out a lock conflict on the staged extension's `.info`, and
+"""`open_miint_conn` waits out a lock conflict on a staged extension's `.info`, and
 fails at once on any other LOAD error. Why the conflict is waited out is stated at
 `MIINT_LOAD_LOCK_RETRY_DELAYS_S` in `miint.py`.
 

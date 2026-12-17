@@ -10,8 +10,9 @@ shared `MIINT_EXTENSION_DIRECTORY` (`stage_miint_extension`, driven by
 `scripts/stage-miint-extension.sh`), and the runtime paths on the cluster only
 `LOAD` it. That removes the per-job download, the compute-node mirror dependency,
 and the writable-`$HOME` requirement the old lazy `FORCE INSTALL` carried.
-`open_miint_conn()` waits out a lock conflict on the staged extension
-(`_load_miint`); a path that runs `miint_load_sql()` or its own `LOAD` does not.
+`open_miint_conn()` waits out a lock conflict on a staged extension's `.info`
+(`_load_miint`); a path that executes `miint_load_sql()` itself, or its own `LOAD`,
+does not.
 
 miint installs from the team mirror by default — the same build across all
 Qiita components, no community-vs-mirror patchwork (`MIINT_EXTENSION_REPO`
@@ -442,7 +443,7 @@ def _is_extension_lock_conflict(exc: duckdb.IOException) -> bool:
 
 
 def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
-    """Run `miint_load_sql()` on `conn`, retrying a lock conflict on the staged
+    """Run `miint_load_sql()` on `conn`, retrying a lock conflict on a staged
     extension per `MIINT_LOAD_LOCK_RETRY_DELAYS_S`. Repeating the statements is safe:
     DuckDB raises the conflict before it loads the library, and a LOAD of an extension
     already loaded does nothing."""
@@ -454,9 +455,7 @@ def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
             if not _is_extension_lock_conflict(exc):
                 raise
             wait = random.uniform(delay / 2, delay)
-            _LOG.warning(
-                "LOAD met a lock on a staged extension; retrying in %.2fs: %s", wait, exc
-            )
+            _LOG.warning("LOAD met a lock on a staged extension; retrying in %.2fs: %s", wait, exc)
             time.sleep(wait)
     conn.execute(miint_load_sql())
 
@@ -492,7 +491,7 @@ def open_miint_conn() -> duckdb.DuckDBPyConnection:
     the var is legitimately unset and a developer's own `$HOME` resolves fine —
     requiring it here would break that path for every native job.
 
-    A lock conflict on the staged extension is waited out (`_load_miint`)."""
+    A lock conflict on a staged extension is waited out (`_load_miint`)."""
     conn = open_conn()
     _load_miint(conn)
     for name, value in MIINT_HTTP_RETRY_SETTINGS.items():
