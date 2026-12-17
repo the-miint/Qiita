@@ -7,7 +7,7 @@
 > runbook is the operator/analyst playbook, not the contract.
 
 **For:** whoever processes an EMP-style 16S run — Golay-barcoded, with no
-per-sample Illumina indices (the per-sample identity is a Golay barcode in the
+per-sample Illumina indices (a prep_sample's identity is a Golay barcode in the
 index read). Two workflows run in sequence: `golay-demux` (bcl-convert with a
 dummy sheet, then Golay demux → `read`) then `amplicon` (denoise → ASV
 `feature_idx` + counts). A run that has its multiplexed FASTQs but no BCL folder
@@ -37,13 +37,13 @@ see [`getting-started.md`](getting-started.md).
   <sqlite> --prep-protocol-idx <n>`. The CP resolves the run folder from the run
   id and reads the instrument identity from its RunInfo.xml. bcl-convert runs with
   a dummy sheet (every decodable read to Undetermined, the Golay I1 emitted), then
-  `golay_demux` demultiplexes on the Golay barcode. The per-sample `barcode_map`
+  `golay_demux` demultiplexes on the Golay barcode. The per-prep_sample `barcode_map`
   roster is built from the preflight's `amplicon_sample` rows and submitted in
   action_context. Before running, the runner rebuilds the roster from the
   preflight stored on the pool and fails the ticket (bad input) if the submitted
-  one differs in any sample, barcode or orientation, or if the pool stores no
+  one differs in any prep_sample, barcode or orientation, or if the pool stores no
   preflight to check against; it then materializes it to a parquet (the
-  orchestrator has no DB access). Loads per-sample reads into `read`.
+  orchestrator has no DB access). Loads per-prep_sample reads into `read`.
 
 - To take the run straight on to ASV counts, chain the amplicon run:
   `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
