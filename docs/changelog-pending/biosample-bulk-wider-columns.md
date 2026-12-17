@@ -19,3 +19,6 @@
   ~1.41 MiB at the 25,000-value limit. A 30-row file of that template (1.16 MB) was
   refused before it reached Qiita. Any file over 1 MiB was refused the same way, under
   the 200-column limit too. The route now takes up to 4 MiB.
+- **`qiita biosample bulk-create` says a file is too large when the server answers 413
+  (#TBD).** It printed the proxy's response through the generic HTTP error; it now says
+  the file is larger than the server accepts and to split it by rows, and exits 1.

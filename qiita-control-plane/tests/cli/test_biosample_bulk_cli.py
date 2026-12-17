@@ -694,6 +694,30 @@ def test__handle_biosample_bulk_create_refuses_oversized_tsv(monkeypatch, tmp_pa
     assert (exc_info.value.code, methods) == (2, ["GET"])
 
 
+def test__handle_biosample_bulk_create_reports_proxy_413(monkeypatch, tmp_path, capsys):
+    """Tests the case where the proxy refuses the request body as too large (HTTP
+    413): the command says so, tells the user to split the file by rows, exits
+    1, and writes no output file."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=413, whoami_idx=42)
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(_bulk_create_argv(_write_tsv_file(tmp_path)))
+
+    expected = (
+        1,
+        "error: the file is larger than the server accepts (HTTP 413); split it by rows"
+        " into several files and run the command once for each\n",
+        False,
+    )
+    actual = (
+        exc_info.value.code,
+        capsys.readouterr().err,
+        (tmp_path / _OUTPUT_FILE_NAME).exists(),
+    )
+    assert actual == expected
+
+
 def test__read_tsv_with_column_refuses_unreadable_file(monkeypatch, tmp_path, capsys):
     """Tests the case where the TSV file exists but cannot be opened: the command
     exits 2 naming the file, before any request."""

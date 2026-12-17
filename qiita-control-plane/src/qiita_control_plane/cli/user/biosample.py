@@ -354,17 +354,28 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
         bulk_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}".format(
             study_idx=args.study_idx
         )
-        created_raw = _common.call_with_structured_refusal(
-            "POST",
-            args.base_url,
-            token,
-            bulk_path,
-            json=body,
-            status_code=409,
-            marker_key=_BULK_IMPORT_PREVIEW_MARKER_KEY,
-            model=BiosampleBulkImportPreview,
-            on_refusal=partial(_exit_with_bulk_import_preview, sent_code=args.approval_code),
-        )
+        try:
+            created_raw = _common.call_with_structured_refusal(
+                "POST",
+                args.base_url,
+                token,
+                bulk_path,
+                json=body,
+                status_code=409,
+                marker_key=_BULK_IMPORT_PREVIEW_MARKER_KEY,
+                model=BiosampleBulkImportPreview,
+                on_refusal=partial(_exit_with_bulk_import_preview, sent_code=args.approval_code),
+            )
+        except _common.httpx.HTTPStatusError as exc:
+            # The route sets no size cap of its own, so a 413 is the proxy's body limit.
+            if exc.response.status_code != 413:
+                raise
+            print(
+                "error: the file is larger than the server accepts (HTTP 413); split it"
+                " by rows into several files and run the command once for each",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         created = BiosampleBulkImportResponse.model_validate(created_raw)
         if len(created.results) != len(tsv_rows):
             print(
