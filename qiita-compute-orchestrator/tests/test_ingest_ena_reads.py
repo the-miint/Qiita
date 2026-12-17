@@ -1675,8 +1675,8 @@ def portal_searches(monkeypatch):
     `read_run` searches for the runs it knows. Yields `(counts, extra_rows, searches)`:
     the test fills `counts` (a run to its `(read_count, base_count)`, or to
     `(read_count, base_count, library_layout, fastq_ftp)`) and, for an answer
-    the Portal should not give, `extra_rows` (a searched run to further
-    `(run_accession, read_count, base_count)` rows answered after its own), and
+    the Portal should not give, `extra_rows` (a searched run to further rows, shaped as
+    `counts`' values with the run accession first, answered after its own), and
     `searches` records each search's query as the stand-in received it."""
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import parse_qs, urlparse
@@ -1684,7 +1684,7 @@ def portal_searches(monkeypatch):
     from qiita_common.testing.loopback import serve_on_loopback
 
     counts: dict[str, tuple] = {}
-    extra_rows: dict[str, list[tuple[str, int, int]]] = {}
+    extra_rows: dict[str, list[tuple]] = {}
     searches: list[str] = []
 
     def _rows(run):
@@ -1799,6 +1799,27 @@ def test_a_run_whose_portal_rows_disagree_is_refused(
     assert failed["failure_type"] == FailureType.PERMANENT.value
     assert "read_count 2 and base_count 12" in failed["failure_reason"]
     assert "read_count 1 and base_count 8" in failed["failure_reason"]
+
+
+def test_a_run_whose_portal_rows_disagree_only_on_layout_is_refused(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """Rows that agree on counts but not on `library_layout` and FASTQ count are refused
+    too: which reads the run keeps (`_stores_pairs_only`) would follow the row order."""
+    counts, extra_rows, _ = portal_searches
+    counts["SRR001"] = (2, 12, "PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz")
+    extra_rows["SRR001"] = [("SRR001", 2, 12, "SINGLE", "h/SRR001.fastq.gz")]
+    monkeypatch.setattr(
+        ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory({"SRR001": _ENA_ROWS})
+    )
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(_inputs(tmp_path, [(10, "SRR001")]), tmp_path / "ws")
+
+    assert fake_mint == []
+    assert exc.value.kind == FailureKind.BAD_INPUT
+    assert "library_layout PAIRED, 2 FASTQs" in exc.value.reason
+    assert "library_layout SINGLE, 1 FASTQs" in exc.value.reason
 
 
 def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp_path):
