@@ -24,8 +24,51 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_PREFIX,
 )
 
-from qiita_control_plane.cli import _common
+from qiita_control_plane.cli import _common, _reference_handle
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+
+# The (name, version) the faked reference lookups give reference N: a test names
+# reference 7 on the command line as `--reference ref-7 1`.
+FAKE_REFERENCE_VERSION = "1"
+
+
+def fake_reference(idx: int) -> list[str]:
+    """The `NAME VERSION` argv pair naming reference `idx` under `fake_reference_handles`."""
+    return [f"ref-{idx}", FAKE_REFERENCE_VERSION]
+
+
+def fake_reference_handle(idx: int) -> dict[str, str]:
+    """The `{name, version}` the user CLI prints for reference `idx`."""
+    return {"name": f"ref-{idx}", "version": FAKE_REFERENCE_VERSION}
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_token(monkeypatch, tmp_path):
+    """Start each test with no PAT: neither `$QIITA_TOKEN` nor a token file at the
+    default path. Without this a test passes on a machine that has a token and
+    fails on CI, which has none. A test that needs one sets `$QIITA_TOKEN`."""
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(_common, "TOKEN_FILE_DEFAULT", tmp_path / "no-token")
+
+
+@pytest.fixture(autouse=True)
+def fake_reference_handles(monkeypatch):
+    """Answer the user CLI's reference lookups without HTTP: `ref-N 1` is reference
+    N, and reference N prints as `fake_reference_handle(N)`. The tests' HTTP stubs
+    then see only the calls the command itself makes. `test__reference_handle.py`
+    overrides this fixture to exercise the real lookups."""
+
+    def lookup(base_url, token, name, version):
+        if not name.startswith("ref-") or version != FAKE_REFERENCE_VERSION:
+            return None
+        return int(name.removeprefix("ref-"))
+
+    monkeypatch.setattr(_reference_handle, "lookup_reference_idx", lookup)
+    monkeypatch.setattr(
+        _reference_handle.ReferenceHandles,
+        "handle",
+        lambda self, reference_idx: fake_reference_handle(reference_idx),
+    )
 
 
 class _FakeWriter:
@@ -100,7 +143,7 @@ def upload_state():
 @pytest.fixture
 def reference_state():
     """Controls the `is_host` the mock GET /reference/{idx} reports — used by
-    the `--host` + `--reference-idx` bind-path verification tests. Default
+    the `--host` + `reference_idx` (`--resume`) bind-path verification tests. Default
     false; tests that bind to a host reference flip it to true."""
     return {"is_host": False}
 

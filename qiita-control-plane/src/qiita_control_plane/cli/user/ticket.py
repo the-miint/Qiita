@@ -18,7 +18,7 @@ from qiita_common.models import (
     WorkTicketListResponse,
 )
 
-from .. import _common
+from .. import _common, _reference_handle
 from ._helpers import _build_body, _follow_on_from_args
 
 
@@ -135,9 +135,10 @@ def _render_ticket_logs(body: dict) -> None:
 
 def _handle_ticket_submit(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Submit a work-ticket. Construct the scope_target from the convenience
-    --prep-sample-idx flag when supplied; otherwise parse --scope-target-json
-    verbatim. action_context comes from --context-json (or stays {} when
-    omitted), and the `--then-*` flags chain an optional follow-on. All JSON
+    --prep-sample-idx flag when supplied; otherwise parse --scope-target-json.
+    action_context comes from --context-json (or stays {} when omitted); a
+    reference named by name and version in either is sent as its reference_idx
+    (`resolve_context_references`), and the `--then-*` flags chain an optional follow-on. All JSON
     parsing flows through parse_json_arg so a malformed paste lands as a clean
     exit 2.
     """
@@ -147,10 +148,18 @@ def _handle_ticket_submit(args: argparse.Namespace, parser: argparse.ArgumentPar
             "prep_sample_idx": args.prep_sample_idx,
         }
     else:
-        args.scope_target = _common.parse_json_arg(
-            args.scope_target_json, parser, flag="--scope-target-json"
+        args.scope_target = _reference_handle.resolve_context_references(
+            _common.parse_json_arg(args.scope_target_json, parser, flag="--scope-target-json"),
+            args,
+            parser,
+            flag="--scope-target-json",
         )
-    parsed_context = _common.parse_json_arg(args.context_json, parser, flag="--context-json")
+    parsed_context = _reference_handle.resolve_context_references(
+        _common.parse_json_arg(args.context_json, parser, flag="--context-json"),
+        args,
+        parser,
+        flag="--context-json",
+    )
     # action_context defaults to {} server-side via the model; only set it
     # when the user supplied --context-json so unset stays "not set".
     if parsed_context is not None:
@@ -376,5 +385,8 @@ def _handle_ticket_redrive(args: argparse.Namespace, parser: argparse.ArgumentPa
     except ValidationError as exc:
         _common.print_validation_error(exc)
         return 1
-    print(json.dumps(report, indent=2), file=sys.stdout if complete else sys.stderr)
+    print(
+        json.dumps(_common.rewrite_output(report, token), indent=2),
+        file=sys.stdout if complete else sys.stderr,
+    )
     return 0 if complete else 1

@@ -29,6 +29,7 @@ from qiita_common.sylph_constants import (
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
+from ..repositories.reference_handle import reference_label
 from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
 from ..repositories.sylph_index import current_sylph_database
 from ._base import _log, _workflow_declares_action
@@ -92,14 +93,20 @@ async def _resolve_sylph_database(
         row = await current_sylph_database(pool, reference_idx)
         if row is None:
             raise _submission_bad_input(
-                f"reference {reference_idx} has no sylph database; build one with the"
-                " build-sylph-index workflow"
+                f"reference {await reference_label(pool, reference_idx)} has no sylph"
+                " database; build one with the build-sylph-index workflow"
             )
         if SYLPH_BUILD_TICKET_PARAM not in _params(row):
+            # The failure reason can reach a `user`; the operator finds the row here.
+            _log.error(
+                "sylph database reference_index_idx=%s records no %s",
+                row["reference_index_idx"],
+                SYLPH_BUILD_TICKET_PARAM,
+            )
             raise RuntimeError(
-                f"sylph database {row['reference_index_idx']} records no"
-                f" {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's databases is"
-                " current cannot be told"
+                f"a sylph database of reference {await reference_label(pool, reference_idx)}"
+                f" records no {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's"
+                " databases is current cannot be told"
             )
     else:
         # `FOR SHARE` waits out a removal of the row that has begun
@@ -116,20 +123,29 @@ async def _resolve_sylph_database(
             )
         if row is None:
             raise _submission_bad_input(
-                f"the sylph database this ticket was fixed to (reference_index_idx"
-                f" {fixed_reference_index_idx}) no longer exists"
+                "the sylph database this ticket was fixed to no longer exists"
             )
         if row["reference_idx"] != reference_idx:
             raise _submission_bad_input(
-                f"the ticket is fixed to sylph database {fixed_reference_index_idx} of"
-                f" reference {row['reference_idx']}, but its context names reference"
-                f" {reference_idx}"
+                "the ticket is fixed to a sylph database of"
+                f" reference {await reference_label(pool, row['reference_idx'])}, but its"
+                f" context names reference {await reference_label(pool, reference_idx)}"
             )
     params = _params(row)
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
     if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
+        # The reason names the reference, which may hold several databases; the
+        # operator finds the row here.
+        _log.warning(
+            "sylph database reference_index_idx=%s was built at k=%r, c=%r",
+            row["reference_index_idx"],
+            k,
+            c,
+        )
         raise _submission_bad_input(
-            f"sylph database {row['reference_index_idx']} was built at k={k!r}, c={c!r};"
+            "the sylph database this ticket uses, of reference"
+            f" {await reference_label(pool, row['reference_idx'])}, was built at"
+            f" k={k!r}, c={c!r};"
             f" sylph_profile sketches reads at k={SYLPH_PROFILE_K}, c={SYLPH_PROFILE_C} and"
             " needs a database built at that k and at that c or above"
         )

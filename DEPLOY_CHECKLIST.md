@@ -149,6 +149,15 @@ _None yet._
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 - (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers `409`, with the detail `ena_experiment_accession is held by a sequenced_sample of another biosample`.
 
+- (#1088) `GET /reference` takes `name` and `version` filters. The `qiita` CLI's reference
+  flags take `NAME VERSION` instead of a `reference_idx` (`--reference`, `--source-reference`,
+  `--host-rype-reference`, `--host-minimap2-reference`, `--syndna-reference`; `reference load
+  --resume` replaces `--reference-idx`), and its answers print `{name, version}` in place of
+  each `reference_idx` or `*_reference_idx`. Scripts calling `qiita` with the old flags need updating.
+  `qiita-admin reference list` prints references with their `reference_idx`. Refusals and
+  failure reasons of the workflows open to the `user` role name a reference by name and
+  version.
+
 ## Deployed history
 
 Past deploys live one file each in [`docs/deploy-archive/`](docs/deploy-archive/) — newest

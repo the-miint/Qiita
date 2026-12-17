@@ -19,7 +19,8 @@ reaches the system and whether the auth model can gate it:
 mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
 discoverability (beside `set-system-role`, in set-role's case; the curation writes
-sit together), not because the split forces them.
+sit together), not because the split forces them. `reference list` is HTTP+PAT too,
+and is here because it prints the `reference_idx` that `qiita` does not.
 
 For the subcommand list and per-flag details, run `qiita-admin --help` (or
 `qiita-admin <subcommand> --help`) — the argparse help is the ground truth, so
@@ -114,6 +115,7 @@ from .owner_id import (
     _write_owner_biosample_id_tsv,
 )
 from .reference_feature_genome import add_feature_genome_parser
+from .reference_list import add_reference_list_parser
 from .role import (
     _VALID_ROLE_VALUES,
     _handle_principal_set_role,
@@ -398,6 +400,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_reference = sub.add_parser("reference", help="Reference maintenance operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
+    add_reference_list_parser(p_reference_sub)
     add_admin_exclusion_subparsers(p_reference_sub)
     add_feature_genome_parser(p_reference_sub)
     add_admin_host_contig_flag_subparsers(p_reference_sub)

@@ -10,6 +10,7 @@ propagation, and the Arrow-conversion helpers.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -27,7 +28,12 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_PREFIX,
 )
 
-from .conftest import FakeFlightClient, fail_first_work_ticket_poll
+from .conftest import (
+    FakeFlightClient,
+    fail_first_work_ticket_poll,
+    fake_reference,
+    fake_reference_handle,
+)
 
 
 @pytest.fixture
@@ -571,7 +577,7 @@ async def test_do_reference_load_shard_index_rejects_minimap2_preset(
 async def test_do_reference_load_host_with_reference_idx_rejects_non_host(
     fasta_file, taxonomy_file, tmp_path, cp_transport, reference_state
 ):
-    """`--host --reference-idx N` against a reference whose is_host=false is
+    """`--host` with `reference_idx` (a `--resume` load) against a reference whose is_host=false is
     rejected: is_host is write-once at creation, so running host-reference-add
     against a non-host reference would be a silent mismatch. The CLI GETs the
     reference, sees is_host=false, and raises before any upload / work-ticket."""
@@ -603,7 +609,7 @@ async def test_do_reference_load_host_with_reference_idx_rejects_non_host(
 async def test_do_reference_load_host_with_reference_idx_allows_host_ref(
     fasta_file, taxonomy_file, tmp_path, cp_transport, reference_state
 ):
-    """`--host --reference-idx N` against a genuine host reference proceeds —
+    """`--host` with `reference_idx` (a `--resume` load) against a genuine host reference proceeds —
     the legitimate re-run / regenerate-index flow. No POST /reference (binding),
     but the host-reference-add action is submitted."""
     from qiita_control_plane.cli.reference_load import do_reference_load
@@ -846,7 +852,7 @@ def test_handler_threads_index_selection_flags(monkeypatch, tmp_path):
 async def test_do_reference_load_skips_creation_when_reference_idx_set(
     fasta_file, tmp_path, cp_transport
 ):
-    """With --reference-idx, POST /reference is skipped — the CLI binds
+    """With reference_idx (a `--resume` load), POST /reference is skipped — the CLI binds
     to an existing reference instead of creating one."""
     from qiita_control_plane.cli.reference_load import do_reference_load
 
@@ -866,7 +872,7 @@ async def test_do_reference_load_skips_creation_when_reference_idx_set(
 
     assert result["reference_idx"] == 42
     assert not any(p == URL_REFERENCE_PREFIX for (_m, p, _b) in calls), (
-        "POST /reference should not fire when --reference-idx is supplied"
+        "POST /reference should not fire when reference_idx is supplied"
     )
 
 
@@ -1316,7 +1322,7 @@ async def test_do_reference_load_fail_loud_on_doput_error(fasta_file, tmp_path, 
 
 
 async def test_do_reference_load_rejects_ambiguous_reference_selection(fasta_file, tmp_path):
-    """Both --reference-idx AND --name/--version is a contract violation —
+    """Both reference_idx AND name/version is a contract violation —
     the caller must pick one. ValueError surfaces directly."""
     from qiita_control_plane.cli.reference_load import do_reference_load
 
@@ -1478,37 +1484,112 @@ def test_fasta_upload_stream_rejects_empty_file(tmp_path):
 
 # Smoke check that the asyncio entry point is callable from a sync test
 # context — user.py's CLI handler does `asyncio.run(_run_reference_load(...))`.
-def test_handler_returns_nonzero_on_bad_args(monkeypatch, tmp_path, capsys):
-    """`qiita reference load` with neither --reference-idx nor
-    --name/--version surfaces as exit 1 with a stderr line — argparse
-    accepts the args, but the entry point's XOR check fires."""
+def test_reference_load_requires_name_and_version(tmp_path, capsys):
+    """`qiita reference load` without --name/--version is a usage error: a load
+    names its reference by name and version, whether it creates it or resumes it."""
+    from qiita_control_plane.cli import user as _user
+
+    fasta = tmp_path / "x.fasta"
+    fasta.write_text(">a\nACGT\n")
+    with pytest.raises(SystemExit) as exc_info:
+        _user.main(
+            [
+                "--base-url",
+                "http://localhost:8080",
+                "reference",
+                "load",
+                "--fasta",
+                str(fasta),
+                "--data-plane-url",
+                "grpc://localhost:0",
+                "--no-watch",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "--name" in capsys.readouterr().err
+
+
+def _load_argv(fasta, *extra):
+    return [
+        "--base-url",
+        "http://localhost:8080",
+        "reference",
+        "load",
+        *extra,
+        "--fasta",
+        str(fasta),
+        "--data-plane-url",
+        "grpc://localhost:0",
+        "--no-watch",
+    ]
+
+
+def test_reference_load_resume_binds_to_the_named_reference(monkeypatch, tmp_path, capsys):
+    """--resume looks --name/--version up and loads into that reference
+    (`reference_idx`, no name/version), and the answer names it, not by idx."""
     from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import reference_load as _ref
     from qiita_control_plane.cli import user as _user
 
     monkeypatch.setattr(_common, "read_token", lambda: "test-pat")
+    captured: dict = {}
+
+    async def fake_do_reference_load(**kwargs):
+        captured.update(kwargs)
+        return {"reference_idx": kwargs["reference_idx"], "work_ticket_idx": 2, "upload_idxs": {}}
+
+    monkeypatch.setattr(_ref, "do_reference_load", fake_do_reference_load)
     fasta = tmp_path / "x.fasta"
     fasta.write_text(">a\nACGT\n")
 
-    # No --name / --version / --reference-idx supplied. Use http://localhost
-    # so the base-URL validator's "no plain http to non-localhost" check
-    # passes without --insecure (we're driving the XOR check, not the URL
-    # gate, so the host doesn't matter beyond passing validation).
-    rc = _user.main(
-        [
-            "--base-url",
-            "http://localhost:8080",
-            "reference",
-            "load",
-            "--fasta",
-            str(fasta),
-            "--data-plane-url",
-            "grpc://localhost:0",
-            "--no-watch",
-        ]
-    )
+    rc = _user.main(_load_argv(fasta, "--name", fake_reference(7)[0], "--version", "1", "--resume"))
+    assert rc == 0
+    assert (captured["reference_idx"], captured["name"], captured["version"]) == (7, None, None)
+    body = json.loads(capsys.readouterr().out)
+    assert "reference_idx" not in body
+    assert body["reference"] == fake_reference_handle(7)
+
+
+def test_reference_load_without_resume_creates(monkeypatch, tmp_path):
+    """Without --resume the load creates the reference: name and version pass
+    through and no reference_idx is looked up."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import reference_load as _ref
+    from qiita_control_plane.cli import user as _user
+
+    monkeypatch.setattr(_common, "read_token", lambda: "test-pat")
+    captured: dict = {}
+
+    async def fake_do_reference_load(**kwargs):
+        captured.update(kwargs)
+        return {"reference_idx": 3, "work_ticket_idx": 2, "upload_idxs": {}}
+
+    monkeypatch.setattr(_ref, "do_reference_load", fake_do_reference_load)
+    fasta = tmp_path / "x.fasta"
+    fasta.write_text(">a\nACGT\n")
+
+    assert _user.main(_load_argv(fasta, "--name", "h", "--version", "1.0")) == 0
+    assert (captured["reference_idx"], captured["name"], captured["version"]) == (None, "h", "1.0")
+
+
+def test_reference_load_resume_of_an_unknown_reference_exits_1(monkeypatch, tmp_path, capsys):
+    """--resume naming no reference fails before any upload, and says to drop it."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import reference_load as _ref
+    from qiita_control_plane.cli import user as _user
+
+    monkeypatch.setattr(_common, "read_token", lambda: "test-pat")
+
+    async def must_not_run(**kwargs):
+        raise AssertionError("do_reference_load ran for an unknown reference")
+
+    monkeypatch.setattr(_ref, "do_reference_load", must_not_run)
+    fasta = tmp_path / "x.fasta"
+    fasta.write_text(">a\nACGT\n")
+
+    rc = _user.main(_load_argv(fasta, "--name", "nope", "--version", "1", "--resume"))
     assert rc == 1
-    captured = capsys.readouterr()
-    assert "exactly one of" in captured.err
+    assert "drop --resume to create it" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
