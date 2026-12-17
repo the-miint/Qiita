@@ -1,6 +1,6 @@
 ### Added
 
-- **Sylph profiles can be read as a feature table (#TBD).** `POST /feature-table` and
+- **Sylph profiles can be read as a feature table (#1097).** `POST /feature-table` and
   `qiita feature-table select` take the method `sylph-profile`. A request names which of
   sylph's two values it wants with the new `value` field (`--value` on the CLI):
   `taxonomic_abundance` or `sequence_abundance`, both in percent, which the bundle's
@@ -17,13 +17,13 @@
   against different references are refused (409, naming each) until the request names
   one; a name and version that no reference carries is `404`.
 - **`sylph-profile` 1.1.0 mints a public identifier for each profiled prep_sample
-  (#TBD).** After the gate closes, the new `mint-sylph-identifiers` step gives the
+  (#1097).** After the gate closes, the new `mint-sylph-identifiers` step gives the
   processed sample its QM, which is what makes the profile servable by
   `/feature-table`. The action sync disables 1.0.0 when 1.1.0 syncs.
 
 ### Changed
 
-- **`/processing` reads every kind of run's per-sample gate (#TBD).** The run list's
+- **`/processing` reads every kind of run's per-sample gate (#1097).** The run list's
   tallies and `GET /processing/{processing_idx}/prep-sample` count and list a sylph or
   amplicon run's prep_samples from `qiita.sylph_sample` / `qiita.amplicon_sample`, where
   they read only `qiita.assembly_sample` before. Each roster entry gains `gate_state`,
@@ -32,4 +32,4 @@
   assembly run's prep_samples, and its entries gain `gate_state` too. A workflow that
   declares more than one per-sample gate action is now refused when it is loaded.
 - **`feature-table select` refuses an answer for a method other than the one it asked
-  for (#TBD),** and one whose sequence columns do not match the method, writing nothing.
+  for (#1097),** and one whose sequence columns do not match the method, writing nothing.
