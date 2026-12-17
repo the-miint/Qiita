@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- The bulk biosample route takes a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location); expect any code but `413` (#TBD):
+- The bulk biosample route takes a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422`, the control plane refusing a body that is not JSON; `413` means nginx refused it (#TBD):
   ```
   head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://qiita-miint.ucsd.edu/api/v1/study/1/biosample/bulk
   ```
