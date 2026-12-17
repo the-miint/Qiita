@@ -12,10 +12,11 @@ description: >
 
   bcl_convert_prep (amplicon mode) builds the dummy sheet from RunInfo.xml and
   reads the instrument model; bcl_convert produces the Undetermined I1/R1/R2 set;
-  golay_demux pairs I1 against R1/R2 by record order (I1 is submitted RC to the
-  prep), assigns each read to the prep_sample whose barcode its corrected index
-  matches (Golay error-correction cloud), mints a sequence_idx range per prep_sample,
-  and writes its reads as sorted parts; register-files loads them into `read`.
+  golay_demux pairs I1 against R1/R2 by record order (I1 is reverse-complemented
+  before it is matched to the prep's barcodes), assigns each read to the
+  prep_sample whose barcode its corrected index matches (Golay error-correction
+  cloud), mints a sequence_idx range per prep_sample, and writes its reads as
+  sorted parts; register-files loads them into `read`.
   Downstream: amplicon, which reads the raw reads unmasked.
 
   The per-sample barcode roster (`barcode_map`, each entry carrying its
@@ -48,8 +49,8 @@ context_schema:
     amplicon:
       type: boolean
       const: true
-    # per-sample roster; the runner materializes it to a parquet.
-    # barcodes_are_rc is per-sample provenance.
+    # per-prep_sample roster; the runner materializes it to a parquet.
+    # barcodes_are_rc is per-prep_sample provenance.
     barcode_map:
       type: array
       minItems: 1
