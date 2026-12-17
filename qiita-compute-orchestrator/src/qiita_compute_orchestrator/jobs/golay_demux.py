@@ -52,7 +52,8 @@ _DUCKDB_THREADS = 8
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
-# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01); the 4096 codewords are the valid
+# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01), so one base substitution is 1 or 2
+# bit-errors (A<->C and G<->T flip both bits); the 4096 codewords are the valid
 # barcodes. `errors` is bit-distance to the nearest codeword; the code's minimum
 # distance of 8 makes <=3 correctable and >=4 ambiguous (Hamady & Knight 2009,
 # Genome Research 19:1141). generated in-job from the systematic generator below,
