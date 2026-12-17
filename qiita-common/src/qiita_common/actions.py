@@ -185,6 +185,11 @@ GOLAY_DEMUX_ACTION_ID = "golay-demux"
 # `{prep_sample_idx, barcode, barcodes_are_rc}` entry per prep_sample.
 GOLAY_DEMUX_BARCODE_MAP_KEY = "barcode_map"
 
+# golay-demux for a run that has its multiplexed FASTQs but no BCL folder
+# (workflows/golay-demux-fastq/<version>.yaml): the same Golay demux, reading the
+# index / forward / reverse FASTQs named in action_context. Same roster key.
+GOLAY_DEMUX_FASTQ_ACTION_ID = "golay-demux-fastq"
+
 # The ENA download (workflows/download-ena-study/<version>.yaml): one
 # sequenced_pool-scoped ticket stores the pool's runs, read from its live membership.
 DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"
@@ -232,6 +237,12 @@ INGEST_ACTIONS = (
     ),
     IngestAction(
         GOLAY_DEMUX_ACTION_ID, IngestScope.POOL, GOLAY_DEMUX_BARCODE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
+        IngestScope.POOL,
+        GOLAY_DEMUX_BARCODE_MAP_KEY,
+        proves_empty=True,
     ),
     IngestAction(DOWNLOAD_ENA_STUDY_ACTION_ID, IngestScope.POOL, None, proves_empty=False),
 )

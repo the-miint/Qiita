@@ -53,6 +53,7 @@ from qiita_common.models.definition_group import (
 from qiita_common.models.output_equivalence import DefinitionKind
 from qiita_common.models.reference import Platform
 from qiita_common.models.step import ProjectionColumns
+from qiita_common.models.study import LEGACY_IDX_RESERVED_CEILING
 from qiita_common.models.work_ticket import WorkTicketState
 
 # A sequenced sample's ENA run accession. ENA import writes ENA's own; one written
@@ -147,10 +148,16 @@ class SequencedPoolCreateRequest(BaseModel):
     `run_preflight_blob` and `run_preflight_filename` or neither. A
     half-populated pair is rejected (422). When present, each must be
     non-empty (`min_length=1`).
+
+    `sequenced_pool_idx` places the pool at an explicit idx in the reserved band
+    below LEGACY_IDX_RESERVED_CEILING, for a legacy Qiita prep carried over under
+    its original id; who may send it is the route's decision.
+    `sequenced_pool_idx=None` mints one from the identity.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    sequenced_pool_idx: Annotated[int, Field(gt=0, lt=LEGACY_IDX_RESERVED_CEILING)] | None = None
     run_preflight_blob: Base64Bytes | None = Field(default=None, min_length=1)
     run_preflight_filename: str | None = Field(default=None, min_length=1)
     extra_metadata: dict[str, Any] | None = None

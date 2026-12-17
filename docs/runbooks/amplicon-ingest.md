@@ -10,7 +10,9 @@
 per-sample Illumina indices (the per-sample identity is a Golay barcode in the
 index read). Two workflows run in sequence: `golay-demux` (bcl-convert with a
 dummy sheet, then Golay demux → `read`) then `amplicon` (denoise → ASV
-`feature_idx` + counts). Auth and the general CLI flow are not repeated here —
+`feature_idx` + counts). A run that has its multiplexed FASTQs but no BCL folder
+(one carried over from legacy Qiita) takes `golay-demux-fastq` in place of
+`golay-demux`; see [FASTQ mode](#fastq-mode-a-run-with-no-bcl-folder). Auth and the general CLI flow are not repeated here —
 see [`getting-started.md`](getting-started.md).
 
 ## Prerequisites
@@ -50,6 +52,21 @@ see [`getting-started.md`](getting-started.md).
   amplicon action when golay-demux is submitted; `GET /work-ticket/{idx}` on the
   golay-demux ticket shows the amplicon ticket it created
   (`follow_on_work_ticket_idx`) or why it was refused (`follow_on_error`).
+
+## FASTQ mode: a run with no BCL folder
+
+- `qiita submit-golay-demux --instrument-run-id <run id> --instrument-model <model>
+  --index-reads <I1> --forward-reads <R1> [--reverse-reads <R2>] --preflight-blob
+  <sqlite> --prep-protocol-idx <n> [--sequenced-pool-idx <legacy prep id>]`. No run
+  folder is resolved: the run row records the run id and model as given, and the
+  ticket is `golay-demux-fastq`, which runs `golay_demux` on the three files (gzip or
+  plain) and registers the reads. The paths are absolute host paths and must lie
+  under `PATH_INGEST_ROOTS`; the work-ticket route refuses any other (422).
+- `--sequenced-pool-idx` creates the pool at the legacy prep's id (below 25,000).
+  It is system_admin only; the CLI refuses it for anyone else before creating
+  anything.
+- The roster check, the `--then-*` follow-on and `--force` behave as for
+  `golay-demux`.
 
 ## Submit amplicon (denoise)
 

@@ -26,6 +26,16 @@ _STUDY_ACCESSION_MAX = 50
 LEGACY_IDX_RESERVED_CEILING = 25_000
 
 
+def check_legacy_idx(entity: str, idx: int | None) -> None:
+    """Raise ValueError when an explicit `idx` lies outside the reserved band
+    [1, LEGACY_IDX_RESERVED_CEILING); None (mint one) passes. The database does
+    not enforce the band, so a writer of an explicit idx calls this."""
+    if idx is not None and not 0 < idx < LEGACY_IDX_RESERVED_CEILING:
+        raise ValueError(
+            f"explicit {entity} idx must be in [1, {LEGACY_IDX_RESERVED_CEILING}), got {idx}"
+        )
+
+
 class StudyCreate(BaseModel):
     """Body for POST /api/v1/study — create a study.
 

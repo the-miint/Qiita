@@ -66,6 +66,7 @@ _None yet._
   prints `Version: 0.4.13`.
 - `[operator]` (#1074) `make verify-deploy`'s action list shows `reference-genome-subset-derive`
   1.0.0.
+- `[operator]` (#TBD) `make verify-deploy`'s action list shows `golay-demux-fastq` 1.0.0.
 - `[admin]` (#1074) **Derive web-of-life 3-rc4's 95% ANI reference from reference 18 and build its
   sylph database.** The genome list is the first column of the release's 95% ANI taxonomy file,
   less the `.fna.gz` suffix (95,255 genomes):
@@ -148,6 +149,8 @@ _None yet._
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 - (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers `409`, with the detail `ena_experiment_accession is held by a sequenced_sample of another biosample`.
+- (#TBD) `POST /sequencing-run/{R}/sequenced-pool` accepts `sequenced_pool_idx` (below 25,000) from a system_admin and answers `403` to anyone else who sends it; `409` when the idx is taken or the same pre-flight already sits at another idx. Bodies without it are unchanged.
+- (#TBD) A `golay-demux-fastq` ticket names its FASTQs by host path, so the directory holding them must be under `PATH_INGEST_ROOTS` in `control-plane.env` before one is submitted (legacy Qiita's files are under `/qmounts/qiita_data`, which is mounted on qiita-miint.ucsd.edu). Nothing to change for the deploy itself.
 
 ## Deployed history
 

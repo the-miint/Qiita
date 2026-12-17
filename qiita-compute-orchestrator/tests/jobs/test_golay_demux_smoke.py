@@ -18,8 +18,8 @@ from qiita_compute_orchestrator.jobs.golay_demux import (
     _bits_to_dna,
     _find_undetermined,
     _golay_codeword,
+    _MultiplexedReads,
     _run_demux,
-    _UndeterminedReads,
 )
 from qiita_compute_orchestrator.miint import duckdb_tmp_dir, open_miint_conn
 
@@ -67,7 +67,7 @@ def _demux(tmp_path, bc_map, i1, r1, r2=None):
         sequencing_run_idx=1,
         work_ticket_idx=1,
     )
-    reads = _UndeterminedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
+    reads = _MultiplexedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
     return inputs, reads
 
 
@@ -100,6 +100,30 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
             "ORDER BY prep_sample_idx"
         ).fetchall()
     assert rows == [(11, "ACGTACGTACGTACGT"), (12, "TTTTGGGGCCCCAAAA")]
+
+
+def test_run_demux_reads_an_uncompressed_index_file(tmp_path):
+    """A legacy Qiita barcode file can be plain FASTQ, not gzip (prep 1119's is);
+    the demux reads it like a gzipped one."""
+    bc0 = _bits_to_dna(_golay_codeword(0))
+    i1 = tmp_path / "barcodes.fastq"
+    r1 = tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [("read0", _rc(bc0))], gzip=False)
+    assert i1.read_bytes().startswith(b"@read0")  # plain text, not gzip
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT")])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, bc0, False)])
+
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1)
+    demuxed = tmp_path / "_demuxed.parquet"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}')"
+        ).fetchall()
+    assert rows == [(11, "ACGTACGTACGTACGT")]
 
 
 def test_run_demux_drops_unmatched_index(tmp_path):

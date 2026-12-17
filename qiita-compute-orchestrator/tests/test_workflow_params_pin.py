@@ -324,16 +324,17 @@ def test_fastq_to_parquet_mem_covers_its_duckdb_limit_and_headroom():
         )
 
 
-def test_golay_demux_cpu_pins_duckdb_threads():
-    """`golay-demux`'s `golay_demux` step: baseline `cpu:` must equal
-    `golay_demux._DUCKDB_THREADS`.
+@pytest.mark.parametrize("workflow", ["golay-demux", "golay-demux-fastq"])
+def test_golay_demux_cpu_pins_duckdb_threads(workflow):
+    """The `golay_demux` step of `golay-demux` and `golay-demux-fastq`: baseline `cpu:`
+    must equal `golay_demux._DUCKDB_THREADS`.
 
     Its per-prep_sample writes run one at a time, each a sorted COPY at the at-rest zstd
     level, so the pool is what the step's cores are for, as on `fastq_to_parquet`'s pin
     above.
     """
     mod = importlib.import_module("qiita_compute_orchestrator.jobs.golay_demux")
-    for where, cpu in _baseline_cpu_every_version("golay-demux", "golay_demux"):
+    for where, cpu in _baseline_cpu_every_version(workflow, "golay_demux"):
         assert cpu == mod._DUCKDB_THREADS, (
             f"{where} baseline cpu={cpu} but "
             f"golay_demux._DUCKDB_THREADS={mod._DUCKDB_THREADS}; the pool is what the "

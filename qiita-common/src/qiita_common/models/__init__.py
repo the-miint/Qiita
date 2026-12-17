@@ -486,6 +486,7 @@ from qiita_common.models.study import (
     StudyResponse,
     StudySummary,
     StudySummaryListResponse,
+    check_legacy_idx,
 )
 from qiita_common.models.terminology import (
     MAX_TERMINOLOGY_VERSION_LENGTH,
@@ -614,6 +615,7 @@ __all__ = [
     "INDEX_TYPE_SYLPH",
     "NODE_CACHED_INDEX_TYPES",
     "LEGACY_IDX_RESERVED_CEILING",
+    "check_legacy_idx",
     "MATRIX_TUBE_ID_KEY",
     "MATRIX_TUBE_ID_PATTERN",
     "MISSING_REASON_CONTROL_SAMPLE",

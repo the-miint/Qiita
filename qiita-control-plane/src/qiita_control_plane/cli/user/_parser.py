@@ -2897,17 +2897,20 @@ def _build_parser() -> argparse.ArgumentParser:
             "Bundled operator gesture for the golay-demux workflow (Rapid 16S):"
             " mint (or reuse) a sequencing-run row, attach a sequenced-pool with"
             " the preflight blob, and submit ONE pool-scoped golay-demux ticket"
-            " over the run resolved from --instrument-run-id."
+            " over the run resolved from --instrument-run-id (or, in FASTQ mode, one"
+            " golay-demux-fastq ticket over the named FASTQs)."
         ),
         description=(
             "Submit a golay-demux work-ticket end-to-end. The run folder is resolved"
             " from --instrument-run-id server-side; the ticket converts it with a"
             " dummy sheet (every decodable read to Undetermined, the Golay I1 emitted)"
-            " and demuxes on the Golay barcode. The per-sample Golay barcode_map is"
-            " read from the preflight's amplicon_sample rows and carried in"
+            " and demuxes on the Golay barcode. In FASTQ mode (--index-reads) nothing is"
+            " resolved and a golay-demux-fastq ticket demuxes the named FASTQs. The"
+            " per-prep_sample Golay barcode_map is read from the preflight's"
+            " amplicon_sample rows and carried in"
             " action_context; at run time the runner re-checks it against the"
             " preflight stored on the pool and fails the ticket if it differs. Run +"
-            " pool are find-or-create and the per-sample roster is create-missing, so a"
+            " pool are find-or-create and the per-prep_sample roster is create-missing, so a"
             " re-run after a partial failure converges without operator cleanup."
         ),
     )
@@ -2917,7 +2920,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "The sequencing run id (the BCL run-folder name / RunInfo.xml <Run Id>)."
             " The control plane resolves it to the run folder and reads the instrument"
-            " identity from RunInfo.xml; the submitter never names a host path."
+            " identity from RunInfo.xml, so in this mode the submitter never names a"
+            " host path. In FASTQ mode it is recorded as given."
         ),
     )
     p_submit_golay.add_argument(
@@ -2945,10 +2949,38 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Re-submit even when a COMPLETED golay-demux ticket already exists for"
+            "Re-submit even when a COMPLETED golay-demux (FASTQ mode:"
+            " golay-demux-fastq) ticket already exists for"
             " this pool (a re-run re-registers the pool's reads into the lake —"
             " DuckLake has no uniqueness). Requires wet_lab_admin or system_admin."
         ),
+    )
+    p_submit_golay.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        default=None,
+        help=(
+            "Create (or reuse) the pool at this explicit idx, in the band reserved"
+            f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
+            " Qiita. system_admin only. Omitted: a new pool's idx is minted."
+        ),
+    )
+    fastq = p_submit_golay.add_argument_group(
+        "FASTQ mode",
+        "For a run whose multiplexed FASTQs already exist and that has no BCL folder"
+        " (such as one carried over from legacy Qiita). --instrument-run-id is then"
+        " taken as given rather than resolved to a run folder, and the ticket is"
+        " golay-demux-fastq. The paths are absolute host paths under PATH_INGEST_ROOTS.",
+    )
+    fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
+    fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
+    fastq.add_argument(
+        "--reverse-reads", default=None, help="The reverse-read (R2) FASTQ, if the run has one."
+    )
+    fastq.add_argument(
+        "--instrument-model",
+        default=None,
+        help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
     )
     _add_follow_on_args(p_submit_golay)
     p_submit_golay.set_defaults(handler=_handle_submit_golay_demux)

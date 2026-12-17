@@ -13,10 +13,10 @@ import json
 import asyncpg
 from qiita_common.models import (
     EXPORT_ENTITY_ID,
-    LEGACY_IDX_RESERVED_CEILING,
     StudyLookupKey,
     StudyRecordView,
     Tier,
+    check_legacy_idx,
 )
 
 from . import RowLock, require_transaction, row_lock_clause, update_row
@@ -144,10 +144,7 @@ async def insert_study(
     not a user-kind principal), or an explicit `idx` already in use
     (UniqueViolationError on study_pkey).
     """
-    if idx is not None and not 0 < idx < LEGACY_IDX_RESERVED_CEILING:
-        raise ValueError(
-            f"explicit study idx must be in [1, {LEGACY_IDX_RESERVED_CEILING}), got {idx}"
-        )
+    check_legacy_idx("study", idx)
 
     # Serialize the JSONB column once so asyncpg ships it as text + ::jsonb.
     extra_metadata_json = json.dumps(extra_metadata) if extra_metadata is not None else None
