@@ -156,7 +156,6 @@ context_schema:
     golay_error_threshold:
       type: number
       minimum: 0
-      default: 1.5
 steps:
   - step: golay_demux
     step_type: singleton

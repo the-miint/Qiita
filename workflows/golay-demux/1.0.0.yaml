@@ -4,7 +4,7 @@ target_kind: sequenced_pool
 
 description: >
   Convert and Golay-barcode demultiplex a sequenced_pool's Illumina 16S run into
-  per-prep_sample reads in the DuckLake `read` table. EMP 16S has no per-sample
+  per-prep_sample reads in the DuckLake `read` table. EMP 16S has no per-prep_sample
   Illumina indices — a prep_sample's identity is a Golay barcode carried IN the
   index read (I1) — so this runs bcl-convert with a dummy sample sheet
   (every decodable read to Undetermined, the Golay I1 emitted as a FASTQ), then demuxes on
@@ -61,12 +61,13 @@ context_schema:
           prep_sample_idx: {type: integer, minimum: 1}
           barcode: {type: string, minLength: 1}
           barcodes_are_rc: {type: boolean}
-    # max Golay bit-errors to accept a match (EMP: 1.5). an algorithm tolerance, so
+    # assign a read whose barcode's Golay bit-errors are below this; the default
+    # is golay_demux.Inputs' (see jobs/golay_demux.py). an algorithm tolerance, so
     # it stays a submit-time param.
     golay_error_threshold:
       type: number
       minimum: 0
-      default: 1.5
+      default: 3.5
 
 steps:
   - step: bcl_convert_prep
