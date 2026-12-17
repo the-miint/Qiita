@@ -8,11 +8,10 @@ native-job package — every non-dunder file there must export an
 miint is **not** installed at runtime here. The deploy stages it once into the
 shared `MIINT_EXTENSION_DIRECTORY` (`stage_miint_extension`, driven by
 `scripts/stage-miint-extension.sh`), and the runtime paths on the cluster only
-`LOAD` it: native jobs through `open_miint_conn()`, and the compute-readiness probe
-by running `miint_load_sql()` itself. That removes the per-job download, the
-compute-node mirror dependency, and the writable-`$HOME` requirement the old lazy
-`FORCE INSTALL` carried. Of the two, only `open_miint_conn()` waits out a lock
-conflict on the staged extension (`_load_miint`).
+`LOAD` it. That removes the per-job download, the compute-node mirror dependency,
+and the writable-`$HOME` requirement the old lazy `FORCE INSTALL` carried.
+`open_miint_conn()` waits out a lock conflict on the staged extension
+(`_load_miint`); a path that runs `miint_load_sql()` or its own `LOAD` does not.
 
 miint installs from the team mirror by default — the same build across all
 Qiita components, no community-vs-mirror patchwork (`MIINT_EXTENSION_REPO`
@@ -456,7 +455,7 @@ def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
                 raise
             wait = random.uniform(delay / 2, delay)
             _LOG.warning(
-                "LOAD miint met a lock on the staged extension; retrying in %.2fs: %s", wait, exc
+                "LOAD met a lock on a staged extension; retrying in %.2fs: %s", wait, exc
             )
             time.sleep(wait)
     conn.execute(miint_load_sql())
