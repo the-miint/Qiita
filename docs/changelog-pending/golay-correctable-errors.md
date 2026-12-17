@@ -1,6 +1,6 @@
 ### Changed
 
-- **The Golay demux assigns every read whose barcode it can correct (#N).** `golay-demux`
+- **The Golay demux assigns every read whose barcode it can correct (#1102).** `golay-demux`
   and `golay-demux-fastq` now default `golay_error_threshold` to 3.5, up from 1.5: a read
   whose index read carries a barcode up to 3 bit-errors from a prep_sample's barcode is
   assigned to that prep_sample, where before only up to 1 was. Every error of up to 3 bits
