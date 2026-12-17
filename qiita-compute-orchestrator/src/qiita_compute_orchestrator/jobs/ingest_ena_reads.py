@@ -162,6 +162,11 @@ _PERMANENT_ERROR_MARKERS = ("malformed", "invalid fastq", "no sequence data")
 # results; miint quotes them when the answer survives its retries
 # (duckdb-miint#310).
 _ENA_INCOMPLETE_ANSWER_MARKER = "not all results may have been written"
+# miint's words when a batched Portal search's answer holds a row for a run it did not
+# search for. No count of that answer is used, and which searched run the row stands
+# for cannot be told, so no run is refused for it: like an incomplete answer, it is
+# retriable for every run searched.
+_ENA_UNREQUESTED_RUN_MARKER = "matches no requested run"
 # miint's error for a scan of one run that failed mid-stream.
 _EVERY_RUN_FAILED_MARKER = "every run failed"
 # miint's wording for a gzip that ends early, whichever transport read it; it also covers a
@@ -303,9 +308,9 @@ class _RunFetchFailure(Exception):
 
 class _SourceRefused(Exception):
     """A source answered, but with reads this step will not store from it: counts that
-    disagree with the Portal, a Portal with no record of the run, or an unpaired FASTQ
-    that cannot be verified or put in spot order. The message names the run and says
-    why."""
+    disagree with the Portal, a Portal with no record of the run or with rows for it that
+    disagree, or an unpaired FASTQ that cannot be verified or put in spot order. The
+    message names the run and says why."""
 
 
 def _check_portal_counts(
@@ -361,18 +366,40 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
     )
 
 
-def _runs_portal_counts(run_accessions: list[str]) -> dict[str, tuple[int | None, int | None]]:
-    """The ENA Portal's `(read_count, base_count)` for each of `run_accessions` it has a
-    record of, by run accession, in one `read_ena` call, which miint searches in batches
-    of runs (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its
-    own. Raises `duckdb.Error` when the Portal cannot be read."""
+def _portal_rows_disagree(
+    source: DownloadSource, run_accession: str, answers: list[tuple[int | None, int | None]]
+) -> _SourceRefused:
+    """A source's refusal of a run the Portal answers for with differing counts: either
+    could be the one its reads are checked against, and taking one would let the
+    answer's row order decide, so neither is."""
+    stated = "; ".join(f"read_count {r} and base_count {b}" for r, b in answers)
+    return _SourceRefused(
+        f"{source.name} run {run_accession}: the ENA Portal answers with rows that "
+        f"disagree ({stated}), so its {source.name} copy was not read"
+    )
+
+
+def _runs_portal_counts(
+    run_accessions: list[str],
+) -> dict[str, list[tuple[int | None, int | None]]]:
+    """The ENA Portal's distinct `(read_count, base_count)` answers for each of
+    `run_accessions` it has a record of, by run accession, in one `read_ena` call, which
+    miint searches in batches of runs (https://the-miint.github.io/duckdb-miint/insdc_ena/),
+    on a connection of its own. Identical rows for a run are one answer; more than one
+    answer is `_portal_rows_disagree`. Raises `duckdb.Error` when the Portal cannot be
+    read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
             "SELECT run_accession, read_count, base_count "
             "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
             [run_accessions],
         ).fetchall()
-    return {run: (read_count, base_count) for run, read_count, base_count in rows}
+    answers: dict[str, list[tuple[int | None, int | None]]] = {}
+    for run, read_count, base_count in rows:
+        run_answers = answers.setdefault(run, [])
+        if (read_count, base_count) not in run_answers:
+            run_answers.append((read_count, base_count))
+    return answers
 
 
 def _stage_run_reads_sra(
@@ -665,10 +692,11 @@ def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
     """Classify a raised `duckdb.Error` from ENA: `_stage_run_reads`, or the Portal
-    read `_runs_portal_counts` makes. Retriable: a
-    network-shaped error, a transient or zero HTTP status, ENA's incomplete answer,
-    a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is BAD_INPUT, which
-    `_is_permanent_fetch_error` then narrows to the recognized bad runs."""
+    read `_runs_portal_counts` makes. Retriable: a network-shaped error, a transient or
+    zero HTTP status, ENA's incomplete answer, a Portal answer naming a run not searched
+    for, a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is
+    BAD_INPUT, which `_is_permanent_fetch_error` then narrows to the recognized bad
+    runs."""
     text = str(exc).lower()
     # A run that broke mid-download: its data is partial, which is not the same
     # as ENA being unreachable, so the reason does not carry
@@ -684,7 +712,11 @@ def _classify_ena_fetch_error(
                 f"{_MID_STREAM_RERUN_HINT} ({type(exc).__name__}): {exc}"
             ),
         )
-    if _is_unavailable(exc) or _ENA_INCOMPLETE_ANSWER_MARKER in text:
+    if (
+        _is_unavailable(exc)
+        or _ENA_INCOMPLETE_ANSWER_MARKER in text
+        or _ENA_UNREQUESTED_RUN_MARKER in text
+    ):
         return BackendFailure(
             kind=FailureKind.EXTERNAL_FETCH_TRANSIENT,
             stage=WorkTicketFailureStage.STEP_RUN,
@@ -913,7 +945,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         for psi, acc in roster
         if not compute_reads_staging_path(inputs.reads_staging_root, psi).exists()
     ]
-    portal_counts: dict[str, tuple[int | None, int | None]] = {}
+    portal_counts: dict[str, list[tuple[int | None, int | None]]] = {}
     portal_failures: dict[str, BackendFailure] = {}
     if to_fetch:
         try:
@@ -934,12 +966,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         if run_accession in portal_failures:
             # The Portal's failure, not a source's: no fallback (module docstring).
             raise _RunFetchFailure(portal_failures[run_accession])
-        portal = portal_counts.get(run_accession)
+        answers = portal_counts.get(run_accession, [])
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
-            if portal is None:
-                failed.append((source, _refusal_failure(_no_portal_record(source, run_accession))))
+            if len(answers) != 1:
+                refusal = (
+                    _portal_rows_disagree(source, run_accession, answers)
+                    if answers
+                    else _no_portal_record(source, run_accession)
+                )
+                failed.append((source, _refusal_failure(refusal)))
                 continue
+            (portal,) = answers
             md5_skipped = False
             try:
                 if source is DownloadSource.SRA:

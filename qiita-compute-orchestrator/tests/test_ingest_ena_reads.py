@@ -74,7 +74,7 @@ def _portal_without_counts(request, monkeypatch):
         monkeypatch.setattr(
             ingest_module,
             "_runs_portal_counts",
-            lambda run_accessions: dict.fromkeys(run_accessions, (None, None)),
+            lambda run_accessions: {run: [(None, None)] for run in run_accessions},
         )
 
 
@@ -1267,7 +1267,7 @@ class _Sources:
             )
             spots, paired, bases = _counts(rows)
             counts[run] = (spots, bases)
-        return {run: answer for run, answer in counts.items() if answer is not None}
+        return {run: [answer] for run, answer in counts.items() if answer is not None}
 
     def stage_sra(self, run_accession, intermediate_path, duckdb_tmp, memory_gb, threads):
         return _counts(self._answer("sra", self.sra, run_accession, intermediate_path))
@@ -1643,11 +1643,11 @@ def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp
     assert fakes.calls == []
 
 
-def _portal_search_body(path: str, row_for) -> bytes:
+def _portal_search_body(path: str, rows_for) -> bytes:
     """A Portal stand-in's answer to miint's `read_run` search at `path`: the TSV header
-    of the fields it asks for, then a row for each accession its query names, from
-    `row_for(accession)` (the fields' values, or None for an accession the stand-in has
-    no record of)."""
+    of the fields it asks for, then the rows `rows_for(accession)` gives for each
+    accession its query names (each row the fields' values; none for an accession the
+    stand-in has no record of)."""
     import re
     from urllib.parse import parse_qs, urlparse
 
@@ -1655,7 +1655,7 @@ def _portal_search_body(path: str, row_for) -> bytes:
     names = qs["fields"][0].split(",")
     lines = ["\t".join(names)]
     for accession in re.findall(r'"([^"]+)"', qs["query"][0]):
-        if (row := row_for(accession)) is not None:
+        for row in rows_for(accession):
             lines.append("\t".join(str(row.get(name, "")) for name in names))
     return ("\n".join(lines) + "\n").encode()
 
@@ -1663,27 +1663,31 @@ def _portal_search_body(path: str, row_for) -> bytes:
 @pytest.fixture
 def portal_searches(monkeypatch):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE` that answers miint's
-    `read_run` searches for the runs it knows. Yields `(counts, searches)`: the test fills
-    `counts` (a run to its `(read_count, base_count)`), and `searches` records each
-    search's query as the stand-in received it."""
+    `read_run` searches for the runs it knows. Yields `(counts, extra_rows, searches)`:
+    the test fills `counts` (a run to its `(read_count, base_count)`) and, for an answer
+    the Portal should not give, `extra_rows` (a searched run to further
+    `(run_accession, read_count, base_count)` rows answered after its own), and
+    `searches` records each search's query as the stand-in received it."""
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import parse_qs, urlparse
 
     from qiita_common.testing.loopback import serve_on_loopback
 
     counts: dict[str, tuple[int, int]] = {}
+    extra_rows: dict[str, list[tuple[str, int, int]]] = {}
     searches: list[str] = []
 
-    def _row(run):
-        if run not in counts:
-            return None
-        read_count, base_count = counts[run]
-        return {"run_accession": run, "read_count": read_count, "base_count": base_count}
+    def _rows(run):
+        rows = [(run, *counts[run])] if run in counts else []
+        return [
+            {"run_accession": acc, "read_count": read_count, "base_count": base_count}
+            for acc, read_count, base_count in [*rows, *extra_rows.get(run, [])]
+        ]
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             searches.append(parse_qs(urlparse(self.path).query)["query"][0])
-            body = _portal_search_body(self.path, _row)
+            body = _portal_search_body(self.path, _rows)
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -1695,7 +1699,7 @@ def portal_searches(monkeypatch):
     with serve_on_loopback(_Handler) as port:
         url = f"http://{LOOPBACK_HOST}:{port}/portal/api"
         monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, url)
-        yield counts, searches
+        yield counts, extra_rows, searches
 
 
 def test_the_rosters_portal_counts_are_read_together(
@@ -1706,7 +1710,7 @@ def test_the_rosters_portal_counts_are_read_together(
     run whose counts disagree is refused, the run the Portal has no record of is refused
     (by ENA, the only source asked under the stand-in), and their siblings are
     stored."""
-    counts, searches = portal_searches
+    counts, _, searches = portal_searches
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8), "SRR003": (2, 12)})
     by_run = {run: _ENA_ROWS for run in [*counts, "SRR004"]}
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
@@ -1723,6 +1727,51 @@ def test_the_rosters_portal_counts_are_read_together(
     assert reasons.keys() == {"SRR003", "SRR004"}
     assert "read_count 2 and base_count 12" in reasons["SRR003"]
     assert "no record" in reasons["SRR004"]
+
+
+def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """An answer holding a row for a run that was not searched for is not an answer to the
+    search: miint refuses it, so no count in it is used. Which searched run it stands for
+    cannot be told, so no run is refused for it; it is retriable for every run searched,
+    as ENA's incomplete answer is, and the ticket asks again."""
+    counts, extra_rows, _ = portal_searches
+    counts.update({"SRR001": (1, 8), "SRR002": (1, 8)})
+    extra_rows["SRR002"] = [("SRR999", 1, 8)]
+    by_run = {"SRR001": _ENA_ROWS, "SRR002": _ENA_ROWS}
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002")])
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+    assert exc.value.transient is True
+    assert "matches no requested run" in exc.value.reason
+    assert fake_mint == []
+
+
+def test_a_run_whose_portal_rows_disagree_is_refused(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """Two Portal rows for one run with different counts leave nothing to check its reads
+    against, so the run is refused even though one row agrees with them: taking either
+    would let the row order decide. Identical rows say one thing, so that run is
+    stored."""
+    counts, extra_rows, _ = portal_searches
+    counts.update({"SRR001": (2, 12), "SRR002": (1, 8)})
+    extra_rows.update({"SRR001": [("SRR001", 1, 8)], "SRR002": [("SRR002", 1, 8)]})
+    by_run = {"SRR001": _ENA_ROWS, "SRR002": _ENA_ROWS}
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
+    inputs = _inputs(tmp_path, [(10, "SRR001"), (11, "SRR002")])
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(11, 1)]
+    (failed,) = _failed_run_outcomes(outputs)
+    assert failed["ena_run_accession"] == "SRR001"
+    assert failed["failure_type"] == FailureType.PERMANENT.value
+    assert "read_count 2 and base_count 12" in failed["failure_reason"]
+    assert "read_count 1 and base_count 8" in failed["failure_reason"]
 
 
 def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp_path):
@@ -2534,13 +2583,15 @@ def _portal_stand_in(layout: str, files: dict[str, bytes], md5s: list[str]):
             host, port = self.server.server_address[:2]
             return _portal_search_body(
                 self.path,
-                lambda acc: {
-                    "run_accession": acc,
-                    "library_layout": layout,
-                    "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
-                    "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
-                    "fastq_md5": ";".join(md5s),
-                },
+                lambda acc: [
+                    {
+                        "run_accession": acc,
+                        "library_layout": layout,
+                        "fastq_ftp": ";".join(f"http://{host}:{port}/fastq/{n}" for n in files),
+                        "fastq_bytes": ";".join(str(len(b)) for b in files.values()),
+                        "fastq_md5": ";".join(md5s),
+                    }
+                ],
             )
 
         def _respond(self, head_only: bool):

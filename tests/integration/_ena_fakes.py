@@ -70,11 +70,11 @@ def portal_from(by_run: dict[str, list[tuple]]):
         counts = {}
         for run in run_accessions:
             rows = by_run.get(run)
-            counts[run] = (
+            counts[run] = [
                 (None, None)
                 if rows is None
                 else (len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows))
-            )
+            ]
         return counts
 
     return _runs_portal_counts
