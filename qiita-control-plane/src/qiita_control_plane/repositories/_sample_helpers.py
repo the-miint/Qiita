@@ -242,8 +242,9 @@ class MetadataColumnClassification:
     """How each metadata column of an import would be used on one study.
 
     resolved maps each column that names an existing field to that field, and
-    new_columns maps each column that names no field to the field names that
-    it resembles (possibly none); both keep the columns' input order.
+    new_columns maps each column that names no field to the closest of the
+    field names that it resembles (possibly none); both keep the columns' input
+    order.
     """
 
     resolved: dict[str, ResolvedField]
@@ -3756,12 +3757,6 @@ def _near_match_ratio(header_key: str, name_key: str) -> float | None:
     return ratio if ratio >= NEAR_MATCH_MIN_SIMILARITY else None
 
 
-def _is_near_match(header_key: str, name_key: str) -> bool:
-    """Return whether a field name resembles a column header closely enough to
-    offer it as a near match; both are given as `_near_match_key` returns them."""
-    return _near_match_ratio(header_key, name_key) is not None
-
-
 def _near_matches_by_column(
     columns: Sequence[str], candidates: Sequence[FieldNearMatch]
 ) -> dict[str, list[FieldNearMatch]]:
@@ -3791,10 +3786,10 @@ async def fetch_near_matches(
     study_idx: int,
     columns: Sequence[str],
 ) -> dict[str, list[FieldNearMatch]]:
-    """Map each of `columns` to the field names that it resembles, in input order:
-    of every global field's display_name and internal_name, then every study_idx
-    field's display_name, the closest NEAR_MATCH_MAX_PER_NAME, kept in that
-    order."""
+    """Map each of `columns`, in input order, to the closest
+    NEAR_MATCH_MAX_PER_NAME field names it resembles among every global field's
+    display_name and internal_name and every study_idx field's display_name,
+    listed in that order."""
     if not columns:
         return {}
     global_rows = await fetch_global_fields(conn, spec=spec)

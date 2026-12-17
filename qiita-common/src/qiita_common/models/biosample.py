@@ -158,10 +158,9 @@ class BiosampleStudyLinkResponse(BaseModel):
 # Size caps for one bulk biosample import. A batch runs in one request and one
 # transaction, so it must fit the route's nginx body limit (sized from the value
 # cap in `deploy/nginx/qiita.conf`) and answer inside the gateway's 60 s read
-# timeout, which `qiita biosample bulk-create` waits out. Each biosample INSERT
-# takes the owner's principal lock until commit, shared, so other imports for
-# that owner do not wait on it; a delete of that user and a principal-subtype
-# insert take it exclusive and do (`tg_principal_must_be_user`). Measured on an
+# timeout, which `qiita biosample bulk-create` waits out. The owner lock each
+# biosample INSERT takes until commit does not hold up other imports for that
+# owner (see `tg_principal_must_be_user`). Measured on an
 # M1 Max laptop against Postgres 17 in Docker, the CLI calling the control plane
 # directly: a 2,000-row file of 12 new columns (24,000 values) took 0.72 s to
 # report and 17.9 s to approve. The row cap bounds batches of very narrow rows.
@@ -346,7 +345,7 @@ class BiosampleBulkImportStudyFieldColumn(BaseModel):
 class BiosampleBulkImportNewStudyFieldColumn(BaseModel):
     """A name that matches no field and would become a new study-local text
     field (a metadata column, or the owner_biosample_id field, which is created
-    unique), with the field names that it resembles."""
+    unique), with the closest of the field names that it resembles."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -262,7 +262,7 @@ attribute columns). It prints a report to stderr of how each column would be use
 columns that would fill a global field or an existing study field, with each field's
 data type; those that would become new `text` fields, with up to 5 field names that they
 resemble, to catch a misspelled header; the owner's biosample name field, when the run
-would create it, with the field names that it resembles; the columns with blank cells;
+would create it, with up to 5 field names that it resembles; the columns with blank cells;
 and the columns blank in every row, which are skipped — and exits with status 1. The
 report's first lines carry an approval code.
 
