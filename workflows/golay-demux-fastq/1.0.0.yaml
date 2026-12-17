@@ -8,7 +8,7 @@ description: >
   from legacy Qiita. The same demux as golay-demux, minus its two bcl-convert
   steps: golay_demux reads the index (I1), forward (R1) and optional reverse (R2)
   FASTQs named in action_context, pairs I1 against R1/R2 by record order (I1 is
-  reverse-complemented before it is matched to the prep's barcodes), assigns
+  reverse-complemented before it is matched to the roster's barcodes), assigns
   each read to the prep_sample whose barcode its corrected index matches, mints
   a sequence_idx range per prep_sample, and writes its reads as sorted parts;
   register-files loads them into `read`.

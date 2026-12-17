@@ -616,12 +616,12 @@ async def test_create_sequenced_pool_same_content_at_other_idx_409(ctx):
     }
 
 
-async def test_create_sequenced_pool_explicit_idx_at_ceiling_422(ctx):
-    """The ceiling itself is outside the band: it is the identity's first value."""
-    run_idx = await _seed_sequencing_run(ctx, "idx-ceiling")
-    resp = await _post_pool(
-        ctx["admin"], ctx, run_idx, sequenced_pool_idx=LEGACY_IDX_RESERVED_CEILING
-    )
+@pytest.mark.parametrize("sequenced_pool_idx", [0, LEGACY_IDX_RESERVED_CEILING])
+async def test_create_sequenced_pool_explicit_idx_outside_band_422(ctx, sequenced_pool_idx):
+    """0 and the ceiling are outside the band (the ceiling is the identity's first
+    value)."""
+    run_idx = await _seed_sequencing_run(ctx, f"idx-outside-{sequenced_pool_idx}")
+    resp = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=sequenced_pool_idx)
     assert resp.status_code == 422, resp.text
 
 

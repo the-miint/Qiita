@@ -134,9 +134,8 @@ async def insert_study(
     `default_tier=None` falls back to Tier.MEMBER, the column's own DEFAULT
     (the INSERT always names the column, so the DEFAULT itself never fires).
     `idx=None` mints the idx from the identity; an explicit `idx` must lie
-    in the band reserved below LEGACY_IDX_RESERVED_CEILING. This function
-    enforces the band for every caller, the route and any direct writer such
-    as a legacy importer, because the database cannot.
+    in the band reserved below LEGACY_IDX_RESERVED_CEILING (see
+    ``check_legacy_idx``).
 
     Raises ValueError on an explicit `idx` outside that band, and
     asyncpg.PostgresError on FK violation (e.g., a non-existent

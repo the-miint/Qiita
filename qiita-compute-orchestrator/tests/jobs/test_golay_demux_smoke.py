@@ -25,8 +25,9 @@ from qiita_compute_orchestrator.miint import duckdb_tmp_dir, open_miint_conn
 
 
 def _write_fastq(path: Path, records: list[tuple[str, str]], *, gzip: bool = True) -> None:
-    """Write `(read_id, sequence)` records, in order and at phred 40, through miint's
-    FASTQ writer; gzipped unless `gzip=False`."""
+    """Write `(read_id, sequence)` records at phred 40 through miint's FASTQ writer,
+    in list order (the demux pairs I1 with R1/R2 by record order); gzipped unless
+    `gzip=False`."""
     compression = ", COMPRESSION 'gzip'" if gzip else ""
     with open_miint_conn() as conn:
         conn.execute("CREATE TABLE r (ord INTEGER, read_id VARCHAR, sequence1 VARCHAR)")
@@ -103,8 +104,8 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
 
 
 def test_run_demux_reads_an_uncompressed_index_file(tmp_path):
-    """A legacy Qiita barcode file can be plain FASTQ, not gzip (prep 1119's is);
-    the demux reads it like a gzipped one."""
+    """A legacy Qiita barcode file can be plain FASTQ, not gzip; the demux reads it
+    like a gzipped one."""
     bc0 = _bits_to_dna(_golay_codeword(0))
     i1 = tmp_path / "barcodes.fastq"
     r1 = tmp_path / "R1.fastq.gz"

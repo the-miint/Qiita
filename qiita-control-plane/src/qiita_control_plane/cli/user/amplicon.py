@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from pydantic import ValidationError
 from qiita_common.actions import (
     GOLAY_DEMUX_ACTION_ID,
     GOLAY_DEMUX_BARCODE_MAP_KEY,
@@ -189,11 +190,14 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     pool_fields: dict[str, Any] = {}
     if args.sequenced_pool_idx is not None:
         pool_fields["sequenced_pool_idx"] = args.sequenced_pool_idx
-    pool_body = SequencedPoolCreateRequest(
-        run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),
-        run_preflight_filename=args.preflight_blob.name,
-        **pool_fields,
-    ).model_dump(exclude_unset=True, mode="json")
+    try:
+        pool_body = SequencedPoolCreateRequest(
+            run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),
+            run_preflight_filename=args.preflight_blob.name,
+            **pool_fields,
+        ).model_dump(exclude_unset=True, mode="json")
+    except ValidationError as exc:
+        parser.error(f"invalid --sequenced-pool-idx: {_common.validation_messages(exc)}")
 
     def _run(token: str) -> dict[str, Any]:
         # An explicit pool idx is system_admin only (the pool route's 403). Refuse it

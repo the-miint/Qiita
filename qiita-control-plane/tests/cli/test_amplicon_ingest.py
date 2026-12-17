@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 import pytest
 from qiita_common.actions import GOLAY_DEMUX_FASTQ_ACTION_ID
+from qiita_common.auth_constants import SystemRole
 
 from qiita_control_plane.cli import _common
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
@@ -102,7 +103,7 @@ def _stub_submit_flow(monkeypatch, captured: dict) -> None:
             return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
         if url.endswith("/auth/whoami"):
-            role = captured.get("system_role", "system_admin")
+            role = captured.get("system_role", SystemRole.SYSTEM_ADMIN)
             return resp(200, {"kind": "human", "principal_idx": 7, "system_role": role})
         if url.endswith("/run-folder/inspect"):
             return resp(
@@ -428,7 +429,7 @@ def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
 ):
     """--sequenced-pool-idx from a wet_lab_admin is refused after whoami and before the
     run POST, so nothing is created."""
-    captured: dict = {"system_role": "wet_lab_admin"}
+    captured: dict = {"system_role": SystemRole.WET_LAB_ADMIN}
     _stub_submit_flow(monkeypatch, captured)
     argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "1123"]
     with pytest.raises(SystemExit) as exc:
@@ -436,3 +437,18 @@ def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
     assert exc.value.code == 1
     assert "--sequenced-pool-idx requires system_admin" in capsys.readouterr().err
     assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
+
+
+def test_submit_golay_demux_refuses_a_pool_idx_outside_the_band(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """An out-of-band --sequenced-pool-idx is a parser error (exit 2) before any
+    network call, not a traceback."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "0"]
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    assert "invalid --sequenced-pool-idx" in capsys.readouterr().err
+    assert captured["requests"] == []

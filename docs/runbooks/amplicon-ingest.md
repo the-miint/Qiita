@@ -3,7 +3,8 @@
 > **Status: OUTLINE.** Headings and the intended shape are here; the step-by-step
 > detail is filled in once the workflow has run end-to-end on a real deploy. The
 > workflow *contracts* live in the YAML `description:` blocks
-> (`workflows/golay-demux/1.0.0.yaml`, `workflows/amplicon/1.1.0.yaml`) — this
+> (`workflows/golay-demux/1.0.0.yaml`, `workflows/golay-demux-fastq/1.0.0.yaml`,
+> `workflows/amplicon/1.1.0.yaml`) — this
 > runbook is the operator/analyst playbook, not the contract.
 
 **For:** whoever processes an EMP-style 16S run — Golay-barcoded, with no
