@@ -1235,7 +1235,7 @@ fn build_query_sylph_profile_selects_the_cohort() {
     assert_eq!(
         sql,
         "SELECT * FROM qiita_lake.sylph_profile \
-         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43)",
+         WHERE processing_idx BETWEEN 7 AND 8 AND prep_sample_idx BETWEEN 42 AND 43",
         "got: {sql}"
     );
 }
