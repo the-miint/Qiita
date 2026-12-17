@@ -1,6 +1,6 @@
 ### Changed
 
-- **A bulk biosample import accepts up to 2,000 columns (#TBD).**
+- **A bulk biosample import accepts up to 2,000 columns (#1103).**
   `POST /api/v1/study/{study_idx}/biosample/bulk` and `qiita biosample bulk-create` take
   a file of up to 2,000 columns besides the owner's biosample name. A legacy Qiita sample
   template (the widest public one has 1,731 columns) was refused by the 200-column limit,
@@ -13,12 +13,12 @@
 ### Fixed
 
 - **A bulk biosample import of up to 4 MiB is no longer refused by nginx with a 413
-  (#TBD).** nginx took at most 1 MiB of request body on the route, its default, while a
+  (#1103).** nginx took at most 1 MiB of request body on the route, its default, while a
   file within the row and value limits can be larger: each value carries its column
   name, and the American Gut Project's legacy template comes to 56-59 bytes per value,
   ~1.41 MiB at the 25,000-value limit. A 30-row file of that template (1.16 MB) was
   refused before it reached Qiita. Any file over 1 MiB was refused the same way, under
   the 200-column limit too. The route now takes up to 4 MiB.
 - **`qiita biosample bulk-create` says a file is too large when the server answers 413
-  (#TBD).** It printed the proxy's response through the generic HTTP error; it now says
+  (#1103).** It printed the proxy's response through the generic HTTP error; it now says
   the file is larger than the server accepts and to split it by rows, and exits 1.
