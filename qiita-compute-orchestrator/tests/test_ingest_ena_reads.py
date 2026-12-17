@@ -1687,13 +1687,15 @@ def test_the_rosters_portal_counts_are_read_together(
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8), "SRR003": (2, 12)})
     by_run = {run: _ENA_ROWS for run in [*counts, "SRR004"]}
     monkeypatch.setattr(ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory(by_run))
-    roster = [(10, "SRR001"), (11, "SRR002"), (12, "SRR003"), (13, "SRR004")]
+    # The run with no record sits mid-roster, so counts assigned by position rather than
+    # by accession would hand its neighbors' counts down the roster.
+    roster = [(10, "SRR001"), (11, "SRR004"), (12, "SRR002"), (13, "SRR003")]
     inputs = _inputs(tmp_path, roster)
 
     outputs = _run(inputs, tmp_path / "ws")
 
     assert len(searches) == 1, searches
-    assert sorted(fake_mint) == [(10, 1), (11, 1)]
+    assert sorted(fake_mint) == [(10, 1), (12, 1)]
     reasons = {o["ena_run_accession"]: o["failure_reason"] for o in _failed_run_outcomes(outputs)}
     assert reasons.keys() == {"SRR003", "SRR004"}
     assert "read_count 2 and base_count 12" in reasons["SRR003"]
