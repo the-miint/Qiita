@@ -6997,6 +6997,33 @@ async def test_bulk_import_over_a_size_cap_is_a_small_422(ctx, too_many):
     assert "send the file in several requests" in resp.text
 
 
+async def test_bulk_import_at_the_column_cap_creates_every_field(ctx):
+    """Tests the case where a file has exactly the column cap of new columns,
+    then one more: the first is reported, approved and creates a study field per
+    column; the second is refused and creates nothing."""
+    from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS
+
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-cap-columns")
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B"])
+    for row in rows:
+        row["metadata"] = {f"c{c}": "x" for c in range(BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS)}
+    over_cap = {"rows": rows, "columns": [*_bulk_columns(rows), "one-more"]}
+
+    refused = await _post_bulk_payload(ctx["wet"], ctx, study_idx, over_cap)
+    assert refused.status_code == 422, refused.text[:300]
+    assert len(refused.content) < 2048
+    assert f"at most {BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS} items" in refused.text
+
+    resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
+    assert resp.status_code == 201, resp.text[:300]
+    fields = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_study_field WHERE study_idx = $1", study_idx
+    )
+    # One field per column, and the owner biosample id field.
+    assert (len(resp.json()["results"]), fields) == (2, BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS + 1)
+
+
 async def test_bulk_import_transient_failure_keeps_retry_after(ctx, monkeypatch):
     """A deadlock on any row is the batch's, not the row's: 503 with the
     Retry-After the single route sends, and no row prefix."""

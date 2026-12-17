@@ -405,7 +405,7 @@ shows, and then run the file unchanged.
 
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
-file is limited to 2,000 rows, 25,000 metadata values and 200 columns besides the
+file is limited to 2,000 rows, 25,000 metadata values and 2,000 columns besides the
 owner's biosample name. A file over the row or value limit can be split by rows into
 several files, with the command run once for each. A file over the column limit cannot
 be split that way, since each file would create the same biosamples again; ask your

@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- A bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`, `qiita biosample bulk-create`) accepts up to 2,000 columns. The CLI checks the limit before sending, so users need an updated `qiita` CLI to send a file over 200 columns (#TBD).
 
 ## Deployed history
 
