@@ -352,8 +352,8 @@ def test_golay_error_threshold_default_matches_the_job(workflow):
     """Every version's `context_schema` default for `golay_error_threshold` must equal
     `golay_demux.Inputs`' default.
 
-    The runner binds the threshold only when a ticket sets it, so the job's default is
-    the one that runs; a schema default that differs tells a submitter the wrong value.
+    The job's default is the one a ticket without its own threshold runs with (see
+    `golay_demux.Inputs`); a schema default that differs tells a submitter the wrong value.
     """
     mod = importlib.import_module("qiita_compute_orchestrator.jobs.golay_demux")
     job_default = mod.Inputs.model_fields["golay_error_threshold"].default
