@@ -12,8 +12,9 @@
 - **A bulk biosample import's report offers at most 5 near matches for a new column
   (#1103).** It listed every field name a new column resembled, so a file of thousands of
   similarly named columns against a study of similarly named fields got a report naming
-  every field under every column (317 MB for 2,000 × 2,000 such names, measured offline);
-  it now keeps the 5 closest, which comes to 1 MB for the same names.
+  every field under every column: for 2,000 such columns against 2,000 such fields, the
+  near-match lists alone came to 317 MB of JSON, measured offline; it now keeps the 5
+  closest, 1 MB for the same names.
 
 ### Fixed
 

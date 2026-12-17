@@ -73,6 +73,7 @@ NEAR_MATCH_MIN_SIMILARITY = 0.85
 # carry thousands of new columns, each compared with every field of the study, so
 # without a bound a file of similarly named columns against a study of similarly
 # named fields gets a report listing every field under every column.
+# `docs/runbooks/getting-started.md` gives the number to users.
 NEAR_MATCH_MAX_PER_NAME = 5
 
 # Maps each data_type to the qiita.*_metadata.value_* column carrying its typed
@@ -3786,10 +3787,11 @@ async def fetch_near_matches(
     study_idx: int,
     columns: Sequence[str],
 ) -> dict[str, list[FieldNearMatch]]:
-    """Map each of `columns`, in input order, to the closest
-    NEAR_MATCH_MAX_PER_NAME field names it resembles among every global field's
-    display_name and internal_name and every study_idx field's display_name,
-    listed in that order."""
+    """Map each of `columns`, in input order, to the field names that it
+    resembles, at most NEAR_MATCH_MAX_PER_NAME, the closest kept. The candidates
+    are every global field's display_name and internal_name, then every
+    study_idx field's display_name, and a column's matches are listed in that
+    candidate order."""
     if not columns:
         return {}
     global_rows = await fetch_global_fields(conn, spec=spec)
