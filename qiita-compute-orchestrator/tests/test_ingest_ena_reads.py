@@ -1673,7 +1673,8 @@ def _portal_search_body(path: str, rows_for) -> bytes:
 def portal_searches(monkeypatch):
     """A Portal API stand-in for `MIINT_ENA_PORTAL_URL_BASE` that answers miint's
     `read_run` searches for the runs it knows. Yields `(counts, extra_rows, searches)`:
-    the test fills `counts` (a run to its `(read_count, base_count)`) and, for an answer
+    the test fills `counts` (a run to its `(read_count, base_count)`, or to
+    `(read_count, base_count, library_layout, fastq_ftp)`) and, for an answer
     the Portal should not give, `extra_rows` (a searched run to further
     `(run_accession, read_count, base_count)` rows answered after its own), and
     `searches` records each search's query as the stand-in received it."""
@@ -1682,16 +1683,14 @@ def portal_searches(monkeypatch):
 
     from qiita_common.testing.loopback import serve_on_loopback
 
-    counts: dict[str, tuple[int, int]] = {}
+    counts: dict[str, tuple] = {}
     extra_rows: dict[str, list[tuple[str, int, int]]] = {}
     searches: list[str] = []
 
     def _rows(run):
         rows = [(run, *counts[run])] if run in counts else []
-        return [
-            {"run_accession": acc, "read_count": read_count, "base_count": base_count}
-            for acc, read_count, base_count in [*rows, *extra_rows.get(run, [])]
-        ]
+        names = ("run_accession", "read_count", "base_count", "library_layout", "fastq_ftp")
+        return [dict(zip(names, row)) for row in [*rows, *extra_rows.get(run, [])]]
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1755,6 +1754,28 @@ def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
     assert exc.value.transient is True
     assert "matches no requested run" in exc.value.reason
     assert fake_mint == []
+
+
+def test_the_portal_read_carries_each_runs_layout_and_fastq_count(portal_searches):
+    """The one read of the roster's records gives `_stores_pairs_only` its layout and
+    the count check its FASTQ count, per run."""
+    counts, _, _ = portal_searches
+    counts.update(
+        {
+            "SRR001": (
+                3,
+                18,
+                "PAIRED",
+                "h/SRR001.fastq.gz;h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz",
+            ),
+            "SRR002": (2, 6, "SINGLE", "h/SRR002.fastq.gz"),
+        }
+    )
+
+    assert ingest_module._portal_runs(["SRR001", "SRR002", "SRR003"]) == {
+        "SRR001": [ingest_module._PortalRun(3, 18, "PAIRED", 3)],
+        "SRR002": [ingest_module._PortalRun(2, 6, "SINGLE", 1)],
+    }
 
 
 def test_a_run_whose_portal_rows_disagree_is_refused(
