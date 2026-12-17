@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#N) `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 change their `golay_error_threshold` default in place, 1.5 → 3.5, at the deploy's action sync; no version bump. The job applies the default when it runs, so any ticket without its own threshold that runs after the deploy, one submitted before it included, accepts barcodes up to 3 bit-errors from a codeword (was 1) and assigns more reads.
 
 ## Deployed history
 

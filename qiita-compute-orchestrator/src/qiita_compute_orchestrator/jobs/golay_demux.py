@@ -99,7 +99,7 @@ _HALF_TO_DNA = tuple(_bits_to_dna(half)[6:] for half in range(1 << 12))
 def _golay_cloud_rows(max_errors: int) -> list[tuple[str, str, int]]:
     """(raw, corrected, errors) for every codeword and its neighbors within
     `max_errors` flips. neighbors are unique for max_errors<=3, so no dedup.
-    default threshold 1.5 gives radius 1 and 102,400 rows."""
+    radius 1 is 102,400 rows; radius 3 is 9,523,200."""
     flips = [
         (k, sum(1 << bit for bit in combo))
         for k in range(max_errors + 1)
@@ -152,8 +152,11 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
-    golay_error_threshold: max Golay errors to accept a match (EMP: 1.5). the
-        decode cloud is generated in-job; this bounds its radius.
+    golay_error_threshold: accept a match with fewer Golay bit-errors than this.
+        3.5 accepts every correctable error, as q2-demux does: 12-base Golay codes
+        "can correct all triple-bit errors and detect all quadruple-bit errors"
+        (Hamady & Knight 2009, Genome Research 19:1141). the decode cloud is
+        generated in-job; this bounds its radius.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
     """
 
@@ -162,7 +165,7 @@ class Inputs(BaseModel):
     forward_reads_path: Path | None = None
     reverse_reads_path: Path | None = None
     barcode_map: Path
-    golay_error_threshold: float = 1.5
+    golay_error_threshold: float = 3.5
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int

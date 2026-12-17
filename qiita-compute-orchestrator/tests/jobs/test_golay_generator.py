@@ -18,6 +18,7 @@ from qiita_common.illumina import AMPLICON_PLACEHOLDER_INDEX
 from qiita_compute_orchestrator.jobs.golay_demux import (
     _BITS_TO_NT,
     _MAX_CORRECTABLE,
+    Inputs,
     _bits_to_dna,
     _correctable_radius,
     _golay_cloud_rows,
@@ -69,7 +70,7 @@ def test_codeword_zero_is_all_c():
 
 
 def test_radius_1_cloud_shape():
-    """Default threshold 1.5 → radius 1: 4096 codewords + 4096·24 single-bit
+    """Threshold 1.5 → radius 1: 4096 codewords + 4096·24 single-bit
     neighbors = 102,400 rows, and every raw maps to exactly one codeword (no
     collisions — proof the neighbors stay inside disjoint Hamming balls)."""
     rows = _golay_cloud_rows(1)
@@ -95,6 +96,9 @@ def test_correctable_radius():
     assert _correctable_radius(2.0) == 1  # errors < 2 -> {0, 1}
     assert _correctable_radius(4.0) == 3  # capped (errors>=4 are ambiguous)
     assert _correctable_radius(0.5) == 0
+    # the default accepts every correctable error.
+    default = Inputs.model_fields["golay_error_threshold"].default
+    assert _correctable_radius(default) == _MAX_CORRECTABLE
 
 
 def test_matches_canonical_golden_subset():
