@@ -54,11 +54,12 @@ context_schema:
           prep_sample_idx: {type: integer, minimum: 1}
           barcode: {type: string, minLength: 1}
           barcodes_are_rc: {type: boolean}
-    # max Golay bit-errors to accept a match (EMP: 1.5).
+    # assign a read whose barcode's Golay bit-errors are below this; the default
+    # is golay_demux.Inputs' (see jobs/golay_demux.py).
     golay_error_threshold:
       type: number
       minimum: 0
-      default: 1.5
+      default: 3.5
 
 steps:
   - step: golay_demux

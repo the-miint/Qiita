@@ -52,10 +52,12 @@ _DUCKDB_THREADS = 8
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
-# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01); the 4096 codewords are the valid
-# barcodes. `errors` is bit-distance to the nearest codeword; <=3 correctable,
-# >=4 ambiguous. generated in-job from the systematic generator below, so no
-# vendored table or fixed operator path.
+# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01), so one base substitution is 1 or 2
+# bit-errors (A<->C and G<->T flip both bits); the 4096 codewords are the valid
+# barcodes. `errors` is bit-distance to the nearest codeword; the code's minimum
+# distance of 8 makes <=3 correctable and >=4 ambiguous (Hamady & Knight 2009,
+# Genome Research 19:1141). generated in-job from the systematic generator below,
+# so no vendored table or fixed operator path.
 #
 # systematic generator: codeword(m) = (m<<12) | parity(m); the parity basis was
 # extracted from the code itself.
@@ -99,7 +101,7 @@ _HALF_TO_DNA = tuple(_bits_to_dna(half)[6:] for half in range(1 << 12))
 def _golay_cloud_rows(max_errors: int) -> list[tuple[str, str, int]]:
     """(raw, corrected, errors) for every codeword and its neighbors within
     `max_errors` flips. neighbors are unique for max_errors<=3, so no dedup.
-    default threshold 1.5 gives radius 1 and 102,400 rows."""
+    radius 1 is 102,400 rows; radius 3 is 9,523,200."""
     flips = [
         (k, sum(1 << bit for bit in combo))
         for k in range(max_errors + 1)
@@ -152,8 +154,12 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
-    golay_error_threshold: max Golay errors to accept a match (EMP: 1.5). the
-        decode cloud is generated in-job; this bounds its radius.
+    golay_error_threshold: a read is assigned when its index read's barcode is
+        fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
+        filter in `_run_demux`); it also bounds the decode cloud's radius. the
+        default reaches `_MAX_CORRECTABLE`. it is the value a ticket that
+        omits the threshold runs with: the runner passes the threshold only when
+        the ticket sets it.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
     """
 
@@ -162,7 +168,7 @@ class Inputs(BaseModel):
     forward_reads_path: Path | None = None
     reverse_reads_path: Path | None = None
     barcode_map: Path
-    golay_error_threshold: float = 1.5
+    golay_error_threshold: float = 3.5
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int
@@ -289,7 +295,7 @@ def _run_demux(
         if n_i1 != n_fr:
             raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
         # assign prep_sample_idx by the Golay match; non-matching reads drop. sorted by
-        # prep_sample_idx so each per-sample write prunes instead of full-scanning.
+        # prep_sample_idx so each per-prep_sample write prunes instead of full-scanning.
         conn.execute(
             "COPY (SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
             "             fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
@@ -301,7 +307,7 @@ def _run_demux(
 
 
 def _sample_counts(demuxed_out: Path, duckdb_tmp: Path, *, memory_gb: int) -> list[tuple[int, int]]:
-    """(prep_sample_idx, read_count) per sample, ascending; empty if no match."""
+    """(prep_sample_idx, read_count) per prep_sample, ascending; empty if no match."""
     with open_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
         rows = conn.execute(

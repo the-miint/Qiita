@@ -8,7 +8,7 @@
 > runbook is the operator/analyst playbook, not the contract.
 
 **For:** whoever processes an EMP-style 16S run — Golay-barcoded, with no
-per-sample Illumina indices (a prep_sample's identity is a Golay barcode in the
+per-prep_sample Illumina indices (a prep_sample's identity is a Golay barcode in the
 index read). Two workflows run in sequence: `golay-demux` (bcl-convert with a
 dummy sheet, then Golay demux → `read`) then `amplicon` (denoise → ASV
 `feature_idx` + counts). A run that has its multiplexed FASTQs but no BCL folder
