@@ -95,9 +95,9 @@ async def mint_exported_mask_processing(
     Idempotent on the partial unique index over live mask rows, as
     `mint_exported_processing` is on the alignment one.
 
-    Runs in the caller's transaction, which holds the mask row `FOR SHARE` until it
-    ends (`lock_active_mask`), so a deprecation or a delete cannot commit between the
-    check and the INSERT. Raises `MaskDefinitionNotFound` for an unknown
+    Takes the mask row `FOR SHARE` (`lock_active_mask`) in the caller's transaction,
+    which holds it until it ends, so a deprecation or a delete cannot commit between
+    the check and the INSERT. Raises `MaskDefinitionNotFound` for an unknown
     mask and `MaskDefinitionDeprecated` for a deprecated one unless
     `include_deprecated` (an explicit read of the deprecated mask's own results).
     """

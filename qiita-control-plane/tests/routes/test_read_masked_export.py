@@ -1045,8 +1045,10 @@ async def group(ctx):
 async def test_a_409_under_a_later_mask_mints_nothing_under_an_earlier_one(ctx, group, monkeypatch):
     """Every mask's handles are minted in one transaction: a `QM` mint that fails
     under `high` leaves no `QP` or `QM` under `low`, which mints first."""
+    minted: list[int] = []
 
     async def failing_under_high(conn, *, mask_idx, **kwargs):
+        minted.append(mask_idx)
         if mask_idx == group["high"]:
             raise IncompleteMintError({})
         return await mint_exported_mask_identifiers(conn, mask_idx=mask_idx, **kwargs)
@@ -1057,6 +1059,7 @@ async def test_a_409_under_a_later_mask_mints_nothing_under_an_earlier_one(ctx, 
     )
     resp = await _roster(ctx["user"], group["low"], study=group["qs"])
     assert resp.status_code == 409, resp.text
+    assert minted == [group["low"], group["high"]]
     assert await _live_qp(ctx["pool"], mask_idx=group["low"]) is None
     assert (
         await _live_qm(

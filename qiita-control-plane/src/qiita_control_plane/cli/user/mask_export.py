@@ -56,9 +56,9 @@ from .. import _common
 _SAFE_ACCESSION = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-# What the fastq COPY hands miint's FORMAT FASTQ writer, which reads its columns by
-# name (docs/duckdb-miint.md, "FORMAT FASTQ writer"): the export ticket's columns,
-# named, so the writer never sees a column the export does not write.
+# The columns the fastq COPY passes to miint's FORMAT FASTQ writer, which reads them
+# by name (docs/duckdb-miint.md, "FORMAT FASTQ writer"). Listed rather than `*`, so
+# the COPY states its input instead of relying on the ticket's projection.
 _FASTQ_COLUMNS = ", ".join(MASKED_READ_EXPORT_COLUMNS)
 
 

@@ -157,10 +157,11 @@ async def mint_exported_mask_identifiers(
     and return them ascending by prep_sample_idx.
 
     The mask kind of `mint_exported_identifiers`, idempotent on the partial unique
-    index over live `(mask_idx, prep_sample_idx)` rows. In the caller's transaction,
-    which holds the mask row `FOR SHARE` until it ends:
+    index over live `(mask_idx, prep_sample_idx)` rows. Runs in the caller's
+    transaction:
 
-    * `lock_active_mask` holds the mask row `FOR SHARE`, raising
+    * `lock_active_mask` takes the mask row `FOR SHARE` until that transaction ends,
+      raising
       `MaskDefinitionNotFound` or `MaskDefinitionDeprecated` (`lock_mask`, which
       admits a deprecated mask, with `include_deprecated`);
     * every cohort member must have `mask_sample.state = 'completed'` under the mask,
