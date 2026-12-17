@@ -550,8 +550,8 @@ SRR32306112 have no reads at ENA). Metadata still comes from the ENA Portal eith
 A run comes from ENA instead when SRA has no object for it, miint refuses it (cSRA,
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads, its counts disagree with the Portal's (below), or a dropped
-connection or 5xx outlasts DuckDB's retries. A run the Portal has no record of, or
-answers for with rows whose counts disagree, is read from neither source: SRA's copy is
+connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
+for which it answers with rows whose counts disagree, is read from neither source: SRA's copy is
 checked against the Portal and ENA's files are found through it. The Portal's counts are
 read once per download attempt, for all the ticket's runs still to fetch together
 (`execute` in the job says why). A failure to read them is not a fallback: ENA's FASTQs

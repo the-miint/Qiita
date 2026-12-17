@@ -162,10 +162,12 @@ _PERMANENT_ERROR_MARKERS = ("malformed", "invalid fastq", "no sequence data")
 # results; miint quotes them when the answer survives its retries
 # (duckdb-miint#310).
 _ENA_INCOMPLETE_ANSWER_MARKER = "not all results may have been written"
-# miint's words when a batched Portal search's answer holds a row for a run it did not
-# search for. No count of that answer is used, and which searched run the row stands
-# for cannot be told, so no run is refused for it: like an incomplete answer, it is
-# retriable for every run searched.
+# miint's words when the answer to a batched Portal search (two runs or more,
+# duckdb-miint#509) holds a row whose run_accession was not searched for. Nothing in
+# that answer is used, and the row cannot be pinned on any run that was searched, so no
+# run is refused for it: like an incomplete answer, it is retriable for every run
+# searched. miint does not check the answer to a one-run search; a stray row there is
+# never read, since counts are looked up by the run that was searched.
 _ENA_UNREQUESTED_RUN_MARKER = "matches no requested run"
 # miint's error for a scan of one run that failed mid-stream.
 _EVERY_RUN_FAILED_MARKER = "every run failed"

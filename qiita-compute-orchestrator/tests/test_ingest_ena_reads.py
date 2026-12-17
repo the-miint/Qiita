@@ -1589,9 +1589,9 @@ def test_a_portal_outage_fails_the_run_without_falling_back(fake_mint, monkeypat
 def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
     fake_mint, monkeypatch, tmp_path
 ):
-    """The roster's Portal read failing is the failure of each run still to fetch, not of
-    the step: a run an earlier attempt stored lands, and the run that needed the counts
-    is recorded retriable, so a re-import fetches it again."""
+    """The Portal read failing is the failure of each run it searched, not of the step:
+    a run that an earlier attempt stored lands, and the run that needed the counts is
+    recorded retriable, so a re-import fetches it again."""
     outage = _http_error(503, "HTTP Error: ENA request failed with HTTP 503 (URL: portal)")
     fakes = _Sources(ena={"ERR001": _ENA_ROWS}, portal_error=outage).install(monkeypatch)
     inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
@@ -1732,10 +1732,8 @@ def test_the_rosters_portal_counts_are_read_together(
 def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
     fake_mint, portal_searches, monkeypatch, tmp_path
 ):
-    """An answer holding a row for a run that was not searched for is not an answer to the
-    search: miint refuses it, so no count in it is used. Which searched run it stands for
-    cannot be told, so no run is refused for it; it is retriable for every run searched,
-    as ENA's incomplete answer is, and the ticket asks again."""
+    """miint refuses an answer holding a row whose run was not searched for, and the
+    step retries every run searched (`_ENA_UNREQUESTED_RUN_MARKER` says why)."""
     counts, extra_rows, _ = portal_searches
     counts.update({"SRR001": (1, 8), "SRR002": (1, 8)})
     extra_rows["SRR002"] = [("SRR999", 1, 8)]
@@ -1753,10 +1751,9 @@ def test_a_portal_answer_naming_a_run_not_searched_for_retries_the_ticket(
 def test_a_run_whose_portal_rows_disagree_is_refused(
     fake_mint, portal_searches, monkeypatch, tmp_path
 ):
-    """Two Portal rows for one run with different counts leave nothing to check its reads
-    against, so the run is refused even though one row agrees with them: taking either
-    would let the row order decide. Identical rows say one thing, so that run is
-    stored."""
+    """A run with Portal rows whose counts differ is refused even though one row agrees
+    with its reads (`_portal_rows_disagree` says why); identical rows are one answer, so
+    that run is stored."""
     counts, extra_rows, _ = portal_searches
     counts.update({"SRR001": (2, 12), "SRR002": (1, 8)})
     extra_rows.update({"SRR001": [("SRR001", 1, 8)], "SRR002": [("SRR002", 1, 8)]})
@@ -2786,7 +2783,7 @@ def test_reads_an_ncbi_run_ena_lacks_from_sra_live(tmp_path, run, counts):
         run, intermediate, tmp_path / "tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
     assert staged == counts
-    portal = ingest_module._runs_portal_counts([run])[run]
+    (portal,) = ingest_module._runs_portal_counts([run])[run]
     assert not ingest_module._check_portal_counts(DownloadSource.SRA, run, portal, *staged)
     with duckdb.connect(":memory:") as conn:
         assert conn.execute(
@@ -2809,7 +2806,7 @@ def test_sra_reads_equal_enas_fastqs_live(tmp_path, run):
     SRR18979563 (3 of 7,770) and SRR14651869 (33,449 of 47,970). Slow where ENA's file
     server is: the Nanopore FASTQ took 19 minutes on 2026-11-30."""
     sra, ena = tmp_path / "sra.parquet", tmp_path / "ena.parquet"
-    portal = ingest_module._runs_portal_counts([run])[run]
+    (portal,) = ingest_module._runs_portal_counts([run])[run]
     staged = ingest_module._stage_run_reads_sra(
         run, sra, tmp_path / "sra-tmp", ingest_module._DUCKDB_MEMORY_GB, 2
     )
