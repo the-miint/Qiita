@@ -1925,3 +1925,17 @@ class MaskedReadExportTicketRequest(BaseModel):
     # Resolve the mask's group under this earlier decision set
     # (`DecisionProvenance.decision_set`); only the output-equivalence verdicts are as of it.
     as_of_event: DecisionSetToken | None = None
+
+
+# The columns of the stream that an export ticket (MaskedReadExportTicketRequest)
+# signs, which are every column a masked-read export writes. The `read_masked`
+# macro also carries `mask_idx`, `prep_sample_idx` and `sequence_idx`; the export
+# leaves the system, so none of them is in it. In the order miint's FORMAT FASTQ
+# writer reads them.
+MASKED_READ_EXPORT_COLUMNS: tuple[str, ...] = (
+    "read_id",
+    "sequence1",
+    "qual1",
+    "sequence2",
+    "qual2",
+)

@@ -5,15 +5,17 @@
   `--biosample QB<n>` (repeatable) and `--run <instrument_run_id>`, which covers every
   pool on the run. Several names intersect, and at least one is required. Each processed
   prep_sample is written to its own `<biosample_accession>.<QM…>` file set, in parquet or
-  fastq, as the admin export wrote it, and the output directory's manifest records each
+  fastq, and the output directory's manifest records each
   file's `QM`, `QL`, accession and mask handle. Access follows the read rule at `viewer`:
   a grant or a public default admits the caller, a prep_sample is kept only when every
   study that it links to admits them, and a name that selects nothing that the caller
-  may read is reported as not found, whether it is unknown or unreadable. Two routes serve it:
-  `GET /read-masked/export` returns the roster, naming each prep_sample by its `QL` and
-  its biosample's `QB` and accession, and each processed one also by its `QM` and its
-  mask's `QP`, which it mints on read. A roster read publishes them, so each mask that
-  it resolves a prep_sample to can no longer have its settings edited.
+  may read is reported as not found, whether it is unknown or unreadable. Two routes serve
+  it, both under the `read_masked:export` scope: `GET /read-masked/export` returns the
+  roster, naming each prep_sample by its `QL` and its biosample's `QB` and accession, and
+  each processed one also by its `QM` and its mask's `QP`, which it mints on read, all or
+  none. A roster read publishes them, so each mask that it resolves a prep_sample to can
+  no longer have its settings edited. The roster's size limit counts only the
+  prep_samples the caller may read.
   `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
   for a `QM` that the caller may not read, as for an unknown one. When its masking has
   not finished or was withdrawn, the 409 says which. Messages name a prep_sample
@@ -39,4 +41,6 @@
   `admin:masked_read_export` scope. A token that still carries the scope keeps working;
   the scope is ignored. The `--sequenced-pool-idx` option is gone: name the run instead.
   Files of the earlier `<accession>.<run>.<pool>.<prep_sample>` naming are no longer
-  recognized or replaced; an export leaves them in place.
+  recognized or replaced; an export leaves them in place. An exported parquet no longer
+  carries `mask_idx`, `prep_sample_idx` or `sequence_idx`: only `read_id` and the
+  sequences and qualities.

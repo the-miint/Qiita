@@ -2276,20 +2276,21 @@ async def mint_mask_handles(
     while_reading: str,
 ) -> dict[int, str]:
     """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask
-    that a read came from. Each mint is its own short transaction
-    (`mint_exported_mask_processing`); a mask deprecated or deleted since the read's
-    snapshot is a 409 naming `while_reading`. A 409 on a later mask leaves the earlier
-    masks' handles minted, and a retry reuses them. Each caller states where it runs
-    this relative to its own refusals."""
+    that a read came from, for a read that hands out no `QM` under them. Each mint
+    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated
+    or deleted since the read's snapshot is a 409 naming `while_reading`. A 409 on a
+    later mask leaves the earlier masks' handles minted, and a retry reuses them.
+    Each caller states where it runs this relative to its own refusals."""
     handles: dict[int, str] = {}
     for m in sorted(set(mask_idxs)):
         try:
-            row = await mint_exported_mask_processing(
-                pool,
-                mask_idx=m,
-                created_by_idx=caller.principal_idx,
-                include_deprecated=include_deprecated,
-            )
+            async with pool.acquire() as conn, conn.transaction():
+                row = await mint_exported_mask_processing(
+                    conn,
+                    mask_idx=m,
+                    created_by_idx=caller.principal_idx,
+                    include_deprecated=include_deprecated,
+                )
         except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
             raise HTTPException(
                 status_code=409,

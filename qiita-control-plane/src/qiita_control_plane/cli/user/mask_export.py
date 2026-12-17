@@ -35,6 +35,7 @@ from qiita_common.flight_constants import ipc_compression_headers
 from qiita_common.flight_stream import StreamRowCountMismatch, count_doget, counted_stream
 from qiita_common.models import (
     EXPORT_ID_PREFIX,
+    MASKED_READ_EXPORT_COLUMNS,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
@@ -55,11 +56,10 @@ from .. import _common
 _SAFE_ACCESSION = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-# The read_masked macro's columns, in the verbatim order the miint FORMAT FASTQ
-# writer requires (read_id, sequence1, qual1, sequence2, qual2). Projected by the
-# fastq COPY; aliasing any of these away raises a BinderException (pinned by the
-# orchestrator's masked-export fastq contract test).
-_READ_MASKED_COLUMNS = "read_id, sequence1, qual1, sequence2, qual2"
+# The export ticket's columns, in the verbatim order the miint FORMAT FASTQ writer
+# requires. Projected by the fastq COPY; aliasing any of these away raises a
+# BinderException (pinned by the orchestrator's masked-export fastq contract test).
+_READ_MASKED_COLUMNS = ", ".join(MASKED_READ_EXPORT_COLUMNS)
 
 
 # How long a prep_sample's export is retried after the data plane or the control

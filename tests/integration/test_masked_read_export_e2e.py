@@ -288,6 +288,16 @@ async def test_masked_read_export_e2e_parquet_and_fastq(
     stem = f"{seeded['accession']}.{await _export_id(postgres_pool, mask_idx, prep)}"
     pq = pq_dir / f"{stem}.parquet"
     assert pq.is_file()
+    # The file leaves the system, so it carries no mask_idx, prep_sample_idx or
+    # sequence_idx
+    columns = duckdb.connect(":memory:").execute(f"DESCRIBE SELECT * FROM read_parquet('{pq}')")
+    assert [c[0] for c in columns.fetchall()] == [
+        "read_id",
+        "sequence1",
+        "qual1",
+        "sequence2",
+        "qual2",
+    ]
     rows = (
         duckdb.connect(":memory:")
         .execute(f"SELECT read_id, sequence1, sequence2 FROM read_parquet('{pq}') ORDER BY read_id")

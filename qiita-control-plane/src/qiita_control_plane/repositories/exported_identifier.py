@@ -146,7 +146,7 @@ class MaskSampleNotCompleteError(RuntimeError):
 
 
 async def mint_exported_mask_identifiers(
-    pool: asyncpg.Pool,
+    conn: asyncpg.Connection,
     *,
     mask_idx: int,
     prep_sample_idxs: list[int],
@@ -157,7 +157,8 @@ async def mint_exported_mask_identifiers(
     and return them ascending by prep_sample_idx.
 
     The mask kind of `mint_exported_identifiers`, idempotent on the partial unique
-    index over live `(mask_idx, prep_sample_idx)` rows. In one transaction:
+    index over live `(mask_idx, prep_sample_idx)` rows. In the caller's transaction,
+    so a caller minting the mask's `QP` too commits all or none:
 
     * `lock_active_mask` holds the mask row `FOR SHARE`, raising
       `MaskDefinitionNotFound` or `MaskDefinitionDeprecated` (`lock_mask`, which
@@ -168,25 +169,24 @@ async def mint_exported_mask_identifiers(
       kind (`IncompleteMintError`).
     """
     cohort = sorted(set(prep_sample_idxs))
-    async with pool.acquire() as conn, conn.transaction():
-        await (lock_mask if include_deprecated else lock_active_mask)(conn, mask_idx)
-        completed = await conn.fetch(
-            "SELECT prep_sample_idx FROM qiita.mask_sample"
-            " WHERE mask_idx = $1 AND prep_sample_idx = ANY($2::bigint[]) AND state = $3",
-            mask_idx,
-            cohort,
-            MASK_SAMPLE_COMPLETED,
-        )
-        not_complete = missing_by_column(completed, {"prep_sample_idx": cohort})["prep_sample_idx"]
-        if not_complete:
-            raise MaskSampleNotCompleteError(mask_idx, not_complete)
-        return await _mint_live(
-            conn,
-            column="mask_idx",
-            idx=mask_idx,
-            prep_sample_idxs=cohort,
-            created_by_idx=created_by_idx,
-        )
+    await (lock_mask if include_deprecated else lock_active_mask)(conn, mask_idx)
+    completed = await conn.fetch(
+        "SELECT prep_sample_idx FROM qiita.mask_sample"
+        " WHERE mask_idx = $1 AND prep_sample_idx = ANY($2::bigint[]) AND state = $3",
+        mask_idx,
+        cohort,
+        MASK_SAMPLE_COMPLETED,
+    )
+    not_complete = missing_by_column(completed, {"prep_sample_idx": cohort})["prep_sample_idx"]
+    if not_complete:
+        raise MaskSampleNotCompleteError(mask_idx, not_complete)
+    return await _mint_live(
+        conn,
+        column="mask_idx",
+        idx=mask_idx,
+        prep_sample_idxs=cohort,
+        created_by_idx=created_by_idx,
+    )
 
 
 async def mint_processing_exported_identifiers(

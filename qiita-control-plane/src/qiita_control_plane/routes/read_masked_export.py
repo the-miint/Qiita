@@ -20,6 +20,7 @@ from qiita_common.auth_constants import MAX_NAME_LENGTH, Scope
 from qiita_common.models import (
     AS_OF_SCOPE,
     EXPORT_ENTITY_ID,
+    MASKED_READ_EXPORT_COLUMNS,
     BiosampleExportEntityId,
     DecisionSetToken,
     DefinitionKind,
@@ -59,6 +60,7 @@ from ..repositories.exported_identifier import (
     fetch_live_mask_export_pair,
     mint_exported_mask_identifiers,
 )
+from ..repositories.exported_processing import mint_exported_mask_processing
 from ..repositories.mask_definition import (
     MaskDefinitionDeprecated,
     MaskDefinitionNotFound,
@@ -72,7 +74,6 @@ from ._helpers import (
     MSG_MASK_NOT_FOUND,
     load_groups_as_of,
     mask_exact_read,
-    mint_mask_handles,
     sign_read_masked_ticket,
 )
 
@@ -85,33 +86,30 @@ _EXPORT_TICKET_TTL_SECONDS = 3600
 read_masked_export_router = APIRouter(prefix=PATH_READ_MASKED_PREFIX, tags=["read-masked"])
 
 
-async def _select_for_export(
+async def _select_readable(
     conn: asyncpg.Connection,
     *,
+    caller: HumanUser,
     study_idx: int | None = None,
     biosample_idxs: list[int] | None = None,
     sequencing_run_idx: int | None = None,
-    capped: bool = True,
 ) -> list[asyncpg.Record]:
-    """The prep_samples that the names select (`fetch_named_prep_samples`), capped
-    (`_require_within_cap`). Uncapped for the run probe: a run that the caller can
-    read nothing on is `missing` whatever its size, never a 413."""
+    """The prep_samples that the names select (`fetch_named_prep_samples`) and that
+    the caller may read (`keep_readable_prep_samples`). Read whole, as the cap
+    counts only what the caller may read (`_require_within_cap`)."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
         biosample_idxs=biosample_idxs,
         sequencing_run_idx=sequencing_run_idx,
-        limit=GATE_ROSTER_HARD_CAP + 1 if capped else None,
     )
-    if capped:
-        _require_within_cap(rows)
-    return rows
+    return await keep_readable_prep_samples(conn, caller=caller, rows=rows)
 
 
 def _require_within_cap(rows: list[asyncpg.Record]) -> None:
     """413 above GATE_ROSTER_HARD_CAP rather than a short list, as the client writes
-    one file set from the whole roster. Counted before the caller's access narrows
-    the rows."""
+    one file set from the whole roster. Counted after the caller's access narrows
+    the rows, so a refusal says nothing about prep_samples the caller cannot read."""
     if len(rows) > GATE_ROSTER_HARD_CAP:
         raise HTTPException(
             status_code=413,
@@ -130,46 +128,49 @@ async def _mint_export_handles(
     include_deprecated: bool,
 ) -> tuple[dict[int, str], dict[int, str]]:
     """Mint (idempotently) the `QP` of each mask in `resolved` (prep_sample_idx ->
-    the mask it resolved to, `mint_mask_handles`) and the `QM` of each prep_sample
-    under its mask, after the roster's refusals. Each mint is its own short
-    transaction; a mask deprecated or deleted, or a prep_sample's masking withdrawn,
-    since the roster's snapshot is a 409 to retry, and leaves the handles minted
-    before it in place. The detail names the mask only, never a prep_sample. Returns
-    `(QP by mask_idx, QM by prep_sample_idx)`."""
-    processing_ids = await mint_mask_handles(
-        pool,
-        resolved.values(),
-        caller=caller,
-        include_deprecated=include_deprecated,
-        while_reading="the selection was read",
-    )
+    the mask it resolved to) and the `QM` of each prep_sample under its mask, after
+    the roster's refusals, all in one transaction: a handle is minted only when the
+    roster that hands it out is answered. A mask deprecated or deleted, or a
+    prep_sample's masking withdrawn, since the roster's snapshot is a 409 to retry,
+    with nothing minted. The detail names the mask only, never a prep_sample.
+    Returns `(QP by mask_idx, QM by prep_sample_idx)`."""
     by_mask: dict[int, list[int]] = {}
     for prep_sample_idx, mask_idx in resolved.items():
         by_mask.setdefault(mask_idx, []).append(prep_sample_idx)
+    processing_ids: dict[int, str] = {}
     export_ids: dict[int, str] = {}
-    for mask_idx, prep_sample_idxs in sorted(by_mask.items()):
-        try:
-            rows = await mint_exported_mask_identifiers(
-                pool,
-                mask_idx=mask_idx,
-                prep_sample_idxs=prep_sample_idxs,
-                created_by_idx=caller.principal_idx,
-                include_deprecated=include_deprecated,
-            )
-        except (
-            MaskDefinitionNotFound,
-            MaskDefinitionDeprecated,
-            MaskSampleNotCompleteError,
-            IncompleteMintError,
-        ) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"mask {mask_idx}, or a prep_sample's masking under it, changed while"
-                    " the selection was read; retry"
-                ),
-            ) from exc
-        export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
+    mask_idx = 0
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            for mask_idx, prep_sample_idxs in sorted(by_mask.items()):
+                processing = await mint_exported_mask_processing(
+                    conn,
+                    mask_idx=mask_idx,
+                    created_by_idx=caller.principal_idx,
+                    include_deprecated=include_deprecated,
+                )
+                processing_ids[mask_idx] = processing["export_processing_id"]
+                rows = await mint_exported_mask_identifiers(
+                    conn,
+                    mask_idx=mask_idx,
+                    prep_sample_idxs=prep_sample_idxs,
+                    created_by_idx=caller.principal_idx,
+                    include_deprecated=include_deprecated,
+                )
+                export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
+    except (
+        MaskDefinitionNotFound,
+        MaskDefinitionDeprecated,
+        MaskSampleNotCompleteError,
+        IncompleteMintError,
+    ) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"mask {mask_idx}, or a prep_sample's masking under it, changed while"
+                " the selection was read; retry"
+            ),
+        ) from exc
     return processing_ids, export_ids
 
 
@@ -182,7 +183,7 @@ async def get_masked_read_export_roster(
     pool: asyncpg.Pool = Depends(get_db_pool),
     snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     caller: HumanUser = Depends(require_complete_profile),
-    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
+    _scope: Principal = Depends(require_scope(Scope.READ_MASKED_EXPORT)),
     mask_idx: int = Query(gt=0),
     study: StudyExportEntityId | None = Query(
         default=None, description="prep_samples linked to this study (its QS handle)."
@@ -219,9 +220,11 @@ async def get_masked_read_export_roster(
     mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
 
     **A roster read publishes handles.** It mints a `QP` for each mask of the group
-    that a selected prep_sample resolves to, and the `QM`s under it; they are live
-    public handles like any other, so from then on that mask's settings can no longer
-    be edited (`definition_settings`, published handles).
+    that a selected prep_sample resolves to, and the `QM`s under it, all or none
+    (`_mint_export_handles`); they are live public handles like any other, so from
+    then on that mask's settings can no longer be edited (`definition_settings`,
+    published handles). Publishing is the export's, so the roster needs the export's
+    scope, `read_masked:export`, as its ticket does.
 
     **Names.** At least one of `study`, `biosample` (repeatable) and
     `instrument_run_id`; several select the prep_samples that match all of them. A run
@@ -240,8 +243,9 @@ async def get_masked_read_export_roster(
 
     404 for an unknown mask. 409 when the mask is deprecated, unless
     `include_deprecated`, which resolves each prep_sample to that mask alone; and when
-    a mint finds the mask or a prep_sample's masking changed since the snapshot. 413 above
-    GATE_ROSTER_HARD_CAP. 422 without a name.
+    a mint finds the mask or a prep_sample's masking changed since the snapshot. 413
+    when more than GATE_ROSTER_HARD_CAP prep_samples that the caller may read are
+    selected. 422 without a name.
 
     One read-only snapshot for the names, the access checks and the resolution, so
     they see one state of the gates, tickets and output-equivalence verdicts.
@@ -287,7 +291,6 @@ async def get_masked_read_export_roster(
             missing.extend(n for n in biosample_names if n not in idx_by_name)
             biosample_idxs = sorted(idx_by_name.values())
         run_idx = None
-        on_run: list[asyncpg.Record] = []
         readable_on_run: list[asyncpg.Record] = []
         if instrument_run_id is not None:
             run_idxs = await fetch_sequencing_run_idxs_by_instrument_run_id(
@@ -295,24 +298,25 @@ async def get_masked_read_export_roster(
             )
             run_idx = run_idxs.get(instrument_run_id)
             if run_idx is not None:
-                on_run = await _select_for_export(conn, sequencing_run_idx=run_idx, capped=False)
-            readable_on_run = await keep_readable_prep_samples(conn, caller=caller, rows=on_run)
+                readable_on_run = await _select_readable(
+                    conn, caller=caller, sequencing_run_idx=run_idx
+                )
             if not readable_on_run:
                 missing.append(instrument_run_id)
 
         selected: list[asyncpg.Record] = []
         if not missing and study_idx is None and biosample_idxs is None:
             # The run is the only name, so its probe read the whole selection
-            _require_within_cap(on_run)
             selected = readable_on_run
         elif not missing:
-            selected = await _select_for_export(
+            selected = await _select_readable(
                 conn,
+                caller=caller,
                 study_idx=study_idx,
                 biosample_idxs=biosample_idxs,
                 sequencing_run_idx=run_idx,
             )
-            selected = await keep_readable_prep_samples(conn, caller=caller, rows=selected)
+        _require_within_cap(selected)
         resolution = await (resolve_exact if exact else resolve_group)(
             conn,
             kind=DefinitionKind.MASK,
@@ -411,7 +415,8 @@ async def create_masked_read_export_ticket(
     would be absent, partial or unfit. The prep_sample must resolve to this mask in
     its group (`definition_resolver`), else 409 with the refusal code and the
     resolution, which names no prep_sample or work ticket. Signed by
-    `sign_read_masked_ticket`, at `_EXPORT_TICKET_TTL_SECONDS`.
+    `sign_read_masked_ticket`, at `_EXPORT_TICKET_TTL_SECONDS`, narrowed to
+    `MASKED_READ_EXPORT_COLUMNS`.
     """
     not_found = HTTPException(status_code=404, detail=f"{body.export_id} not found")
     async with snapshot() as conn:
@@ -467,6 +472,7 @@ async def create_masked_read_export_ticket(
         prep_sample_idx=prep_sample_idx,
         mask_idx=mask_idx,
         signing_key=signing_key,
+        columns=list(MASKED_READ_EXPORT_COLUMNS),
         ttl_seconds=_EXPORT_TICKET_TTL_SECONDS,
         decisions=resolution.decisions,
     )

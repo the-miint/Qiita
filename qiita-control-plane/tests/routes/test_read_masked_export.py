@@ -27,6 +27,7 @@ from qiita_common.models import (
     EXPORT_ID_PREFIX,
     EXPORT_PROCESSING_PREFIX,
     JOINING_VERDICTS,
+    MASKED_READ_EXPORT_COLUMNS,
     PREP_SAMPLE_EXPORT_PREFIX,
     DefinitionGroupRefusal,
     DefinitionKind,
@@ -145,13 +146,14 @@ async def _live_ql(pool, *, prep_sample_idx: int) -> str | None:
 
 async def _mint_qm(ctx, *, mask_idx: int, prep_sample_idx: int, **kwargs) -> str:
     """Mint a `QM` directly, so a ticket test does not depend on the roster."""
-    rows = await mint_exported_mask_identifiers(
-        ctx["pool"],
-        mask_idx=mask_idx,
-        prep_sample_idxs=[prep_sample_idx],
-        created_by_idx=ctx["admin_session"]["principal_idx"],
-        **kwargs,
-    )
+    async with ctx["pool"].acquire() as conn, conn.transaction():
+        rows = await mint_exported_mask_identifiers(
+            conn,
+            mask_idx=mask_idx,
+            prep_sample_idxs=[prep_sample_idx],
+            created_by_idx=ctx["admin_session"]["principal_idx"],
+            **kwargs,
+        )
     return rows[0]["export_id"]
 
 
@@ -629,23 +631,54 @@ async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch, name):
     assert "instrument_run_id" not in resp.text
 
 
+@pytest.mark.parametrize("name", ["study", "run"])
+async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(
+    ctx, world, monkeypatch, name
+):
+    """The user may read 4 of the study's 5 listed prep_samples (`shared` is linked to
+    `hidden` too), and 4 of the run's 6. At a cap of 4 both are answered whole, so
+    neither a refusal nor its absence says how many the user cannot read."""
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 4)
+    params = (
+        {"study": world["qs"]["granted"]}
+        if name == "study"
+        else {"instrument_run_id": world["run"]}
+    )
+    resp = await _roster(ctx["user"], world["mask"], **params)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body["samples"]) + len(body["left_out"]) == 4
+
+
 @pytest.mark.parametrize(
     ("target", "error"),
     [
-        ("_helpers.mint_exported_mask_processing", MaskDefinitionNotFound(1)),
-        ("read_masked_export.mint_exported_mask_identifiers", IncompleteMintError({})),
+        ("mint_exported_mask_processing", MaskDefinitionNotFound(1)),
+        ("mint_exported_mask_identifiers", IncompleteMintError({})),
     ],
 )
-async def test_a_mint_racing_a_change_is_409_without_roster_wording(
+async def test_a_mint_racing_a_change_is_409_and_mints_nothing(
     ctx, world, monkeypatch, target, error
 ):
+    """The `QP` and the `QM`s are minted in one transaction, so a `QM` mint that
+    fails after the `QP`'s leaves no `QP` behind, and the mask's settings stay
+    editable. The detail does not say "roster"."""
+
     async def raising(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(f"qiita_control_plane.routes.{target}", raising)
+    monkeypatch.setattr(f"qiita_control_plane.routes.read_masked_export.{target}", raising)
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
     assert resp.status_code == 409, resp.text
     assert "roster" not in resp.text
+    assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
+    for name in ("done", "second", "elsewhere"):
+        assert (
+            await _live_qm(
+                ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
+            )
+            is None
+        )
 
 
 async def test_a_roster_needs_a_complete_profile(ctx, world):
@@ -671,7 +704,7 @@ async def test_a_roster_needs_a_complete_profile(ctx, world):
         ctx["pool"],
         principal_idx=caller,
         label="export-incomplete",
-        scopes=[Scope.PREP_SAMPLE_READ],
+        scopes=[Scope.READ_MASKED_EXPORT],
     )
     app.state.pool = ctx["pool"]
     try:
@@ -731,10 +764,15 @@ async def test_a_service_account_is_refused(ctx, world, compute_worker_service_a
     assert (roster.status_code, ticket.status_code) == (403, 403), (roster.text, ticket.text)
 
 
-async def test_a_roster_needs_prep_sample_read(ctx, world, make_pat_client):
-    client = await make_pat_client(label="no-prep-sample-read", scopes=[Scope.SELF_PROFILE])
+async def test_a_roster_needs_read_masked_export(ctx, world, make_pat_client):
+    """A roster publishes handles, so a token without the export's scope is refused
+    before anything is minted, with the stale-token marker, since the user's role
+    carries the scope."""
+    client = await make_pat_client(label="no-masked-export", scopes=[Scope.PREP_SAMPLE_READ])
     resp = await _roster(client, world["mask"], study=world["qs"]["granted"])
     assert resp.status_code == 403, resp.text
+    assert resp.headers.get(STALE_TOKEN_SCOPE_HEADER) == "1"
+    assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
 
 
 # ---------------------------------------------------------------------------
@@ -765,6 +803,9 @@ async def test_a_reader_gets_a_ticket_for_the_qm_the_roster_named(ctx, world, na
         "prep_sample_idx": [world[name]["prep_sample_idx"]],
         "mask_idx": [world["mask"]],
     }
+    # The rows leave the system, so no idx rides in them
+    assert payload["columns"] == list(MASKED_READ_EXPORT_COLUMNS)
+    assert not [c for c in payload["columns"] if c.endswith("_idx")]
     assert before + 3600 - 5 <= token_expiry(base64.b64decode(ticket)) <= before + 3600 + 5
 
 
