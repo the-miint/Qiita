@@ -56,17 +56,19 @@ def _write_barcode_map(path: Path, roster: list[tuple[int, str, bool]]) -> None:
         conn.execute(f"COPY t TO '{path}' (FORMAT PARQUET)")
 
 
-def _demux(tmp_path, bc_map, i1, r1, r2=None):
+def _demux(tmp_path, bc_map, i1, r1, r2=None, *, threshold: float | None = 1.5):
     """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
-    (the reads are located from it in execute), so any dir stands in here."""
+    (the reads are located from it in execute), so any dir stands in here.
+    `threshold=None` leaves `golay_error_threshold` at the job's default."""
+    chosen = {} if threshold is None else {"golay_error_threshold": threshold}
     inputs = Inputs(
         convert_dir=tmp_path,
         barcode_map=bc_map,
-        golay_error_threshold=1.5,
         reads_staging_root=tmp_path / "staging",
         sequenced_pool_idx=1,
         sequencing_run_idx=1,
         work_ticket_idx=1,
+        **chosen,
     )
     reads = _MultiplexedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
     return inputs, reads
@@ -147,6 +149,54 @@ def test_run_demux_drops_unmatched_index(tmp_path):
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(f"SELECT prep_sample_idx FROM read_parquet('{demuxed}')").fetchall()
     assert rows == [(11,)]
+
+
+def _flip(word: int, bits: list[int]) -> int:
+    """`word` with each bit in `bits` flipped."""
+    for bit in bits:
+        word ^= 1 << bit
+    return word
+
+
+@pytest.mark.parametrize(
+    ("threshold", "expected"),
+    [
+        # 0-3 bit-errors from A go to A; 4 from A (and 4 from B) drop; 5 from A is
+        # 3 from B, so it goes to B; 4 from A away from B drops.
+        (None, {"a0": 11, "a1": 11, "a2": 11, "a3": 11, "b3": 12}),
+        (1.5, {"a0": 11, "a1": 11}),
+    ],
+    ids=["default", "1.5"],
+)
+def test_run_demux_assigns_within_the_threshold_in_bit_errors(tmp_path, threshold, expected):
+    """Roster barcodes A and B are codewords 8 bits apart, the code's minimum distance.
+    Index reads carry A with k of the bits where A and B differ flipped, so each is k
+    bit-errors from A and 8 - k from B, plus one read 4 bit-errors from A on bits
+    where A and B agree. The filter assigns a read to the roster barcode it is fewer
+    bit-errors than the threshold from, and drops it otherwise."""
+    a = _golay_codeword(0)
+    b = next(_golay_codeword(m) for m in range(1, 4096) if bin(_golay_codeword(m)).count("1") == 8)
+    differ = [bit for bit in range(24) if (a ^ b) >> bit & 1]
+    agree = [bit for bit in range(24) if not (a ^ b) >> bit & 1]
+    index = {f"a{k}": _flip(a, differ[:k]) for k in range(5)}
+    index["b3"] = _flip(a, differ[:5])  # 5 from A, 3 from B
+    index["a4_off_b"] = _flip(a, agree[:4])  # 4 from A, 12 from B
+
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [(name, _rc(_bits_to_dna(word))) for name, word in index.items()])
+    _write_fastq(r1, [(name, "ACGTACGTACGTACGT") for name in index])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, _bits_to_dna(a), False), (12, _bits_to_dna(b), False)])
+
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=threshold)
+    demuxed = tmp_path / "_demuxed.parquet"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}')"
+        ).fetchall()
+    assert dict(rows) == expected
 
 
 def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):

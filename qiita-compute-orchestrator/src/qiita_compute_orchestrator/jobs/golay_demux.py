@@ -157,7 +157,7 @@ class Inputs(BaseModel):
     golay_error_threshold: a read is assigned when its index read's barcode is
         fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
         filter in `_run_demux`); it also bounds the decode cloud's radius. the
-        default, 3.5, reaches `_MAX_CORRECTABLE`. it is the value a ticket that
+        default reaches `_MAX_CORRECTABLE`. it is the value a ticket that
         omits the threshold runs with: the runner passes the threshold only when
         the ticket sets it.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
