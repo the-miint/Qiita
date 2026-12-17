@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#N) `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 change their `golay_error_threshold` default in place, 1.5 → 3.5, at the deploy's action sync; no version bump. The job applies the default when it runs, so any ticket without its own threshold that runs after the deploy, one submitted before it included, accepts barcodes up to 3 bit-errors from a codeword (was 1) and assigns more reads.
+- (#N) The `golay_demux` job's default `golay_error_threshold` goes from 1.5 to 3.5, and the `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 schema defaults follow it in place at the deploy's action sync; no version bump. The job applies its default when it runs, so every ticket without its own threshold that runs after the deploy, including one submitted before the deploy, assigns an index read to a prep_sample when its barcode is up to 3 bit-errors from that prep_sample's barcode (before: up to 1).
 
 ## Deployed history
 

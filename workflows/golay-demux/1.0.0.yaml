@@ -61,9 +61,9 @@ context_schema:
           prep_sample_idx: {type: integer, minimum: 1}
           barcode: {type: string, minLength: 1}
           barcodes_are_rc: {type: boolean}
-    # accept a match with fewer Golay bit-errors than this; 3.5 accepts every
-    # correctable error (see jobs/golay_demux.py). an algorithm tolerance, so it
-    # stays a submit-time param.
+    # assign a read whose barcode's Golay bit-errors are below this; the default
+    # is golay_demux.Inputs' (see jobs/golay_demux.py). an algorithm tolerance, so
+    # it stays a submit-time param.
     golay_error_threshold:
       type: number
       minimum: 0

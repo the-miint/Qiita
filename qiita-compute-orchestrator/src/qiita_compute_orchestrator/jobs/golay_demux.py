@@ -53,9 +53,10 @@ _DUCKDB_FALLBACK_MEMORY_GB = 8
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
 # 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01); the 4096 codewords are the valid
-# barcodes. `errors` is bit-distance to the nearest codeword; <=3 correctable,
-# >=4 ambiguous. generated in-job from the systematic generator below, so no
-# vendored table or fixed operator path.
+# barcodes. `errors` is bit-distance to the nearest codeword; the code's minimum
+# distance of 8 makes <=3 correctable and >=4 ambiguous (Hamady & Knight 2009,
+# Genome Research 19:1141). generated in-job from the systematic generator below,
+# so no vendored table or fixed operator path.
 #
 # systematic generator: codeword(m) = (m<<12) | parity(m); the parity basis was
 # extracted from the code itself.
@@ -152,11 +153,12 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
-    golay_error_threshold: accept a match with fewer Golay bit-errors than this.
-        3.5 accepts every correctable error, as q2-demux does: 12-base Golay codes
-        "can correct all triple-bit errors and detect all quadruple-bit errors"
-        (Hamady & Knight 2009, Genome Research 19:1141). the decode cloud is
-        generated in-job; this bounds its radius.
+    golay_error_threshold: a read is assigned when its barcode's Golay bit-errors
+        are below this (the `golay_codes` filter in `_run_demux`), which also
+        bounds the decode cloud's radius. the default, 3.5, reaches
+        `_MAX_CORRECTABLE`, the radius q2-demux decodes to. it is the value a
+        ticket that omits the threshold runs with: the runner does not apply the
+        workflow YAML's `default:`.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
     """
 
