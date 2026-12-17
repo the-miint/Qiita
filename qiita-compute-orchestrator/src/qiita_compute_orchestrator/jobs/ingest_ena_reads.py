@@ -12,8 +12,9 @@ cannot supply falls back to the next source: no object, a kind
 encodings), damage, a transient error that outlasted httpfs's retries
 (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with the
 ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised errors
-those are, and a run the Portal has no record of is refused by both sources before
-either is read (`_no_portal_record`). Each stored run is listed in `run_outcomes` with
+those are, and a run the Portal has no record of, or answers for with rows that
+disagree, is refused by both sources before either is read (`_no_portal_record`,
+`_portal_rows_disagree`). Each stored run is listed in `run_outcomes` with
 its source and the check that its reads passed or skipped (`IntegrityCheck`), kept
 beside its durable copy (`compute_read_source_path`) so a ticket retry that skips the
 run still reports it. Recorded before the run's read numbering is minted, it also keeps
@@ -773,11 +774,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # each Portal search can fail transiently, and a failed one fails the runs that it
     # named and retries the ticket, so fewer searches mean fewer lost attempts. Searched one
     # run at a time from the compute nodes (December 2026), a search took 0.6 to 220 s. A
-    # run that an earlier attempt stored (`_process_run`'s fast path) needs no counts, so it
-    # is not searched and no Portal error can fail it; with every run stored there is no
-    # read. A
-    # recognized ENA failure is recorded against each run searched; any other error fails
-    # the step here.
+    # run that an earlier attempt stored (`_process_run`'s fast path) needs no Portal record,
+    # so it is not searched and no Portal error can fail it; with every run stored there is
+    # no read. A recognized ENA failure is recorded against each run searched; any other
+    # error fails the step here.
     to_fetch = [
         acc
         for psi, acc in roster

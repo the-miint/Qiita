@@ -9,7 +9,8 @@
   stored single-end, the mates of its pairs. SRA and ENA store the same pairs again for
   SRR and DRR runs, and a run that drops unpaired spots stores fewer reads than its Portal
   `read_count`. A run the Portal calls `PAIRED` that has no pairs at any source is now
-  refused ("zero read pairs"), where it used to be stored single-end.
+  refused ("zero read pairs"), where it used to be stored single-end. A run whose Portal
+  rows disagree on `library_layout` or FASTQ count, not only on counts, is now refused.
 - **A FASTQ URL that serves something other than gzip fails the run at once (#1073).**
   miint now tells a page or an empty body apart from a cut transfer
   ([duckdb-miint#460](https://github.com/the-miint/duckdb-miint/issues/460), fixed by
