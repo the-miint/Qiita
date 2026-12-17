@@ -1602,10 +1602,33 @@ def test_a_portal_outage_on_the_final_attempt_lands_an_earlier_attempts_run(
     outputs = _run(inputs, tmp_path / "ws")
 
     assert fakes.calls == []
+    assert fakes.portal_calls == [["ERR001"]]
     assert [p.name for p in (outputs["read_staging_dir"] / "read").iterdir()] == ["11.parquet"]
     (failed,) = _failed_run_outcomes(outputs)
     assert failed["ena_run_accession"] == "ERR001"
     assert failed["failure_type"] == FailureType.RETRIABLE.value
+
+
+def test_a_retry_with_every_run_stored_reads_no_portal_counts(fake_mint, monkeypatch, tmp_path):
+    """The counts are only for runs still to fetch: when an earlier attempt stored every
+    run, the Portal is not searched, so a Portal error of any kind cannot fail a retry
+    that has nothing left to download, nor lose the stored runs on the final attempt."""
+    error = duckdb.BinderException("Binder Error: no such column")
+    fakes = _Sources(portal_error=error).install(monkeypatch)
+    inputs = _final_inputs(tmp_path, [(10, "ERR001"), (11, "ERR002")])
+    for psi in (10, 11):
+        durable = compute_reads_staging_path(inputs.reads_staging_root, psi)
+        durable.parent.mkdir(parents=True)
+        _write_intermediate(durable, [(1, "r1", "ACGT", None, None, None)])
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.portal_calls == []
+    assert sorted(p.name for p in (outputs["read_staging_dir"] / "read").iterdir()) == [
+        "10.parquet",
+        "11.parquet",
+    ]
+    assert _failed_run_outcomes(outputs) == []
 
 
 def test_an_unrecognized_portal_error_fails_the_step(fake_mint, monkeypatch, tmp_path):

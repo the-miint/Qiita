@@ -41,8 +41,8 @@ Gotchas specific to the SRA source:
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
 
-The Portal's counts are read once per attempt, for every roster run together, before any
-run is fetched (`_runs_portal_counts`). A failure to read them fails each run still to
+The Portal's counts are read once per attempt, for every run still to fetch together,
+before any run is fetched (`_runs_portal_counts`). A failure to read them fails each run still to
 fetch as an ENA failure would, without falling back: ENA's FASTQs are found through the
 same Portal.
 
@@ -900,18 +900,26 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     )
     sem = asyncio.Semaphore(inputs.run_concurrency)
 
-    # Read once for the roster, before the fan-out, rather than once per run: each Portal
-    # search can fail transiently, and a failed one fails the runs it was for and retries
-    # the ticket, so fewer searches mean fewer lost attempts. Searched one run at a time
-    # from the compute nodes (December 2026), a search took 0.6 to 220 s. A recognized
-    # ENA failure is recorded against each run still to fetch, so a run an earlier
-    # attempt stored still lands; any other error fails the step here.
+    # Read once for the runs still to fetch, before the fan-out, rather than once per run:
+    # each Portal search can fail transiently, and a failed one fails the runs it was for
+    # and retries the ticket, so fewer searches mean fewer lost attempts. Searched one run
+    # at a time from the compute nodes (December 2026), a search took 0.6 to 220 s. A run
+    # an earlier attempt stored (`_process_run`'s fast path) needs no counts, so it is not
+    # searched and no Portal error can fail it; with every run stored there is no read. A
+    # recognized ENA failure is recorded against each run searched; any other error fails
+    # the step here.
+    to_fetch = [
+        acc
+        for psi, acc in roster
+        if not compute_reads_staging_path(inputs.reads_staging_root, psi).exists()
+    ]
     portal_counts: dict[str, tuple[int | None, int | None]] = {}
     portal_failures: dict[str, BackendFailure] = {}
-    try:
-        portal_counts = await asyncio.to_thread(_runs_portal_counts, [acc for _, acc in roster])
-    except duckdb.Error as exc:
-        portal_failures = {acc: _ena_failure_or_raise(acc, exc) for _, acc in roster}
+    if to_fetch:
+        try:
+            portal_counts = await asyncio.to_thread(_runs_portal_counts, to_fetch)
+        except duckdb.Error as exc:
+            portal_failures = {acc: _ena_failure_or_raise(acc, exc) for acc in to_fetch}
 
     async def _fetch(
         prep_sample_idx: int,
