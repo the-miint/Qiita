@@ -1042,6 +1042,30 @@ async def group(ctx):
     await delete_output_equivalences(pool, [equivalence["output_equivalence_idx"]])
 
 
+async def test_a_409_under_a_later_mask_mints_nothing_under_an_earlier_one(ctx, group, monkeypatch):
+    """Every mask's handles are minted in one transaction: a `QM` mint that fails
+    under `high` leaves no `QP` or `QM` under `low`, which mints first."""
+
+    async def failing_under_high(conn, *, mask_idx, **kwargs):
+        if mask_idx == group["high"]:
+            raise IncompleteMintError({})
+        return await mint_exported_mask_identifiers(conn, mask_idx=mask_idx, **kwargs)
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.read_masked_export.mint_exported_mask_identifiers",
+        failing_under_high,
+    )
+    resp = await _roster(ctx["user"], group["low"], study=group["qs"])
+    assert resp.status_code == 409, resp.text
+    assert await _live_qp(ctx["pool"], mask_idx=group["low"]) is None
+    assert (
+        await _live_qm(
+            ctx["pool"], mask_idx=group["low"], prep_sample_idx=group["on_low"]["prep_sample_idx"]
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("anchor", ["low", "high"])
 async def test_each_sample_is_named_under_the_member_it_resolved_to(ctx, group, anchor):
     """Either member names the whole group. A processed prep_sample's `QM` and `QP`

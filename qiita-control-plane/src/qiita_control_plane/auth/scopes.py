@@ -48,7 +48,7 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
-            # The human masked-read export ticket; Scope.READ_MASKED_EXPORT carries why
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
             # it is on every ceiling and on no service ceiling.
             Scope.READ_MASKED_EXPORT,
         }
@@ -70,7 +70,7 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
-            # The human masked-read export ticket; Scope.READ_MASKED_EXPORT carries why
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
             # it is on every ceiling and on no service ceiling.
             Scope.READ_MASKED_EXPORT,
             # Upload slots — needed to drive reference data ingest via the
@@ -126,7 +126,7 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
-            # The human masked-read export ticket; Scope.READ_MASKED_EXPORT carries why
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
             # it is on every ceiling and on no service ceiling.
             Scope.READ_MASKED_EXPORT,
             Scope.ADMIN_USER,

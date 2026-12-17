@@ -112,12 +112,15 @@ class Scope(StrEnum):
     # to service accounts that drive the masked-read consumer path, never
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
-    # Mint a `read_masked` DoGet ticket as a HUMAN, for one prep_sample named by its
-    # mask-kind public handle (`QM`): the export that `qiita mask export` drives.
+    # The masked-read export that `qiita mask export` drives, as a HUMAN: its roster,
+    # which names each processed prep_sample by a mask-kind public handle (`QM`), and
+    # a `read_masked` DoGet ticket for one `QM`. The roster gets this scope rather
+    # than prep_sample:read because reading it mints public handles, which lock the
+    # mask's settings: that is the export's effect, not a metadata read's.
     #
     # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
-    # READ_MASKED_DOGET signs what a service names, while this scope's route resolves
-    # the handle and authorizes it per study (Tier.VIEWER on every study that the
+    # READ_MASKED_DOGET signs what a service names, while this scope's ticket route
+    # resolves the handle and authorizes it per study (Tier.VIEWER on every study that the
     # prep_sample links to, which a public default satisfies) before signing. Its
     # ceilings are ALIGNMENT_DOGET's, for the reasons given there: every human role
     # holds it, and no service account does. It reaches nothing that

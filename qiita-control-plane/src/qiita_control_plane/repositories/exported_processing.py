@@ -95,10 +95,9 @@ async def mint_exported_mask_processing(
     Idempotent on the partial unique index over live mask rows, as
     `mint_exported_processing` is on the alignment one.
 
-    Runs in the caller's transaction, so a caller that mints more than the `QP`
-    (the `QM`s under it) commits all or none. The mask row is held `FOR SHARE` for
-    that transaction (`lock_active_mask`), so a deprecation or a delete cannot commit
-    between the check and the INSERT. Raises `MaskDefinitionNotFound` for an unknown
+    Runs in the caller's transaction, which holds the mask row `FOR SHARE` until it
+    ends (`lock_active_mask`), so a deprecation or a delete cannot commit between the
+    check and the INSERT. Raises `MaskDefinitionNotFound` for an unknown
     mask and `MaskDefinitionDeprecated` for a deprecated one unless
     `include_deprecated` (an explicit read of the deprecated mask's own results).
     """

@@ -158,7 +158,7 @@ async def mint_exported_mask_identifiers(
 
     The mask kind of `mint_exported_identifiers`, idempotent on the partial unique
     index over live `(mask_idx, prep_sample_idx)` rows. In the caller's transaction,
-    so a caller minting the mask's `QP` too commits all or none:
+    which holds the mask row `FOR SHARE` until it ends:
 
     * `lock_active_mask` holds the mask row `FOR SHARE`, raising
       `MaskDefinitionNotFound` or `MaskDefinitionDeprecated` (`lock_mask`, which

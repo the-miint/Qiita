@@ -56,10 +56,10 @@ from .. import _common
 _SAFE_ACCESSION = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-# The export ticket's columns, in the verbatim order the miint FORMAT FASTQ writer
-# requires. Projected by the fastq COPY; aliasing any of these away raises a
-# BinderException (pinned by the orchestrator's masked-export fastq contract test).
-_READ_MASKED_COLUMNS = ", ".join(MASKED_READ_EXPORT_COLUMNS)
+# What the fastq COPY hands miint's FORMAT FASTQ writer, which reads its columns by
+# name (docs/duckdb-miint.md, "FORMAT FASTQ writer"): the export ticket's columns,
+# named, so the writer never sees a column the export does not write.
+_FASTQ_COLUMNS = ", ".join(MASKED_READ_EXPORT_COLUMNS)
 
 
 # How long a prep_sample's export is retried after the data plane or the control
@@ -241,7 +241,7 @@ def _write_masked_sample(
         _commit_partials(
             lambda: _then_verify(
                 lambda: con.execute(
-                    f"COPY (SELECT {_READ_MASKED_COLUMNS} FROM masked) "
+                    f"COPY (SELECT {_FASTQ_COLUMNS} FROM masked) "
                     f"TO {sql_string_literal(target)} (FORMAT FASTQ, COMPRESSION 'gzip')"
                 )
             ),

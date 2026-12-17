@@ -95,8 +95,9 @@ async def _select_readable(
     sequencing_run_idx: int | None = None,
 ) -> list[asyncpg.Record]:
     """The prep_samples that the names select (`fetch_named_prep_samples`) and that
-    the caller may read (`keep_readable_prep_samples`). Read whole, as the cap
-    counts only what the caller may read (`_require_within_cap`)."""
+    the caller may read (`keep_readable_prep_samples`). Read whole, so the cap
+    (`_require_within_cap`) counts only what the caller may read, and a refusal says
+    nothing about the prep_samples they cannot."""
     rows = await fetch_named_prep_samples(
         conn,
         study_idx=study_idx,
@@ -108,8 +109,8 @@ async def _select_readable(
 
 def _require_within_cap(rows: list[asyncpg.Record]) -> None:
     """413 above GATE_ROSTER_HARD_CAP rather than a short list, as the client writes
-    one file set from the whole roster. Counted after the caller's access narrows
-    the rows, so a refusal says nothing about prep_samples the caller cannot read."""
+    one file set from the whole roster. `rows` are already narrowed to what the
+    caller may read."""
     if len(rows) > GATE_ROSTER_HARD_CAP:
         raise HTTPException(
             status_code=413,
@@ -139,17 +140,15 @@ async def _mint_export_handles(
         by_mask.setdefault(mask_idx, []).append(prep_sample_idx)
     processing_ids: dict[int, str] = {}
     export_ids: dict[int, str] = {}
-    mask_idx = 0
-    try:
-        async with pool.acquire() as conn, conn.transaction():
-            for mask_idx, prep_sample_idxs in sorted(by_mask.items()):
+    async with pool.acquire() as conn, conn.transaction():
+        for mask_idx, prep_sample_idxs in sorted(by_mask.items()):
+            try:
                 processing = await mint_exported_mask_processing(
                     conn,
                     mask_idx=mask_idx,
                     created_by_idx=caller.principal_idx,
                     include_deprecated=include_deprecated,
                 )
-                processing_ids[mask_idx] = processing["export_processing_id"]
                 rows = await mint_exported_mask_identifiers(
                     conn,
                     mask_idx=mask_idx,
@@ -157,20 +156,22 @@ async def _mint_export_handles(
                     created_by_idx=caller.principal_idx,
                     include_deprecated=include_deprecated,
                 )
-                export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
-    except (
-        MaskDefinitionNotFound,
-        MaskDefinitionDeprecated,
-        MaskSampleNotCompleteError,
-        IncompleteMintError,
-    ) as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"mask {mask_idx}, or a prep_sample's masking under it, changed while"
-                " the selection was read; retry"
-            ),
-        ) from exc
+            except (
+                MaskDefinitionNotFound,
+                MaskDefinitionDeprecated,
+                MaskSampleNotCompleteError,
+                IncompleteMintError,
+            ) as exc:
+                # Raised inside the transaction, so it rolls back every mask's mints
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"mask {mask_idx}, or a prep_sample's masking under it, changed"
+                        " while the selection was read; retry"
+                    ),
+                ) from exc
+            processing_ids[mask_idx] = processing["export_processing_id"]
+            export_ids.update({r["prep_sample_idx"]: r["export_id"] for r in rows})
     return processing_ids, export_ids
 
 
@@ -223,8 +224,8 @@ async def get_masked_read_export_roster(
     that a selected prep_sample resolves to, and the `QM`s under it, all or none
     (`_mint_export_handles`); they are live public handles like any other, so from
     then on that mask's settings can no longer be edited (`definition_settings`,
-    published handles). Publishing is the export's, so the roster needs the export's
-    scope, `read_masked:export`, as its ticket does.
+    published handles). So the roster needs `read_masked:export`, as its ticket does
+    (`Scope.READ_MASKED_EXPORT` says why).
 
     **Names.** At least one of `study`, `biosample` (repeatable) and
     `instrument_run_id`; several select the prep_samples that match all of them. A run
