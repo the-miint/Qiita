@@ -1,6 +1,6 @@
 """Native job: fastp-equivalent read QC, emitting a partial read mask.
 
-A `read.parquet -> qc_mask.parquet` transform keyed by the already-minted
+A `reads -> qc_mask.parquet` transform keyed by the already-minted
 `sequence_idx`. Minting happened upstream in `fastq_to_parquet`; this step does
 NOT drop or rewrite reads — the full reads live once in the DuckLake `read`
 table, never physically filtered. Instead it records, per read, whether the read
@@ -599,6 +599,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             qc_mask.unlink(missing_ok=True)
 
     # `qc_mask` is the partial mask host_filter merges its host hits into. The
-    # reads are NOT re-emitted: host_filter reads the full `read.parquet` (the
-    # `reads` binding fastq produced) directly.
+    # reads are NOT re-emitted: host_filter reads the full reads (the `reads`
+    # binding fastq produced) directly.
     return {"qc_mask": qc_mask}

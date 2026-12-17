@@ -84,8 +84,8 @@ context_schema:
 steps:
   # Store the pool's reads once. For each run in `ena_run_map`, fetch its
   # reads from its first source that has it, mint a sequence_idx range, and write
-  # the full reads — into `read/<prep_sample_idx>.parquet` (the register
-  # part) and the durable per-sample copy under `reads_staging_root`.
+  # the full reads — into `read/<prep_sample_idx>_part_*.parquet` (the
+  # register parts) and the durable per-prep_sample copy under `reads_staging_root`.
   # Idempotent: a run whose durable copy exists is skipped, so a ticket
   # retry never re-mints or re-downloads.
   - step: ingest_ena_reads
@@ -118,7 +118,7 @@ steps:
       walltime: PT24H
 
   # Load the per-run read parts into the DuckLake `read` table. The
-  # `read/` subdir of `read_staging_dir` holds one part per run; register
+  # `read/` subdir of `read_staging_dir` holds each run's parts; register
   # maps the subdir -> the `read` table (subdir-of-parts convention).
   - action: register-files
     inputs: [read_staging_dir]

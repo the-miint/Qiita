@@ -141,7 +141,12 @@ async def test_run_refuses_a_ticket_whose_build_was_removed(client, failed_ticke
     await w["set_state"](ReferenceIndexState.REMOVED)
     resp = await client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=w["ticket"]))
     assert resp.status_code == 409
-    assert f"krepp build {w['build']}, which was removed" in resp.json()["detail"]
+    name, version = await w["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", w["reference_idx"]
+    )
+    detail = resp.json()["detail"]
+    assert f"a krepp build of reference {name} {version}; that build was removed" in detail
+    assert f"krepp build {w['build']}" not in detail
     assert w["dispatched"] == []
 
 

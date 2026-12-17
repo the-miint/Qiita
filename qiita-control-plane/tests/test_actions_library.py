@@ -784,6 +784,19 @@ def test_reap_staged_reads_removes_files_and_empty_dirs(tmp_path):
     assert not present.parent.exists()
 
 
+def test_reap_staged_reads_removes_a_copy_written_as_parts(tmp_path):
+    from qiita_common.api_paths import compute_reads_staging_path
+
+    from qiita_control_plane.actions.sequenced_pool import reap_staged_reads
+
+    parts = compute_reads_staging_path(tmp_path, 11)
+    parts.mkdir(parents=True)
+    (parts / "part_00000.parquet").write_bytes(b"x")
+    (parts / "part_00001.parquet").write_bytes(b"x")
+    assert reap_staged_reads(tmp_path, [11]) == 1
+    assert not parts.parent.exists()
+
+
 def test_reap_staged_reads_removes_an_ena_runs_source_record_too(tmp_path):
     """An ENA-imported run keeps where its reads came from beside them. A purge that
     left it would keep every such prep_sample's directory, and a later import of the

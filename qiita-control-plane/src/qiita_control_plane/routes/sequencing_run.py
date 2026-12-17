@@ -51,6 +51,7 @@ sequenced_sample bulk-id read, and the single-sequenced-sample read/PATCH live i
 the sibling sequenced_sample route module.
 """
 
+import asyncio
 import base64
 import json
 from collections.abc import Mapping
@@ -1513,7 +1514,8 @@ async def delete_sequenced_pool(
     # Durable per-sample staged read copies — reaped only AFTER the teardown
     # commits, so an aborted teardown (re-gate 409) never strips the staged
     # inputs from a surviving in-flight job. Best-effort; never fails the delete.
-    staged_reads_reaped = reap_staged_reads(staging_root, prep_sample_idxs)
+    # Off the event loop: each copy is a directory of parts to remove.
+    staged_reads_reaped = await asyncio.to_thread(reap_staged_reads, staging_root, prep_sample_idxs)
 
     return SequencedPoolDeleteResponse(
         sequenced_pool_idx=sequenced_pool_idx,

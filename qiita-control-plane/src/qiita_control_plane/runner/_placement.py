@@ -57,6 +57,7 @@ from qiita_common.placement_constants import (
 )
 
 from ..miint import linked_krepp_version
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import (
     KREPP_BUILD_COLUMNS,
     active_krepp_build,
@@ -184,8 +185,8 @@ async def _resolve_placement_build(
             row = await active_krepp_build(conn, reference_idx, for_share=True)
             if row is None:
                 raise _submission_bad_input(
-                    f"reference {reference_idx} has no active krepp build to place on"
-                    " (docs/runbooks/krepp-index.md)"
+                    f"reference {await reference_label(conn, reference_idx)} has no active"
+                    " krepp build to place on (docs/runbooks/krepp-index.md)"
                 )
             await conn.execute(
                 "UPDATE qiita.work_ticket SET reference_index_idx = $1 WHERE work_ticket_idx = $2",
@@ -200,14 +201,15 @@ async def _resolve_placement_build(
             )
             if row["reference_idx"] != reference_idx:
                 raise _submission_bad_input(
-                    f"work ticket {work_ticket_idx} is fixed to krepp build {fixed} of"
-                    f" reference {row['reference_idx']}, but its context names reference"
-                    f" {reference_idx}"
+                    f"work ticket {work_ticket_idx} is fixed to a krepp build of"
+                    f" reference {await reference_label(conn, row['reference_idx'])}, but its"
+                    f" context names reference {await reference_label(conn, reference_idx)}"
                 )
             if row["state"] == ReferenceIndexState.REMOVED:
                 raise _submission_bad_input(
-                    f"work ticket {work_ticket_idx} is fixed to krepp build {fixed}, which"
-                    " was removed; submit the work again"
+                    f"work ticket {work_ticket_idx} is fixed to a krepp build of reference"
+                    f" {await reference_label(conn, reference_idx)}; that build was removed,"
+                    " so submit the work again"
                 )
     params = json.loads(row["params"])
     return {

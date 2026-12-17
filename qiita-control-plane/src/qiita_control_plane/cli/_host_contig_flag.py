@@ -28,6 +28,7 @@ from qiita_common.api_paths import (
 from qiita_common.chunking import canonical_sequence_hash_expr, oriented_sequence_hash_expr
 
 from . import _common
+from ._reference_handle import add_reference_argument, argument_label
 
 
 def _path(reference_idx: int, sub_path: str = PATH_REFERENCE_HOST_CONTIG_FLAG) -> str:
@@ -249,7 +250,10 @@ def _handle_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
     def _render(body: dict | list) -> None:
         print(json.dumps(body, indent=2))
         if isinstance(body, list):
-            print(f"{len(body)} flag(s) on reference {args.reference_idx}.", file=sys.stderr)
+            print(
+                f"{len(body)} flag(s) on reference {argument_label(args.reference)}.",
+                file=sys.stderr,
+            )
 
     return _common.run_http_subcommand(
         lambda t: _list_via_route(
@@ -367,7 +371,13 @@ def add_user_host_contig_flag_subparsers(reference_sub) -> None:
         "list",
         help="List a reference's host contig flags via GET /reference/{idx}/host-contig-flag.",
     )
-    p_list.add_argument("--reference-idx", type=int, dest="reference_idx", required=True)
+    add_reference_argument(
+        p_list,
+        "--reference",
+        dest="reference",
+        required=True,
+        help="The reference whose flags to list, by name and version.",
+    )
     p_list.add_argument(
         "--include-unflagged",
         action="store_true",

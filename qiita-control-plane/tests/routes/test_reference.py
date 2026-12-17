@@ -240,6 +240,32 @@ async def test_list_references_filters_status(client):
     assert idx not in {row["reference_idx"] for row in resp_active.json()}
 
 
+async def test_list_references_filters_name_and_version(client):
+    """GET /reference?name=&version= returns exactly the one reference holding that
+    pair; a name alone returns every version of it; an unknown pair returns []."""
+    v1 = await _create_ref(client, "test-list-handle", version="1.0")
+    v2 = await _create_ref(client, "test-list-handle", version="2.0")
+    other = await _create_ref(client, "test-list-handle-other", version="1.0")
+    v1_idx = v1.json()["reference_idx"]
+    v2_idx = v2.json()["reference_idx"]
+
+    resp = await client.get(
+        URL_REFERENCE_PREFIX, params={"name": "test-list-handle", "version": "1.0"}
+    )
+    assert resp.status_code == 200
+    assert [row["reference_idx"] for row in resp.json()] == [v1_idx]
+
+    by_name = await client.get(URL_REFERENCE_PREFIX, params={"name": "test-list-handle"})
+    assert {row["reference_idx"] for row in by_name.json()} == {v1_idx, v2_idx}
+    assert other.json()["reference_idx"] not in {row["reference_idx"] for row in by_name.json()}
+
+    none = await client.get(
+        URL_REFERENCE_PREFIX, params={"name": "test-list-handle", "version": "9.9"}
+    )
+    assert none.status_code == 200
+    assert none.json() == []
+
+
 async def test_list_references_rejects_bad_status(client):
     """An out-of-enum status filter is a 422."""
     resp = await client.get(URL_REFERENCE_PREFIX, params={"status": "bogus"})

@@ -1,4 +1,4 @@
-"""publish.published: a path holds a complete file or none."""
+"""publish.published: a path holds a complete file or directory, or none."""
 
 from __future__ import annotations
 
@@ -32,3 +32,29 @@ def test_a_partial_that_a_killed_run_left_is_removed_first(tmp_path):
         assert not pa.exists()
         pa.write_text("new")
     assert a.read_text() == "new"
+
+
+@pytest.mark.parametrize("earlier", ["file", "directory"])
+def test_a_directory_is_not_published_over_an_earlier_copy(tmp_path, earlier):
+    a = tmp_path / "read.parquet"
+    if earlier == "file":
+        a.write_text("earlier")
+    else:
+        a.mkdir()
+        (a / "part_00000.parquet").write_text("earlier")
+    with pytest.raises(OSError), published(a) as (pa,):
+        pa.mkdir()
+        (pa / "part_00000.parquet").write_text("new")
+    assert (a if earlier == "file" else a / "part_00000.parquet").read_text() == "earlier"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["read.parquet"]
+
+
+def test_a_partial_directory_that_a_killed_run_left_is_removed_first(tmp_path):
+    a = tmp_path / "read.parquet"
+    (partial_path(a) / "part_00000.parquet").parent.mkdir()
+    (partial_path(a) / "part_00000.parquet").write_text("left by a killed run")
+    with pytest.raises(RuntimeError), published(a) as (pa,):
+        assert not pa.exists()
+        pa.mkdir()
+        raise RuntimeError("killed")
+    assert not a.exists() and not partial_path(a).exists()

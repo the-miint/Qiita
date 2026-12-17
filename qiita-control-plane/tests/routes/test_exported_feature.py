@@ -273,7 +273,12 @@ async def test_a_feature_outside_the_named_reference_is_refused(role_keyed_clien
             json={"reference_idx": reference_idx, "feature_idx": [member, stranger]},
         )
         assert resp.status_code == 422, resp.text
-        assert f"not in reference {reference_idx}" in resp.json()["detail"]
+        name, version = await db.fetchrow(
+            "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+        )
+        detail = resp.json()["detail"]
+        assert f"not in reference {name} {version}" in detail
+        assert f"reference {reference_idx}" not in detail
     finally:
         await _drop_identifiers(db, feature_idxs=[member, stranger])
         await cleanup_reference_graph(

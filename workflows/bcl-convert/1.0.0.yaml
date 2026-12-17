@@ -119,11 +119,11 @@ steps:
           mem_gb: 16
           walltime: PT3H
 
-  # Store the pool's reads once. For each sample in `sample_map`, locate its
+  # Store the pool's reads once. For each prep_sample in `sample_map`, locate its
   # FASTQ(s) under `convert_dir` (the bcl_convert output), mint a sequence_idx
-  # range, and write the full reads — into `read/<prep_sample_idx>.parquet`
-  # (the register part) and the durable per-sample copy under
-  # `reads_staging_root`. Idempotent: a sample whose durable copy exists is
+  # range, and write the full reads — into `read/<prep_sample_idx>_part_*.parquet`
+  # (the register parts) and the durable per-prep_sample copy under
+  # `reads_staging_root`. Idempotent: a prep_sample whose durable copy exists is
   # skipped, so a ticket retry never re-mints or re-parses.
   - step: ingest_reads
     step_type: singleton
@@ -143,8 +143,8 @@ steps:
       mem_gb: 56
       walltime: PT8H
 
-  # Load the per-sample read parts into the DuckLake `read` table. The
-  # `read/` subdir of `read_staging_dir` holds one part per sample; register
+  # Load the per-prep_sample read parts into the DuckLake `read` table. The
+  # `read/` subdir of `read_staging_dir` holds each prep_sample's parts; register
   # maps the subdir → the `read` table (subdir-of-parts convention).
   - action: register-files
     inputs: [read_staging_dir]
