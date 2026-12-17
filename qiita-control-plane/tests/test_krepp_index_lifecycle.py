@@ -619,8 +619,16 @@ async def test_a_placement_ticket_is_refused_for_another_reference_or_a_removed_
     )
     await _activate(pool, b)
     await _remove(pool, a)
-    with pytest.raises(BackendFailure, match="was removed"):
+    with pytest.raises(BackendFailure, match="was removed") as exc_info:
         await _resolve(world, ticket)
+    # The reason is read by the user who submitted the placement: it names the
+    # reference, not the build's reference_index_idx.
+    name, version = await pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1",
+        world["reference_idx"],
+    )
+    assert f"a krepp build of reference {name} {version} that was removed" in exc_info.value.reason
+    assert f"krepp build {a}" not in exc_info.value.reason
 
 
 async def test_a_placement_is_refused_while_another_ticket_places_the_prep_sample(world):

@@ -315,16 +315,29 @@ async def test_refuses_a_reference_that_is_not_active(seeded):
 async def test_refuses_a_database_built_below_the_profile_rate(seeded):
     """A database below the reads' c ends the process inside sylph (duckdb-miint#566),
     so it is refused here."""
-    low = await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
+    await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {low} was built at k={SYLPH_PROFILE_K}, c=10" in reason
+    label = await _reference_label_of(seeded)
+    assert f"the sylph database of reference {label} was built at k={SYLPH_PROFILE_K}, c=10" in (
+        reason
+    )
 
 
 async def test_refuses_a_database_built_at_another_k(seeded):
     """sylph ends the process on a k mismatch too (its `get_stats` exits on either)."""
-    other_k = await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
+    await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {other_k} was built at k=21" in reason
+    label = await _reference_label_of(seeded)
+    assert f"the sylph database of reference {label} was built at k=21" in reason
+
+
+async def _reference_label_of(seeded) -> str:
+    """`name version` of the seeded reference, how a failure reason names it."""
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1",
+        seeded["reference_idx"],
+    )
+    return f"{name} {version}"
 
 
 async def test_gate_pending_then_completed(seeded):

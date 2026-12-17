@@ -98,9 +98,9 @@ async def _resolve_sylph_database(
             )
         if SYLPH_BUILD_TICKET_PARAM not in _params(row):
             raise RuntimeError(
-                f"sylph database {row['reference_index_idx']} records no"
-                f" {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's databases is"
-                " current cannot be told"
+                f"a sylph database of reference {await reference_label(pool, reference_idx)}"
+                f" records no {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's"
+                " databases is current cannot be told"
             )
     else:
         # `FOR SHARE` waits out a removal of the row that has begun
@@ -117,12 +117,11 @@ async def _resolve_sylph_database(
             )
         if row is None:
             raise _submission_bad_input(
-                f"the sylph database this ticket was fixed to (reference_index_idx"
-                f" {fixed_reference_index_idx}) no longer exists"
+                "the sylph database this ticket was fixed to no longer exists"
             )
         if row["reference_idx"] != reference_idx:
             raise _submission_bad_input(
-                f"the ticket is fixed to sylph database {fixed_reference_index_idx} of"
+                "the ticket is fixed to a sylph database of"
                 f" reference {await reference_label(pool, row['reference_idx'])}, but its"
                 f" context names reference {await reference_label(pool, reference_idx)}"
             )
@@ -130,7 +129,8 @@ async def _resolve_sylph_database(
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
     if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
         raise _submission_bad_input(
-            f"sylph database {row['reference_index_idx']} was built at k={k!r}, c={c!r};"
+            f"the sylph database of reference {await reference_label(pool, row['reference_idx'])}"
+            f" was built at k={k!r}, c={c!r};"
             f" sylph_profile sketches reads at k={SYLPH_PROFILE_K}, c={SYLPH_PROFILE_C} and"
             " needs a database built at that k and at that c or above"
         )
