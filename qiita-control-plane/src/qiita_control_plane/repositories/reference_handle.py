@@ -1,5 +1,5 @@
 """A reference named by its name and version, for a message an ordinary user can
-read (`CLAUDE.md`, opaque identifiers)."""
+read (`CLAUDE.md`, "A reference is named by its name and version")."""
 
 import asyncpg
 from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle

@@ -1,13 +1,15 @@
-"""How the user CLI names a reference: by its name and version (`CLAUDE.md`, opaque
-identifiers). The routes take a `reference_idx`, so the CLI translates at its edges:
+"""How the user CLI names a reference: by its name and version (`CLAUDE.md`, "A
+reference is named by its name and version"). The routes take a `reference_idx`, so
+the CLI translates at its edges:
 
 - In: a flag added with `add_reference_argument` takes `NAME VERSION`, and `main`
   calls `resolve_reference_args`, which looks the pair up through
-  `GET /reference?name=&version=` and sets the matching `*_reference_idx` attribute
-  the handler reads. `context_with_reference_idx` does the same for a
-  `*reference: {name, version}` key of an action context or scope target.
-- Out: `public_body` rewrites every `*reference_idx` key of a JSON body the CLI
-  prints into a `*reference` key holding `{name, version}`.
+  `GET /reference?name=&version=` and sets the matching `<dest>_idx` attribute the
+  handler reads. `context_with_reference_idx` does the same for a `reference` or
+  `*_reference` key holding `{name, version}` in an action context or scope target.
+- Out: `public_body` rewrites every `reference_idx` or `*_reference_idx` key of a
+  JSON body the CLI prints (an error body included) into the key without `_idx`,
+  holding `{name, version}`.
 """
 
 import argparse
@@ -29,9 +31,9 @@ _IDX_SUFFIX = "_idx"
 _REFERENCE_KEY = "reference"
 _REFERENCE_IDX_KEY = "reference_idx"
 
-# What `ReferenceHandles` gives for a reference whose name it could not look up:
-# the write or read that returned the idx has already happened, so a failed lookup
-# must not turn its answer into an error, and must not print the idx instead.
+# What `ReferenceHandles` gives for a reference whose name it could not look up. A
+# failed lookup does not turn the answer that carried the idx into an error (a POST
+# that answered it has already taken effect), and does not print the idx instead.
 LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
 
 
@@ -67,11 +69,11 @@ def add_reference_argument(
 ) -> None:
     """Add `flag NAME VERSION` to `parser`, storing the pair at `dest`.
 
-    `dest` ends in `reference` (`host_rype_reference`); the handler reads the
+    `dest` is `reference` or ends in `_reference` (`host_rype_reference`); the handler reads the
     resolved id at `<dest>_idx`, which `resolve_reference_args` sets, and which is
     None when the flag was not given."""
     if not _names_a_reference(dest):
-        raise ValueError(f"reference flag dest {dest!r} must end in 'reference'")
+        raise ValueError(f"reference flag dest {dest!r} must be 'reference' or end in '_reference'")
     parser.add_argument(
         flag,
         nargs=2,

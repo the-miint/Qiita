@@ -120,10 +120,11 @@ def test_resolve_with_no_flag_given_makes_no_call(monkeypatch):
     assert args.rype_test_reference_idx is None
 
 
-def test_a_dest_not_ending_in_reference_is_refused():
-    with pytest.raises(ValueError, match="must end in 'reference'"):
+@pytest.mark.parametrize("dest", ["x_reference_idx", "preference"])
+def test_a_dest_not_naming_a_reference_is_refused(dest):
+    with pytest.raises(ValueError, match="must be 'reference' or end in '_reference'"):
         _reference_handle.add_reference_argument(
-            argparse.ArgumentParser(), "--x", dest="x_reference_idx", help="h"
+            argparse.ArgumentParser(), "--x", dest=dest, help="h"
         )
 
 
@@ -384,3 +385,16 @@ def test_a_key_that_only_ends_in_the_letters_is_not_a_reference(key):
     body = {key: 3}
     assert _reference_handle.context_with_reference_idx(body, None) == body
     assert _reference_handle.public_body(body, None) == body
+
+
+def test_an_error_body_the_rewrite_leaves_alone_prints_as_the_server_sent_it(monkeypatch, capsys):
+    """The re-serialized body is byte-identical to FastAPI's JSONResponse rendering of
+    it, non-ASCII text included."""
+    from fastapi.responses import JSONResponse
+
+    monkeypatch.setattr(_common, "_output_rewriter", lambda body, token: body)
+    content = {"detail": {"reason": "réf ü — no build", "n": [1, 2]}}
+    sent = JSONResponse(content).body
+    request = httpx.Request("POST", f"{_BASE}/x", headers=_common._auth_headers("t"))
+    _common.print_http_status_error(httpx.Response(422, content=sent, request=request))
+    assert capsys.readouterr().err == f"http error 422: {sent.decode()}\n"
