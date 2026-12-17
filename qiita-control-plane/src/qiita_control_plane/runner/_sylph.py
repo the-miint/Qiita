@@ -97,6 +97,12 @@ async def _resolve_sylph_database(
                 " database; build one with the build-sylph-index workflow"
             )
         if SYLPH_BUILD_TICKET_PARAM not in _params(row):
+            # The failure reason can reach a `user`; the operator finds the row here.
+            _log.error(
+                "sylph database reference_index_idx=%s records no %s",
+                row["reference_index_idx"],
+                SYLPH_BUILD_TICKET_PARAM,
+            )
             raise RuntimeError(
                 f"a sylph database of reference {await reference_label(pool, reference_idx)}"
                 f" records no {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's"

@@ -456,17 +456,23 @@ async def test_the_newest_build_ticket_wins_over_a_later_registration(seeded):
     assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
 
 
-async def test_a_database_without_its_build_ticket_fails_loud(seeded):
+async def test_a_database_without_its_build_ticket_fails_loud(seeded, caplog):
+    """The error names the reference; the log names the row, for the operator."""
     pool, ref = seeded["pool"], seeded["reference_idx"]
-    await pool.execute(
+    broken = await pool.fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
-        " VALUES ($1, $2, '/x.syl2db', $3::jsonb)",
+        " VALUES ($1, $2, '/x.syl2db', $3::jsonb) RETURNING reference_index_idx",
         ref,
         INDEX_TYPE_SYLPH,
         json.dumps({SYLPH_PARAM_K: SYLPH_PROFILE_K, SYLPH_PARAM_C: SYLPH_PROFILE_C}),
     )
-    with pytest.raises(RuntimeError, match="records no work_ticket_idx"):
+    with (
+        caplog.at_level("ERROR", logger="qiita_control_plane.runner"),
+        pytest.raises(RuntimeError, match="records no work_ticket_idx") as exc_info,
+    ):
         await _resolve(seeded, await _seed_ticket(seeded))
+    assert f"reference {await _reference_label_of(seeded)} records" in str(exc_info.value)
+    assert f"reference_index_idx={broken} records no work_ticket_idx" in caplog.text
 
 
 async def test_a_redispatch_waits_out_a_removal_of_its_database(seeded):

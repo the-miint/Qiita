@@ -234,7 +234,7 @@ class ReferenceHandles:
     def handle(self, reference_idx: int) -> dict[str, str] | str | None:
         """`{name, version}` of the reference, None when it no longer exists
         (deleting a reference deletes its row), or `LOOKUP_FAILED_LABEL` when the
-        lookup itself failed."""
+        lookup failed or answered something other than a reference row."""
         if reference_idx not in self._cache:
             sub_path = PATH_REFERENCE_BY_IDX.format(reference_idx=reference_idx)
             path = f"{PATH_REFERENCE_PREFIX}{sub_path}"
@@ -245,10 +245,15 @@ class ReferenceHandles:
                 self._cache[reference_idx] = None if not_found else LOOKUP_FAILED_LABEL
             except httpx.RequestError:
                 self._cache[reference_idx] = LOOKUP_FAILED_LABEL
+            except ValueError:  # a 200 whose body is not JSON
+                self._cache[reference_idx] = LOOKUP_FAILED_LABEL
             else:
-                self._cache[reference_idx] = ReferenceHandle(
-                    name=row["name"], version=row["version"]
-                ).model_dump()
+                try:
+                    handle = ReferenceHandle(name=row["name"], version=row["version"])
+                except TypeError, KeyError, ValueError:  # not a reference row
+                    self._cache[reference_idx] = LOOKUP_FAILED_LABEL
+                else:
+                    self._cache[reference_idx] = handle.model_dump()
         return self._cache[reference_idx]
 
     def label(self, reference_idx: int) -> str:
@@ -257,9 +262,9 @@ class ReferenceHandles:
 
 
 def public_body(body: Any, handles: ReferenceHandles) -> Any:
-    """`body` with every `*reference_idx` key replaced by a `*reference` key holding
-    `{name, version}` (None when no reference holds the idx, `LOOKUP_FAILED_LABEL`
-    when its lookup failed), at any depth.
+    """`body` with every `reference_idx` or `*_reference_idx` key replaced by the key
+    without its `_idx`, holding `{name, version}` (None when no reference holds the
+    idx, `LOOKUP_FAILED_LABEL` when its lookup failed), at any depth.
 
     A reference row itself (one that already carries `name` and `version` beside
     its `reference_idx`) only loses the key."""

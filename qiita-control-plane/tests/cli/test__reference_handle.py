@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import json
 from pathlib import Path
 
 import httpx
@@ -398,3 +399,37 @@ def test_an_error_body_the_rewrite_leaves_alone_prints_as_the_server_sent_it(mon
     request = httpx.Request("POST", f"{_BASE}/x", headers=_common._auth_headers("t"))
     _common.print_http_status_error(httpx.Response(422, content=sent, request=request))
     assert capsys.readouterr().err == f"http error 422: {sent.decode()}\n"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, content=b"<html>proxy page</html>"),
+        httpx.Response(200, json={"reference_idx": 22}),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json={"name": "", "version": "3"}),
+    ],
+    ids=["not-json", "no-name", "not-a-row", "invalid-name"],
+)
+def test_a_lookup_answering_no_reference_row_prints_the_placeholder(monkeypatch, capsys, response):
+    """A refused request still prints the server's own error, with the placeholder
+    where the reference's name could not be read, not a traceback."""
+
+    def answer(method, url, **kwargs):
+        response.request = httpx.Request(method, url)
+        return response
+
+    monkeypatch.setattr(_common.httpx, "request", answer)
+    monkeypatch.setattr(
+        _common,
+        "_output_rewriter",
+        lambda body, token: _reference_handle.public_body(
+            body, _reference_handle.ReferenceHandles(_BASE, token)
+        ),
+    )
+    request = httpx.Request("POST", f"{_BASE}/x", headers=_common._auth_headers("t"))
+    refused = httpx.Response(422, json={"detail": {"placement_reference_idx": 22}}, request=request)
+    _common.print_http_status_error(refused)
+    err = capsys.readouterr().err
+    placeholder = json.dumps(_reference_handle.LOOKUP_FAILED_LABEL)
+    assert err == f'http error 422: {{"detail":{{"placement_reference":{placeholder}}}}}\n'
