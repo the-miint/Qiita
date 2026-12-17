@@ -294,7 +294,7 @@ def _run_demux(
         if n_i1 != n_fr:
             raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
         # assign prep_sample_idx by the Golay match; non-matching reads drop. sorted by
-        # prep_sample_idx so each per-sample write prunes instead of full-scanning.
+        # prep_sample_idx so each per-prep_sample write prunes instead of full-scanning.
         conn.execute(
             "COPY (SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
             "             fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
@@ -306,7 +306,7 @@ def _run_demux(
 
 
 def _sample_counts(demuxed_out: Path, duckdb_tmp: Path, *, memory_gb: int) -> list[tuple[int, int]]:
-    """(prep_sample_idx, read_count) per sample, ascending; empty if no match."""
+    """(prep_sample_idx, read_count) per prep_sample, ascending; empty if no match."""
     with open_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
         rows = conn.execute(

@@ -4,7 +4,7 @@ target_kind: sequenced_pool
 
 description: >
   Convert and Golay-barcode demultiplex a sequenced_pool's Illumina 16S run into
-  per-prep_sample reads in the DuckLake `read` table. EMP 16S has no per-sample
+  per-prep_sample reads in the DuckLake `read` table. EMP 16S has no per-prep_sample
   Illumina indices — a prep_sample's identity is a Golay barcode carried IN the
   index read (I1) — so this runs bcl-convert with a dummy sample sheet
   (every decodable read to Undetermined, the Golay I1 emitted as a FASTQ), then demuxes on
