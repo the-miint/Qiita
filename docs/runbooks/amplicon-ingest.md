@@ -18,8 +18,8 @@ see [`getting-started.md`](getting-started.md).
 
 ## Prerequisites
 
-- _(TODO)_ A SortMeRNA 16S database loaded as an ACTIVE `sequence_reference`; its
-  `reference_idx` is the `amplicon` submit arg `sortmerna_reference_idx`. (The
+- _(TODO)_ A SortMeRNA 16S database loaded as an ACTIVE `sequence_reference`; the
+  `amplicon` context names it as `"sortmerna_reference": {"name": …, "version": …}`. (The
   Golay decode cloud is **not** a prerequisite — it is generated in-job.)
 - _(TODO)_ For the derived ASV-reference-match feature table: the reference (e.g. GG2)
   loaded so its `reference_membership` can be intersected with the ASV features.
@@ -48,7 +48,8 @@ see [`getting-started.md`](getting-started.md).
 
 - To take the run straight on to ASV counts, chain the amplicon run:
   `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
-  '{"trim": 150, "sortmerna_reference_idx": <idx>}'`. The control plane submits
+  '{"trim": 150, "sortmerna_reference": {"name": "<name>", "version": "<version>"}}'`
+  (the CLI sends the `sortmerna_reference_idx` the action takes). The control plane submits
   it, as you, on the same pool once demux completes. It is checked against the
   amplicon action when golay-demux is submitted; `GET /work-ticket/{idx}` on the
   golay-demux ticket shows the amplicon ticket it created
@@ -81,7 +82,8 @@ see [`getting-started.md`](getting-started.md).
 
 ## Submit amplicon (denoise)
 
-- _(TODO)_ context: `sortmerna_reference_idx`, `trim`. The pool's reads stream
+- _(TODO)_ context: `sortmerna_reference` (named as above; the action receives it as
+  `sortmerna_reference_idx`), `trim`. The pool's reads stream
   from the data plane at runtime (the runner
   stages nothing; the stream spills transiently to the job workspace). Writes
   `amplicon_membership` + the ASV sequence tables (reference-agnostic ASV counts).

@@ -53,6 +53,7 @@ from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.reference_handle import reference_label
 from .repositories.reference_index import active_krepp_build
 
 _log = logging.getLogger(__name__)
@@ -694,8 +695,8 @@ async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> N
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "reason": (
-                    f"reference {reference_idx} has no active krepp build to place on"
-                    " (docs/runbooks/krepp-index.md)"
+                    f"reference {await reference_label(pool, reference_idx)} has no active"
+                    " krepp build to place on (docs/runbooks/krepp-index.md)"
                 ),
                 PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
             },
@@ -945,7 +946,7 @@ async def submit_work_ticket_core(
     # INSERT and the failed→pending scope reset are ONE transaction so a fresh
     # submit never half-applies — mirrors the `/run` redrive path's single-
     # transaction guarantee. A reference this new ticket binds to may sit at
-    # `failed` from a prior ticket (a `reference load --reference-idx N` retry);
+    # `failed` from a prior ticket (a `reference load --resume` retry);
     # the reference FSM's only legal exit from `failed` is `→ pending`, so
     # without the reset the run's first status PATCH (`failed → hashing`) is
     # illegal and the ticket dies immediately. Binding them atomically means an
@@ -1047,7 +1048,7 @@ async def _reset_failed_reference_scope_for_dispatch(
     `failed → hashing`) is illegal and the run dies immediately. BOTH
     dispatch paths need it: a `/run` redrive of the SAME failed ticket, and a
     fresh `POST /work-ticket` bound to an existing reference that a prior
-    ticket left at `failed` (the `reference load --reference-idx N` retry).
+    ticket left at `failed` (the `reference load --resume` retry).
 
     Only references at `failed` are touched: `transition_reference_status`
     is the single source of truth for the matrix, and `→ pending` is legal

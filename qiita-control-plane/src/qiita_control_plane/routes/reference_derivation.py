@@ -50,6 +50,7 @@ from ..repositories.reference_derivation import (
     get_derivation,
     list_derivation_snapshot,
 )
+from ..repositories.reference_handle import reference_label
 from ._helpers import REFERENCE_NOT_FOUND_DETAIL, lock_active_host_reference, share_reference_row
 
 router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
@@ -168,6 +169,9 @@ async def get_reference_derivation(
     reference that was not derived, as well as an unknown one."""
     async with snapshot() as conn:
         derivation = await _derivation(conn, reference_idx)
-    if derivation is None:
-        raise HTTPException(status_code=404, detail=f"reference {reference_idx} has no derivation")
+        if derivation is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"reference {await reference_label(conn, reference_idx)} has no derivation",
+            )
     return derivation

@@ -26,6 +26,7 @@ from qiita_common.api_paths import (
 )
 
 from . import _common
+from ._reference_handle import add_reference_argument, argument_label
 
 # The post-API_PREFIX path segments (`_common.call` prepends API_PREFIX).
 _EXCLUSION_PATH = f"{PATH_REFERENCE_PREFIX}{PATH_REFERENCE_EXCLUSION}"
@@ -130,7 +131,7 @@ def _handle_exclusion_list(args: argparse.Namespace, parser: argparse.ArgumentPa
         print(json.dumps(body, indent=2))
         if isinstance(body, list):
             print(
-                f"{len(body)} blocked feature(s) in reference {args.reference_idx}.",
+                f"{len(body)} blocked feature(s) in reference {argument_label(args.reference)}.",
                 file=sys.stderr,
             )
 
@@ -177,7 +178,13 @@ def _add_list_parser(exclusion_sub) -> None:
             " with reason + external ids (genome source/source_id, accession)."
         ),
     )
-    p_list.add_argument("--reference-idx", type=int, dest="reference_idx", required=True)
+    add_reference_argument(
+        p_list,
+        "--reference",
+        dest="reference",
+        required=True,
+        help="The reference whose blocked features to list, by name and version.",
+    )
     p_list.set_defaults(handler=_handle_exclusion_list)
 
 

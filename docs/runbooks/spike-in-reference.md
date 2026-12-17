@@ -1,7 +1,7 @@
 # Loading a SynDNA / spike-in reference
 
 How to load a SynDNA (or any spike-in) reference so
-`qiita submit-host-filter-pool --syndna-reference-idx <idx>` accepts it. The
+`qiita submit-host-filter-pool --syndna-reference <name> <version>` accepts it. The
 submit gate (`_assert_host_reference_ready`) requires the reference to be
 **ACTIVE and carry a `minimap2` index** — nothing else.
 
@@ -74,7 +74,7 @@ per-shard indexes via the (data-plane-streaming) sharded path. So `--host
 map-hifi `.mmi`. The reference gets `is_host = true` as a side effect, but it is
 **never auto-selected as a host filter** — host filtering resolves per sample via
 `host_taxon_id → host_filter_profile` (by name), and the spike-in reference is in
-no profile. It is used only because you pass `--syndna-reference-idx` explicitly.
+no profile. It is used only because you pass `--syndna-reference` explicitly.
 Cosmetic effects: it appears under `reference list --host`, and its load ticket /
 email is named `host-reference-add`.
 
@@ -93,9 +93,9 @@ qiita --base-url https://<host> reference load \
 ```
 
 It watches to completion (`loading → indexing → active`). If the FASTA + taxonomy
-minted the reference but a later step failed, re-run bound to the existing row
-with `--reference-idx <idx>` instead of `--name/--version` (which 409s "already
-exists").
+minted the reference but a later step failed, re-run the same command with
+`--resume`, which loads into the existing reference of that name and version
+(without it, the load is refused with 409 "already exists").
 
 ## Verify + use
 
@@ -104,7 +104,7 @@ qiita --base-url https://<host> reference list --active --index-type minimap2   
 ```
 
 Then submit: `qiita submit-host-filter-pool --sequencing-run-idx R \
---sequenced-pool-idx P --syndna-reference-idx <idx>` (PacBio absquant pools
+--sequenced-pool-idx P --syndna-reference synDNA-plasmids 1.0` (PacBio absquant pools
 require it; it is rejected on a non-absquant pool).
 
 ## Export the per-insert read counts

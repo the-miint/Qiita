@@ -207,14 +207,17 @@ async def remove_krepp_build(
     return KreppBuildChange(reference_index_idx, row["reference_idx"], ReferenceIndexState.REMOVED)
 
 
-async def removed_build_of_ticket(conn: asyncpg.Connection, work_ticket_idx: int) -> int | None:
-    """For a redrive: the build the ticket is fixed to when that build is removed,
-    else None. The build row is held `FOR SHARE` whatever its state, so a
-    `remove_krepp_build` (which locks it `FOR UPDATE` and counts the tickets fixed to
-    it) either commits first and is refused here, or waits for the redrive to commit
-    and then sees the revived ticket."""
+async def removed_build_of_ticket(
+    conn: asyncpg.Connection, work_ticket_idx: int
+) -> asyncpg.Record | None:
+    """For a redrive: the build the ticket is fixed to (`reference_index_idx`,
+    `reference_idx`) when that build is removed, else None. The build row is held
+    `FOR SHARE` whatever its state, so a `remove_krepp_build` (which locks it
+    `FOR UPDATE` and counts the tickets fixed to it) either commits first and is
+    refused here, or waits for the redrive to commit and then sees the revived
+    ticket."""
     row = await conn.fetchrow(
-        "SELECT ri.reference_index_idx, ri.state FROM qiita.work_ticket wt"
+        "SELECT ri.reference_index_idx, ri.reference_idx, ri.state FROM qiita.work_ticket wt"
         " JOIN qiita.reference_index ri USING (reference_index_idx)"
         " WHERE wt.work_ticket_idx = $1"
         " FOR SHARE OF ri",
@@ -222,4 +225,4 @@ async def removed_build_of_ticket(conn: asyncpg.Connection, work_ticket_idx: int
     )
     if row is None or row["state"] != ReferenceIndexState.REMOVED:
         return None
-    return row["reference_index_idx"]
+    return row

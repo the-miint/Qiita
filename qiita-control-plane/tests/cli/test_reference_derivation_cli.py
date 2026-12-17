@@ -24,6 +24,8 @@ from qiita_common.models import (
     WorkTicketState,
 )
 
+from .conftest import fake_reference
+
 SOURCE = 4
 DERIVED = 9
 TICKET = 77
@@ -51,9 +53,11 @@ def test_user_parser_wires_derivation():
     from qiita_control_plane.cli import _reference_derivation as rd
     from qiita_control_plane.cli.user._parser import _build_parser
 
-    args = _build_parser().parse_args(["reference", "derivation", "--reference-idx", "9"])
+    args = _build_parser().parse_args(
+        ["reference", "derivation", "--reference", *fake_reference(9)]
+    )
     assert args.handler is rd._handle_derivation
-    assert args.reference_idx == 9
+    assert args.reference == fake_reference(9)
 
 
 # =============================================================================
@@ -251,8 +255,8 @@ def test_user_parser_wires_derive_host():
         [
             "reference",
             "derive-host",
-            "--source-reference-idx",
-            "4",
+            "--source-reference",
+            *fake_reference(4),
             "--name",
             "human",
             "--version",
@@ -263,7 +267,11 @@ def test_user_parser_wires_derive_host():
         ]
     )
     assert args.handler is rd._handle_derive_host
-    assert (args.source_reference_idx, args.name, args.version) == (4, "human", "1.1")
+    assert (args.source_reference, args.name, args.version) == (
+        fake_reference(4),
+        "human",
+        "1.1",
+    )
     assert (args.no_rype_index, args.no_minimap2_index) == (False, True)
     assert (args.rype_w, args.minimap2_preset, args.no_watch, args.mem_gb) == (
         30,
@@ -352,8 +360,8 @@ def test_user_parser_wires_derive_genome_subset():
         [
             "reference",
             "derive-genome-subset",
-            "--source-reference-idx",
-            "18",
+            "--source-reference",
+            *fake_reference(18),
             "--name",
             "web-of-life",
             "--version",
@@ -365,8 +373,8 @@ def test_user_parser_wires_derive_genome_subset():
         ]
     )
     assert args.handler is rd._handle_derive_genome_subset
-    assert (args.source_reference_idx, args.name, args.version) == (
-        18,
+    assert (args.source_reference, args.name, args.version) == (
+        fake_reference(18),
         "web-of-life",
         "3-rc4-ani95",
     )

@@ -877,7 +877,7 @@ def test_a_genome_map_over_the_cap_stops_the_build_with_the_size(monkeypatch, tm
     """The route refuses over its cap rather than truncating, because a lookup table
     silently missing rows yields a WRONG table. The 413 and the real size it names
     have to reach the user."""
-    detail = "Genome map for reference 9 has 400000 entries, over the 250000 maximum"
+    detail = "Genome map for reference ref-9 1 has 400000 entries, over the 250000 maximum"
 
     def _too_big(*args, **kwargs):
         request = httpx.Request("GET", "http://cp/genome-map")
@@ -1837,8 +1837,8 @@ def test_a_combined_tree_inserts_placed_de_novo_genomes_and_counts_the_rest(
         "genomes_with_no_current_placement": 0,
     }
     assert (
-        "note: 1 published de novo genome(s) have no placement on reference 9's"
-        " tree and are left out of it" in capsys.readouterr().err
+        "note: 1 published de novo genome(s) have no placement on reference gg2"
+        " 2022.10's tree and are left out of it" in capsys.readouterr().err
     )
 
 
@@ -1918,9 +1918,10 @@ def test_a_combined_tree_refuses_an_assembly_with_no_current_placement(
         " another cap fraction is read with --placement-cap-fraction." in err
     )
     assert (
-        f"qiita-admin backfill assembly-placement --reference-idx 9"
+        "`qiita-admin backfill assembly-placement` for that reference at"
         f" --cap-fraction {DEFAULT_CAP_FRACTION}" in err
     )
+    assert "reference gg2 2022.10's tree" in err
     assert not (tmp_path / "table.tree.parquet").exists()
 
     args = _combined_tree_args(tmp_path, tree_without_denovo_placement=True)
@@ -2837,7 +2838,8 @@ def test_a_part_against_another_reference_is_refused(monkeypatch, tmp_path, caps
     args = _two_pool_args(tmp_path, prep_sample_idx=[1, 2])
 
     assert ftc._handle_feature_table_build(args, parser=None) == 1
-    assert "ran against reference 10" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "ran against reference ref-10 1; alignment 3 ran against reference ref-9 1" in err
     assert not _FakeFlightClient.instances
 
 

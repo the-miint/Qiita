@@ -585,8 +585,8 @@ def _genome_link_conflict_message(rows: list) -> str:
         f" in every reference that holds it and split its reads between them. Rename"
         f" them in the genome map to the names they already carry, or, if the new names"
         f" are intended (a sequence shared by two organisms), load again with"
-        f" --allow-genome-conflicts and --reference-idx set to the reference_idx this"
-        f" load printed. First {len(listed)}, by FASTA header: {examples}"
+        " --allow-genome-conflicts and --resume, with the same --name and --version."
+        f" First {len(listed)}, by FASTA header: {examples}"
     )
 
 

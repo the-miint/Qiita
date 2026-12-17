@@ -550,14 +550,17 @@ SRR32306112 have no reads at ENA). Metadata still comes from the ENA Portal eith
 A run comes from ENA instead when SRA has no object for it, miint refuses it (cSRA,
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads, its counts disagree with the Portal's (below), or a dropped
-connection or 5xx outlasts DuckDB's retries. A run the Portal has no record of is read
-from neither source: SRA's copy is checked against the Portal and ENA's files are found
-through it. A failure to read the Portal's counts is not a fallback: ENA's FASTQs are
-found through the same Portal, so the run fails as an ENA failure would. A run no source
-can supply fails with a reason giving each source's answer; it counts as retriable if
-either failure was. With `MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's
-Portal pointed at a local stand-in), SRA is skipped, and a ticket naming only `sra`
-fails before any download. Nothing forwards that variable into a SLURM job, so setting
+connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
+for which it answers with rows whose counts disagree, is read from neither source: SRA's copy is
+checked against the Portal and ENA's files are found through it. The Portal's counts are
+read once per download attempt, in one read for all the ticket's runs still to fetch
+(`execute` in the job says why). A failure to read them is not a fallback: ENA's FASTQs
+are found through the same Portal, so every run still to fetch in that attempt fails as
+an ENA failure would. A run no source can supply fails with a reason giving each
+source's answer; it counts as retriable if either failure was. With
+`MIINT_ENA_PORTAL_URL_BASE` set in the job's environment (ENA's Portal pointed at a
+local stand-in), SRA is skipped, and a ticket naming only `sra` fails before any
+download. Nothing forwards that variable into a SLURM job, so setting
 it in `compute-orchestrator.env` does not skip SRA on the cluster; it takes effect where
 the job inherits the setter's environment (the local backend, the e2e harness). Each
 stored run's source is recorded on its sequenced_sample (`reads_source`) and shown in

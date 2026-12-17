@@ -2,7 +2,7 @@
 
 What the subcommand does, in order, against a running CP + DP:
 
-  1. POST /reference (or skip if --reference-idx was supplied).
+  1. POST /reference (or skip when binding to an existing reference: --resume).
   2. For each input file (FASTA required, taxonomy/tree/jplace/genome_map
      optional):
        a. Open an Arrow RecordBatch stream over the source file (see
@@ -100,6 +100,7 @@ from qiita_common.chunking import (
 from qiita_common.models import TERMINAL_WORK_TICKET_STATES
 
 from . import _common, _watch
+from ._reference_handle import reference_label
 
 if TYPE_CHECKING:
     import pyarrow.flight as flight
@@ -607,13 +608,11 @@ async def do_reference_load(
     has_name_version = name is not None and version is not None
     if has_idx and (name is not None or version is not None):
         raise ValueError(
-            "exactly one of (--reference-idx) or (--name + --version) must be supplied;"
-            " --reference-idx and --name/--version cannot be combined"
+            "exactly one of reference_idx or (name + version) must be supplied;"
+            " reference_idx and name/version cannot be combined"
         )
     if not has_idx and not has_name_version:
-        raise ValueError(
-            "exactly one of (--reference-idx) or (--name + --version) must be supplied"
-        )
+        raise ValueError("exactly one of reference_idx or (name + version) must be supplied")
     # Host references (host-filter indexes) and analysis sharding (per-shard
     # analysis indexes) are distinct actions — host-reference-add vs plain
     # reference-add + shard_index — so they cannot be combined in one submission.
@@ -778,10 +777,11 @@ async def do_reference_load(
         existing = await _get(http, token, URL_REFERENCE_BY_IDX.format(reference_idx=reference_idx))
         if not existing.get("is_host"):
             raise ValueError(
-                f"--host was given but reference {reference_idx} has is_host=false; "
-                "is_host is fixed at creation, so host-reference-add cannot run against "
-                "a non-host reference. Create a new host reference with --name/--version "
-                "--host, or drop --host to run reference-add against this one."
+                f"--host was given but reference {reference_label(existing)}"
+                " has is_host=false; is_host is fixed at creation, so host-reference-add"
+                " cannot run against a non-host reference. Create a new host reference with"
+                " a new --name/--version and --host, or drop --host to run reference-add"
+                " against this one."
             )
 
     # Heterogeneous by ingest mode: remote keys map `*_upload_idx` -> int,

@@ -31,7 +31,7 @@ from qiita_common.models import (
 )
 from qiita_common.sql import sql_string_literal
 
-from .. import _common
+from .. import _common, _reference_handle
 
 # The reference_sequence_chunks columns the DoGet stream carries. The FASTA
 # writer reassembles chunk_data ordered by chunk_index per feature_idx.
@@ -40,7 +40,8 @@ _CHUNKS_TABLE = "reference_sequence_chunks"
 
 def _handle_reference_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """List references with their built index types, filtered by --host /
-    --active / --index-type — discover the idx for --host-rype-reference-idx etc.
+    --active / --index-type — discover the name and version for
+    --host-rype-reference etc.
 
     Index types come from a separate endpoint (GET /reference/{idx}/index), so
     each listed reference costs one extra GET — fine for a human discovery
@@ -99,18 +100,34 @@ async def _run_reference_load(
 
     from ..reference_load import do_reference_load
 
+    # A resumed load binds to the reference holding --name/--version; a new one
+    # creates it. `do_reference_load` takes exactly one of the two forms.
+    reference_idx: int | None = None
+    name: str | None = args.name
+    version: str | None = args.version
+    if args.resume:
+        reference_idx = _reference_handle.lookup_reference_idx(
+            base_url, token, args.name, args.version
+        )
+        if reference_idx is None:
+            raise ValueError(
+                f"--resume: no reference is named {args.name!r} version {args.version!r};"
+                " drop --resume to create it"
+            )
+        name = version = None
+
     # Shared keyword args for both ingest modes.
     common_kwargs: dict[str, Any] = dict(
         token=token,
         local=args.local,
         fasta_path=args.fasta,
         fasta_manifest_path=args.fasta_manifest,
-        name=args.name,
-        version=args.version,
+        name=name,
+        version=version,
         kind=args.kind,
         host=args.host,
         shard_index=args.shard_index,
-        reference_idx=args.reference_idx,
+        reference_idx=reference_idx,
         taxonomy_path=args.taxonomy,
         tree_path=args.tree,
         jplace_path=args.jplace,
@@ -173,6 +190,7 @@ def _handle_reference_load(args: argparse.Namespace, parser: argparse.ArgumentPa
                 args=args,
             )
         )
+        public = _common.rewrite_output(_serializable(result), token)
     except _httpx.HTTPStatusError as exc:
         _common.print_http_status_error(exc.response)
         return 1
@@ -203,7 +221,7 @@ def _handle_reference_load(args: argparse.Namespace, parser: argparse.ArgumentPa
     # outcome), and that is not a failure: the caller polls it themselves.
     work_ticket = result.get("work_ticket") or {}
     final_state = work_ticket.get("state")
-    print(json.dumps(_serializable(result), indent=2))
+    print(json.dumps(public, indent=2))
     if final_state is not None and final_state != WorkTicketState.COMPLETED.value:
         return 1
     return 0
@@ -380,13 +398,14 @@ def _export_one_genome(
     flight_client,
     con,
     reference_idx: int,
+    file_stem: str,
     genome_idx: int,
     fmt: str,
     output_dir: Path,
 ) -> Path:
     """Resolve one genome's members, DoGet its sequence chunks, and write the
-    requested format to `<reference_idx>.<genome_idx>.{fasta.gz|parquet}` under
-    output_dir. Returns the written path. A feature shared across genomes (a
+    requested format to `<file_stem>.<genome_idx>.{fasta.gz|parquet}` under
+    output_dir (`_export_file_stem`). Returns the written path. A feature shared across genomes (a
     plasmid) is included for each of its genomes — the many-to-many payoff.
 
     Fails loud on a SHORT export: if the writer emits fewer distinct features than
@@ -406,7 +425,7 @@ def _export_one_genome(
     if fmt == "parquet":
         # Parquet streams straight to a ParquetWriter (no Acero), keeping the bulk
         # chunk buffers zero-copy — so no buffer realignment is needed.
-        target = output_dir / f"{reference_idx}.{genome_idx}.parquet"
+        target = output_dir / f"{file_stem}.{genome_idx}.parquet"
         with open_counted_stream(flight_client, ticket, name=target.name) as stream:
             written = _write_genome_parquet(stream.reader, target, verify=stream.verify)
     else:
@@ -419,7 +438,7 @@ def _export_one_genome(
         read_opts = flight.FlightCallOptions(
             read_options=ipc.IpcReadOptions(ensure_alignment=ipc.Alignment.DataTypeSpecific)
         )
-        target = output_dir / f"{reference_idx}.{genome_idx}.fasta.gz"
+        target = output_dir / f"{file_stem}.{genome_idx}.fasta.gz"
         accession_map = {m["feature_idx"]: m["accession"] for m in members}
         with open_counted_stream(
             flight_client, ticket, name=target.name, options=read_opts
@@ -438,6 +457,23 @@ def _export_one_genome(
             "incomplete export on disk."
         )
     return target
+
+
+def _export_file_stem(name: str, version: str) -> str:
+    """`<name>_<version>`, the start of each exported file's name, with each `%` and
+    `_` in the name written `%25` and `%5F`: the first `_` of the stem then ends the
+    name, so two references never share a stem (`a_b 1` and `a b_1` would both give
+    `a_b_1`). A case-insensitive filesystem still holds `WoL 3` and `wol 3`'s files
+    as one. Refuses a name or version that would put the file outside the output
+    directory."""
+    escaped_name = name.replace("%", "%25").replace("_", "%5F")
+    stem = f"{escaped_name}_{version}"
+    if "/" in stem or "\0" in stem or stem.startswith("."):
+        raise ValueError(
+            f"reference {name!r} version {version!r} cannot name an export file:"
+            " it contains '/' or NUL, or starts with '.'"
+        )
+    return stem
 
 
 def _handle_reference_genome_export(
@@ -461,6 +497,12 @@ def _handle_reference_genome_export(
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    try:
+        file_stem = _export_file_stem(*args.reference)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     output_dir: Path = args.output_dir
     try:
@@ -487,6 +529,7 @@ def _handle_reference_genome_export(
                     flight_client=flight_client,
                     con=con,
                     reference_idx=args.reference_idx,
+                    file_stem=file_stem,
                     genome_idx=genome_idx,
                     fmt=args.format,
                     output_dir=output_dir,

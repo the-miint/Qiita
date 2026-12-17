@@ -32,6 +32,7 @@ from ..repositories.mask_definition import (
     lock_active_mask,
     mint_mask_definition,
 )
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_membership import reference_sequence_set_hash
 from ._base import _log, _workflow_declares_action
 from ._record import fail_exhausted_hold, record_minted
@@ -231,9 +232,9 @@ async def _adapter_set_hashes(
     current = await reference_sequence_set_hash(db, reference_idx)
     if current is None:
         raise _submission_bad_input(
-            f"adapter reference {reference_idx} has no members in "
-            "qiita.reference_membership, but its adapter set materialized to "
-            f"{adapter_parquet}"
+            f"adapter reference {await reference_label(db, reference_idx)} has no members"
+            " in qiita.reference_membership, but its adapter set materialized to"
+            f" {adapter_parquet}"
         )
     return AdapterSetHashes(current=current, legacy=_adapter_set_hash_legacy(adapter_parquet))
 

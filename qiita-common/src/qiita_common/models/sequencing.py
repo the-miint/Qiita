@@ -1356,7 +1356,7 @@ class MaskDefinitionSuccessorRequest(BaseModel):
 
     Either `host_filter_profile_idx`, for a mask minted through a profile that was
     since repointed (its current builds), or the two host references themselves, for
-    a mask minted with explicit ones (a submission's `--host-*-reference-idx`). The
+    a mask minted with explicit ones (a submission's `--host-*-reference`). The
     explicit form names both, `host_minimap2_reference_idx` null for no second stage,
     so that dropping the second stage is never an omission."""
 

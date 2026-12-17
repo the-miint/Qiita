@@ -21,6 +21,7 @@ from qiita_common.models import (
     INDEX_TYPE_RYPE_ROUTER,
     ReferenceStatus,
 )
+from qiita_common.models.reference import ReferenceHandle
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE
 
 import qiita_control_plane.runner as _runner_pkg
@@ -33,6 +34,7 @@ from ..auth.tickets import run_signed_flight_call, sign_ticket
 from ..miint import connect_with_miint_staged
 from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.reference_exclusion import resolve_excluded_features
+from ..repositories.reference_handle import reference_label
 from ..repositories.reference_membership import GENOME_MAP_PAIRS_SQL
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
@@ -61,13 +63,15 @@ async def _require_active_reference(
     for. A pre-loop resolver turns either into a SUBMISSION BAD_INPUT
     (`_require_active_reference_for_submission`)."""
     row = await pool.fetchrow(
-        "SELECT kind, status FROM qiita.reference WHERE reference_idx = $1", reference_idx
+        "SELECT kind, status, name, version FROM qiita.reference WHERE reference_idx = $1",
+        reference_idx,
     )
     if row is None:
         raise ReferenceNotFound(reference_idx)
     if row["status"] != ReferenceStatus.ACTIVE.value:
         raise ValueError(
-            f"reference {reference_idx} status is {row['status']!r}, must be "
+            f"reference {ReferenceHandle(name=row['name'], version=row['version']).label()}"
+            f" status is {row['status']!r}, must be "
             f"{ReferenceStatus.ACTIVE.value!r} {purpose}"
         )
     return row["kind"]
@@ -81,7 +85,7 @@ async def _require_active_reference_for_submission(
         return await _require_active_reference(pool, reference_idx, purpose=purpose)
     except ReferenceNotFound:
         raise _submission_bad_input(
-            f"reference {reference_idx} does not exist; it is needed {purpose}"
+            f"the reference does not exist; it is needed {purpose}"
         ) from None
     except ValueError as exc:
         raise _submission_bad_input(str(exc)) from None
@@ -143,7 +147,8 @@ async def _resolve_reference_index_path(
     )
     if fs_path is None:
         raise ReferenceIndexNotBuilt(
-            f"reference {reference_idx} has no {index_type!r} index built yet"
+            f"reference {await reference_label(pool, reference_idx)} has no"
+            f" {index_type!r} index built yet"
         )
     return fs_path
 
@@ -181,9 +186,7 @@ async def _resolve_required_host_index(
     try:
         return Path(await _resolve_reference_index_path(pool, reference_idx, index_type))
     except ReferenceNotFound as exc:
-        raise _submission_bad_input(
-            f"{field}={reference_idx} references an unknown reference"
-        ) from exc
+        raise _submission_bad_input(f"the reference given as {field} does not exist") from exc
     except ValueError as exc:
         # Non-active reference OR ReferenceIndexNotBuilt (a ValueError subclass) —
         # both hard errors here (the reference was designated for this index).
@@ -343,7 +346,7 @@ async def _resolve_host_filter_legacy(
             )
         except ReferenceNotFound as exc:
             raise _submission_bad_input(
-                f"host_reference_idx={host_reference_idx} references an unknown reference"
+                "the reference given as host_reference_idx does not exist"
             ) from exc
         except ReferenceIndexNotBuilt:
             # This index type wasn't built for the reference — skip its stage.
@@ -353,7 +356,7 @@ async def _resolve_host_filter_legacy(
             raise _submission_bad_input(str(exc)) from exc
     if not bound:
         raise _submission_bad_input(
-            f"host_reference_idx={host_reference_idx} has neither a "
+            f"host reference {await reference_label(pool, host_reference_idx)} has neither a "
             f"{HOST_FILTER_INDEX_TYPE_RYPE!r} nor a {HOST_FILTER_INDEX_TYPE_MINIMAP2!r} index; "
             "a host reference must carry at least one host-filter index"
         )
@@ -666,8 +669,9 @@ async def _resolve_qc_adapters(
     )
     if kind != "artifact_sequence_set":
         raise _submission_bad_input(
-            f"default adapter reference {default_adapter_reference_idx} has kind "
-            f"{kind!r}, expected 'artifact_sequence_set'"
+            "default adapter reference"
+            f" {await reference_label(pool, default_adapter_reference_idx)} has kind"
+            f" {kind!r}, expected 'artifact_sequence_set'"
         )
 
     # A Flight failure (data plane unreachable / errored) raises
@@ -690,8 +694,8 @@ async def _resolve_qc_adapters(
         )
     except Exception as exc:
         raise _submission_dp_fetch_failure(
-            f"could not fetch adapter sequences for reference "
-            f"{default_adapter_reference_idx} from the data plane: "
+            "could not fetch adapter sequences for reference "
+            f"{await reference_label(pool, default_adapter_reference_idx)} from the data plane: "
             f"{type(exc).__name__}: {exc}",
             exc,
         ) from exc
@@ -702,7 +706,8 @@ async def _resolve_qc_adapters(
     except ValueError as exc:
         adapter_parquet.unlink(missing_ok=True)
         raise _submission_bad_input(
-            f"default adapter reference {default_adapter_reference_idx}: {exc}"
+            "default adapter reference"
+            f" {await reference_label(pool, default_adapter_reference_idx)}: {exc}"
         ) from exc
     return {QC_ADAPTER_BINDING: adapter_parquet}
 
@@ -778,7 +783,9 @@ async def _resolve_sortmerna_ref(
         pool, reference_idx, purpose="to serve as the SortMeRNA reference"
     )
     if kind != "sequence_reference":
-        raise _submission_bad_input(f"reference {reference_idx} is not a sequence_reference")
+        raise _submission_bad_input(
+            f"reference {await reference_label(pool, reference_idx)} is not a sequence_reference"
+        )
 
     ticket = sign_ticket(
         table=_REFERENCE_CHUNKS_TABLE,
@@ -791,8 +798,8 @@ async def _resolve_sortmerna_ref(
         )
     except Exception as exc:
         raise _submission_dp_fetch_failure(
-            f"could not fetch SortMeRNA reference {reference_idx} sequences from the "
-            f"data plane: {type(exc).__name__}: {exc}",
+            f"could not fetch SortMeRNA reference {await reference_label(pool, reference_idx)}"
+            f" sequences from the data plane: {type(exc).__name__}: {exc}",
             exc,
         ) from exc
     workspace.mkdir(parents=True, exist_ok=True)
@@ -801,7 +808,9 @@ async def _resolve_sortmerna_ref(
         with connect_with_miint_staged() as con:
             _write_reference_fasta(rows, fasta, con)
     except ValueError as exc:
-        raise _submission_bad_input(f"SortMeRNA reference {reference_idx}: {exc}") from exc
+        raise _submission_bad_input(
+            f"SortMeRNA reference {await reference_label(pool, reference_idx)}: {exc}"
+        ) from exc
     return {SORTMERNA_REF_BINDING: fasta}
 
 

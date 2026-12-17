@@ -80,14 +80,19 @@ the row whose term is NCBI taxon 9606:
 
 ```sql
 -- make lake-shell
-SELECT p.idx AS profile_idx, t.term_id, t.label, p.rype_reference_idx, p.minimap2_reference_idx
+SELECT p.idx AS profile_idx, t.term_id, t.label,
+       p.rype_reference_idx, r.name AS rype_name, r.version AS rype_version,
+       p.minimap2_reference_idx, m.name AS minimap2_name, m.version AS minimap2_version
 FROM qiita_cp.qiita.host_filter_profile p
 JOIN qiita_cp.qiita.terminology_term t ON t.idx = p.host_term_idx
+JOIN qiita_cp.qiita.reference r ON r.reference_idx = p.rype_reference_idx
+LEFT JOIN qiita_cp.qiita.reference m ON m.reference_idx = p.minimap2_reference_idx
 WHERE p.platform = 'illumina';
 ```
 
-That profile's `rype_reference_idx` is `S`. Note whether its `minimap2_reference_idx`
-is `S` too (step 5).
+That profile's `rype_reference_idx` is `S`, and `rype_name`, `rype_version` are
+`<S-name>`, `<S-version>` (steps 2 and 3). Note whether its `minimap2_reference_idx` is `S`
+too (step 5).
 
 ## 2. Flag the contigs
 
@@ -114,7 +119,7 @@ qiita-admin reference host-contig-flag add --reference-idx <S> \
     --contig 'GRCh38#0#chrEBV' --contig 'HG02738#2#JBJXQK010000057.1' \
     --mask-bed ebv-mask.bed \
     --reason "Epstein-Barr virus: GRCh38#0#chrEBV is the genome; HG02738 begins with 26 kb of it"
-qiita reference host-contig-flag list --reference-idx <S>
+qiita reference host-contig-flag list --reference <S-name> <S-version>
 ```
 
 `contaminated-contigs.fa` is any FASTA holding the two records, such as the two
@@ -143,7 +148,7 @@ Flags change nothing on their own. The built index and every mask stay as they a
 ## 3. Derive the clean reference
 
 ```bash
-qiita reference derive-host --source-reference-idx <S> \
+qiita reference derive-host --source-reference <S-name> <S-version> \
     --name HPRCr2-hg38-T2TCHM13v2.0-gencode49 --version 1.1
 ```
 
@@ -167,9 +172,13 @@ To exclude more contigs later, flag them on `S` and derive again (`--version 1.2
 ## 4. Verify the derived reference
 
 ```bash
-qiita reference derivation --reference-idx <D>    # source S, and the flags excluded
+qiita reference derivation --reference HPRCr2-hg38-T2TCHM13v2.0-gencode49 1.1    # source S, and the flags excluded
 qiita reference list --host --active              # D is active
+qiita-admin reference list --name HPRCr2-hg38-T2TCHM13v2.0-gencode49 --version 1.1   # D's reference_idx
 ```
+
+The `qiita-admin` steps and the SQL below take `D`'s and `S`'s `reference_idx`, which
+`qiita-admin reference list` prints.
 
 In `make lake-shell`, check that `D` has `S`'s members less the ones left out (a
 masked contig is replaced by its masked copy, so it does not change the count), and
@@ -260,8 +269,8 @@ A mask records its builds, not how it got them, so sort the list by its pair
   landing on the old mask; repoint it too (step 5) if it should move.
 
 - **Any other pair**, such as `S` with another second stage or none: minted with
-  explicit host references (a submission's `--host-rype-reference-idx` /
-  `--host-minimap2-reference-idx`), or attributed to no single profile above. Name
+  explicit host references (a submission's `--host-rype-reference` /
+  `--host-minimap2-reference`), or attributed to no single profile above. Name
   its successor's references yourself: its own pair with `D` in place of `S`. A later
   submission naming those references lands on it:
 
@@ -291,7 +300,7 @@ of the list goes ahead. Nothing is re-masked: the successor has no runs of its o
 This step is for the case where the data check found no stored read affected by the
 flagged contigs. If it found some, the two masks do not give equivalent outputs:
 re-mask those pools instead. For a mask of the profile kind, submit
-`qiita submit-block-mask-pool` without `--force` or `--host-*-reference-idx`, so each
+`qiita submit-block-mask-pool` without `--force` or `--host-*-reference`, so each
 prep_sample resolves through the profile and its run lands on the successor. For one
 of the explicit kind, submit with `--force` and the successor's references.
 

@@ -90,7 +90,7 @@ from ...feature_table import (
     denovo_assembly_deprecation_error,
 )
 from ...problem_list import MAX_REPORTED_IDS
-from .. import _common
+from .. import _common, _reference_handle
 from ._helpers import _UNSET
 from .alignment import (
     _alignment_reference_idx,
@@ -727,7 +727,7 @@ def _stage_response(
 
 
 def _stage_genome_map(
-    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_idx: int
+    con, flight_client, minted: ReferenceGenomeMapTicketResponse, *, reference_text: str
 ) -> None:
     """Stream the reference's genome map into the roll-up key, `MAP_TABLE`, and refuse
     it unless it holds the pair count and checksum the ticket route read from Postgres.
@@ -754,7 +754,7 @@ def _stage_genome_map(
     differs = genome_map.mismatch(minted, rows, checksum)
     if differs is not None:
         raise RuntimeError(
-            f"reference {reference_idx}'s stored genome map is out of date: it"
+            f"{reference_text}'s stored genome map is out of date: it"
             f" {differs}. Ask an operator to run `qiita-admin reference"
             " feature-genome-sync --execute`, then build the table again."
         )
@@ -2122,7 +2122,11 @@ def _refuse_unprocessed(refused: list[SampleResolution], *, anchor: str) -> None
 
 
 def _parts(
-    resolution: DefinitionGroupResolveResponse, *, listing: dict[str, Any], reference_idx: int
+    resolution: DefinitionGroupResolveResponse,
+    *,
+    listing: dict[str, Any],
+    reference_idx: int,
+    handles: _reference_handle.ReferenceHandles,
 ) -> list[_Part]:
     """The cohort's prep_samples grouped into parts by the alignment each resolved to, in
     `alignment_idx` order. Refuses an incomplete or not-processed prep_sample
@@ -2143,10 +2147,10 @@ def _parts(
         if part_reference != reference_idx:
             raise ValueError(
                 f"{len(samples)} prep_sample(s) resolve to alignment {alignment_idx}, which"
-                f" ran against reference {part_reference}; alignment"
-                f" {resolution.definition_idx} ran against reference {reference_idx}. A"
-                f" table is relabeled through one reference's genome map, so these cannot"
-                f" be built into one table."
+                f" ran against reference {handles.label(part_reference)}; alignment"
+                f" {resolution.definition_idx} ran against reference"
+                f" {handles.label(reference_idx)}. A table is relabeled through one"
+                " reference's genome map, so these cannot be built into one table."
             )
         parts.append(_Part(alignment_idx, summary, tuple(sorted(samples))))
     return parts
@@ -2351,6 +2355,7 @@ def _run_build(
     # names but the caller cannot read, which is exactly what every reference DoGet ticket
     # below would then fail on.
     reference = _fetch_reference(args.base_url, token, reference_idx=reference_idx)
+    reference_text = f"reference {_reference_handle.reference_label(reference)}"
     exact = _reads_exactly(anchor_summary, flag=args.include_deprecated, role="alignment")
     resolved_cohort = _resolve_cohort(args.base_url, token, args, per_pool=per_pool, exact=exact)
     resolution, left_out = _skip_unprocessed(
@@ -2369,7 +2374,12 @@ def _run_build(
     )
     # Every later resolve and DoGet of this build reads the anchor's decision set.
     pinned = _pinned(resolution, args.as_of_event)
-    parts = _parts(resolution, listing=listing, reference_idx=reference_idx)
+    parts = _parts(
+        resolution,
+        listing=listing,
+        reference_idx=reference_idx,
+        handles=_reference_handle.ReferenceHandles(args.base_url, token),
+    )
     cohort = [entry.prep_sample_idx for entry in resolution.samples]
 
     # The de novo arm, from the same merged listing that the reference arm came from,
@@ -2397,7 +2407,7 @@ def _run_build(
             con,
             map_client,
             _create_genome_map_ticket(args.base_url, token, reference_idx=reference_idx),
-            reference_idx=reference_idx,
+            reference_text=reference_text,
         )
     if requested_denovo:
         # One map per prep_sample with a de novo alignment, folded into one relation with
@@ -2660,14 +2670,14 @@ def _run_build(
         def no_current_placement(genomes: int) -> str:
             return (
                 f"{genomes} published de novo genome(s) come from assembly runs that have"
-                f" not been placed on reference {reference_idx}'s tree with the current"
+                f" not been placed on {reference_text}'s tree with the current"
                 f" placement settings at cap fraction {cap}. The table's de novo assembly"
                 f" processings have {placements_under_other_settings} other placement(s):"
                 " under other settings, on another krepp build, or at another cap"
                 " fraction. A placement at another cap fraction is read with"
                 " --placement-cap-fraction. An operator places them with"
-                " `qiita-admin backfill assembly-placement"
-                f" --reference-idx {reference_idx} --cap-fraction {cap}`; or re-run with"
+                " `qiita-admin backfill assembly-placement` for that reference at"
+                f" --cap-fraction {cap}; or re-run with"
                 " --tree-without-denovo-placement to build the tree without them."
             )
 
@@ -2694,7 +2704,7 @@ def _run_build(
             if tree.denovo_without_placement:
                 print(
                     f"note: {tree.denovo_without_placement} published de novo genome(s) have"
-                    f" no placement on reference {reference_idx}'s tree and are"
+                    f" no placement on {reference_text}'s tree and are"
                     f" left out of it: {tree.denovo_stale_run} from runs placed before their"
                     " assembly last changed which contigs make up their genomes,"
                     f" {tree.denovo_no_current_placement} from assembly runs not placed with"

@@ -688,7 +688,7 @@ async def test_submit_resets_failed_reference_scope_to_pending(
     """A fresh submission bound to a reference a prior ticket left at `failed`
     resets it to `pending` before dispatch, so the run's first status PATCH
     (`pending → hashing`) is legal instead of the illegal `failed → hashing`
-    that killed the ticket on a `reference load --reference-idx N` retry."""
+    that killed the ticket on a `reference load --resume` retry."""
     token, _ = admin_token
     action_id, version = reference_action_open
     # A prior failed run leaves the reference at `failed`.

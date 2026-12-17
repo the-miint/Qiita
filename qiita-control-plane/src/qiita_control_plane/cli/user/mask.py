@@ -213,14 +213,14 @@ def syndna_feature_names(
         if not name:
             source = "accession" if species is None else "taxonomy species"
             raise ValueError(
-                f"an insert of SynDNA reference {response.reference_idx} has no {source};"
+                f"an insert of the mask's SynDNA reference has no {source};"
                 " try the other --feature-names source"
             )
         names.append(name)
     repeated = sorted({n for n in names if names.count(n) > 1})
     if repeated:
         raise ValueError(
-            f"inserts of SynDNA reference {response.reference_idx} share the name(s)"
+            "inserts of the mask's SynDNA reference share the name(s)"
             f" {repeated[:5]}; try the other --feature-names source"
         )
     return names
