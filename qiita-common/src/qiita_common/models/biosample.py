@@ -176,9 +176,10 @@ BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
 # ~26 bytes of request body (test-measured with 14 global biosample fields),
 # ~52 KB at the cap. Measured on an M1 Max laptop against Postgres 17 in Docker:
 # a 30-row file of 717 columns, 704 of them new, 21,510 values, took 0.71 s to
-# report and 3.22 s to approve, creating the 30 biosamples and 704 fields. A
-# 2-row file of 2,000 new columns took 1.98 s to report and approve, in-process
-# in the route test on the same laptop.
+# report and 3.22 s to approve, creating the 30 biosamples and 704 fields. On
+# the same laptop and Postgres, the route test at the cap took 1.98 s in all:
+# seeding a study, one refused over-cap request, then reporting and approving a
+# 2-row file of 2,000 new columns (4,000 values).
 BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 2_000
 
 BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12
