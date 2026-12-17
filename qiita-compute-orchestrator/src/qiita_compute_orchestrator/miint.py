@@ -7,10 +7,12 @@ native-job package — every non-dunder file there must export an
 
 miint is **not** installed at runtime here. The deploy stages it once into the
 shared `MIINT_EXTENSION_DIRECTORY` (`stage_miint_extension`, driven by
-`scripts/stage-miint-extension.sh`); every runtime path on the cluster — native
-jobs and the compute-readiness probe — only `LOAD`s it via `open_miint_conn()`.
-That removes the per-job download, the compute-node mirror dependency, and the
-writable-`$HOME` requirement the old lazy `FORCE INSTALL` carried.
+`scripts/stage-miint-extension.sh`), and the runtime paths on the cluster only
+`LOAD` it: native jobs through `open_miint_conn()`, and the compute-readiness probe
+by running `miint_load_sql()` itself. That removes the per-job download, the
+compute-node mirror dependency, and the writable-`$HOME` requirement the old lazy
+`FORCE INSTALL` carried. Of the two, only `open_miint_conn()` waits out a lock
+conflict on the staged extension (`_load_miint`).
 
 miint installs from the team mirror by default — the same build across all
 Qiita components, no community-vs-mirror patchwork (`MIINT_EXTENSION_REPO`
@@ -443,7 +445,7 @@ def _is_extension_lock_conflict(exc: duckdb.IOException) -> bool:
 def _load_miint(conn: duckdb.DuckDBPyConnection) -> None:
     """Run `miint_load_sql()` on `conn`, retrying a lock conflict on the staged
     extension per `MIINT_LOAD_LOCK_RETRY_DELAYS_S`. Repeating the statements is safe:
-    DuckDB raises the conflict before it opens the library, and a LOAD of an extension
+    DuckDB raises the conflict before it loads the library, and a LOAD of an extension
     already loaded does nothing."""
     for delay in MIINT_LOAD_LOCK_RETRY_DELAYS_S:
         try:
