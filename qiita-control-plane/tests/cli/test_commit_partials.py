@@ -1,7 +1,7 @@
 """Tests for `_common.commit_partials`, the all-or-nothing multi-file commit.
 
-Two CLIs write their exports through this: the admin masked-read export (privacy-
-masked sequence data, chmod 0600 before each rename) and the client feature-table
+Two CLIs write their exports through this: `qiita mask export` (privacy-masked
+sequence data, chmod 0600 before each rename) and the client feature-table
 bundle (a table that is useless without the identifier map beside it). Both rely on
 the same property — after a failure, the filesystem looks as it did before — and the
 only code path that delivers it for a *partially committed* set is the rollback of

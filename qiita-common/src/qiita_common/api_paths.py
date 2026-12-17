@@ -567,8 +567,8 @@ URL_QC_CHECK_BY_PREP_SAMPLE = f"{URL_QC_CHECK_PREFIX}{PATH_QC_CHECK_BY_PREP_SAMP
 # service-account-only (Scope.READ_MASKED_DOGET).
 #
 # Three GETs are the mask discovery reads: which masks exist, what config a
-# mask encodes, and which samples are masked-complete under it. They carry no
-# read data — only filter metadata and per-sample completion state — so they sit
+# mask encodes, and which prep_samples are masked-complete under it. They carry no
+# read data — only filter metadata and per-prep_sample completion state — so they sit
 # at Scope.PREP_SAMPLE_READ (every human role holds it), narrowed per study for a
 # plain user. The privacy-sensitive pulls (read_masked:doget,
 # read_masked:export) are scoped separately.
