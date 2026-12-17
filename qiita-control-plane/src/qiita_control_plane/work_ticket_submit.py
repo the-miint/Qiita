@@ -58,6 +58,9 @@ from .repositories.reference_index import active_krepp_build
 _log = logging.getLogger(__name__)
 
 
+# The 409 reason when another ticket holds the same scope target and action.
+_MSG_IN_FLIGHT = "another ticket for this (scope_target, action) is in flight"
+
 # Names of the unique partial indexes that enforce
 # disallow-without-delete atomically. Defined in migration
 # 20260508000000_work_ticket_disallow_without_delete_indexes.sql; renaming
@@ -309,7 +312,7 @@ async def _check_disallow_without_delete(
                 f"a demux ticket ({', '.join(POOL_DEMUX_ACTION_IDS)}) for this pool is in flight"
             )
         else:
-            reason = "another ticket for this (scope_target, action) is in flight"
+            reason = _MSG_IN_FLIGHT
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"reason": reason, "blocking_work_ticket_idx": existing},
@@ -1007,7 +1010,7 @@ async def submit_work_ticket_core(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
-                    "reason": "another ticket for this (scope_target, action) is in flight",
+                    "reason": _MSG_IN_FLIGHT,
                 },
             ) from exc
         raise
