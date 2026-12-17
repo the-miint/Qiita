@@ -43,6 +43,7 @@ from qiita_common.models import (
 )
 
 from . import _common
+from ._reference_handle import add_reference_argument, reference_label
 
 _log = logging.getLogger(__name__)
 
@@ -88,9 +89,7 @@ def _derive_context(
     has and the caller did not opt out of, with the source's build param unless the
     caller overrides it. Raises before anything is created."""
     if not source_indexes:
-        raise ValueError(
-            f"reference {source_reference_idx} has no host index (rype or minimap2) to rebuild"
-        )
+        raise ValueError("the source reference has no host index (rype or minimap2) to rebuild")
     context: dict[str, Any] = {"source_reference_idx": source_reference_idx}
     for index_type, (build_key, param_key, source_param, flag) in _HOST_INDEXES.items():
         build = allowed[build_key] and index_type in source_indexes
@@ -107,14 +106,14 @@ def _derive_context(
         if source_param not in source_index["params"]:
             # Rebuilding with the builder's default could quietly differ from the source.
             raise ValueError(
-                f"reference {source_reference_idx}'s {index_type} index"
+                f"the source reference's {index_type} index"
                 f" {source_index['reference_index_idx']} records no {source_param!r};"
                 f" give {flag}"
             )
         context[param_key] = source_index["params"][source_param]
     if not any(context[build_key] for build_key, *_ in _HOST_INDEXES.values()):
         raise ValueError(
-            f"reference {source_reference_idx} has {sorted(source_indexes)}; with the"
+            f"the source reference has {sorted(source_indexes)}; with the"
             " --no-*-index flags given, the derive would build no index"
         )
     return context
@@ -336,6 +335,7 @@ def _run_derive(args: argparse.Namespace, derive) -> int:
 
     try:
         result = asyncio.run(_run())
+        public = _common.rewrite_output(result, token)
     except httpx.HTTPStatusError as exc:
         _common.print_http_status_error(exc.response)
         return 1
@@ -345,7 +345,7 @@ def _run_derive(args: argparse.Namespace, derive) -> int:
     except (RuntimeError, ValueError, TimeoutError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2))
+    print(json.dumps(public, indent=2))
     state = (result.get("work_ticket") or {}).get("state")
     return 1 if state is not None and state != WorkTicketState.COMPLETED.value else 0
 
@@ -411,8 +411,8 @@ def _handle_derivation(args: argparse.Namespace, parser: argparse.ArgumentParser
                 else f"excluding {len(body.get('excluded', []))} contig(s)"
             )
             print(
-                f"reference {body.get('reference_idx')} derived from"
-                f" {body.get('source_reference_idx')}, {held}.",
+                f"reference {reference_label(body['reference'])} derived from"
+                f" {reference_label(body['source_reference'])}, {held}.",
                 file=sys.stderr,
             )
 
@@ -434,7 +434,13 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
             " Rebuilds each index type the source has, with the source's settings."
         ),
     )
-    d.add_argument("--source-reference-idx", type=int, dest="source_reference_idx", required=True)
+    add_reference_argument(
+        d,
+        "--source-reference",
+        dest="source_reference",
+        required=True,
+        help="The active host reference to derive from, by name and version.",
+    )
     d.add_argument("--name", required=True, help="The derived reference's name")
     d.add_argument("--version", required=True, help="The derived reference's version")
     d.add_argument(
@@ -476,7 +482,13 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
             " members are the source's members linked to a named genome."
         ),
     )
-    g.add_argument("--source-reference-idx", type=int, dest="source_reference_idx", required=True)
+    add_reference_argument(
+        g,
+        "--source-reference",
+        dest="source_reference",
+        required=True,
+        help="The active reference to take genomes from, by name and version.",
+    )
     g.add_argument("--name", required=True, help="The derived reference's name")
     g.add_argument("--version", required=True, help="The derived reference's version")
     g.add_argument(
@@ -522,5 +534,11 @@ def add_user_reference_derivation_subparsers(reference_sub) -> None:
             " GET /reference/{idx}/derivation."
         ),
     )
-    p.add_argument("--reference-idx", type=int, dest="reference_idx", required=True)
+    add_reference_argument(
+        p,
+        "--reference",
+        dest="reference",
+        required=True,
+        help="The derived reference, by name and version.",
+    )
     p.set_defaults(handler=_handle_derivation)

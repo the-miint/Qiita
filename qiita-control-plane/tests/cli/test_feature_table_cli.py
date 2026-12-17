@@ -118,7 +118,7 @@ def _stage_map(conn, entries, *, postgres=None, pair_count: int | None = None) -
         conn,
         _MapFlightClient(entries),
         _map_ticket(len(postgres) if pair_count is None else pair_count, _checksum(postgres)),
-        reference_idx=7,
+        reference_text="reference wol 3",
     )
 
 

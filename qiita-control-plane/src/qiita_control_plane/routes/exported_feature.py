@@ -36,6 +36,7 @@ from ..deps import get_db_pool
 from ..error_responses import error_responses
 from ..repositories import IncompleteMintError
 from ..repositories.exported_feature import mint_exported_features
+from ..repositories.reference_handle import reference_label
 from ._helpers import first_few, require_reference_exists
 
 router = APIRouter(prefix=PATH_EXPORTED_FEATURE_PREFIX, tags=["exported-feature"])
@@ -84,7 +85,7 @@ async def mint_exported_feature_map(
 
     A `reference_idx` that does not exist is a 404 instead, checked up front the way
     `/exported-identifier` checks its alignment: every feature would otherwise be
-    reported as "not in reference 99", which sends the caller to audit a membership
+    reported as not in the reference, which sends the caller to audit a membership
     table that was never the problem.
     """
     if body.reference_idx is not None:
@@ -107,7 +108,8 @@ async def mint_exported_feature_map(
             )
         if unknown_features:
             detail.append(
-                f"{len(unknown_features)} feature_idx not in reference {body.reference_idx}"
+                f"{len(unknown_features)} feature_idx not in reference"
+                f" {await reference_label(pool, body.reference_idx)}"
                 f" (e.g. {first_few(unknown_features)})"
             )
         raise HTTPException(

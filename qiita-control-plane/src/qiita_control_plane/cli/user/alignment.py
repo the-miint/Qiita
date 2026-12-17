@@ -128,7 +128,7 @@ def _alignment_summary(alignments: dict, *, alignment_idx: int) -> dict:
 def _alignment_reference_idx(summary: dict) -> int:
     """The reference an alignment ran against, read out of its own `params`.
 
-    This is why `feature-table build` has no `--reference-idx` to get wrong. A
+    This is why `feature-table build` has no `--reference` to get wrong. A
     user-supplied one that disagreed would fetch the genome map for a different
     reference, every `feature_idx` would miss it, and the relabel would then refuse on
     unlabeled genomes — loud, but a mistake the surface need not permit at all.
