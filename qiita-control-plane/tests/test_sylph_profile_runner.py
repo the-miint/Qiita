@@ -312,11 +312,14 @@ async def test_refuses_a_reference_that_is_not_active(seeded):
     assert "must be 'active'" in reason
 
 
-async def test_refuses_a_database_built_below_the_profile_rate(seeded):
+async def test_refuses_a_database_built_below_the_profile_rate(seeded, caplog):
     """A database below the reads' c ends the process inside sylph (duckdb-miint#566),
     so it is refused here."""
-    await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
-    reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    low = await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
+    with caplog.at_level("WARNING", logger="qiita_control_plane.runner"):
+        reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    # The reason names the reference; the log names the row, for the operator.
+    assert f"reference_index_idx={low} was built at" in caplog.text
     label = await _reference_label_of(seeded)
     assert (
         f"the sylph database this ticket uses, of reference {label}, was built at"

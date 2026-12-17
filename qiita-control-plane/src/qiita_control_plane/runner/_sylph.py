@@ -134,6 +134,14 @@ async def _resolve_sylph_database(
     params = _params(row)
     k, c = params.get(SYLPH_PARAM_K), params.get(SYLPH_PARAM_C)
     if k != SYLPH_PROFILE_K or type(c) is not int or c < SYLPH_PROFILE_C:
+        # The reason names the reference, which may hold several databases; the
+        # operator finds the row here.
+        _log.warning(
+            "sylph database reference_index_idx=%s was built at k=%r, c=%r",
+            row["reference_index_idx"],
+            k,
+            c,
+        )
         raise _submission_bad_input(
             "the sylph database this ticket uses, of reference"
             f" {await reference_label(pool, row['reference_idx'])}, was built at"

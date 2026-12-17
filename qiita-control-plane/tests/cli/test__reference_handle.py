@@ -405,11 +405,12 @@ def test_an_error_body_the_rewrite_leaves_alone_prints_as_the_server_sent_it(mon
     "response",
     [
         httpx.Response(200, content=b"<html>proxy page</html>"),
+        httpx.Response(200, content=b"\xff\xfe{"),
         httpx.Response(200, json={"reference_idx": 22}),
         httpx.Response(200, json=[]),
         httpx.Response(200, json={"name": "", "version": "3"}),
     ],
-    ids=["not-json", "no-name", "not-a-row", "invalid-name"],
+    ids=["not-json", "not-utf8", "no-name", "not-a-row", "invalid-name"],
 )
 def test_a_lookup_answering_no_reference_row_prints_the_placeholder(monkeypatch, capsys, response):
     """A refused request still prints the server's own error, with the placeholder

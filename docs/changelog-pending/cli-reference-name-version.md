@@ -25,8 +25,7 @@
   `--name` and `--version`; `--resume` loads into the existing reference of that name and
   version, replacing `--reference-idx`. Answers print each `reference_idx` or
   `*_reference_idx` key without its `_idx`, holding `{name, version}` (`null` for a deleted
-  reference), and a
-  reference row printed by `reference list` drops its `reference_idx`. `reference export`
+  reference), and a reference row printed by `reference list` drops its `reference_idx`. `reference export`
   names its files `<name>_<version>.<genome_idx>.{fasta.gz|parquet}`, with `%` and `_` in the
   name written `%25` and `%5F` so that two references never share a file name (on a
   case-insensitive filesystem, names differing only in case still do).

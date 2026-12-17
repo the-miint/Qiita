@@ -239,13 +239,17 @@ class ReferenceHandles:
             sub_path = PATH_REFERENCE_BY_IDX.format(reference_idx=reference_idx)
             path = f"{PATH_REFERENCE_PREFIX}{sub_path}"
             try:
-                row = _common.call("GET", self._base_url, self._token, path)
+                response = _common._request("GET", self._base_url, self._token, path)
             except httpx.HTTPStatusError as exc:
                 not_found = exc.response.status_code == httpx.codes.NOT_FOUND
                 self._cache[reference_idx] = None if not_found else LOOKUP_FAILED_LABEL
+                return self._cache[reference_idx]
             except httpx.RequestError:
                 self._cache[reference_idx] = LOOKUP_FAILED_LABEL
-            except ValueError:  # a 200 whose body is not JSON
+                return self._cache[reference_idx]
+            try:
+                row = response.json()
+            except ValueError:  # not JSON, or not UTF-8 (UnicodeDecodeError)
                 self._cache[reference_idx] = LOOKUP_FAILED_LABEL
             else:
                 try:

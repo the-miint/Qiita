@@ -153,7 +153,7 @@ _None yet._
   flags take `NAME VERSION` instead of a `reference_idx` (`--reference`, `--source-reference`,
   `--host-rype-reference`, `--host-minimap2-reference`, `--syndna-reference`; `reference load
   --resume` replaces `--reference-idx`), and its answers print `{name, version}` in place of
-  each `*reference_idx`. Scripts calling `qiita` with the old flags need updating.
+  each `reference_idx` or `*_reference_idx`. Scripts calling `qiita` with the old flags need updating.
   `qiita-admin reference list` prints references with their `reference_idx`. Refusals and
   failure reasons of the workflows open to the `user` role name a reference by name and
   version.
