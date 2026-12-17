@@ -39,7 +39,7 @@ from qiita_common.actions import (
     GOLAY_DEMUX_FASTQ_ACTION_ID,
 )
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
-from qiita_common.auth_constants import SystemRole
+from qiita_common.auth_constants import SystemRole, role_at_least
 from qiita_common.models import (
     Platform,
     ScopeTargetKind,
@@ -200,11 +200,12 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
         parser.error(f"invalid --sequenced-pool-idx: {_common.validation_messages(exc)}")
 
     def _run(token: str) -> dict[str, Any]:
-        # An explicit pool idx is system_admin only (the pool route's 403). Refuse it
-        # here, before the run POST, so a refused submission leaves no run row behind.
+        # An explicit pool idx is system_admin only (the pool route's 403, by the
+        # same role_at_least). Refuse it here, before the run POST, so a refused
+        # submission leaves no run row behind.
         if args.sequenced_pool_idx is not None:
             role = _common.whoami(args.base_url, token).get("system_role")
-            if role != SystemRole.SYSTEM_ADMIN:
+            if role is None or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
                 print(
                     "--sequenced-pool-idx requires system_admin"
                     f" (your role: {role}); nothing was created",

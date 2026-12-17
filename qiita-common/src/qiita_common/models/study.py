@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, ClassVar, Literal, get_args
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from qiita_common.models._base import (
     LookupEmail,
@@ -24,6 +24,11 @@ _STUDY_ACCESSION_MAX = 50
 # their original id; each identity mints from here up. It must equal the
 # start the column comments on those idx columns record.
 LEGACY_IDX_RESERVED_CEILING = 25_000
+
+
+# An explicit idx in the reserved band, as a request body carries it: a JSON integer,
+# not a bool, float or numeric string.
+LegacyIdx = Annotated[StrictInt, Field(gt=0, lt=LEGACY_IDX_RESERVED_CEILING)]
 
 
 def check_legacy_idx(entity: str, idx: int | None) -> None:
@@ -55,7 +60,7 @@ class StudyCreate(BaseModel):
     # body the server did not read in full.
     model_config = ConfigDict(extra="forbid")
 
-    study_idx: Annotated[int, Field(gt=0, lt=LEGACY_IDX_RESERVED_CEILING)] | None = None
+    study_idx: LegacyIdx | None = None
     title: str = Field(min_length=1, max_length=_STUDY_TITLE_MAX)
     owner_idx: Annotated[int, Field(gt=0)] | None = None
     principal_investigator_idx: Annotated[int, Field(gt=0)] | None = None

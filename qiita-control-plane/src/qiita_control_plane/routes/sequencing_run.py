@@ -370,7 +370,8 @@ async def create_sequenced_pool(
     both partial indexes and always returns 201.
 
     An explicit `body.sequenced_pool_idx` (the band reserved for legacy Qiita
-    preps) is accepted only from a system_admin, 403 otherwise. An idx already in
+    preps) comes with a preflight (422 otherwise, so the no-preflight 201 above
+    never carries one) and is accepted only from a system_admin, 403 otherwise. An idx already in
     use is a 409, and so is a same-content pool that exists at a different idx.
     """
     if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):

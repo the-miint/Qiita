@@ -2655,8 +2655,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Submit anyway when a COMPLETED bcl-convert ticket already exists"
-            f" for this pool, instead of being refused. {FORCE_RESUBMIT_EXPLANATION}"
+            "Submit anyway when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool, instead of"
+            f" being refused. {FORCE_RESUBMIT_EXPLANATION}"
         ),
     )
     p_submit_bcl.set_defaults(handler=_handle_submit_bcl_convert)
@@ -2920,8 +2921,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "The sequencing run id (the BCL run-folder name / RunInfo.xml <Run Id>)."
             " The control plane resolves it to the run folder and reads the instrument"
-            " identity from RunInfo.xml, so in this mode the submitter never names a"
-            " host path. In FASTQ mode it is recorded as given."
+            " identity from RunInfo.xml, so the submitter names no host path. In FASTQ"
+            " mode it is recorded as given."
         ),
     )
     p_submit_golay.add_argument(
@@ -2949,10 +2950,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Re-submit even when a COMPLETED golay-demux (FASTQ mode:"
-            " golay-demux-fastq) ticket already exists for"
-            " this pool (a re-run re-registers the pool's reads into the lake —"
-            " DuckLake has no uniqueness). Requires wet_lab_admin or system_admin."
+            "Re-submit even when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool (a re-run"
+            " re-registers the pool's reads into the lake — DuckLake has no"
+            " uniqueness). Requires wet_lab_admin or system_admin."
         ),
     )
     p_submit_golay.add_argument(
@@ -2970,7 +2971,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "For a run whose multiplexed FASTQs already exist and that has no BCL folder"
         " (such as one carried over from legacy Qiita). --instrument-run-id is then"
         " taken as given rather than resolved to a run folder, and the ticket is"
-        " golay-demux-fastq. The paths are absolute host paths under PATH_INGEST_ROOTS.",
+        " golay-demux-fastq. The paths are absolute host paths, inside the directories"
+        " that the deploy allows ingest from (PATH_INGEST_ROOTS).",
     )
     fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
     fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
@@ -3292,7 +3294,8 @@ def _build_parser() -> argparse.ArgumentParser:
             " `fully_processed` is set when every sequenced_sample is ingested and"
             " processed, and at least one has stored reads; `ingest_complete` and"
             " `complete` (host-masking) report the two stages alone. `demux_state` is"
-            " the pool's bcl-convert or golay-demux ticket's state, `not_applicable`"
+            " the state of the pool's demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq), `not_applicable`"
             " for a pool loaded without one. Compute-on-read: it never drifts when a"
             " sequenced_sample is re-processed, withdrawn, or deleted."
         ),

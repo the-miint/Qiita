@@ -19,6 +19,7 @@ _None yet._
 
 ### 2. One-time host setup
 
+- [admin] (#1096) Before the first `golay-demux-fastq` ticket over legacy Qiita files (not needed for the deploy itself): confirm `/qmounts/qiita_data` is mounted on the control-plane host and on the compute nodes (`ls /qmounts/qiita_data/FASTQ | head` on each), and that it is under `PATH_INGEST_ROOTS` in `control-plane.env`; the work-ticket route refuses a FASTQ path outside it (422), and the job reads the files on the compute node.
 - [admin] (#1039) Confirm the control-plane database runs Postgres 16 or later: `SHOW server_version_num` must be ≥ `160000`. On an older server every `DELETE /reference/{reference_idx}` fails (`pg_input_is_valid` does not exist).
 
 ### 3. Migrations
@@ -149,8 +150,9 @@ _None yet._
   0.4.13, `placement_genome_filter.pre_p`/`post_p` hold JEST's null percentiles, not p-values.
 - (#1077) A prep_sample's durable staged reads (`<scratch>/staging/reads/<prep_sample_idx>/read.parquet`) are now written as a directory of parts. A copy already there as one file still registers, and a pool purge removes either.
 - (#1045) POST and PATCH of a sequenced_sample accept an `ena_experiment_accession` that another sequenced_sample of the same biosample holds (was `409 ena_experiment_accession already in use`); one held under another biosample still answers `409`, with the detail `ena_experiment_accession is held by a sequenced_sample of another biosample`.
-- (#1096) `POST /sequencing-run/{R}/sequenced-pool` accepts `sequenced_pool_idx` (below 25,000) from a system_admin and answers `403` to anyone else who sends it; `409` when the idx is taken or the same pre-flight already sits at another idx. Bodies without it are unchanged.
-- (#1096) A `golay-demux-fastq` ticket names its FASTQs by host path, so the directory holding them must be under `PATH_INGEST_ROOTS` in `control-plane.env` before one is submitted (legacy Qiita's files are under `/qmounts/qiita_data`, which is mounted on qiita-miint.ucsd.edu). Nothing to change for the deploy itself.
+- (#1096) `POST /sequencing-run/{R}/sequenced-pool` accepts `sequenced_pool_idx` (a JSON integer below 25,000, sent with a pre-flight; `422` otherwise) from a system_admin and answers `403` to anyone else who sends it; `409` when the idx is taken or the same pre-flight already sits at another idx. Bodies without it are unchanged. `POST /study`'s `study_idx` is now a JSON integer too: `true`, `1.0` and `"12"` answer `422`.
+- (#1096) On a sequenced_pool, `bcl-convert`, `golay-demux` and `golay-demux-fastq` tickets now block each other at any version: an in-flight one refuses another (`409`), and a COMPLETED one does unless `force=true`. Before, only the same action and version blocked.
+- (#1096) The golay-demux 1.0.0 description changes in place at the deploy's action sync; no version bump.
 
 ## Deployed history
 

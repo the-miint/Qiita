@@ -169,8 +169,12 @@ class Inputs(BaseModel):
 
     @model_validator(mode="after")
     def one_read_source(self) -> Inputs:
-        named = self.index_reads_path is not None or self.forward_reads_path is not None
-        if self.convert_dir is not None and (named or self.reverse_reads_path is not None):
+        named = (
+            self.index_reads_path is not None
+            or self.forward_reads_path is not None
+            or self.reverse_reads_path is not None
+        )
+        if self.convert_dir is not None and named:
             raise ValueError("give convert_dir or the read paths, not both")
         if self.convert_dir is None:
             if self.index_reads_path is None or self.forward_reads_path is None:
@@ -331,8 +335,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         reads.reverse_reads_path = reads.reverse_reads_path.resolve()
         required.append(reads.reverse_reads_path)
     for p in required:
-        if not p.exists():
-            raise FileNotFoundError(f"golay_demux input not found: {p}")
+        # stat, not exists(): exists() is False when a parent directory may not be
+        # searched, which would report a permission problem as a missing file.
+        try:
+            p.stat()
+        except FileNotFoundError:
+            raise FileNotFoundError(f"golay_demux input not found: {p}") from None
 
     workspace.mkdir(parents=True, exist_ok=True)
     register_dir = workspace / "read"

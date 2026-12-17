@@ -11,7 +11,7 @@ def test_study_create_accepts_study_idx_inside_reserved_band(study_idx):
     assert StudyCreate(title="t", study_idx=study_idx).study_idx == study_idx
 
 
-@pytest.mark.parametrize("study_idx", [0, -1, LEGACY_IDX_RESERVED_CEILING])
+@pytest.mark.parametrize("study_idx", [0, -1, LEGACY_IDX_RESERVED_CEILING, True, 12.0, "12"])
 def test_study_create_rejects_study_idx_outside_reserved_band(study_idx):
     with pytest.raises(ValidationError, match="study_idx"):
         StudyCreate(title="t", study_idx=study_idx)

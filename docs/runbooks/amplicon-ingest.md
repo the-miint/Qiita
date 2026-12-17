@@ -66,8 +66,18 @@ see [`getting-started.md`](getting-started.md).
 - `--sequenced-pool-idx` creates the pool at the legacy prep's id (below 25,000).
   It is system_admin only; the CLI refuses it for anyone else before creating
   anything.
-- The roster check, the `--then-*` follow-on and `--force` behave as for
-  `golay-demux`.
+- Barcode orientation: `golay_demux` always reverse-complements the I1 read and
+  matches it against each prep_sample's barcode, itself reverse-complemented first
+  when the pre-flight sets `barcodes_are_rc`. So a run's I1 orientation is carried
+  per prep_sample by `barcodes_are_rc`. If the I1 reads do not match, that
+  prep_sample gets no reads (the ticket ends `no_data` when none match); a flag that
+  turns a barcode into a non-codeword fails the ticket ("barcodes decode to no Golay
+  codeword").
+- The roster check and the `--then-*` follow-on behave as for `golay-demux`.
+- A pool takes one demux. A `bcl-convert`, `golay-demux` or `golay-demux-fastq`
+  ticket on the pool (any version) refuses another of the three (409) while it is in
+  flight, and once COMPLETED unless `--force` is passed, which stores the pool's
+  reads a second time.
 
 ## Submit amplicon (denoise)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 
 import duckdb
 import pytest
@@ -145,3 +146,34 @@ def test_execute_reads_the_named_paths(monkeypatch, tmp_path):
     assert [(r.index_reads_path, r.forward_reads_path, r.reverse_reads_path) for r in seen] == [
         (i1.resolve(), r1.resolve(), r2.resolve())
     ]
+
+
+def test_execute_names_a_missing_read_file(tmp_path):
+    """A named FASTQ that does not exist fails as not found, naming the path."""
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    r1 = tmp_path / "fwd.fastq.gz"
+    r1.write_bytes(b"")
+    inputs = _inputs(tmp_path, index_reads_path=tmp_path / "absent.fastq", forward_reads_path=r1)
+    with pytest.raises(FileNotFoundError, match="absent.fastq"):
+        asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+def test_execute_reports_a_file_under_an_unsearchable_directory_as_a_permission_error(
+    tmp_path,
+):
+    """A FASTQ under a directory the job may not search is a PermissionError, not
+    "not found"."""
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    i1, r1 = locked / "idx.fastq", locked / "fwd.fastq.gz"
+    i1.write_bytes(b"")
+    r1.write_bytes(b"")
+    locked.chmod(0)
+    try:
+        inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+        with pytest.raises(PermissionError):
+            asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+    finally:
+        locked.chmod(0o700)

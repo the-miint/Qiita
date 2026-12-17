@@ -346,7 +346,8 @@ async def insert_sequenced_pool(
 
     The no-preflight case (both blob and filename NULL) is outside the
     partial index's predicate, so the insert always succeeds and returns
-    ``(new_idx, True)``. The schema CHECK
+    ``(new_idx, True)``. That case refuses an explicit ``idx``: without a
+    preflight, a retry has nothing to match the row that it wrote. The schema CHECK
     ``sequenced_pool_run_preflight_pair_consistent`` enforces that blob
     and filename are co-populated.
 
@@ -372,7 +373,8 @@ async def insert_sequenced_pool(
     answers a different idx than the one asked for.
 
     Raises:
-      ValueError: an explicit ``idx`` outside the reserved band.
+      ValueError: an explicit ``idx`` outside the reserved band, or with no
+        preflight.
       PayloadMismatch: a same-content row exists but extra_metadata disagrees, or
         it sits at a different idx than the explicit one, or the filename collides
         with a different-content pool.
@@ -383,6 +385,8 @@ async def insert_sequenced_pool(
       asyncpg.PostgresError: other constraint failures.
     """
     check_legacy_idx("sequenced_pool", idx)
+    if idx is not None and run_preflight_blob is None:
+        raise ValueError("an explicit sequenced_pool idx requires a run preflight")
     columns = (
         "sequencing_run_idx, run_preflight_blob, run_preflight_filename,"
         " extra_metadata, created_by_idx"

@@ -430,8 +430,8 @@ async def _preflight_barcode_roster(
     unknown = sorted(item_id for item_id in members if item_id not in by_item_id)
     if unknown:
         raise _submission_bad_input(
-            f"golay demux: sequenced_pool {sequenced_pool_idx} has sequenced_samples its"
-            " stored pre-flight does not list (sequenced_pool_item_id "
+            f"golay demux: sequenced_pool {sequenced_pool_idx} has sequenced_samples that"
+            " are not in its stored pre-flight (sequenced_pool_item_id "
             + ", ".join(unknown[:_MAX_ROSTER_MISMATCHES_SHOWN])
             + (
                 f" and {len(unknown) - _MAX_ROSTER_MISMATCHES_SHOWN} more"

@@ -537,7 +537,14 @@ async def test_create_sequenced_pool_explicit_idx_below_system_admin_403(ctx):
     passes the run-creator guard, still may not choose the idx."""
     run_idx = await _seed_sequencing_run(ctx, "idx-wet")
     pool_idx = await _free_reserved_pool_idx(ctx["pool"])
-    resp = await _post_pool(ctx["wet"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    resp = await _post_pool(
+        ctx["wet"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"wet-preflight"),
+        run_preflight_filename="wet.db",
+    )
     assert resp.status_code == 403, resp.text
     assert "requires system_admin" in resp.json()["detail"]
     assert (
@@ -621,8 +628,41 @@ async def test_create_sequenced_pool_explicit_idx_outside_band_422(ctx, sequence
     """0 and the ceiling are outside the band (the ceiling is the identity's first
     value)."""
     run_idx = await _seed_sequencing_run(ctx, f"idx-outside-{sequenced_pool_idx}")
-    resp = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=sequenced_pool_idx)
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=sequenced_pool_idx,
+        run_preflight_blob=_b64(b"outside-band"),
+        run_preflight_filename="outside.db",
+    )
     assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.parametrize("sequenced_pool_idx", [True, 12.0, "12"])
+async def test_create_sequenced_pool_explicit_idx_must_be_a_json_integer_422(
+    ctx, sequenced_pool_idx
+):
+    """A bool, float or numeric string is not taken as an idx."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-strict")
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=sequenced_pool_idx,
+        run_preflight_blob=_b64(b"strict"),
+        run_preflight_filename="strict.db",
+    )
+    assert resp.status_code == 422, resp.text
+
+
+async def test_create_sequenced_pool_explicit_idx_without_preflight_422(ctx):
+    """An explicit idx needs the pre-flight that a resent body is matched on."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-no-preflight")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    assert resp.status_code == 422, resp.text
+    assert "requires run_preflight_blob" in resp.text
 
 
 async def test_create_sequenced_pool_without_idx_mints_above_reserved_band(ctx):
