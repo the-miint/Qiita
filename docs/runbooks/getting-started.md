@@ -260,7 +260,7 @@ The first run of `bulk-create` on a file creates nothing, unless its report woul
 empty (only the owner's names, under a field the study already has, and fully filled
 attribute columns). It prints a report to stderr of how each column would be used — the
 columns that would fill a global field or an existing study field, with each field's
-data type; those that would become new `text` fields, with any field names that they
+data type; those that would become new `text` fields, with up to 5 field names that they
 resemble, to catch a misspelled header; the owner's biosample name field, when the run
 would create it, with the field names that it resembles; the columns with blank cells;
 and the columns blank in every row, which are skipped — and exits with status 1. The

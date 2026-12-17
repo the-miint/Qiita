@@ -2,6 +2,7 @@
 
 import asyncio
 import difflib
+import heapq
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,6 +68,12 @@ MAX_PG_NUMERIC_SCALE_DIGITS = 16383
 # no field. At this value `colection_date` is offered for `collection_date`, and
 # `sample_time` is not offered for `sample_type`.
 NEAR_MATCH_MIN_SIMILARITY = 0.85
+
+# The most near matches offered for one name, the closest kept. A bulk import may
+# carry thousands of new columns, each compared with every field of the study, so
+# without a bound a file of similarly named columns against a study of similarly
+# named fields gets a report listing every field under every column.
+NEAR_MATCH_MAX_PER_NAME = 5
 
 # Maps each data_type to the qiita.*_metadata.value_* column carrying its typed
 # value. Every member of FieldDataType must appear: a data_type absent here has
@@ -3733,31 +3740,46 @@ def _near_match_key(name: str) -> str:
     return key
 
 
-def _is_near_match(header_key: str, name_key: str) -> bool:
-    """Return whether a field name resembles a column header closely enough to
-    offer it as a near match; both are given as `_near_match_key` returns them."""
+def _near_match_ratio(header_key: str, name_key: str) -> float | None:
+    """Return how closely a field name resembles a column header, or None when it
+    is below the near-match cutoff; both are given as `_near_match_key` returns
+    them."""
     # The two cheap upper bounds on the ratio rule out most pairs before it is
     # computed.
     matcher = difflib.SequenceMatcher(None, header_key, name_key)
-    is_near = (
-        matcher.real_quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
-        and matcher.quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
-        and matcher.ratio() >= NEAR_MATCH_MIN_SIMILARITY
-    )
-    return is_near
+    if (
+        matcher.real_quick_ratio() < NEAR_MATCH_MIN_SIMILARITY
+        or matcher.quick_ratio() < NEAR_MATCH_MIN_SIMILARITY
+    ):
+        return None
+    ratio = matcher.ratio()
+    return ratio if ratio >= NEAR_MATCH_MIN_SIMILARITY else None
+
+
+def _is_near_match(header_key: str, name_key: str) -> bool:
+    """Return whether a field name resembles a column header closely enough to
+    offer it as a near match; both are given as `_near_match_key` returns them."""
+    return _near_match_ratio(header_key, name_key) is not None
 
 
 def _near_matches_by_column(
     columns: Sequence[str], candidates: Sequence[FieldNearMatch]
 ) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns`, in input order, to the `candidates` that it
-    resembles, in candidate order."""
+    resembles, in candidate order: the NEAR_MATCH_MAX_PER_NAME closest, the
+    earlier candidate kept on a tie."""
     keyed_candidates = [(_near_match_key(c.name), c) for c in candidates]
     near_matches: dict[str, list[FieldNearMatch]] = {}
     for column in columns:
         column_key = _near_match_key(column)
+        scored = [
+            (ratio, position)
+            for position, (name_key, _) in enumerate(keyed_candidates)
+            if (ratio := _near_match_ratio(column_key, name_key)) is not None
+        ]
+        closest = heapq.nsmallest(NEAR_MATCH_MAX_PER_NAME, scored, key=lambda s: (-s[0], s[1]))
         near_matches[column] = [
-            c for name_key, c in keyed_candidates if _is_near_match(column_key, name_key)
+            keyed_candidates[p][1] for _, p in sorted(closest, key=lambda s: s[1])
         ]
     return near_matches
 
@@ -3770,8 +3792,9 @@ async def fetch_near_matches(
     columns: Sequence[str],
 ) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns` to the field names that it resembles, in input order:
-    every global field's display_name and internal_name, then every study_idx
-    field's display_name, kept in that order."""
+    of every global field's display_name and internal_name, then every study_idx
+    field's display_name, the closest NEAR_MATCH_MAX_PER_NAME, kept in that
+    order."""
     if not columns:
         return {}
     global_rows = await fetch_global_fields(conn, spec=spec)

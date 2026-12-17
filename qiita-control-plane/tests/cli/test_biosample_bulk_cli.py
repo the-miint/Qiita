@@ -293,6 +293,30 @@ If not, change the file (for example, rename a column to a global field's name),
 """  # noqa: E501
 
 
+def test__handle_biosample_bulk_create_waits_out_the_gateway(monkeypatch, tmp_path):
+    """Tests that the import POST waits as long as the gateway does: a batch at
+    the caps can take longer to answer than the default CLI timeout, and the
+    server commits it whether or not the CLI is still waiting."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json=_BULK_RESPONSE, whoami_idx=42)
+    stubbed = cli_common.httpx.request
+    timeouts: list[tuple[str, float]] = []
+
+    def record_timeout(method, url, **kwargs):
+        timeouts.append((method, kwargs["timeout"]))
+        return stubbed(method, url, **kwargs)
+
+    monkeypatch.setattr(cli_common.httpx, "request", record_timeout)
+
+    rc = main(_bulk_create_argv(_write_tsv_file(tmp_path)))
+
+    expected = [
+        ("GET", cli_common.CLI_HTTP_TIMEOUT_SECONDS),
+        ("POST", cli_common.BULK_READ_HTTP_TIMEOUT_SECONDS),
+    ]
+    assert (rc, timeouts) == (0, expected)
+
+
 def test__handle_biosample_bulk_create_prints_preview(monkeypatch, tmp_path, capsys):
     """Tests the case where the route answers with the pre-approval report: the
     report prints to stderr under the approval instructions, the command exits 1,

@@ -370,6 +370,9 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
                 marker_key=_BULK_IMPORT_PREVIEW_MARKER_KEY,
                 model=BiosampleBulkImportPreview,
                 on_refusal=partial(_exit_with_bulk_import_preview, sent_code=args.approval_code),
+                # A batch at the caps can outlast the default; see the caps in
+                # `qiita_common.models.biosample`.
+                timeout=_common.BULK_READ_HTTP_TIMEOUT_SECONDS,
             )
         created = BiosampleBulkImportResponse.model_validate(created_raw)
         if len(created.results) != len(tsv_rows):

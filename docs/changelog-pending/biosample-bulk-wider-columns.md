@@ -9,6 +9,11 @@
   unchanged, so a file over those limits is still split by rows into several files. The
   CLI checks the limit before sending, so a `qiita` CLI installed before this change
   still refuses a file over 200 columns until it is updated.
+- **A bulk biosample import's report offers at most 5 near matches for a new column
+  (#1103).** It listed every field name a new column resembled, so a file of thousands of
+  similarly named columns against a study of similarly named fields got a report naming
+  every field under every column (317 MB for 2,000 × 2,000 such names, measured offline);
+  it now keeps the 5 closest, which comes to 1 MB for the same names.
 
 ### Fixed
 
@@ -22,3 +27,8 @@
 - **`qiita biosample bulk-create` says a file is too large when the server answers 413
   (#1103).** It printed the proxy's response through the generic HTTP error; it now says
   the file is larger than the server accepts and to split it by rows, and exits 1.
+- **`qiita biosample bulk-create` waits as long as the gateway for the import to answer
+  (#1103).** It gave up after the CLI's 10 s default, while the server went on and
+  committed the batch: a 2,000-row file of 12 new columns took 17.9 s to approve on a
+  laptop, so the CLI exited with a timeout, wrote no output TSV, and a rerun was refused
+  because the biosamples already existed.
