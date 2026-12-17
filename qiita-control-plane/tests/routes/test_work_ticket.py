@@ -19,6 +19,7 @@ import uuid
 import asyncpg
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_FASTQ_ACTION_ID
 from qiita_common.api_paths import (
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_LIST,
@@ -1359,17 +1360,8 @@ async def test_submit_sequenced_pool_completed_blocks_without_force(
     run_idx, pool_idx = sequenced_pool_for_wt
     headers = {"Authorization": f"Bearer {token}"}
 
-    completed_idx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.work_ticket"
-        " (action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, state)"
-        " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5::qiita.work_ticket_state)"
-        " RETURNING work_ticket_idx",
-        action_id,
-        version,
-        admin_idx,
-        pool_idx,
-        WorkTicketState.COMPLETED.value,
+    completed_idx = await _insert_pool_ticket(
+        postgres_pool, action_id, version, admin_idx, pool_idx, WorkTicketState.COMPLETED
     )
     wt_client._created_tickets.append(completed_idx)
 
@@ -1396,17 +1388,8 @@ async def test_submit_sequenced_pool_completed_force_allows(
     run_idx, pool_idx = sequenced_pool_for_wt
     headers = {"Authorization": f"Bearer {token}"}
 
-    completed_idx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.work_ticket"
-        " (action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, state)"
-        " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5::qiita.work_ticket_state)"
-        " RETURNING work_ticket_idx",
-        action_id,
-        version,
-        admin_idx,
-        pool_idx,
-        WorkTicketState.COMPLETED.value,
+    completed_idx = await _insert_pool_ticket(
+        postgres_pool, action_id, version, admin_idx, pool_idx, WorkTicketState.COMPLETED
     )
     wt_client._created_tickets.append(completed_idx)
 
@@ -1419,6 +1402,118 @@ async def test_submit_sequenced_pool_completed_force_allows(
     new_idx = resp.json()["work_ticket_idx"]
     wt_client._created_tickets.append(new_idx)
     assert new_idx != completed_idx
+
+
+async def _insert_pool_ticket(
+    postgres_pool, action_id, version, principal_idx, pool_idx, state: WorkTicketState
+) -> int:
+    """Insert a sequenced_pool work_ticket in `state` directly, bypassing submit;
+    returns its idx."""
+    return await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket"
+        " (action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, sequenced_pool_idx, state)"
+        " VALUES ($1, $2, $3, $4::qiita.scope_target_kind, $5, $6::qiita.work_ticket_state)"
+        " RETURNING work_ticket_idx",
+        action_id,
+        version,
+        principal_idx,
+        ScopeTargetKind.SEQUENCED_POOL.value,
+        pool_idx,
+        state.value,
+    )
+
+
+@pytest.fixture
+async def two_demux_actions(postgres_pool):
+    """golay-demux and golay-demux-fastq, each at a fresh version, in the
+    sequenced_pool shape of `sequenced_pool_action`."""
+    seeded = [
+        await _seed_action(
+            postgres_pool,
+            context_schema={
+                "type": "object",
+                "required": ["bcl_input_dir"],
+                "properties": {"bcl_input_dir": {"type": "string", "pattern": "^/"}},
+            },
+            target_kind="sequenced_pool",
+            action_id=action_id,
+            scopes=[],
+        )
+        for action_id in (GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_FASTQ_ACTION_ID)
+    ]
+    yield seeded
+    for action_id, version in seeded:
+        await _drop_action(postgres_pool, action_id, version)
+
+
+@pytest.mark.parametrize(
+    ("state", "force"),
+    [(WorkTicketState.COMPLETED, False), (WorkTicketState.PENDING, True)],
+    ids=["completed", "in-flight-even-forced"],
+)
+async def test_submit_a_second_demux_action_on_a_pool_is_refused(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    two_demux_actions,
+    sequenced_pool_for_wt,
+    ingest_dir,
+    state,
+    force,
+):
+    """A golay-demux ticket on the pool (COMPLETED, or in flight) refuses a
+    golay-demux-fastq submit for the same pool: the demux actions gate as one."""
+    token, admin_idx = admin_token
+    (first_id, first_version), (second_id, second_version) = two_demux_actions
+    run_idx, pool_idx = sequenced_pool_for_wt
+    blocking_idx = await _insert_pool_ticket(
+        postgres_pool, first_id, first_version, admin_idx, pool_idx, state
+    )
+    wt_client._created_tickets.append(blocking_idx)
+
+    resp = await wt_client.post(
+        URL_WORK_TICKET_PREFIX,
+        json=_sequenced_pool_body(
+            second_id, second_version, pool_idx, run_idx, ingest_dir, force=force
+        ),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["blocking_work_ticket_idx"] == blocking_idx
+    assert GOLAY_DEMUX_FASTQ_ACTION_ID in detail["reason"]
+
+
+@pytest.mark.parametrize("state", [WorkTicketState.COMPLETED, WorkTicketState.PENDING])
+async def test_submit_a_non_demux_pool_action_over_a_demux_ticket_is_accepted(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    two_demux_actions,
+    sequenced_pool_action,
+    sequenced_pool_for_wt,
+    ingest_dir,
+    state,
+):
+    """A demux ticket on the pool does not block a pool action outside the demux
+    set: only the demux actions gate as one."""
+    token, admin_idx = admin_token
+    (demux_id, demux_version), _ = two_demux_actions
+    other_id, other_version = sequenced_pool_action
+    run_idx, pool_idx = sequenced_pool_for_wt
+    demux_idx = await _insert_pool_ticket(
+        postgres_pool, demux_id, demux_version, admin_idx, pool_idx, state
+    )
+    wt_client._created_tickets.append(demux_idx)
+
+    resp = await wt_client.post(
+        URL_WORK_TICKET_PREFIX,
+        json=_sequenced_pool_body(other_id, other_version, pool_idx, run_idx, ingest_dir),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 202, resp.text
+    wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
 
 
 async def test_submit_force_requires_admin_403(

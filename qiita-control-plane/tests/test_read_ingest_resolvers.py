@@ -881,7 +881,9 @@ def test_resolve_barcode_map_refuses_a_pool_sample_the_preflight_lacks(
     blob = build_amplicon_preflight().read_bytes()
     _pool_with_preflight(monkeypatch, blob, {"no-such-item": 5})
     roster = [{"prep_sample_idx": 5, "barcode": "ACGT", "barcodes_are_rc": True}]
-    assert "does not list (sequenced_pool_item_id no-such-item)" in _bad_input(roster, tmp_path)
+    assert "not in its stored pre-flight (sequenced_pool_item_id no-such-item)" in _bad_input(
+        roster, tmp_path
+    )
 
 
 def test_resolve_barcode_map_rejects_empty_roster(tmp_path):

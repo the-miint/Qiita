@@ -59,8 +59,9 @@ _log = logging.getLogger(__name__)
 # durable copies under.
 
 SAMPLE_MAP_BINDING = BCL_CONVERT_SAMPLE_MAP_KEY
-# golay-demux's per-sample barcode roster, materialized to a parquet like
-# `sample_map`. each entry carries its own barcodes_are_rc flag.
+# the golay demux's per-prep_sample barcode roster (golay-demux, golay-demux-fastq),
+# materialized to a parquet like `sample_map`. each entry carries its own
+# barcodes_are_rc flag.
 BARCODE_MAP_BINDING = GOLAY_DEMUX_BARCODE_MAP_KEY
 STAGED_READS_BINDING = "reads"
 PREP_PROTOCOL_BINDING = "prep_protocol"
@@ -365,7 +366,7 @@ async def _resolve_barcode_map(
     sequencing_run_idx: int,
     sequenced_pool_idx: int,
 ) -> dict[str, Path]:
-    """Materialize the golay-demux barcode roster to a parquet, after checking it
+    """Materialize the golay demux barcode roster to a parquet, after checking it
     against the pool's stored pre-flight. Mirrors `_resolve_sample_map`;
     BAD_INPUT on a missing or empty roster, or one the pre-flight contradicts.
 
@@ -380,14 +381,14 @@ async def _resolve_barcode_map(
     materialization, and a redrive re-checks against the pool's current blob."""
     roster = action_context.get(BARCODE_MAP_BINDING)
     if not roster:
-        raise _submission_bad_input("golay-demux requires a non-empty barcode_map")
+        raise _submission_bad_input("golay demux requires a non-empty barcode_map")
     expected = await _preflight_barcode_roster(
         pool, sequencing_run_idx=sequencing_run_idx, sequenced_pool_idx=sequenced_pool_idx
     )
     mismatches = _barcode_roster_mismatches(roster, expected)
     if mismatches:
         raise _submission_bad_input(
-            "golay-demux barcode_map does not match sequenced_pool"
+            "golay demux barcode_map does not match sequenced_pool"
             f" {sequenced_pool_idx}'s stored pre-flight: " + "; ".join(mismatches)
         )
     workspace.mkdir(parents=True, exist_ok=True)
@@ -409,7 +410,7 @@ async def _preflight_barcode_roster(
     )
     if row is None or row["run_preflight_blob"] is None:
         raise _submission_bad_input(
-            f"golay-demux: sequenced_pool {sequenced_pool_idx} carries no run pre-flight"
+            f"golay demux: sequenced_pool {sequenced_pool_idx} carries no run pre-flight"
             " to check barcode_map against"
         )
     try:
@@ -422,15 +423,15 @@ async def _preflight_barcode_roster(
         # shape error — is a deployment fault: let it propagate (→ 5xx), as the
         # lane-update route does, rather than blame the submitter for the stored blob.
         raise _submission_bad_input(
-            f"golay-demux: sequenced_pool {sequenced_pool_idx}'s stored pre-flight cannot"
+            f"golay demux: sequenced_pool {sequenced_pool_idx}'s stored pre-flight cannot"
             f" supply a barcode roster: {exc}"
         ) from exc
     members = await fetch_sequenced_pool_item_prep_sample_idxs(pool, sequenced_pool_idx)
     unknown = sorted(item_id for item_id in members if item_id not in by_item_id)
     if unknown:
         raise _submission_bad_input(
-            f"golay-demux: sequenced_pool {sequenced_pool_idx} has samples its stored"
-            " pre-flight does not list (sequenced_pool_item_id "
+            f"golay demux: sequenced_pool {sequenced_pool_idx} has sequenced_samples that"
+            " are not in its stored pre-flight (sequenced_pool_item_id "
             + ", ".join(unknown[:_MAX_ROSTER_MISMATCHES_SHOWN])
             + (
                 f" and {len(unknown) - _MAX_ROSTER_MISMATCHES_SHOWN} more"
@@ -446,7 +447,7 @@ async def _preflight_barcode_roster(
     extra = sorted(item_id for item_id in by_item_id if item_id not in members)
     if extra:
         _log.info(
-            "golay-demux: sequenced_pool %s's stored pre-flight lists %d sample(s) absent"
+            "golay demux: sequenced_pool %s's stored pre-flight lists %d entries absent"
             " from the pool (sequenced_pool_item_id %s%s); they are not demultiplexed",
             sequenced_pool_idx,
             len(extra),

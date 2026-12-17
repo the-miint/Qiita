@@ -1054,6 +1054,7 @@ def test_ingest_registry_derives_its_id_sets():
         DOWNLOAD_ENA_STUDY_ACTION_ID,
         FASTQ_TO_PARQUET_ACTION_ID,
         GOLAY_DEMUX_ACTION_ID,
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
         INGEST_ACTIONS,
         PER_SAMPLE_INGEST_ACTION_IDS,
         POOL_DEMUX_ACTION_IDS,
@@ -1061,7 +1062,11 @@ def test_ingest_registry_derives_its_id_sets():
 
     per_sample = {FASTQ_TO_PARQUET_ACTION_ID, BAM_TO_PARQUET_ACTION_ID}
     assert set(PER_SAMPLE_INGEST_ACTION_IDS) == per_sample
-    assert set(POOL_DEMUX_ACTION_IDS) == {BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID}
+    assert set(POOL_DEMUX_ACTION_IDS) == {
+        BCL_CONVERT_ACTION_ID,
+        GOLAY_DEMUX_ACTION_ID,
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
+    }
     by_id = {a.action_id: a for a in INGEST_ACTIONS}
     assert len(by_id) == len(INGEST_ACTIONS)
     assert by_id[DOWNLOAD_ENA_STUDY_ACTION_ID].proves_empty is False

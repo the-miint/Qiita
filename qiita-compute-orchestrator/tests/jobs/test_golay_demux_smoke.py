@@ -8,7 +8,6 @@ mint_or_reuse_sequence_range, already covered by test_ingest_reads.
 
 from __future__ import annotations
 
-import gzip
 from pathlib import Path
 
 import duckdb
@@ -19,15 +18,27 @@ from qiita_compute_orchestrator.jobs.golay_demux import (
     _bits_to_dna,
     _find_undetermined,
     _golay_codeword,
+    _MultiplexedReads,
     _run_demux,
-    _UndeterminedReads,
 )
 from qiita_compute_orchestrator.miint import duckdb_tmp_dir, open_miint_conn
 
 
-def _write_fastq_gz(path: Path, records: list[tuple[str, str]]) -> None:
-    body = "".join(f"@{rid}\n{seq}\n+\n{'I' * len(seq)}\n" for rid, seq in records)
-    path.write_bytes(gzip.compress(body.encode()))
+def _write_fastq(path: Path, records: list[tuple[str, str]], *, gzip: bool = True) -> None:
+    """Write `(read_id, sequence)` records at phred 40 through miint's FASTQ writer,
+    in list order (the demux pairs I1 with R1/R2 by record order); gzipped unless
+    `gzip=False`."""
+    compression = ", COMPRESSION 'gzip'" if gzip else ""
+    with open_miint_conn() as conn:
+        conn.execute("CREATE TABLE r (ord INTEGER, read_id VARCHAR, sequence1 VARCHAR)")
+        conn.executemany(
+            "INSERT INTO r VALUES (?, ?, ?)", [(i, *rec) for i, rec in enumerate(records)]
+        )
+        conn.execute(
+            "COPY (SELECT read_id, sequence1, "
+            "repeat([40::UTINYINT], length(sequence1)) AS qual1 "
+            f"FROM r ORDER BY ord) TO '{path}' (FORMAT FASTQ{compression})"
+        )
 
 
 def _rc(seq: str) -> str:
@@ -57,7 +68,7 @@ def _demux(tmp_path, bc_map, i1, r1, r2=None):
         sequencing_run_idx=1,
         work_ticket_idx=1,
     )
-    reads = _UndeterminedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
+    reads = _MultiplexedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
     return inputs, reads
 
 
@@ -73,8 +84,8 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
     # I1 reads = RC(barcode): the demux RCs I1 back to the codeword before matching.
     i1 = tmp_path / "I1.fastq.gz"
     r1 = tmp_path / "R1.fastq.gz"
-    _write_fastq_gz(i1, [("read0", _rc(bc0)), ("read1", _rc(bc1))])
-    _write_fastq_gz(r1, [("read0", "ACGTACGTACGTACGT"), ("read1", "TTTTGGGGCCCCAAAA")])
+    _write_fastq(i1, [("read0", _rc(bc0)), ("read1", _rc(bc1))])
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT"), ("read1", "TTTTGGGGCCCCAAAA")])
 
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc0, False), (12, bc1, False)])
@@ -92,6 +103,30 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
     assert rows == [(11, "ACGTACGTACGTACGT"), (12, "TTTTGGGGCCCCAAAA")]
 
 
+def test_run_demux_reads_an_uncompressed_index_file(tmp_path):
+    """A legacy Qiita barcode file can be plain FASTQ, not gzip; the demux reads it
+    like a gzipped one."""
+    bc0 = _bits_to_dna(_golay_codeword(0))
+    i1 = tmp_path / "barcodes.fastq"
+    r1 = tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [("read0", _rc(bc0))], gzip=False)
+    assert i1.read_bytes().startswith(b"@read0")  # plain text, not gzip
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT")])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, bc0, False)])
+
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1)
+    demuxed = tmp_path / "_demuxed.parquet"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}')"
+        ).fetchall()
+    assert rows == [(11, "ACGTACGTACGTACGT")]
+
+
 def test_run_demux_drops_unmatched_index(tmp_path):
     """An I1 read that decodes to no prep barcode (too many errors) is dropped —
     non-matching reads simply don't appear in the demuxed output."""
@@ -99,8 +134,8 @@ def test_run_demux_drops_unmatched_index(tmp_path):
     i1 = tmp_path / "I1.fastq.gz"
     r1 = tmp_path / "R1.fastq.gz"
     # A garbage index (all A → far from the all-C codeword) matches nothing.
-    _write_fastq_gz(i1, [("read0", _rc(bc0)), ("bad", "AAAAAAAAAAAA")])
-    _write_fastq_gz(r1, [("read0", "ACGTACGTACGTACGT"), ("bad", "GGGGGGGGGGGGGGGG")])
+    _write_fastq(i1, [("read0", _rc(bc0)), ("bad", "AAAAAAAAAAAA")])
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT"), ("bad", "GGGGGGGGGGGGGGGG")])
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc0, False)])
 
@@ -119,8 +154,8 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
     codeword flagged barcodes_are_rc, whose RC is (almost always) not a codeword."""
     bc1 = _bits_to_dna(_golay_codeword(1))
     i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
-    _write_fastq_gz(i1, [("r", _rc(bc1))])
-    _write_fastq_gz(r1, [("r", "ACGTACGTACGTACGT")])
+    _write_fastq(i1, [("r", _rc(bc1))])
+    _write_fastq(r1, [("r", "ACGTACGTACGTACGT")])
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc1, True)])  # wrong rc flag
     with (
@@ -135,9 +170,9 @@ def test_run_demux_carries_r2(tmp_path):
     """R2 rides through as sequence2 when reverse_reads_path is set."""
     bc0 = _bits_to_dna(_golay_codeword(0))
     i1, r1, r2 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz", tmp_path / "R2.fastq.gz"
-    _write_fastq_gz(i1, [("read0", _rc(bc0))])
-    _write_fastq_gz(r1, [("read0", "ACGTACGTACGTACGT")])
-    _write_fastq_gz(r2, [("read0", "TTTTGGGGCCCCAAAA")])
+    _write_fastq(i1, [("read0", _rc(bc0))])
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT")])
+    _write_fastq(r2, [("read0", "TTTTGGGGCCCCAAAA")])
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc0, False)])
     demuxed = tmp_path / "_demuxed.parquet"

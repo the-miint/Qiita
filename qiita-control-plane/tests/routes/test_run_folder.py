@@ -665,6 +665,6 @@ async def test_a_system_admin_is_allowed(rf_client, system_admin_token, ingest_r
 def test_the_allowed_roles_match_the_submit_gate(role):
     """Pins the pairing rather than restating it: the roles that may inspect a
     run folder are exactly the roles `_check_ingest_paths` lets name one."""
-    from qiita_control_plane.auth.principal import _ROLE_ORDER
+    from qiita_common.auth_constants import role_at_least
 
-    assert _ROLE_ORDER[role] >= _ROLE_ORDER[SystemRole.WET_LAB_ADMIN]
+    assert role_at_least(role, SystemRole.WET_LAB_ADMIN)

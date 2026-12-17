@@ -329,7 +329,14 @@ async def get_sequencing_run(
     return SequencingRunResponse.model_validate(data)
 
 
-@router.post(PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(409))
+_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN = (
+    "creating a sequenced_pool at an explicit sequenced_pool_idx requires system_admin"
+)
+
+
+@router.post(
+    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409)
+)
 async def create_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     body: SequencedPoolCreateRequest,
@@ -361,7 +368,15 @@ async def create_sequenced_pool(
     permanent uniqueness rule — distinct pools must differ in both content and
     filename). The no-preflight case (both blob and filename NULL) is outside
     both partial indexes and always returns 201.
+
+    An explicit `body.sequenced_pool_idx` (the band reserved for legacy Qiita
+    preps) comes with a preflight (422 otherwise, so the no-preflight 201 above
+    never carries one) and is accepted only from a system_admin, 403 otherwise. An idx already in
+    use is a 409, and so is a same-content pool that exists at a different idx.
     """
+    if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):
+        raise HTTPException(status_code=403, detail=_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN)
+
     async with tx() as conn:
         try:
             sequenced_pool_idx, created = await insert_sequenced_pool(
@@ -371,7 +386,12 @@ async def create_sequenced_pool(
                 run_preflight_filename=body.run_preflight_filename,
                 created_by_idx=user.principal_idx,
                 extra_metadata=body.extra_metadata,
+                idx=body.sequenced_pool_idx,
             )
+        except asyncpg.UniqueViolationError as exc:
+            if exc.constraint_name == "sequenced_pool_pkey":
+                raise HTTPException(status_code=409, detail="sequenced_pool_idx already in use")
+            raise
         except PayloadMismatch as exc:
             raise HTTPException(
                 status_code=409,

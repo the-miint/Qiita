@@ -4,26 +4,27 @@ target_kind: sequenced_pool
 
 description: >
   Convert and Golay-barcode demultiplex a sequenced_pool's Illumina 16S run into
-  per-sample reads in the DuckLake `read` table. EMP 16S has no per-sample
-  Illumina indices — the per-sample identity is a Golay barcode carried IN the
+  per-prep_sample reads in the DuckLake `read` table. EMP 16S has no per-sample
+  Illumina indices — a prep_sample's identity is a Golay barcode carried IN the
   index read (I1) — so this runs bcl-convert with a dummy sample sheet
   (every decodable read to Undetermined, the Golay I1 emitted as a FASTQ), then demuxes on
   the Golay barcode.
 
   bcl_convert_prep (amplicon mode) builds the dummy sheet from RunInfo.xml and
   reads the instrument model; bcl_convert produces the Undetermined I1/R1/R2 set;
-  golay_demux pairs I1 against R1/R2 by record order (I1 is submitted RC to the
-  prep), assigns each read to the prep_sample whose barcode its corrected index
-  matches (Golay error-correction cloud), mints a sequence_idx range per prep_sample,
-  and writes its reads as sorted parts; register-files loads them into `read`.
+  golay_demux pairs I1 against R1/R2 by record order (I1 is reverse-complemented
+  before it is matched to the roster's barcodes), assigns each read to the
+  prep_sample whose barcode its corrected index matches (Golay error-correction
+  cloud), mints a sequence_idx range per prep_sample, and writes its reads as
+  sorted parts; register-files loads them into `read`.
   Downstream: amplicon, which reads the raw reads unmasked.
 
-  The per-sample barcode roster (`barcode_map`, each entry carrying its
+  The per-prep_sample barcode roster (`barcode_map`, each entry carrying its
   `barcodes_are_rc` provenance flag) is embedded in action_context and
   materialized by the runner (the orchestrator has no DB access). Before
   materializing it, the runner rebuilds the roster from the pre-flight stored on
   the pool and fails the ticket (bad input) if the submitted one differs in any
-  sample, barcode or orientation, or if the pool stores no pre-flight to check
+  prep_sample, barcode or orientation, or if the pool stores no pre-flight to check
   against. `bcl_input_dir` is resolved from the submitted run id server-side; the
   Golay [24,12,8] decode cloud is generated in-job (no vendored table / fixed path).
 
@@ -48,8 +49,8 @@ context_schema:
     amplicon:
       type: boolean
       const: true
-    # per-sample roster; the runner materializes it to a parquet.
-    # barcodes_are_rc is per-sample provenance.
+    # per-prep_sample roster; the runner materializes it to a parquet.
+    # barcodes_are_rc is per-prep_sample provenance.
     barcode_map:
       type: array
       minItems: 1
@@ -107,7 +108,7 @@ steps:
           mem_gb: 32
           walltime: PT2H
 
-  # demux + per-sample ingest in one job. barcode_map and reads_staging_root are
+  # demux + per-prep_sample ingest in one job. barcode_map and reads_staging_root are
   # runner-resolved; convert_dir is the bcl_convert output. cloud generated in-job.
   - step: golay_demux
     step_type: singleton
@@ -120,7 +121,7 @@ steps:
       mem_gb: 32
       walltime: PT4H
 
-  # load the per-sample read parts into the DuckLake `read` table (read/ subdir).
+  # load the per-prep_sample read parts into the DuckLake `read` table (read/ subdir).
   - action: register-files
     inputs: [read_staging_dir]
     outputs: []
