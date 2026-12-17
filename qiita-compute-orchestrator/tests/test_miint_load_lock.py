@@ -2,8 +2,8 @@
 fails at once on any other LOAD error. Why the conflict is waited out is stated at
 `MIINT_LOAD_LOCK_RETRY_DELAYS_S` in `miint.py`.
 
-Each test makes the conflict by having another process hold a lock on the staged
-`miint.duckdb_extension.info`.
+Each test makes the conflict by having another process hold a lock on a staged
+extension's `.info`.
 """
 
 from __future__ import annotations
@@ -33,15 +33,15 @@ with open(sys.argv[1], "r+") as fh:
 """
 
 
-def _staged_info_file() -> Path:
+def _staged_info_file(extension: str) -> Path:
     ext_dir = Path(os.environ[MIINT_EXTENSION_DIRECTORY_VAR])
-    (info,) = ext_dir.glob(f"v{duckdb.__version__}/*/miint.duckdb_extension.info")
+    (info,) = ext_dir.glob(f"v{duckdb.__version__}/*/{extension}.duckdb_extension.info")
     return info
 
 
-def _hold_lock(seconds: float) -> subprocess.Popen:
+def _hold_lock(seconds: float, extension: str = "miint") -> subprocess.Popen:
     holder = subprocess.Popen(
-        [sys.executable, "-c", _HOLD_LOCK, str(_staged_info_file()), str(seconds)],
+        [sys.executable, "-c", _HOLD_LOCK, str(_staged_info_file(extension)), str(seconds)],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -61,10 +61,13 @@ def _retry_warnings(caplog) -> list[logging.LogRecord]:
     return [r for r in caplog.records if r.name == miint.__name__ and r.levelno == logging.WARNING]
 
 
-def test_a_lock_conflict_that_clears_does_not_fail_the_load(fast_backoff, caplog):
+# Both, because a retry repeats every LOAD in `miint_load_sql()`, including one that
+# already succeeded before the other met the lock.
+@pytest.mark.parametrize("extension", ["miint", "httpfs"])
+def test_a_lock_conflict_that_clears_does_not_fail_the_load(extension, fast_backoff, caplog):
     """Another job's lock on the shared `.info` is released half a second in; the LOAD
-    waits it out and the connection comes back with miint loaded."""
-    holder = _hold_lock(0.5)
+    waits it out and the connection comes back with both extensions loaded."""
+    holder = _hold_lock(0.5, extension)
     try:
         with caplog.at_level(logging.WARNING, logger=miint.__name__):
             conn = open_miint_conn()
@@ -104,6 +107,18 @@ def test_a_missing_extension_is_not_retried(fast_backoff, monkeypatch, tmp_path,
         with pytest.raises(duckdb.IOException):
             open_miint_conn()
     assert not _retry_warnings(caplog)
+
+
+def test_a_lock_on_a_database_file_is_not_retried():
+    """A database file opened by two processes raises the same "Could not set lock on
+    file" as the `.info` conflict, and must fail at once (`_is_extension_lock_conflict`
+    says why). The text is DuckDB 2.0.0's, captured from a real conflict."""
+    exc = duckdb.IOException(
+        'IO Error: Could not set lock on file "/scratch/x.duckdb": Conflicting lock is '
+        "held in /usr/bin/python3.14 (PID 4242) by user qiita. See also "
+        "https://duckdb.org/docs/current/connect/concurrency"
+    )
+    assert not miint._is_extension_lock_conflict(exc)
 
 
 def test_each_wait_is_shortened_at_random(monkeypatch):
