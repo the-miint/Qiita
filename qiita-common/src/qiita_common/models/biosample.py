@@ -170,13 +170,15 @@ BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
 
 # A batch's column list is capped too, since a column blank in every row costs
 # nothing in `rows`. The cap admits a legacy Qiita sample template, whose widest
-# public study has 1,731 columns. Each new column is classified, then created
-# as a study field before any biosample INSERT takes the per-owner lock, so it
-# adds to the request's time but not to the lock's; it adds ~26 bytes of
-# request body (test-measured with 14 global biosample fields), ~52 KB at the
-# cap. Measured on an M1 Max laptop against Postgres 17 in Docker: a 30-row
-# file of 717 columns, 704 of them new, 21,510 values, took 0.71 s to report
-# and 3.22 s to approve, creating the 30 biosamples and 704 fields.
+# public study has 1,731 columns. Each new column is classified, then created as
+# a study field before any biosample INSERT takes the per-owner insert lock, so
+# it adds to the request's time but not to how long that lock is held; it adds
+# ~26 bytes of request body (test-measured with 14 global biosample fields),
+# ~52 KB at the cap. Measured on an M1 Max laptop against Postgres 17 in Docker:
+# a 30-row file of 717 columns, 704 of them new, 21,510 values, took 0.71 s to
+# report and 3.22 s to approve, creating the 30 biosamples and 704 fields. A
+# 2-row file of 2,000 new columns took 1.98 s to report and approve, in-process
+# in the route test on the same laptop.
 BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 2_000
 
 BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12
