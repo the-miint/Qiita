@@ -109,16 +109,28 @@ def test_a_missing_extension_is_not_retried(fast_backoff, monkeypatch, tmp_path,
     assert not _retry_warnings(caplog)
 
 
-def test_a_lock_on_a_database_file_is_not_retried():
-    """A database file opened by two processes raises the same "Could not set lock on
-    file" as the `.info` conflict, and must fail at once (`_is_extension_lock_conflict`
-    says why). The text is DuckDB 2.0.0's, captured from a real conflict."""
-    exc = duckdb.IOException(
-        'IO Error: Could not set lock on file "/scratch/x.duckdb": Conflicting lock is '
-        "held in /usr/bin/python3.14 (PID 4242) by user qiita. See also "
-        "https://duckdb.org/docs/current/connect/concurrency"
-    )
-    assert not miint._is_extension_lock_conflict(exc)
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(
+            'IO Error: Could not set lock on file "/scratch/x.duckdb": Conflicting lock '
+            "is held in /usr/bin/python3.14 (PID 4242) by user qiita. See also "
+            "https://duckdb.org/docs/current/connect/concurrency",
+            id="lock-on-a-database-file",
+        ),
+        pytest.param(
+            'IO Error: Cannot open file "/ext/v2.0.0/linux_amd64/'
+            'miint.duckdb_extension.info": Permission denied',
+            id="unreadable-info",
+        ),
+    ],
+)
+def test_an_io_error_that_is_not_a_lock_on_an_info_is_not_retried(message):
+    """Each shares half of the `.info` conflict's text: a database file opened by two
+    processes raises the same "Could not set lock on file", and an unreadable `.info`
+    names the same file. Both must fail at once (`_is_extension_lock_conflict` says
+    why). The texts are DuckDB 2.0.0's, captured from real failures."""
+    assert not miint._is_extension_lock_conflict(duckdb.IOException(message))
 
 
 def test_each_wait_is_shortened_at_random(monkeypatch):
