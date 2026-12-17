@@ -52,7 +52,7 @@ class _AmpliconPreflightRow(NamedTuple):
     `prepped_sample_idx` is the sample's UNIQUE identifier within the preflight
     (amplicon_sample has no surrogate key) and the value used as the
     `sequenced_pool_item_id`. `barcode` + `barcodes_are_rc` are the Golay roster the
-    demux job matches each read's index against; `barcodes_are_rc` is per-sample
+    demux job matches each read's index against; `barcodes_are_rc` is per-prep_sample
     provenance (whether the stored barcode is the reverse complement of the read
     index). `refs.secondary_projects` is populated for controls.
     """
@@ -104,8 +104,8 @@ def _read_amplicon_preflight_rows(
 def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Bundle the golay-demux submission into one operator gesture.
 
-    1-2. POST /sequencing-run + /sequenced-pool — run identity read from the
-         preflight's processing_run; the blob is attached to the pool.
+    1-2. POST /sequencing-run + /sequenced-pool — run identity from the resolved
+         run folder; the blob is attached to the pool.
     3.   For each amplicon_sample: POST the sequenced-sample composer with the
          resolved biosample_idx + study_idx, the operator's prep_protocol_idx, and
          ``sequenced_pool_item_id = str(prepped_sample_idx)``.
@@ -122,7 +122,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     blob_bytes = _read_preflight_blob(args.preflight_blob, parser, flag="--preflight-blob")
     follow_on = _follow_on_from_args(args, parser)
 
-    # Open the preflight locally and pull the per-sample rows before any network
+    # Open the preflight locally and pull the per-prep_sample rows before any network
     # call. Errors here are operator-actionable (parser.error, exit 2).
     preflight_rows = _read_amplicon_preflight_rows(blob_bytes, args.preflight_blob, parser)
 
