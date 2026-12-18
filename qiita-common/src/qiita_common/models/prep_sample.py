@@ -57,7 +57,8 @@ class PrepSampleBulkLinkRequest(BaseModel):
     Exactly one of the two. `prep_sample_idx` names each prep_sample, and the
     request is refused whole when any of them cannot be linked. `sequenced_pool_idx`
     selects the pool's non-retired prep_samples whose biosample is linked to the
-    study, so a pool that holds several studies' samples links only this study's.
+    study, so a pool that holds several studies' prep_samples links only this
+    study's.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -79,9 +80,9 @@ class PrepSampleBulkLinkRequest(BaseModel):
 class PrepSampleBulkLinkResponse(BaseModel):
     """The prep_samples of a bulk link, by outcome, each list ascending: `linked`
     were linked by this request, `already_linked` were linked before it. Under
-    `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples
-    left out because their biosample is not linked to the study; it is always empty
-    for a request that names its prep_samples."""
+    `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples,
+    of those the caller may link, left out because their biosample is not linked to
+    the study; it is always empty for a request that names its prep_samples."""
 
     model_config = ConfigDict(extra="forbid")
 

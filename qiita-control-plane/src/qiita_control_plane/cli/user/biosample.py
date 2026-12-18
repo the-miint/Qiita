@@ -143,21 +143,46 @@ def _handle_prep_sample_bulk_link(args: argparse.Namespace, parser: argparse.Arg
             _build_request, tsv_rows, column, args.tsv_file, parser
         )
     else:
-        link_request = PrepSampleBulkLinkRequest(sequenced_pool_idx=args.sequenced_pool_idx)
+        try:
+            link_request = PrepSampleBulkLinkRequest(sequenced_pool_idx=args.sequenced_pool_idx)
+        except ValidationError as exc:
+            messages = "; ".join(error["msg"] for error in exc.errors())
+            parser.error(f"--sequenced-pool-idx {args.sequenced_pool_idx}: {messages}")
+
+    return _post_bulk_link(
+        args,
+        parser,
+        path=PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY,
+        link_request=link_request,
+        column=PREP_SAMPLE_LINK_COLUMN,
+        noun="prep_samples",
+    )
+
+
+def _post_bulk_link(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    *,
+    path: str,
+    link_request: BaseModel,
+    column: str,
+    noun: str,
+) -> int:
+    """Send a study's bulk-link request to `path` (a PATH_*_BULK_LINK_BY_STUDY under
+    the /study prefix) and print the route's answer. Each refused item is labeled
+    as `column` holds it, and the advice names the items as `noun`."""
 
     def _run(token: str) -> dict | list:
         _common.resolve_study_idx(args, parser, args.base_url, token)
-        bulk_link_path = f"{PATH_STUDY_PREFIX}{PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY}".format(
-            study_idx=args.study_idx
-        )
+        bulk_link_path = f"{PATH_STUDY_PREFIX}{path}".format(study_idx=args.study_idx)
         link_response = _common.call_all_or_nothing(
             "POST",
             args.base_url,
             token,
             bulk_link_path,
             json=link_request.model_dump(mode="json", exclude_none=True),
-            label_for=lambda value: f"{PREP_SAMPLE_LINK_COLUMN}={value}",
-            advice="nothing was linked; fix these prep_samples and re-run.",
+            label_for=lambda value: f"{column}={value}",
+            advice=f"nothing was linked; fix these {noun} and re-run.",
         )
         return link_response
 
@@ -551,21 +576,11 @@ def _handle_biosample_bulk_link(args: argparse.Namespace, parser: argparse.Argum
 
     link_request = _build_values_request(_build_request, tsv_rows, column, args.tsv_file, parser)
 
-    def _run(token: str) -> dict | list:
-        _common.resolve_study_idx(args, parser, args.base_url, token)
-        bulk_link_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_LINK_BY_STUDY}".format(
-            study_idx=args.study_idx
-        )
-        # Each refused value is labeled as the file's column holds it.
-        link_response = _common.call_all_or_nothing(
-            "POST",
-            args.base_url,
-            token,
-            bulk_link_path,
-            json=link_request.model_dump(mode="json"),
-            label_for=lambda value: f"{column}={value}",
-            advice="nothing was linked; fix these values and re-run.",
-        )
-        return link_response
-
-    return _common.run_http_subcommand(_run)
+    return _post_bulk_link(
+        args,
+        parser,
+        path=PATH_BIOSAMPLE_BULK_LINK_BY_STUDY,
+        link_request=link_request,
+        column=column,
+        noun="values",
+    )

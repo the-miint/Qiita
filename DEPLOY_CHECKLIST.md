@@ -20,12 +20,13 @@ _None yet._
 ### 2. One-time host setup
 
 ```bash
-# (#TBD) [admin] BEFORE the deploy: count the prep_samples linked to a public study
-# AND a non-public one. From this deploy on, a prep_sample is readable through any
-# study it is linked to, so these become readable by every signed-in user. Expect 0;
-# if not, decide with the study owners before deploying.
+# (#TBD) [admin] BEFORE the deploy: count the prep_samples linked to more than one
+# study. From this deploy on, a prep_sample is readable through any one study it is
+# linked to, instead of only by callers who read all of them. `public_and_private`
+# become readable by every signed-in user; `private_only` by the readers of each of
+# their studies. If either is not 0, decide with those studies' owners before deploying.
 set -a; . /etc/qiita/control-plane.env; set +a
-psql "$DATABASE_URL" -tAc "SELECT count(*) FROM (SELECT pts.prep_sample_idx FROM qiita.prep_sample_to_study pts JOIN qiita.study s ON s.idx = pts.study_idx WHERE NOT pts.retired GROUP BY pts.prep_sample_idx HAVING bool_or(s.default_tier = 'public') AND NOT bool_and(s.default_tier = 'public')) AS shared"   # 0 (#TBD)
+psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE any_public) AS public_and_private, count(*) FILTER (WHERE NOT any_public) AS private_only FROM (SELECT pts.prep_sample_idx, bool_or(s.default_tier = 'public') AS any_public, bool_and(s.default_tier = 'public') AS all_public FROM qiita.prep_sample_to_study pts JOIN qiita.study s ON s.idx = pts.study_idx WHERE NOT pts.retired GROUP BY pts.prep_sample_idx HAVING count(*) > 1) AS shared WHERE NOT all_public"   # (#TBD)
 ```
 
 ### 3. Migrations

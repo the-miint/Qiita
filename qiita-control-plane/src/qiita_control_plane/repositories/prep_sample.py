@@ -120,6 +120,7 @@ async def fetch_prep_samples_for_study_link(
     linked_biosample_rows = await conn.fetch(
         "SELECT biosample_idx FROM qiita.biosample_to_study"
         " WHERE study_idx = $1 AND biosample_idx = ANY($2::bigint[]) AND NOT retired"
+        # Ordered so that concurrent lockers take these rows in one order
         " ORDER BY biosample_idx FOR SHARE",
         study_idx,
         sorted({row["biosample_idx"] for row in rows}),

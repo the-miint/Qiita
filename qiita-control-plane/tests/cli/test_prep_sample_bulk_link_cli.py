@@ -110,3 +110,19 @@ def test_the_two_selectors_are_exclusive(tmp_path):
             )
         )
     assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("pool", ["0", "-3"])
+def test_a_pool_idx_below_1_is_a_usage_error(monkeypatch, capsys, pool):
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={})
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(_argv("--sequenced-pool-idx", pool))
+
+    outcome = (
+        exc_info.value.code,
+        captured["requests"],
+        "--sequenced-pool-idx" in capsys.readouterr().err,
+    )
+    assert outcome == (2, [], True)

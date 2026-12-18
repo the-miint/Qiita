@@ -311,16 +311,15 @@ of a pool or run) admits a prep_sample when the rule holds on any one study it i
 still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery
 read leaves out a prep_sample that fails it, and a mint or a read of one
 prep_sample refuses. A read under a study's path (`/api/v1/study/{idx}/…`)
-decides on that study alone, which is the same answer for a prep_sample linked
-to it.
+decides on that study alone. Both rules admit a prep_sample linked to a study the
+caller can read.
 
 Access follows the prep_sample, not its biosample. A biosample in a public study
 and a private one can have prep_samples linked to either: those linked to the
 public study are readable by every signed-in caller, and one linked to the
 private study alone only by that study's readers. Linking a prep_sample into
-another study opens it to that study's readers, so the link route
-(`POST /api/v1/study/{idx}/prep-sample/bulk-link`) asks for `admin` on every
-study it is already linked to; its docstring has the rest.
+another study opens it to that study's readers; who may create that link is the
+link route's gate (`POST /api/v1/study/{idx}/prep-sample/bulk-link`).
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may

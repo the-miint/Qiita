@@ -40,7 +40,7 @@ from qiita_common.models import (
 from ..auth.guards import (
     METADATA_BYPASS_ROLE,
     caller_metadata_tiers,
-    require_caller_has_admin_on_all_studies,
+    filter_studies_caller_can_read,
     require_complete_profile,
     require_human,
     require_role_at_least,
@@ -48,6 +48,7 @@ from ..auth.guards import (
     require_study_access,
     require_study_exists,
     resource_not_found_detail,
+    resource_retired_detail,
 )
 from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
@@ -394,10 +395,18 @@ async def patch_prep_sample_field(
     return updated
 
 
+# The one answer for a named prep_sample the caller may not share, whether it is
+# missing, unlinked, or linked to a study they do not administer: telling those
+# apart would tell any study admin which prep_sample idxs exist and where.
+_NOT_SHAREABLE_DETAIL = (
+    "prep_sample {idx} does not exist, or is linked to a study you are not admin on"
+)
+
+
 @study_scoped_router.post(
     PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY,
     status_code=201,
-    responses=error_responses(403, 404)
+    responses=error_responses(404)
     | {422: unprocessable_or("prep_samples could not be linked; detail is an AllOrNothingFailure")},
 )
 async def link_prep_samples_bulk(
@@ -414,25 +423,27 @@ async def link_prep_samples_bulk(
 ) -> PrepSampleBulkLinkResponse:
     """Link existing prep_samples into the path's study, all or nothing.
 
-    A link opens the prep_sample, and everything processed from it, to every
-    reader of the study (`filter_prep_samples_caller_can_read`). So the caller
-    needs `admin` on the path's study AND on every study each prep_sample is
-    already linked to, the gate that composing a sample with secondary studies
-    applies; wet_lab_admin and above need neither. A prep_sample with no active
-    study link is linked only by wet_lab_admin and above, since it has no study
-    whose admin could share it.
+    **Who may link.** A link opens the prep_sample, and everything processed from
+    it, to every reader of the study (`filter_prep_samples_caller_can_read`). So a
+    caller may link only a prep_sample they could already share: `admin` on the
+    path's study and on every study the prep_sample is linked to. A prep_sample with
+    no active link has no study whose admin could share it. wet_lab_admin and above
+    may link any prep_sample.
 
-    `prep_sample_idx` names each prep_sample: one that does not exist, is
-    retired, or whose biosample has no active link to the study (link it first
-    with `biosample bulk-link`) refuses the whole request with a 422 listing each.
-    `sequenced_pool_idx` takes the pool's non-retired prep_samples whose biosample
-    is linked to the study and reports the rest under `not_in_study`; 404 on an
-    unknown pool. Either way, a prep_sample whose link to the study is retired is
-    a 422, and a 403 names a study the caller lacks `admin` on.
+    `prep_sample_idx` names each prep_sample. One the caller may not share gets the
+    same 422 message whether it exists or not, so the route tells nobody which idxs
+    exist or where they are linked. A shareable one that is retired, or whose
+    biosample has no active link to the study (link it first with `biosample
+    bulk-link`), is a 422 too; every problem is listed and nothing is linked.
 
-    201 when any link was created; 200 when every prep_sample was already linked.
+    `sequenced_pool_idx` takes the pool's non-retired prep_samples that the caller
+    may share and whose biosample is linked to the study, and lists the shareable
+    rest under `not_in_study`. Prep_samples the caller may not share are left out of
+    both. 404 on an unknown pool.
+
+    Either way, a prep_sample whose link to the study is retired is a 422. 201 when
+    any link was created; 200 when every prep_sample was already linked.
     """
-    bypasses = user.has_role_at_least(METADATA_BYPASS_ROLE)
     async with tx() as conn:
         if body.sequenced_pool_idx is not None and not await fetch_entity_exists(
             conn, "sequenced_pool", body.sequenced_pool_idx
@@ -448,20 +459,41 @@ async def link_prep_samples_bulk(
             sequenced_pool_idx=body.sequenced_pool_idx,
         )
 
+        # Keep the prep_samples the caller may share
+        links = await fetch_active_study_idxs_by_prep_sample_idx(
+            conn, [c.prep_sample_idx for c in candidates]
+        )
+        if user.has_role_at_least(METADATA_BYPASS_ROLE):
+            shareable = {c.prep_sample_idx: c for c in candidates}
+        else:
+            admin_studies = await filter_studies_caller_can_read(
+                conn,
+                caller=user,
+                study_idxs={s for studies in links.values() for s in studies},
+                min_tier=Tier.ADMIN,
+                bypass_role=METADATA_BYPASS_ROLE,
+            )
+            shareable = {
+                c.prep_sample_idx: c
+                for c in candidates
+                if c.prep_sample_idx in links and admin_studies.issuperset(links[c.prep_sample_idx])
+            }
+
         # Sort the selected prep_samples into those to link and those that cannot be
         problem_by_idx: dict[int, str] = {}
         not_in_study: list[int] = []
         to_link: list[int] = []
         if body.prep_sample_idx is not None:
-            found = {c.prep_sample_idx: c for c in candidates}
             for prep_sample_idx in body.prep_sample_idx:
-                candidate = found.get(prep_sample_idx)
+                candidate = shareable.get(prep_sample_idx)
                 if candidate is None:
-                    problem_by_idx[prep_sample_idx] = resource_not_found_detail(
-                        SampleEntityKind.PREP_SAMPLE, prep_sample_idx
+                    problem_by_idx[prep_sample_idx] = _NOT_SHAREABLE_DETAIL.format(
+                        idx=prep_sample_idx
                     )
                 elif candidate.retired:
-                    problem_by_idx[prep_sample_idx] = f"prep_sample {prep_sample_idx} is retired"
+                    problem_by_idx[prep_sample_idx] = resource_retired_detail(
+                        SampleEntityKind.PREP_SAMPLE, prep_sample_idx
+                    )
                 elif not candidate.biosample_linked:
                     problem_by_idx[prep_sample_idx] = (
                         f"prep_sample {prep_sample_idx}'s biosample is not linked to study"
@@ -470,33 +502,17 @@ async def link_prep_samples_bulk(
                 else:
                     to_link.append(prep_sample_idx)
         else:
-            for candidate in candidates:
+            for prep_sample_idx, candidate in sorted(shareable.items()):
                 if candidate.biosample_linked:
-                    to_link.append(candidate.prep_sample_idx)
+                    to_link.append(prep_sample_idx)
                 else:
-                    not_in_study.append(candidate.prep_sample_idx)
-
-        # Only someone who could already share a prep_sample may link it
-        links = await fetch_active_study_idxs_by_prep_sample_idx(conn, to_link)
-        if not bypasses:
-            for prep_sample_idx in to_link:
-                if prep_sample_idx not in links:
-                    problem_by_idx[prep_sample_idx] = (
-                        f"prep_sample {prep_sample_idx} has no active study link;"
-                        " only a wet_lab_admin can link it"
-                    )
-        await require_caller_has_admin_on_all_studies(
-            conn,
-            caller=user,
-            study_idxs=sorted({s for studies in links.values() for s in studies}),
-            bypass_role=METADATA_BYPASS_ROLE,
-        )
+                    not_in_study.append(prep_sample_idx)
 
         # Insert each link, unless the request is already refused; a pair already
         # linked is skipped
         linked: list[int] = []
         if not problem_by_idx:
-            for prep_sample_idx in to_link:
+            for prep_sample_idx in sorted(to_link):
                 created_at = await insert_entity_to_study(
                     conn,
                     spec=PREP_SAMPLE_METADATA_SPEC,
@@ -510,7 +526,7 @@ async def link_prep_samples_bulk(
 
         # Of those not linked just now, one whose existing link is retired is refused
         linked_set = set(linked)
-        not_linked_now = [i for i in to_link if i not in linked_set]
+        not_linked_now = sorted(i for i in to_link if i not in linked_set)
         existing_links = await fetch_entity_to_study_links_by_entity_idxs(
             conn, spec=PREP_SAMPLE_METADATA_SPEC, study_idx=study_idx, entity_idxs=not_linked_now
         )
@@ -535,8 +551,6 @@ async def link_prep_samples_bulk(
     if not linked:
         response.status_code = 200
     link_response = PrepSampleBulkLinkResponse(
-        linked=linked,
-        already_linked=sorted(not_linked_now),
-        not_in_study=not_in_study,
+        linked=linked, already_linked=not_linked_now, not_in_study=not_in_study
     )
     return link_response

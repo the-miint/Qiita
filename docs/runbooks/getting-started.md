@@ -4,6 +4,8 @@
 with the run's reads stored in Qiita and a job you can watch — one for the whole
 run on Illumina, one per prep_sample on PacBio. Read masking (host-filtering and
 the rest), alignment and feature tables come after this and are covered elsewhere.
+Step 7 is for a study admin or wet_lab_admin sharing prep_samples that are already
+loaded with another group, through a study of its own.
 
 Steps 0 through 4 need nothing but your own account, except preparing the
 preflight for submission at the end of step 4, which needs a `wet_lab_admin`
@@ -785,11 +787,12 @@ operator can do — so take the reason to yours;
 [`fastq-to-parquet-retry-recovery.md`](fastq-to-parquet-retry-recovery.md) is the
 page they will work from.
 
-## 7. Share loaded samples with another study
+## 7. Share loaded prep_samples with another study
 
-Samples already loaded under one study can be shared with a group through a study of
-their own, without loading them again. The group reads what is linked to their study and
-nothing else of the first one.
+Prep_samples already loaded under one study can be shared with a group through a study
+of their own, without loading them again. The group reads the prep_samples linked to
+their study, and what is processed from them, and no other prep_sample of the first
+study.
 
 Access follows each prep_sample's study links: anyone who can read one of the studies a
 prep_sample is linked to can read it and everything processed from it, such as its
@@ -798,11 +801,13 @@ signed-in user, whatever other studies it is in. A biosample's link to a study d
 open its prep_samples.
 
 Linking a prep_sample needs `admin` on the study it goes into and on every study it is
-already in; a `wet_lab_admin` needs neither.
+already in. Linking its biosample needs `admin` on the study it goes into and owning the
+biosample. A `wet_lab_admin` needs none of these, so a `wet_lab_admin` usually does the
+linking.
 
 ```bash
 # The group's study, and its people (each logs in to Qiita once first)
-GROUP=$(qiita study create --title "Group A samples from the 2026 pool")
+GROUP=$(qiita study create --title "Group A prep_samples from the 2026 pool")
 GROUP_IDX=$(jq -r .study_idx <<<"$GROUP")
 qiita study access grant --study-idx "$GROUP_IDX" --email lead@example.org --tier admin
 

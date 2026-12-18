@@ -77,7 +77,7 @@ class Scope(StrEnum):
     # different data. TICKET_DOGET signs a cohort the control plane read out of a
     # work ticket's action_context, which the runner resolver already validated
     # at submit; there is no such upstream for a client-driven request, so this
-    # scope's route resolves the cohort and authorizes each sample at Tier.VIEWER
+    # scope's route resolves the cohort and authorizes each prep_sample at Tier.VIEWER
     # (the control plane's filter_prep_samples_caller_can_read) before signing. Reusing TICKET_DOGET
     # would have put a human PAT on the worker path — and it is deliberately
     # absent from every role ceiling precisely so that cannot happen.

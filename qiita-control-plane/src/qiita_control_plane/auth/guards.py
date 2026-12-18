@@ -444,7 +444,7 @@ def _access_row_allows(
     study's data"), as a comparison at any `min_tier`: the caller's own tier
     (`caller_effective_tier`) must reach it, except that a study whose
     `default_tier` is `public` admits every caller when `min_tier` is `viewer`
-    or below. The every-link condition on a prep_sample is
+    or below. Which studies a prep_sample is read through is
     `filter_prep_samples_caller_can_read`'s.
 
     **The one definition of the study-access comparison**, split from the fetch
@@ -669,12 +669,8 @@ async def filter_prep_samples_caller_can_read(
 
     A prep_sample is readable if the caller passes `min_tier`
     (`_access_row_allows`, a public default included) on ANY study it is still
-    linked to. A link is how a sample is shared with a study's readers, so every
-    study a sample is linked to opens it. What keeps that from being a back door
-    is who may create a link: linking an existing prep_sample into a study needs
-    `admin` on every study it is already linked to (`link_prep_samples_bulk` in
-    routes/prep_sample.py), so a link is made only by someone who could already
-    share the sample.
+    linked to: a link is how a prep_sample is shared with a study's readers. Who
+    may create one is `link_prep_samples_bulk`'s gate (routes/prep_sample.py).
 
     **A prep_sample with no active study link is NOT readable.** It has no study to
     authorize against, and failing open on a data-integrity anomaly is the wrong
@@ -795,8 +791,7 @@ async def require_caller_has_admin_on_all_studies(
 ) -> None:
     """`Tier.ADMIN` form of `require_caller_has_tier_on_all_studies`.
 
-    The authoring routes' gate (sequenced-sample compose, prep_sample-scoped
-    work-ticket submit). Kept as a named entry point rather than folded into
+    The authoring routes' gate. Kept as a named entry point rather than folded into
     its callers so the ADMIN policy stays greppable and its call sites read
     as a policy, not a parameter.
     """
