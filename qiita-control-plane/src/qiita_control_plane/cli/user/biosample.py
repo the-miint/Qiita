@@ -318,8 +318,8 @@ def _exit_with_bulk_import_preview(
 
 _SPLIT_BY_ROWS_ADVICE = "split it by rows into several files and run the command once for each"
 _ONE_ROW_TOO_LARGE_ADVICE = (
-    "its one row is too large to send on its own; ask your Qiita admin, as raising the"
-    " limit needs a change to Qiita itself"
+    "its one row is too large to send on its own; ask your Qiita operator, as raising"
+    " the limit needs a change to Qiita itself"
 )
 
 
@@ -329,7 +329,7 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
     the TSV file named by --output. A file whose report needs approval gets the
     report on stderr and exit 1. A file over the proxy's body limit (HTTP 413)
     gets a message that it is too large and should be split by rows (or, for a
-    file of one row, taken to the Qiita admin), and exit 1. Either way nothing is
+    file of one row, taken to the Qiita operator), and exit 1. Either way nothing is
     created or written."""
     owner_biosample_id_column = args.owner_biosample_id_field_name.strip()
     folded_refused_names = {name.casefold() for name in _REFUSED_OWNER_BIOSAMPLE_ID_COLUMN_NAMES}

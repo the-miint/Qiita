@@ -7513,8 +7513,8 @@ async def test_import_biosamples_bulk_approval_code_matches(ctx):
 async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch, transient_error):
     """Tests the case where creating an approved file's new fields is interrupted
     by a deadlock, a lock wait past the timeout, or a write race (which the field
-    helper answers with its own 503): the route answers the batch's retryable 503
-    with Retry-After, and nothing is created."""
+    helper maps to its own 503): the route answers the batch's retryable 503 with
+    Retry-After, and nothing is created."""
     study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-field-transient")
     new_column = unique_field_name("New")
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
@@ -7525,11 +7525,10 @@ async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch
     approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
 
     async def _interrupted(*args, **kwargs):
-        if isinstance(transient_error, sample_helpers.TransientWriteRaceError):
-            route_helpers.raise_for_transient_write_race(transient_error)
         raise transient_error
 
-    monkeypatch.setattr(routes_biosample, "create_and_map_study_field", _interrupted)
+    # The field's INSERT fails, so `create_and_map_study_field`'s own mapping runs.
+    monkeypatch.setattr(route_helpers, "create_study_field_and_read_back", _interrupted)
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
 

@@ -724,8 +724,8 @@ def test__handle_biosample_bulk_create_refuses_oversized_tsv(monkeypatch, tmp_pa
         (_TSV_TEXT, "split it by rows into several files and run the command once for each"),
         (
             "".join(_TSV_TEXT.splitlines(keepends=True)[:2]),
-            "its one row is too large to send on its own; ask your Qiita admin, as raising"
-            " the limit needs a change to Qiita itself",
+            "its one row is too large to send on its own; ask your Qiita operator, as"
+            " raising the limit needs a change to Qiita itself",
         ),
     ],
     ids=["several-rows", "one-row"],
@@ -735,7 +735,7 @@ def test__handle_biosample_bulk_create_reports_proxy_413(
 ):
     """Tests the case where the proxy refuses the request body as too large (HTTP
     413): the command says so, tells the user to split a file of several rows by
-    rows, or to ask the admin about a file of one row, exits 1, and writes no
+    rows, or to ask the operator about a file of one row, exits 1, and writes no
     output file."""
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json={}, status=413, whoami_idx=42)

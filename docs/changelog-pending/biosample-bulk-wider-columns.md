@@ -40,7 +40,7 @@
 - **`qiita biosample bulk-create` says a file is too large when the server answers 413
   (#1103).** It printed the proxy's response through the generic HTTP error; it now says
   the file is larger than the server accepts and to split it by rows, or, for a file of
-  one row, to ask the Qiita admin, and exits 1.
+  one row, to ask the Qiita operator, and exits 1.
 - **`qiita biosample bulk-create` waits as long as the gateway for the import to answer
   (#1103).** It gave up after the CLI's 10 s default, while the server went on and
   committed the batch: a 2,000-row file of 12 new columns took 17.9 s to approve on a
@@ -57,4 +57,7 @@
   owner held the lock, and the bulk import's 503 said it waited on another import or edit
   for this owner, but imports for one owner share that lock. The single import's now says
   a concurrent change held a lock; the bulk import's says that a concurrent change
-  interrupted the batch.
+  interrupted the batch. That bulk 503 now answers every transient failure in the bulk
+  import: a deadlock in the batched metadata write, which carried the single import's
+  wording, and a write that lost a race with a concurrent delete while creating the new
+  fields or writing the metadata, which said "a concurrent delete raced your … write".
