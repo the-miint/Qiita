@@ -31,6 +31,7 @@ from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     Platform,
     WorkTicketState,
+    check_legacy_idx,
 )
 from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS, DataTypeThresholdKind
 
@@ -330,6 +331,7 @@ async def insert_sequenced_pool(
     run_preflight_filename: str | None = None,
     created_by_idx: int,
     extra_metadata: dict[str, Any] | None = None,
+    idx: int | None = None,
 ) -> tuple[int, bool]:
     """Find-or-create a row in qiita.sequenced_pool keyed on the preflight
     *content* — ``(sequencing_run_idx, run_preflight_sha256)`` via the partial
@@ -344,7 +346,8 @@ async def insert_sequenced_pool(
 
     The no-preflight case (both blob and filename NULL) is outside the
     partial index's predicate, so the insert always succeeds and returns
-    ``(new_idx, True)``. The schema CHECK
+    ``(new_idx, True)``. That case refuses an explicit ``idx``: without a
+    preflight, a retry has nothing to match the row that it wrote. The schema CHECK
     ``sequenced_pool_run_preflight_pair_consistent`` enforces that blob
     and filename are co-populated.
 
@@ -363,20 +366,45 @@ async def insert_sequenced_pool(
     non-arbiter unique index, so DO NOTHING fires before the filename index can
     raise. Keep the content index as the ON CONFLICT target if you touch this.)
 
+    ``idx=None`` mints the idx from the identity. An explicit ``idx`` must lie in
+    the band reserved below LEGACY_IDX_RESERVED_CEILING (see ``check_legacy_idx``).
+    A same-content pool
+    that already exists at a different idx is a PayloadMismatch, so a reuse never
+    answers a different idx than the one asked for.
+
     Raises:
-      PayloadMismatch: a same-content row exists but extra_metadata disagrees,
-        or the filename collides with a different-content pool.
+      ValueError: an explicit ``idx`` outside the reserved band, or with no
+        preflight.
+      PayloadMismatch: a same-content row exists but extra_metadata disagrees, or
+        it sits at a different idx than the explicit one, or the filename collides
+        with a different-content pool.
+      asyncpg.UniqueViolationError: an explicit ``idx`` already in use
+        (``sequenced_pool_pkey``).
       asyncpg.ForeignKeyViolationError: bad sequencing_run_idx.
       asyncpg.CheckViolationError: half-populated preflight pair.
       asyncpg.PostgresError: other constraint failures.
     """
+    check_legacy_idx("sequenced_pool", idx)
+    if idx is not None and run_preflight_blob is None:
+        raise ValueError("an explicit sequenced_pool idx requires a run preflight")
+    columns = (
+        "sequencing_run_idx, run_preflight_blob, run_preflight_filename,"
+        " extra_metadata, created_by_idx"
+    )
+    values = "$1, $2, $3, $4::jsonb, $5"
+    if idx is None:
+        insert = f"INSERT INTO qiita.sequenced_pool ({columns}) VALUES ({values})"
+        idx_args: tuple[int, ...] = ()
+    else:
+        # idx is GENERATED ALWAYS, so an explicit value needs OVERRIDING SYSTEM VALUE.
+        insert = (
+            f"INSERT INTO qiita.sequenced_pool (idx, {columns}) OVERRIDING SYSTEM VALUE"
+            f" VALUES ($6, {values})"
+        )
+        idx_args = (idx,)
     try:
         inserted_idx = await conn.fetchval(
-            "INSERT INTO qiita.sequenced_pool ("
-            "    sequencing_run_idx, run_preflight_blob, run_preflight_filename,"
-            "    extra_metadata, created_by_idx"
-            ") VALUES ($1, $2, $3, $4::jsonb, $5)"
-            " ON CONFLICT (sequencing_run_idx, run_preflight_sha256)"
+            insert + " ON CONFLICT (sequencing_run_idx, run_preflight_sha256)"
             "   WHERE run_preflight_sha256 IS NOT NULL"
             " DO NOTHING"
             " RETURNING idx",
@@ -385,6 +413,7 @@ async def insert_sequenced_pool(
             run_preflight_filename,
             _encode_jsonb(extra_metadata),
             created_by_idx,
+            *idx_args,
         )
     except asyncpg.UniqueViolationError as exc:
         # The content index this ON CONFLICT targets did not fire, but the
@@ -427,6 +456,8 @@ async def insert_sequenced_pool(
         existing["extra_metadata"],
         extra_metadata,
     )
+    if idx is not None and existing["idx"] != idx:
+        raise PayloadMismatch("sequenced_pool_idx", existing["idx"], idx)
     return (existing["idx"], False)
 
 

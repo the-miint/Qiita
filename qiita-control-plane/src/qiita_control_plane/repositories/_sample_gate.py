@@ -4,19 +4,19 @@
 
 from __future__ import annotations
 
-from typing import Literal, get_args
-
 import asyncpg
+from qiita_common.actions import AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE
 
 from . import require_transaction
 
-GateTable = Literal["qiita.amplicon_sample", "qiita.sylph_sample"]
+# The gate tables the helpers below act on.
+RUN_GATE_TABLES = (AMPLICON_SAMPLE_TABLE, SYLPH_SAMPLE_TABLE)
 
 
 async def open_gate_rows_pending(
     conn: asyncpg.Connection,
     *,
-    table: GateTable,
+    table: str,
     processing_idx: int,
     prep_sample_idxs: list[int],
     pending: str,
@@ -29,8 +29,10 @@ async def open_gate_rows_pending(
     'completed' stays, since that run's rows are already in the lake and a later run
     finding none for the prep_sample must not remove them. `pending` and `no_data` are
     the gate's own state constants (`gate_state_literal`)."""
-    if table not in get_args(GateTable):
-        raise ValueError(f"{table!r} is not a gate table; have {get_args(GateTable)}")
+    if table not in RUN_GATE_TABLES:
+        raise ValueError(
+            f"{table!r} is not a gate table these helpers act on; have {RUN_GATE_TABLES}"
+        )
     require_transaction(conn)
     await conn.execute(
         f"INSERT INTO {table} (processing_idx, prep_sample_idx, state)"
@@ -42,3 +44,29 @@ async def open_gate_rows_pending(
         pending,
         no_data,
     )
+
+
+async def lock_run_and_read_gate(
+    conn: asyncpg.Connection, *, table: str, processing_idx: int, prep_sample_idxs: list[int]
+) -> dict[int, str | None]:
+    """Each of `prep_sample_idxs`' state in `table` under the run, None for a prep_sample
+    with no row. First holds the run's `qiita.processing` row `FOR SHARE`: a status
+    change (`processing.transition_processing_status`) UPDATEs that row, so the run's
+    status cannot change before a mint the caller runs next in the same transaction."""
+    if table not in RUN_GATE_TABLES:
+        raise ValueError(
+            f"{table!r} is not a gate table these helpers act on; have {RUN_GATE_TABLES}"
+        )
+    require_transaction(conn)
+    await conn.execute(
+        "SELECT 1 FROM qiita.processing WHERE processing_idx = $1 FOR SHARE", processing_idx
+    )
+    cohort = sorted(set(prep_sample_idxs))
+    rows = await conn.fetch(
+        f"SELECT prep_sample_idx, state FROM {table}"
+        " WHERE processing_idx = $1 AND prep_sample_idx = ANY($2::bigint[])",
+        processing_idx,
+        cohort,
+    )
+    states = {r["prep_sample_idx"]: r["state"] for r in rows}
+    return {idx: states.get(idx) for idx in cohort}

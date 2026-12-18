@@ -1,8 +1,9 @@
 """qiita user CLI — read-only processing-run subcommands.
 
 `qiita processing list` / `show` / `samples` are the client-side answer to "which
-assembly run is this, and are its samples ready to submit against?" — the
-questions that otherwise need a psql shell on the deploy host and DATABASE_URL.
+processing run is this (an assembly, an amplicon denoise, a sylph profile), and are
+its prep_samples done?" — the questions that otherwise need a psql shell on the deploy
+host and DATABASE_URL.
 A `processing_idx` is a required input to `align-denovo` (the runner reads it as
 `assembly_processing_idx`). The reads sit in this CLI because they are
 credentialed API calls the server's own scope guard gates, which is the
@@ -67,8 +68,8 @@ def _list_processing_prep_samples(
     sequenced_pool_idx: int | None,
 ) -> dict:
     """GET /api/v1/processing/{processing_idx}/prep-sample. Returns one row per
-    sample assembled under this run, with the `assembly_sample` gate state a
-    submission is admitted or refused on."""
+    prep_sample processed under this run, with its state in the run's per-sample gate
+    (for an assembly run, the state a de novo alignment is admitted or refused on)."""
     sub_path = PATH_PROCESSING_PREP_SAMPLE.format(processing_idx=processing_idx)
     return _common.call(
         "GET",
@@ -80,7 +81,7 @@ def _list_processing_prep_samples(
 
 
 def _handle_processing_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """List assembly runs with their sample tallies. Filter by
+    """List processing runs with their prep_sample tallies. Filter by
     --sequenced-pool-idx to separate the several identities one pool can carry;
     `routes/processing.py` states what separates them."""
     return _common.run_http_subcommand(
@@ -95,17 +96,17 @@ def _handle_processing_list(args: argparse.Namespace, parser: argparse.ArgumentP
 
 
 def _handle_processing_show(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Print one run's params, so what a set of contigs was assembled from is
-    quotable without reading `qiita.processing` directly."""
+    """Print one run's params, so what a run's output was made from is quotable
+    without reading `qiita.processing` directly."""
     return _common.run_http_subcommand(
         lambda t: _get_processing(args.base_url, t, args.processing_idx)
     )
 
 
 def _handle_processing_samples(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """List the samples assembled under one run, each with its `assembly_sample`
-    gate state. What a submission does with each state is mapped in
-    `runner/_alignment.py`, over the contract on
+    """List the prep_samples processed under one run, each with its state in the
+    run's per-sample gate. For an assembly run, what a submission does with each state
+    is mapped in `runner/_alignment.py`, over the contract on
     `repositories.assembly.fetch_assembly_sample_state`."""
     return _common.run_http_subcommand(
         lambda t: _list_processing_prep_samples(

@@ -79,6 +79,7 @@ from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
 )
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
+from qiita_common.sylph_constants import SYLPH_REFERENCE_PARAMETER
 from qiita_common.work_ticket_constants import (
     FORCE_RESUBMIT_EXPLANATION,
 )
@@ -181,6 +182,8 @@ from .sequencing import (
 from .stored_feature_table import (
     SELECT_KEY_CHOICES,
     SELECT_METHOD_CHOICES,
+    SELECT_VALUE_CHOICES,
+    SELECT_VALUE_HELP,
     _handle_feature_table_select,
 )
 from .study import (
@@ -1575,11 +1578,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # `processing list` / `show` / `samples` — the mask twin. See
     # `cli/user/processing.py` for which identity these discover and why.
-    p_processing = sub.add_parser("processing", help="Assembly-run discovery (read-only)")
+    p_processing = sub.add_parser(
+        "processing", help="Processing-run discovery: assembly, amplicon, sylph (read-only)"
+    )
     p_processing_sub = p_processing.add_subparsers(dest="processing_cmd", required=True)
     p_processing_list = p_processing_sub.add_parser(
         "list",
-        help="List assembly runs with their per-run prep_sample tallies (GET /processing)",
+        help="List processing runs with their per-run prep_sample tallies (GET /processing)",
     )
     p_processing_list.add_argument(
         "--sequenced-pool-idx",
@@ -1589,7 +1594,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_list.add_argument(
         "--prep-sample-idx",
         type=int,
-        help="Only runs this prep_sample was assembled under",
+        help="Only runs this prep_sample was processed under",
     )
     p_processing_list.add_argument(
         "--status",
@@ -1600,7 +1605,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_processing_show = p_processing_sub.add_parser(
         "show",
-        help="Print one run's assembly config (GET /processing/{processing_idx})",
+        help="Print one run's config (GET /processing/{processing_idx})",
     )
     p_processing_show.add_argument("--processing-idx", type=int, required=True)
     p_processing_show.set_defaults(handler=_handle_processing_show)
@@ -1608,7 +1613,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_samples = p_processing_sub.add_parser(
         "samples",
         help=(
-            "List the prep_samples assembled under one run, with their assembly state"
+            "List the prep_samples processed under one run, with their state in its gate"
             " (GET /processing/{processing_idx}/prep-sample)"
         ),
     )
@@ -2019,6 +2024,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="The method whose stored values make the table.",
     )
     p_ft_select.add_argument(
+        "--value",
+        choices=SELECT_VALUE_CHOICES,
+        help=(
+            "Which of the method's stored values the table carries; needed when the method"
+            f" stores more than one ({SELECT_VALUE_HELP})."
+        ),
+    )
+    p_ft_select.add_argument(
         "--parameter",
         action="append",
         metavar="KEY=VALUE",
@@ -2026,8 +2039,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
             " do not, the refusal lists the ones found to choose from. A reference setting"
-            f" ({SORTMERNA_REFERENCE_PARAMETER}) takes its name and version as JSON:"
-            f""" {SORTMERNA_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
+            f" ({SORTMERNA_REFERENCE_PARAMETER}, {SYLPH_REFERENCE_PARAMETER}) takes its name"
+            " and version as JSON:"
+            f""" {SYLPH_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
@@ -2061,7 +2075,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Keep only the features that the --taxonomy reference classifies at one rank or"
-            " more, in the table, its sequences and its lineage. Done on this machine, on"
+            " more, in the table, its sequences (if any) and its lineage. Done on this machine, on"
             " the table it downloaded; the identifier map still names every column, and"
             " the manifest records how many features were dropped."
         ),
@@ -2084,7 +2098,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Where to write the table. The rest of the bundle is named after it:"
             " <stem>.exported-identifier.json, <stem>.manifest.json,"
-            " <stem>.sequences.parquet and, with --taxonomy, <stem>.taxonomy.parquet."
+            " <stem>.sequences.parquet for a method whose features are sequences and, with"
+            " --taxonomy, <stem>.taxonomy.parquet."
         ),
     )
     p_ft_select.set_defaults(handler=_handle_feature_table_select)
@@ -2672,8 +2687,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Submit anyway when a COMPLETED bcl-convert ticket already exists"
-            f" for this pool, instead of being refused. {FORCE_RESUBMIT_EXPLANATION}"
+            "Submit anyway when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool, instead of"
+            f" being refused. {FORCE_RESUBMIT_EXPLANATION}"
         ),
     )
     p_submit_bcl.set_defaults(handler=_handle_submit_bcl_convert)
@@ -2914,17 +2930,20 @@ def _build_parser() -> argparse.ArgumentParser:
             "Bundled operator gesture for the golay-demux workflow (Rapid 16S):"
             " mint (or reuse) a sequencing-run row, attach a sequenced-pool with"
             " the preflight blob, and submit ONE pool-scoped golay-demux ticket"
-            " over the run resolved from --instrument-run-id."
+            " over the run resolved from --instrument-run-id (or, in FASTQ mode, one"
+            " golay-demux-fastq ticket over the named FASTQs)."
         ),
         description=(
             "Submit a golay-demux work-ticket end-to-end. The run folder is resolved"
             " from --instrument-run-id server-side; the ticket converts it with a"
             " dummy sheet (every decodable read to Undetermined, the Golay I1 emitted)"
-            " and demuxes on the Golay barcode. The per-sample Golay barcode_map is"
-            " read from the preflight's amplicon_sample rows and carried in"
+            " and demuxes on the Golay barcode. In FASTQ mode (--index-reads) nothing is"
+            " resolved and a golay-demux-fastq ticket demuxes the named FASTQs. The"
+            " per-prep_sample Golay barcode_map is read from the preflight's"
+            " amplicon_sample rows and carried in"
             " action_context; at run time the runner re-checks it against the"
             " preflight stored on the pool and fails the ticket if it differs. Run +"
-            " pool are find-or-create and the per-sample roster is create-missing, so a"
+            " pool are find-or-create and the per-prep_sample roster is create-missing, so a"
             " re-run after a partial failure converges without operator cleanup."
         ),
     )
@@ -2934,7 +2953,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "The sequencing run id (the BCL run-folder name / RunInfo.xml <Run Id>)."
             " The control plane resolves it to the run folder and reads the instrument"
-            " identity from RunInfo.xml; the submitter never names a host path."
+            " identity from RunInfo.xml, so the submitter names no host path. In FASTQ"
+            " mode it is recorded as given."
         ),
     )
     p_submit_golay.add_argument(
@@ -2962,10 +2982,39 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Re-submit even when a COMPLETED golay-demux ticket already exists for"
-            " this pool (a re-run re-registers the pool's reads into the lake —"
-            " DuckLake has no uniqueness). Requires wet_lab_admin or system_admin."
+            "Re-submit even when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool (a re-run"
+            " re-registers the pool's reads into the lake — DuckLake has no"
+            " uniqueness). Requires wet_lab_admin or system_admin."
         ),
+    )
+    p_submit_golay.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        default=None,
+        help=(
+            "Create (or reuse) the pool at this explicit idx, in the band reserved"
+            f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
+            " Qiita. system_admin only. Omitted: a new pool's idx is minted."
+        ),
+    )
+    fastq = p_submit_golay.add_argument_group(
+        "FASTQ mode",
+        "For a run whose multiplexed FASTQs already exist and that has no BCL folder"
+        " (such as one carried over from legacy Qiita). --instrument-run-id is then"
+        " taken as given rather than resolved to a run folder, and the ticket is"
+        " golay-demux-fastq. The paths are absolute host paths, inside the directories"
+        " that the deploy allows ingest from (PATH_INGEST_ROOTS).",
+    )
+    fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
+    fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
+    fastq.add_argument(
+        "--reverse-reads", default=None, help="The reverse-read (R2) FASTQ, if the run has one."
+    )
+    fastq.add_argument(
+        "--instrument-model",
+        default=None,
+        help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
     )
     _add_follow_on_args(p_submit_golay)
     p_submit_golay.set_defaults(handler=_handle_submit_golay_demux)
@@ -3278,7 +3327,8 @@ def _build_parser() -> argparse.ArgumentParser:
             " `fully_processed` is set when every sequenced_sample is ingested and"
             " processed, and at least one has stored reads; `ingest_complete` and"
             " `complete` (host-masking) report the two stages alone. `demux_state` is"
-            " the pool's bcl-convert or golay-demux ticket's state, `not_applicable`"
+            " the state of the pool's demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq), `not_applicable`"
             " for a pool loaded without one. Compute-on-read: it never drifts when a"
             " sequenced_sample is re-processed, withdrawn, or deleted."
         ),

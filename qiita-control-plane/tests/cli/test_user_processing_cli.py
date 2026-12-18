@@ -42,7 +42,12 @@ _LIST_BODY = {
 _ROSTER_BODY = {
     "processing_idx": 42,
     "samples": [
-        {"prep_sample_idx": 7, "biosample_accession": "SAMN00000000", "assembly_state": "completed"}
+        {
+            "prep_sample_idx": 7,
+            "biosample_accession": "SAMN00000000",
+            "gate_state": "completed",
+            "assembly_state": "completed",
+        }
     ],
     "count": 1,
     "truncated": False,

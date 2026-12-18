@@ -18,11 +18,16 @@ from pathlib import Path
 
 import httpx
 import pytest
+from qiita_common.actions import GOLAY_DEMUX_FASTQ_ACTION_ID
+from qiita_common.auth_constants import SystemRole
 
 from qiita_control_plane.cli import _common
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import main
-from qiita_control_plane.cli.user.amplicon import _read_amplicon_preflight_rows
+from qiita_control_plane.cli.user.amplicon import (
+    _GOLAY_DEMUX_FASTQ_ACTION_VERSION,
+    _read_amplicon_preflight_rows,
+)
 from qiita_control_plane.testing.parser import RaisingParser
 
 _RUN_ID = "20260925_SL00377_0008_ASC2267726-SC3"
@@ -98,7 +103,8 @@ def _stub_submit_flow(monkeypatch, captured: dict) -> None:
             return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
         if url.endswith("/auth/whoami"):
-            return resp(200, {"kind": "human", "principal_idx": 7})
+            role = captured.get("system_role", SystemRole.SYSTEM_ADMIN)
+            return resp(200, {"kind": "human", "principal_idx": 7, "system_role": role})
         if url.endswith("/run-folder/inspect"):
             return resp(
                 200,
@@ -317,4 +323,138 @@ def test_submit_golay_demux_requires_run_id(monkeypatch, build_amplicon_prefligh
             ]
         )
     assert ei.value.code == 2  # argparse required-arg exit code
+    assert captured["requests"] == []
+
+
+# ---------------------------------------------------------------------------
+# FASTQ mode: a run with multiplexed FASTQs and no BCL folder
+# ---------------------------------------------------------------------------
+
+_LEGACY_RUN_ID = "140618_M01918_0116_000000000-A7G0W"
+_FASTQ = {
+    "--index-reads": "/qmounts/qiita_data/raw_data/771_barcodes.fastq.gz",
+    "--forward-reads": "/qmounts/qiita_data/raw_data/771_R1.fastq.gz",
+    "--reverse-reads": "/qmounts/qiita_data/raw_data/771_R2.fastq.gz",
+    "--instrument-model": "Illumina MiSeq",
+}
+
+
+def _fastq_argv(db, **flags: str | None) -> list[str]:
+    merged = {**_FASTQ, **flags}
+    extra = [x for flag, value in merged.items() if value is not None for x in (flag, value)]
+    argv = _golay_argv(db, *extra)
+    argv[argv.index(_RUN_ID)] = _LEGACY_RUN_ID
+    return argv
+
+
+def test_submit_golay_demux_fastq_mode_submits_golay_demux_fastq(
+    monkeypatch, build_amplicon_preflight
+):
+    """FASTQ mode resolves no run folder: the run row carries the submitted id and
+    model, and the one ticket is golay-demux-fastq carrying the three paths."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight())) == 0
+
+    assert not [r for r in captured["requests"] if r["url"].endswith("/run-folder/inspect")]
+    (run_post,) = [
+        r
+        for r in captured["requests"]
+        if r["method"] == "POST" and r["url"].rstrip("/").endswith("/sequencing-run")
+    ]
+    assert run_post["json"]["instrument_run_id"] == _LEGACY_RUN_ID
+    assert run_post["json"]["instrument_model"] == "Illumina MiSeq"
+
+    body = _golay_ticket_body(captured)
+    assert (body["action_id"], body["action_version"]) == (
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
+        _GOLAY_DEMUX_FASTQ_ACTION_VERSION,
+    )
+    ctx = body["action_context"]
+    assert {k: v for k, v in ctx.items() if k != "barcode_map"} == {
+        "index_reads_path": _FASTQ["--index-reads"],
+        "forward_reads_path": _FASTQ["--forward-reads"],
+        "reverse_reads_path": _FASTQ["--reverse-reads"],
+    }
+    assert len(ctx["barcode_map"]) == 181
+
+
+def test_submit_golay_demux_fastq_mode_single_end(monkeypatch, build_amplicon_preflight):
+    """Without --reverse-reads the context carries no reverse path."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight(), **{"--reverse-reads": None})) == 0
+    assert "reverse_reads_path" not in _golay_ticket_body(captured)["action_context"]
+
+
+def test_submit_golay_demux_sends_the_explicit_pool_idx(monkeypatch, build_amplicon_preflight):
+    """--sequenced-pool-idx rides on the pool create body."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "1123"]
+    assert main(argv) == 0
+    (pool_post,) = [
+        r
+        for r in captured["requests"]
+        if r["method"] == "POST" and r["url"].endswith("/sequenced-pool")
+    ]
+    assert pool_post["json"]["sequenced_pool_idx"] == 1123
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ({"--index-reads": None}, "requires --index-reads"),
+        ({"--forward-reads": None}, "--index-reads requires --forward-reads"),
+        ({"--instrument-model": None}, "--index-reads requires --instrument-model"),
+        ({"--forward-reads": "R1.fastq.gz"}, "forward-reads must be absolute"),
+    ],
+    ids=["paths-without-index", "no-forward", "no-model", "relative-path"],
+)
+def test_submit_golay_demux_fastq_mode_refuses_an_incomplete_set(
+    monkeypatch, build_amplicon_preflight, capsys, flags, message
+):
+    """A partial or relative FASTQ set is refused before any network call."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    with pytest.raises(SystemExit) as exc:
+        main(_fastq_argv(build_amplicon_preflight(), **flags))
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert captured["requests"] == []
+
+
+@pytest.mark.parametrize("system_role", [SystemRole.WET_LAB_ADMIN, "future_role", None], ids=str)
+def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
+    monkeypatch, build_amplicon_preflight, capsys, system_role
+):
+    """--sequenced-pool-idx from anyone but a system_admin (a wet_lab_admin, a role
+    this CLI does not know, or none) is refused after whoami and before the run
+    POST, so nothing is created."""
+    captured: dict = {"system_role": system_role}
+    _stub_submit_flow(monkeypatch, captured)
+    argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "1123"]
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "--sequenced-pool-idx requires system_admin" in err
+    assert (
+        "you have no system role" if system_role is None else f"your role: {system_role}"
+    ) in err
+    assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
+
+
+def test_submit_golay_demux_refuses_a_pool_idx_outside_the_band(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """An out-of-band --sequenced-pool-idx is a parser error (exit 2) before any
+    network call, not a traceback."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    argv = _fastq_argv(build_amplicon_preflight()) + ["--sequenced-pool-idx", "0"]
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+    assert "invalid --sequenced-pool-idx" in capsys.readouterr().err
     assert captured["requests"] == []

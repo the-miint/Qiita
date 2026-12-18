@@ -185,6 +185,11 @@ GOLAY_DEMUX_ACTION_ID = "golay-demux"
 # `{prep_sample_idx, barcode, barcodes_are_rc}` entry per prep_sample.
 GOLAY_DEMUX_BARCODE_MAP_KEY = "barcode_map"
 
+# golay-demux for a run that has its multiplexed FASTQs but no BCL folder
+# (workflows/golay-demux-fastq/<version>.yaml): the same Golay demux, reading the
+# index / forward / reverse FASTQs named in action_context. Same roster key.
+GOLAY_DEMUX_FASTQ_ACTION_ID = "golay-demux-fastq"
+
 # The ENA download (workflows/download-ena-study/<version>.yaml): one
 # sequenced_pool-scoped ticket stores the pool's runs, read from its live membership.
 DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"
@@ -232,6 +237,12 @@ INGEST_ACTIONS = (
     ),
     IngestAction(
         GOLAY_DEMUX_ACTION_ID, IngestScope.POOL, GOLAY_DEMUX_BARCODE_MAP_KEY, proves_empty=True
+    ),
+    IngestAction(
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
+        IngestScope.POOL,
+        GOLAY_DEMUX_BARCODE_MAP_KEY,
+        proves_empty=True,
     ),
     IngestAction(DOWNLOAD_ENA_STUDY_ACTION_ID, IngestScope.POOL, None, proves_empty=False),
 )
@@ -611,6 +622,20 @@ def action_threads_processing_idx(steps: Iterable[WorkflowEntry]) -> bool:
     )
 
 
+ASSEMBLY_SAMPLE_TABLE = "qiita.assembly_sample"
+AMPLICON_SAMPLE_TABLE = "qiita.amplicon_sample"
+SYLPH_SAMPLE_TABLE = "qiita.sylph_sample"
+
+# Each finalize action that closes a processing-keyed per-sample gate, to the gate's
+# table. The /processing reads take the union of these tables
+# (`repositories.processing.SAMPLE_GATES`).
+PROCESSING_GATE_TABLES: dict[LibraryPrimitive, str] = {
+    LibraryPrimitive.FINALIZE_ASSEMBLY_SAMPLE: ASSEMBLY_SAMPLE_TABLE,
+    LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: AMPLICON_SAMPLE_TABLE,
+    LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: SYLPH_SAMPLE_TABLE,
+}
+
+
 class ActionDefinition(BaseModel):
     """Top-level action definition. YAML is source-of-truth; the sync routine
     upserts the YAML-authoritative columns into qiita.action.
@@ -766,6 +791,25 @@ class ActionDefinition(BaseModel):
                     f" {PROCESSING_IDX_BINDING!r} through some step's `params:` — the"
                     " gate row is keyed on the processing_idx that threading mints"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _at_most_one_processing_gate(self) -> ActionDefinition:
+        # The /processing reads count and list a run's prep_samples from the union of
+        # the processing-keyed gates (`repositories.processing.SAMPLE_GATES`), which
+        # holds only while a run's rows are in one of them: a workflow declaring two
+        # gate actions would count each of its prep_samples twice.
+        declared = sorted(
+            {
+                e.name
+                for e in self.steps
+                if isinstance(e, WorkflowAction) and e.name in PROCESSING_GATE_TABLES
+            }
+        )
+        if len(declared) > 1:
+            raise ValueError(
+                f"an action may declare one per-sample processing gate; this declares {declared}"
+            )
         return self
 
     @model_validator(mode="after")

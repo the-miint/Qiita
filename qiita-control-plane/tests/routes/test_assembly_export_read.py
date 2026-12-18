@@ -338,9 +338,15 @@ async def test_roster_lists_the_samples_a_viewer_may_read(ctx, export):
         {
             "prep_sample_idx": s["a"],
             "biosample_accession": export["accession"],
+            "gate_state": "completed",
             "assembly_state": "completed",
         },
-        {"prep_sample_idx": s["b"], "biosample_accession": None, "assembly_state": "pending"},
+        {
+            "prep_sample_idx": s["b"],
+            "biosample_accession": None,
+            "gate_state": "pending",
+            "assembly_state": "pending",
+        },
     ]
     assert body["count"] == 2
 

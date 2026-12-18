@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_SEQUENCING_RUN_SEQUENCED_POOL
+from qiita_common.models import LEGACY_IDX_RESERVED_CEILING
 
 from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_teardown import delete_idxs
@@ -489,3 +490,184 @@ async def test_create_sequenced_pool_no_preflight_always_creates_201(ctx):
     r2 = await _post_pool(ctx["wet"], ctx, run_idx)
     assert r2.status_code == 201, r2.text
     assert r1.json()["sequenced_pool_idx"] != r2.json()["sequenced_pool_idx"]
+
+
+# ===========================================================================
+# Explicit sequenced_pool_idx — the band reserved for legacy Qiita preps
+# ===========================================================================
+
+
+async def _free_reserved_pool_idx(pool) -> int:
+    """An idx in the reserved band that no sequenced_pool holds. Picked at random
+    rather than lowest-free so tests running at once do not reach for the same one."""
+    idx = await pool.fetchval(
+        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
+        " WHERE NOT EXISTS (SELECT 1 FROM qiita.sequenced_pool WHERE idx = i)"
+        " ORDER BY random() LIMIT 1",
+        LEGACY_IDX_RESERVED_CEILING,
+    )
+    assert idx is not None, "every sequenced_pool_idx in the reserved band is taken"
+    return idx
+
+
+async def test_create_sequenced_pool_system_admin_explicit_idx_lands_there(ctx):
+    """A system_admin's explicit sequenced_pool_idx is the row's idx."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-admin")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"explicit-idx-preflight"),
+        run_preflight_filename="preflight.db",
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["sequenced_pool_idx"] == pool_idx
+    row = await ctx["pool"].fetchrow(
+        "SELECT sequencing_run_idx, run_preflight_filename FROM qiita.sequenced_pool"
+        " WHERE idx = $1",
+        pool_idx,
+    )
+    assert dict(row) == {"sequencing_run_idx": run_idx, "run_preflight_filename": "preflight.db"}
+
+
+async def test_create_sequenced_pool_explicit_idx_below_system_admin_403(ctx):
+    """An explicit sequenced_pool_idx is system_admin only; wet_lab_admin, which
+    passes the run-creator guard, still may not choose the idx."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-wet")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(
+        ctx["wet"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"wet-preflight"),
+        run_preflight_filename="wet.db",
+    )
+    assert resp.status_code == 403, resp.text
+    assert "requires system_admin" in resp.json()["detail"]
+    assert (
+        await ctx["pool"].fetchval("SELECT 1 FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+        is None
+    )
+
+
+async def test_create_sequenced_pool_explicit_idx_in_use_409(ctx):
+    """A second pool at the same explicit idx trips sequenced_pool_pkey: 409."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-dup")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    first = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"first"),
+        run_preflight_filename="first.db",
+    )
+    assert first.status_code == 201, first.text
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"second"),
+        run_preflight_filename="second.db",
+    )
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "sequenced_pool_idx already in use"
+
+
+async def test_create_sequenced_pool_explicit_idx_same_content_reuses_200(ctx):
+    """Resubmitting the same preflight at the same explicit idx reuses the pool."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-reuse")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    body = {
+        "sequenced_pool_idx": pool_idx,
+        "run_preflight_blob": _b64(b"same-content"),
+        "run_preflight_filename": "preflight.db",
+    }
+    first = await _post_pool(ctx["admin"], ctx, run_idx, **body)
+    assert first.status_code == 201, first.text
+    again = await _post_pool(ctx["admin"], ctx, run_idx, **body)
+    assert again.status_code == 200, again.text
+    assert again.json()["sequenced_pool_idx"] == pool_idx
+
+
+async def test_create_sequenced_pool_same_content_at_other_idx_409(ctx):
+    """The same preflight already pooled at one idx is not answered for another:
+    409 naming sequenced_pool_idx, with the existing and the asked-for idx."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-moved")
+    first = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        run_preflight_blob=_b64(b"pooled-once"),
+        run_preflight_filename="preflight.db",
+    )
+    assert first.status_code == 201, first.text
+    other_idx = await _free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=other_idx,
+        run_preflight_blob=_b64(b"pooled-once"),
+        run_preflight_filename="preflight.db",
+    )
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == {
+        "conflicting_field": "sequenced_pool_idx",
+        "existing_value": first.json()["sequenced_pool_idx"],
+        "supplied_value": other_idx,
+    }
+
+
+@pytest.mark.parametrize("sequenced_pool_idx", [0, LEGACY_IDX_RESERVED_CEILING])
+async def test_create_sequenced_pool_explicit_idx_outside_band_422(ctx, sequenced_pool_idx):
+    """0 and the ceiling are outside the band (the ceiling is the identity's first
+    value)."""
+    run_idx = await _seed_sequencing_run(ctx, f"idx-outside-{sequenced_pool_idx}")
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=sequenced_pool_idx,
+        run_preflight_blob=_b64(b"outside-band"),
+        run_preflight_filename="outside.db",
+    )
+    assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.parametrize("sequenced_pool_idx", [True, 12.0, "12"])
+async def test_create_sequenced_pool_explicit_idx_must_be_a_json_integer_422(
+    ctx, sequenced_pool_idx
+):
+    """A bool, float or numeric string is not taken as an idx."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-strict")
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=sequenced_pool_idx,
+        run_preflight_blob=_b64(b"strict"),
+        run_preflight_filename="strict.db",
+    )
+    assert resp.status_code == 422, resp.text
+
+
+async def test_create_sequenced_pool_explicit_idx_without_preflight_422(ctx):
+    """An explicit idx needs the pre-flight that a resent body is matched on."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-no-preflight")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    assert resp.status_code == 422, resp.text
+    assert "requires run_preflight_blob" in resp.text
+
+
+async def test_create_sequenced_pool_without_idx_mints_above_reserved_band(ctx):
+    """A minted pool idx is at or above LEGACY_IDX_RESERVED_CEILING."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-minted")
+    resp = await _post_pool(ctx["wet"], ctx, run_idx)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["sequenced_pool_idx"] >= LEGACY_IDX_RESERVED_CEILING

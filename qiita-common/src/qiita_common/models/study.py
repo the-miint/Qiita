@@ -3,7 +3,16 @@
 from enum import StrEnum
 from typing import Annotated, ClassVar, Literal, get_args
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 from qiita_common.models._base import (
     LookupEmail,
@@ -26,6 +35,26 @@ _STUDY_ACCESSION_MAX = 50
 LEGACY_IDX_RESERVED_CEILING = 25_000
 
 
+# An explicit idx in the reserved band, as a request body carries it: a JSON integer,
+# not a bool, float or numeric string.
+LegacyIdx = Annotated[StrictInt, Field(gt=0, lt=LEGACY_IDX_RESERVED_CEILING)]
+_LEGACY_IDX = TypeAdapter(LegacyIdx)
+
+
+def check_legacy_idx(entity: str, idx: int | None) -> None:
+    """Raise ValueError when an explicit `idx` lies outside the reserved band
+    [1, LEGACY_IDX_RESERVED_CEILING); None (mint one) passes. The database does
+    not enforce the band, so a writer of an explicit idx calls this."""
+    if idx is None:
+        return
+    try:
+        _LEGACY_IDX.validate_python(idx)
+    except ValidationError:
+        raise ValueError(
+            f"explicit {entity} idx must be in [1, {LEGACY_IDX_RESERVED_CEILING}), got {idx}"
+        ) from None
+
+
 class StudyCreate(BaseModel):
     """Body for POST /api/v1/study — create a study.
 
@@ -45,7 +74,7 @@ class StudyCreate(BaseModel):
     # body the server did not read in full.
     model_config = ConfigDict(extra="forbid")
 
-    study_idx: Annotated[int, Field(gt=0, lt=LEGACY_IDX_RESERVED_CEILING)] | None = None
+    study_idx: LegacyIdx | None = None
     title: str = Field(min_length=1, max_length=_STUDY_TITLE_MAX)
     owner_idx: Annotated[int, Field(gt=0)] | None = None
     principal_investigator_idx: Annotated[int, Field(gt=0)] | None = None

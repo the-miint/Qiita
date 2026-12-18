@@ -122,6 +122,33 @@ def test_duplicate_step_names_rejected():
     assert "duplicate step name" in str(exc_info.value)
 
 
+def test_two_per_sample_processing_gates_rejected():
+    """A run's prep_samples are read from the one gate its workflow declares, so a
+    workflow declaring two would have each counted twice. Control: one gate, with the
+    same threading, is accepted."""
+    from qiita_common.actions import ActionDefinition
+
+    step = {
+        "step_type": StepType.SINGLETON,
+        "container": "img:1",
+        "entrypoint": "/opt/qiita/x.sh",
+        "params": {"processing_idx": "processing_idx"},
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    }
+    kwargs = _minimal_action_kwargs()
+    kwargs["steps"] = [
+        {"step": "run", **step},
+        {"action": "finalize-assembly-sample"},
+        {"action": "finalize-sylph-sample"},
+    ]
+    with pytest.raises(ValidationError) as exc_info:
+        ActionDefinition(**kwargs)
+    assert "one per-sample processing gate" in str(exc_info.value)
+
+    kwargs["steps"] = [{"step": "run", **step}, {"action": "finalize-assembly-sample"}]
+    assert ActionDefinition(**kwargs).steps[-1].name == "finalize-assembly-sample"
+
+
 @pytest.mark.parametrize("gate", ["finalize-assembly-sample", "finalize-sylph-sample"])
 def test_processing_keyed_gate_without_a_threaded_processing_idx_rejected(gate):
     """An action declaring a gate keyed on `processing_idx` must thread it
@@ -1027,6 +1054,7 @@ def test_ingest_registry_derives_its_id_sets():
         DOWNLOAD_ENA_STUDY_ACTION_ID,
         FASTQ_TO_PARQUET_ACTION_ID,
         GOLAY_DEMUX_ACTION_ID,
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
         INGEST_ACTIONS,
         PER_SAMPLE_INGEST_ACTION_IDS,
         POOL_DEMUX_ACTION_IDS,
@@ -1034,7 +1062,11 @@ def test_ingest_registry_derives_its_id_sets():
 
     per_sample = {FASTQ_TO_PARQUET_ACTION_ID, BAM_TO_PARQUET_ACTION_ID}
     assert set(PER_SAMPLE_INGEST_ACTION_IDS) == per_sample
-    assert set(POOL_DEMUX_ACTION_IDS) == {BCL_CONVERT_ACTION_ID, GOLAY_DEMUX_ACTION_ID}
+    assert set(POOL_DEMUX_ACTION_IDS) == {
+        BCL_CONVERT_ACTION_ID,
+        GOLAY_DEMUX_ACTION_ID,
+        GOLAY_DEMUX_FASTQ_ACTION_ID,
+    }
     by_id = {a.action_id: a for a in INGEST_ACTIONS}
     assert len(by_id) == len(INGEST_ACTIONS)
     assert by_id[DOWNLOAD_ENA_STUDY_ACTION_ID].proves_empty is False
