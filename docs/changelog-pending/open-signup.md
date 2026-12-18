@@ -10,8 +10,8 @@
   in the action's audience, whoever's pool it named. It now admits the pool's creator, or
   a caller with `admin` on every study the pool's active prep_samples (non-retired, not
   ENA-flagged: the ones a pool job reads) are linked to;
-  `wet_lab_admin` and above, as before, submit on any pool. A pool linked to no study
-  admits only its creator, and a `public` study admits reads of its data, not jobs on it.
-  Others get a `403`, and an unknown pool a `404`. A redrive of a pool ticket
+  `wet_lab_admin` and above, as before, submit on any pool. A pool with no prep_samples,
+  or with an active one linked to no study, admits only its creator, and a `public`
+  study admits reads of its data, not jobs on it. Others get a `403`, and an unknown pool a `404`. A redrive of a pool ticket
   (`POST /api/v1/work-ticket/{idx}/run`) runs the same check against the caller who
   redrives it.

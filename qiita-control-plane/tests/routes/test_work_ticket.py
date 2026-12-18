@@ -44,6 +44,7 @@ from qiita_common.models import (
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
 from qiita_control_plane.testing.db_seeds import (
+    retire_prep_sample_to_study_link,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
@@ -1354,6 +1355,41 @@ async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
         403,
         f"caller does not own sequenced_pool {pool_idx}",
     )
+    assert passed.status_code == 202, passed.text
+
+
+async def test_submit_pool_with_an_unlinked_active_member_is_403_to_all_but_its_creator(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    second_pool_member,
+):
+    """`admin` on the study of every linked member does not admit a pool that also
+    holds an active prep_sample linked to no study: only its creator submits on it."""
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    second_idx, second_study = second_pool_member
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+    await retire_prep_sample_to_study_link(
+        postgres_pool, prep_sample_idx=second_idx, study_idx=second_study, retired_by_idx=owner_idx
+    )
+
+    refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == f"caller does not own sequenced_pool {pool_idx}"
+
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+    passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert passed.status_code == 202, passed.text
 
 

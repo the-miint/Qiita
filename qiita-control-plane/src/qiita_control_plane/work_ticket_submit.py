@@ -382,9 +382,10 @@ async def _check_sequenced_pool_access(
 
     Every other refusal is the one 403 that names only the pool the caller sent:
     naming the study they lack would tell them which study a pool they cannot read
-    belongs to. A pool with no linked study admits only its creator, and a study's
-    `public` default does not count: it admits reads of the study's data, not jobs
-    that write results over it.
+    belongs to. A pool with an active member linked to no study admits only its
+    creator, as no study's admin answers for that member; an empty pool likewise. A
+    study's `public` default does not count: it admits reads of the study's data,
+    not jobs that write results over it.
 
     Policy is "caller had access at submit time", as for
     `_check_prep_sample_study_access`.
@@ -413,7 +414,8 @@ async def _check_sequenced_pool_access(
         min_tier=Tier.ADMIN,
         bypass_role=SystemRole.WET_LAB_ADMIN,
     )
-    if not study_idxs or admin_studies != study_idxs:
+    unlinked = any(idx not in links for idx in members)
+    if not study_idxs or unlinked or admin_studies != study_idxs:
         raise_for_owned_resource_refusal(
             OwnedResourceRefusal.NOT_OWNED,
             resource_label="sequenced_pool",

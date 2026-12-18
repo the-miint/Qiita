@@ -52,8 +52,9 @@ async def fetch_active_study_idxs_by_prep_sample_idx(
 
     A sample with no active link is **absent from the mapping**, not present
     with an empty list — the caller must decide what an unlinked sample means,
-    and the two gates that ask differ. The work-ticket submit gate lets it pass;
-    the alignment read gate denies it, because failing open on a data-integrity
+    and the gates that ask differ. The prep_sample work-ticket gate lets it pass;
+    the sequenced_pool work-ticket gate refuses a pool holding one; the alignment
+    read gate denies it, because failing open on a data-integrity
     anomaly is the wrong default when the question is "may this person read
     this".
 
