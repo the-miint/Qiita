@@ -52,7 +52,8 @@
   refused at its last row took 37.5 s to report and approve before, and 10.8 s after
   (route test against Postgres 17 in Docker, M1 Max).
 - **A bulk or single biosample import that times out on a lock no longer blames another
-  import (#1103).** The single import's 503 said another import for the same owner held
-  the lock, and the bulk import's said it waited on another import or edit for this
-  owner, but imports for one owner share that lock; both now say a concurrent change
-  held a lock or deadlocked.
+  import (#1103).** The single import's lock-wait 503 said another import for the same
+  owner held the lock, and the bulk import's 503 said it waited on another import or edit
+  for this owner, but imports for one owner share that lock. The single import's now says
+  a concurrent change held a lock; the bulk import's says a concurrent change, a
+  deadlock or a lock held too long, interrupted the batch.

@@ -3743,8 +3743,9 @@ def _near_match_key(name: str) -> str:
 
 
 def _beats(ratio: float, floor: float | None) -> bool:
-    """Return whether a near-match ratio reaches the cutoff and, when a column's
-    kept matches are full (`floor` is the farthest of them), is higher than it."""
+    """Return whether a near-match ratio, or an upper bound on one, reaches the
+    cutoff and, when a column's kept matches are full (`floor` is the farthest of
+    them), is higher than it."""
     return ratio >= NEAR_MATCH_MIN_SIMILARITY and (floor is None or ratio > floor)
 
 
@@ -3768,7 +3769,7 @@ def _near_matches_by_column(
         for heap, column_key in zip(closest, column_keys, strict=True):
             # A later candidate displaces a kept match only with a higher ratio, and
             # real_quick_ratio and quick_ratio are upper bounds on the ratio, so a
-            # pair whose bound is no higher than the cutoff, or than the farthest
+            # pair whose bound is below the cutoff, or no higher than the farthest
             # kept match once the heap is full, is skipped before the ratio is
             # computed.
             floor = heap[0][0] if len(heap) == NEAR_MATCH_MAX_PER_NAME else None

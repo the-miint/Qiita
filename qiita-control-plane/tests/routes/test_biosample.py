@@ -7289,23 +7289,25 @@ async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
     assert links == 0
 
 
+@pytest.mark.parametrize("disputed", [0, 2, 5])
 async def test_bulk_import_row_refused_only_by_the_batch_is_written_and_the_rest_batched(
-    ctx, monkeypatch
+    ctx, monkeypatch, disputed
 ):
-    """The batch refuses any entries that include row 2, while the per-value path
-    accepts it. Row 2 is found by halving and written value by value, the rows
-    after it go back to the batch, and every row's value is stored."""
+    """The batch refuses any entries that include one row, the first, a middle or
+    the last, while the per-value path accepts it. That row is found by halving
+    and written value by value, the rows after it go back to the batch, and every
+    row's value is stored."""
     per_value = _spy_per_value_writes(monkeypatch)
     real_batch = routes_biosample.insert_new_entities_metadata_batch
 
     async def refuse_row_2(*args, entries, **kwargs):
-        if any(value == "depth 2" for _, resolved in entries for _, value in resolved):
+        if any(value == f"depth {disputed}" for _, resolved in entries for _, value in resolved):
             return False
         return await real_batch(*args, entries=entries, **kwargs)
 
     monkeypatch.setattr(routes_biosample, "insert_new_entities_metadata_batch", refuse_row_2)
     study_idx, field_name, field_idx = await _seed_study_with_unique_field(
-        ctx, suffix="bulk-disagree", unique_in_study=False
+        ctx, suffix=f"bulk-disagree-{disputed}", unique_in_study=False
     )
     wet_idx = ctx["wet_session"]["principal_idx"]
     rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), [f"R{i}" for i in range(6)])
@@ -7321,7 +7323,7 @@ async def test_bulk_import_row_refused_only_by_the_batch_is_written_and_the_rest
         field_idx,
     )
     assert (per_value, [(r["biosample_idx"], r["value_text"]) for r in stored]) == (
-        [biosample_idxs[2]],
+        [biosample_idxs[disputed]],
         [(idx, f"depth {i}") for i, idx in enumerate(biosample_idxs)],
     )
 
@@ -7516,10 +7518,7 @@ async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
 
-    expected_detail = (
-        "the batch waited on another import or edit on this study or for this owner"
-        " and was interrupted; nothing was stored — resubmit the identical request"
-    )
+    expected_detail = routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
     outcome = (resp.status_code, resp.json(), resp.headers.get("Retry-After"))
     assert outcome == (503, {"detail": expected_detail}, "1")
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)
