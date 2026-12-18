@@ -1243,15 +1243,16 @@ async def _submit_pool(
 def _pool_refusal(pool_idx: int, *, no_study_answers: bool) -> str:
     """The pool gate's 403 detail, written out here so a test pins its text."""
     pool_label = f"{ScopeTargetKind.SEQUENCED_POOL.value} {pool_idx}"
-    in_use = "prep_samples in use (not retired, not ENA-flagged)"
+    in_use = "prep_samples in use (not retired, not withdrawn at ENA)"
+    roles = "a wet_lab_admin or a system_admin"
     if no_study_answers:
         return (
-            f"{pool_label} has no {in_use}, or one linked to no study: only its creator,"
-            " a wet_lab_admin or a system_admin may submit on it"
+            f"{pool_label} has no {in_use}, or has one that is linked to no study: only"
+            f" its creator, {roles} may submit on it"
         )
     return (
-        f"submitting on {pool_label} needs admin on every study its {in_use} are linked"
-        " to, or to be its creator, a wet_lab_admin or a system_admin"
+        f"only a caller with admin on every study that the {in_use} of {pool_label} are"
+        f" linked to, its creator, {roles} may submit on it"
     )
 
 
