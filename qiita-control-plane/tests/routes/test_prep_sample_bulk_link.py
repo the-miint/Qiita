@@ -3,7 +3,6 @@ opens: a reader of the study it links into reads the prep_sample, while its othe
 studies stay as they were."""
 
 import asyncio
-import contextlib
 import secrets
 
 import pytest
@@ -397,8 +396,16 @@ async def test_a_biosample_link_retirement_waits_for_the_link_checked_against_it
         )
         await tr.commit()
         committed = True
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(retire, 10)
+        # Released, the retirement goes through: nothing refuses retiring a
+        # biosample link that a prep_sample link stands beside
+        await asyncio.wait_for(retire, 10)
+        retired = await db.fetchval(
+            "SELECT retired FROM qiita.biosample_to_study"
+            " WHERE biosample_idx = $1 AND study_idx = $2",
+            w["bs_1"],
+            w["group"],
+        )
+        assert retired is True
     finally:
         if not committed:
             await tr.rollback()

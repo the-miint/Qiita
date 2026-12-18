@@ -816,7 +816,8 @@ qiita study access grant --study-idx "$GROUP_IDX" --email lead@example.org --tie
 qiita biosample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-biosamples.tsv
 
 # Then their prep_samples: every prep_sample on the pool whose biosample is now in the
-# study, with the rest listed under not_in_study ...
+# study, with the others you may link listed under not_in_study; prep_samples you may
+# not link are left out ...
 qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --sequenced-pool-idx <pool>
 # ... or a TSV with a prep_sample_idx column, all or nothing
 qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-prep-samples.tsv

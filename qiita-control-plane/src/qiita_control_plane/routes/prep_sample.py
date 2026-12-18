@@ -395,12 +395,11 @@ async def patch_prep_sample_field(
     return updated
 
 
-# The one answer for a named prep_sample the caller may not share, whether it is
-# missing, unlinked, or linked to a study they do not administer: telling those
-# apart would tell any study admin which prep_sample idxs exist and where.
-_NOT_SHAREABLE_DETAIL = (
-    "prep_sample {idx} does not exist, or is linked to a study you are not admin on"
-)
+# The one answer, below the bypass role, for a named prep_sample the caller may not
+# share, whether it is missing, unlinked, or linked to a study they do not
+# administer: telling those apart would tell any study admin which prep_sample idxs
+# exist and where.
+_NOT_SHAREABLE_DETAIL = "prep_sample {idx} does not exist, or you may not share it"
 
 
 @study_scoped_router.post(
@@ -463,7 +462,8 @@ async def link_prep_samples_bulk(
         links = await fetch_active_study_idxs_by_prep_sample_idx(
             conn, [c.prep_sample_idx for c in candidates]
         )
-        if user.has_role_at_least(METADATA_BYPASS_ROLE):
+        bypasses = user.has_role_at_least(METADATA_BYPASS_ROLE)
+        if bypasses:
             shareable = {c.prep_sample_idx: c for c in candidates}
         else:
             admin_studies = await filter_studies_caller_can_read(
@@ -487,8 +487,10 @@ async def link_prep_samples_bulk(
             for prep_sample_idx in body.prep_sample_idx:
                 candidate = shareable.get(prep_sample_idx)
                 if candidate is None:
-                    problem_by_idx[prep_sample_idx] = _NOT_SHAREABLE_DETAIL.format(
-                        idx=prep_sample_idx
+                    problem_by_idx[prep_sample_idx] = (
+                        resource_not_found_detail(SampleEntityKind.PREP_SAMPLE, prep_sample_idx)
+                        if bypasses
+                        else _NOT_SHAREABLE_DETAIL.format(idx=prep_sample_idx)
                     )
                 elif candidate.retired:
                     problem_by_idx[prep_sample_idx] = resource_retired_detail(
