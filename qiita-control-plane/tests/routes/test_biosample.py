@@ -7094,7 +7094,12 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
 
 @pytest.mark.parametrize(
     "exc",
-    [asyncpg.DeadlockDetectedError("probe"), asyncpg.QueryCanceledError("probe")],
+    [
+        asyncpg.DeadlockDetectedError("probe"),
+        asyncpg.QueryCanceledError("probe"),
+        sample_helpers.TransientWriteRaceError(row_label="probe", slot_summary="probe"),
+    ],
+    ids=["deadlock", "query-canceled", "write-race"],
 )
 async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
     """A transient DB error raised from the phase-2 batched metadata write (a
@@ -7496,13 +7501,19 @@ async def test_import_biosamples_bulk_approval_code_matches(ctx):
 
 @pytest.mark.parametrize(
     "transient_error",
-    [asyncpg.DeadlockDetectedError("probe"), TimeoutError(), asyncpg.QueryCanceledError("probe")],
-    ids=["deadlock", "timeout", "query-canceled"],
+    [
+        asyncpg.DeadlockDetectedError("probe"),
+        TimeoutError(),
+        asyncpg.QueryCanceledError("probe"),
+        sample_helpers.TransientWriteRaceError(row_label="probe", slot_summary="probe"),
+    ],
+    ids=["deadlock", "timeout", "query-canceled", "write-race"],
 )
 async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch, transient_error):
     """Tests the case where creating an approved file's new fields is interrupted
-    by a deadlock or a lock wait past the timeout: the route answers the batch's
-    retryable 503 with Retry-After, and nothing is created."""
+    by a deadlock, a lock wait past the timeout, or a write race (which the field
+    helper answers with its own 503): the route answers the batch's retryable 503
+    with Retry-After, and nothing is created."""
     study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-field-transient")
     new_column = unique_field_name("New")
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
@@ -7513,6 +7524,8 @@ async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch
     approved_payload = {**payload, "approval_code": preview.json()["detail"]["approval_code"]}
 
     async def _interrupted(*args, **kwargs):
+        if isinstance(transient_error, sample_helpers.TransientWriteRaceError):
+            route_helpers.raise_for_transient_write_race(transient_error)
         raise transient_error
 
     monkeypatch.setattr(routes_biosample, "create_and_map_study_field", _interrupted)

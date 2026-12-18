@@ -718,20 +718,34 @@ def test__handle_biosample_bulk_create_refuses_oversized_tsv(monkeypatch, tmp_pa
     assert (exc_info.value.code, methods) == (2, ["GET"])
 
 
-def test__handle_biosample_bulk_create_reports_proxy_413(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("tsv_text", "advice"),
+    [
+        (_TSV_TEXT, "split it by rows into several files and run the command once for each"),
+        (
+            "".join(_TSV_TEXT.splitlines(keepends=True)[:2]),
+            "its one row is too large to send on its own; ask your Qiita admin, as raising"
+            " the limit needs a change to Qiita itself",
+        ),
+    ],
+    ids=["several-rows", "one-row"],
+)
+def test__handle_biosample_bulk_create_reports_proxy_413(
+    monkeypatch, tmp_path, capsys, tsv_text, advice
+):
     """Tests the case where the proxy refuses the request body as too large (HTTP
-    413): the command says so, tells the user to split the file by rows, exits
-    1, and writes no output file."""
+    413): the command says so, tells the user to split a file of several rows by
+    rows, or to ask the admin about a file of one row, exits 1, and writes no
+    output file."""
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json={}, status=413, whoami_idx=42)
 
     with pytest.raises(SystemExit) as exc_info:
-        main(_bulk_create_argv(_write_tsv_file(tmp_path)))
+        main(_bulk_create_argv(_write_tsv_file(tmp_path, tsv_text)))
 
     expected = (
         1,
-        "error: the file is larger than the server accepts (HTTP 413); split it by rows"
-        " into several files and run the command once for each\n",
+        f"error: the file is larger than the server accepts (HTTP 413); {advice}\n",
         False,
     )
     actual = (

@@ -819,7 +819,7 @@ async def import_biosamples_bulk(
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
-        # A wait on another transaction's field insert is the batch's transient 503.
+        # A transient failure while creating the new fields is the batch's 503.
         async with _bulk_transient_errors():
             await _create_new_column_fields(
                 conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers

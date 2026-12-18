@@ -316,13 +316,21 @@ def _exit_with_bulk_import_preview(
     sys.exit(1)
 
 
+_SPLIT_BY_ROWS_ADVICE = "split it by rows into several files and run the command once for each"
+_ONE_ROW_TOO_LARGE_ADVICE = (
+    "its one row is too large to send on its own; ask your Qiita admin, as raising the"
+    " limit needs a change to Qiita itself"
+)
+
+
 def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Create one biosample per row of a TSV file on a study, in one
     all-or-nothing request, then write each created biosample's identifiers to
     the TSV file named by --output. A file whose report needs approval gets the
     report on stderr and exit 1. A file over the proxy's body limit (HTTP 413)
-    gets a message that it is too large and should be split by rows, and exit
-    1. Either way nothing is created or written."""
+    gets a message that it is too large and should be split by rows (or, for a
+    file of one row, taken to the Qiita admin), and exit 1. Either way nothing is
+    created or written."""
     owner_biosample_id_column = args.owner_biosample_id_field_name.strip()
     folded_refused_names = {name.casefold() for name in _REFUSED_OWNER_BIOSAMPLE_ID_COLUMN_NAMES}
     if owner_biosample_id_column.casefold() in folded_refused_names:
@@ -356,10 +364,9 @@ def _handle_biosample_bulk_create(args: argparse.Namespace, parser: argparse.Arg
         bulk_path = f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_BULK_BY_STUDY}".format(
             study_idx=args.study_idx
         )
-        with _common.exit_on_proxy_body_limit(
-            "the file",
-            advice="split it by rows into several files and run the command once for each",
-        ):
+        # Splitting by rows cannot shrink a file of one row.
+        advice = _ONE_ROW_TOO_LARGE_ADVICE if len(tsv_rows) == 1 else _SPLIT_BY_ROWS_ADVICE
+        with _common.exit_on_proxy_body_limit("the file", advice=advice):
             created_raw = _common.call_with_structured_refusal(
                 "POST",
                 args.base_url,
