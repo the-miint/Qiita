@@ -208,9 +208,8 @@ def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
 
 
 def test_write_read_parts_pooled_scans_only_its_prep_samples_row_groups(tmp_path, monkeypatch):
-    """Every scan of golay's pooled intermediate in a part's write carries the
-    `prep_sample_idx` filter, so its row groups are pruned on it. A scan left to the
-    join's dynamic `sequence_index` filter reads the whole pool."""
+    """Every scan of a pooled intermediate in a part's write carries the
+    `prep_sample_idx` filter."""
     src = tmp_path / "demuxed.parquet"
     _write_source(
         src,

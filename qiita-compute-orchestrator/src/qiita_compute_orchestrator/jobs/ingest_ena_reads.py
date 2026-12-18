@@ -55,8 +55,8 @@ Gotchas specific to the ENA source:
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
   bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
   reads without the check is stored, and the run recorded `fastq_md5_skipped`
-  (`_md5_skipped`), unless the run's copy is not compared with the Portal's counts
-  either (`_fetch`).
+  (`_md5_skipped`), except a copy whose pairs are not compared with the Portal's
+  counts (`_fetch`).
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -320,10 +320,10 @@ class _SourceRefused(Exception):
 
 
 def _portal_read_counts(spots: int, paired: int) -> set[int]:
-    """The Portal `read_count` values that agree with `spots`, `paired` of them with a
-    mate: the spot count or, for a run with pairs, the read count, since ENA counts reads
-    for some paired runs submitted to it (ERR13302205: `read_count` 216,058, NCBI's
-    108,029 spots, equal bases)."""
+    """The Portal `read_count` values that agree with a run of `spots` spots, of which
+    `paired` have a mate: the spot count or, for a run with pairs, the read count, since
+    ENA counts reads for some paired runs submitted to it (ERR13302205: `read_count`
+    216,058, NCBI's 108,029 spots, equal bases)."""
     return {spots, spots + paired}
 
 
@@ -867,8 +867,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 # unpaired spots that the Portal counts, with no option to read them
                 # (duckdb-miint#529; which files it reads:
                 # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
-                # Every other copy is compared. Such a copy is stored only when miint
-                # checked its md5s, so no copy is stored with neither check.
+                # Such a copy is stored only when miint checked its md5s.
                 uncounted = source is DownloadSource.ENA and pairs_only and portal.fastq_files > 2
                 if uncounted and md5_skipped:
                     raise _SourceRefused(

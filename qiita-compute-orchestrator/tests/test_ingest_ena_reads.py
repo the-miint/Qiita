@@ -1801,27 +1801,6 @@ def test_a_run_whose_portal_rows_disagree_is_refused(
     assert "read_count 1 and base_count 8" in failed["failure_reason"]
 
 
-def test_a_run_whose_portal_rows_disagree_only_on_layout_is_refused(
-    fake_mint, portal_searches, monkeypatch, tmp_path
-):
-    """Rows that agree on counts but not on `library_layout` and FASTQ count are refused
-    too: which reads the run keeps (`_stores_pairs_only`) would follow the row order."""
-    counts, extra_rows, _ = portal_searches
-    counts["SRR001"] = (2, 12, "PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz")
-    extra_rows["SRR001"] = [("SRR001", 2, 12, "SINGLE", "h/SRR001.fastq.gz")]
-    monkeypatch.setattr(
-        ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory({"SRR001": _ENA_ROWS})
-    )
-
-    with pytest.raises(BackendFailure) as exc:
-        _run(_inputs(tmp_path, [(10, "SRR001")]), tmp_path / "ws")
-
-    assert fake_mint == []
-    assert exc.value.kind == FailureKind.BAD_INPUT
-    assert "library_layout PAIRED, 2 FASTQs" in exc.value.reason
-    assert "library_layout SINGLE, 1 FASTQs" in exc.value.reason
-
-
 @pytest.mark.parametrize(
     ("row", "extra", "stated"),
     [
@@ -1841,7 +1820,9 @@ def test_a_run_whose_portal_rows_disagree_only_on_layout_is_refused(
 def test_portal_rows_that_differ_in_one_field_are_refused(
     fake_mint, portal_searches, monkeypatch, tmp_path, row, extra, stated
 ):
-    """Each of `library_layout` and the FASTQ count alone makes two rows two answers."""
+    """Rows that agree on counts but differ in `library_layout` alone, or in FASTQ count
+    alone, are refused: which reads the run keeps (`_stores_pairs_only`) would follow the
+    row order."""
     counts, extra_rows, _ = portal_searches
     counts["SRR001"] = (2, 12, *row)
     extra_rows["SRR001"] = [("SRR001", 2, 12, *extra)]
@@ -1853,6 +1834,7 @@ def test_portal_rows_that_differ_in_one_field_are_refused(
         _run(_inputs(tmp_path, [(10, "SRR001")]), tmp_path / "ws")
 
     assert fake_mint == []
+    assert exc.value.kind == FailureKind.BAD_INPUT
     assert all(s in exc.value.reason for s in stated)
 
 
@@ -2351,16 +2333,18 @@ def test_a_short_ena_copy_of_a_two_file_paired_run_is_refused(fake_mint, monkeyp
     assert fake_mint == []
 
 
-@pytest.mark.parametrize("read_count", [2, 99], ids=["counts-agree", "counts-disagree"])
+@pytest.mark.parametrize(
+    ("read_count", "bases"), [(2, 16), (99, 999)], ids=["counts-agree", "counts-disagree"]
+)
 def test_enas_uncompared_pairs_read_without_an_md5_are_refused(
-    fake_mint, monkeypatch, tmp_path, read_count
+    fake_mint, monkeypatch, tmp_path, read_count, bases
 ):
     """ENA's pairs of a three-FASTQ paired run are not compared with the Portal's counts,
     so a copy miint also read without an md5 check would have neither check: it is
     refused, whatever the Portal's counts."""
     _Sources(
         ena={"SRR001": _ENA_PAIRS},
-        portal={"SRR001": (read_count, 999, "PAIRED", 3)},
+        portal={"SRR001": (read_count, bases, "PAIRED", 3)},
         md5_skipped={"SRR001"},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
