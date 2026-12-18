@@ -256,6 +256,8 @@ from qiita_common.models.output_equivalence import (
 from qiita_common.models.prep_sample import (
     PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
     PREP_SAMPLE_STUDY_FIELD_IDX_WIRE,
+    PrepSampleBulkLinkRequest,
+    PrepSampleBulkLinkResponse,
     PrepSampleGlobalFieldResponse,
     PrepSampleStudyFieldCreateRequest,
     PrepSampleStudyFieldResponse,
@@ -948,6 +950,8 @@ __all__ = [
     "ApiTokenSummary",
     "AuthEventResponse",
     "CliLoginExchangeRequest",
+    "PrepSampleBulkLinkRequest",
+    "PrepSampleBulkLinkResponse",
     "PrepSampleRetiredUpdate",
     "PrincipalDisabledUpdate",
     "PrincipalLookupRequest",

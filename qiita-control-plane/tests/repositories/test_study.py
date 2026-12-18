@@ -600,7 +600,7 @@ async def test_fetch_entity_exists(postgres_pool):
             prep_sample_idx = await seed_sequenced_prep_sample(
                 conn, biosample_idx=biosample_idx, owner_idx=owner
             )
-            sequencing_run_idx, _, _ = await seed_sequenced_sample_subtype(
+            sequencing_run_idx, sequenced_pool_idx, _ = await seed_sequenced_sample_subtype(
                 conn,
                 prep_sample_idx=prep_sample_idx,
                 owner_idx=owner,
@@ -618,6 +618,7 @@ async def test_fetch_entity_exists(postgres_pool):
             seeded = {
                 "study": await _insert_study(conn, owner_idx=owner),
                 "sequencing_run": sequencing_run_idx,
+                "sequenced_pool": sequenced_pool_idx,
                 "prep_sample": prep_sample_idx,
                 "biosample": biosample_idx,
                 "host_filter_profile": host_filter_profile.idx,

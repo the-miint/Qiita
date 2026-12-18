@@ -7,9 +7,9 @@
     its mask's `QP`.
   * POST /read-masked/export/ticket — a DoGet ticket on `read_masked` for one `QM`.
 
-Both read at `Tier.VIEWER` through the read rule (docs/architecture/data-model.md,
-"Who reads a study's data"): a grant or a public default admits a caller, on every
-study a prep_sample is linked to; wet_lab_admin and above bypass it.
+Both read at `Tier.VIEWER` through the read rule (`filter_prep_samples_caller_can_read`;
+docs/architecture/data-model.md, "Who reads a study's data"); wet_lab_admin and above
+bypass it.
 """
 
 import base64
@@ -252,7 +252,7 @@ async def world(ctx):
     - `done` (lane1, granted) and `second` (lane2, granted): processed;
     - `unmasked` (lane1, granted): no run under the mask, so left out;
     - `hidden_ps` (lane1, hidden): not readable by the user;
-    - `shared` (lane1, granted and hidden): not readable, as one link is hidden;
+    - `shared` (lane1, granted and hidden): readable through its `granted` link;
     - `public_ps` (lane2, public): readable through the public default;
     - `retired` (lane1, granted): a retired prep_sample, never listed;
     - `flagged` (lane1, granted): ENA status set, never listed;
@@ -362,9 +362,9 @@ async def test_a_viewer_reads_a_studys_processed_prep_samples_by_public_handles(
     assert body["missing"] == []
     assert body["mask_idx"] == world["mask"]
     samples = _by_qb(body["samples"])
-    assert set(samples) == _qbs(world, "done", "second", "elsewhere")
+    assert set(samples) == _qbs(world, "done", "second", "shared", "elsewhere")
     qp = await _live_qp(ctx["pool"], mask_idx=world["mask"])
-    for name in ("done", "second", "elsewhere"):
+    for name in ("done", "second", "shared", "elsewhere"):
         sample = samples[world[name]["qb"]]
         assert sample["biosample_accession"] == world[name]["accession"]
         assert sample["export_processing_id"] == qp
@@ -405,12 +405,13 @@ async def test_a_public_default_study_is_read_without_a_grant(ctx, world):
     assert set(_by_qb(resp.json()["samples"])) == _qbs(world, "public_ps")
 
 
-async def test_a_prep_sample_linked_to_a_study_the_caller_cannot_read_is_narrowed_out(ctx, world):
-    """`shared` is linked to `granted` too, but the rule must hold on every link."""
+async def test_a_prep_sample_is_read_through_any_study_it_links_to(ctx, world):
+    """`shared` is linked to `hidden` too, but one link that admits the caller is
+    enough; `hidden_ps`, linked to `hidden` alone, is narrowed out."""
     body = (await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])).json()
 
     listed = set(_by_qb(body["samples"])) | set(_by_qb(body["left_out"]))
-    assert world["shared"]["qb"] not in listed
+    assert world["shared"]["qb"] in _by_qb(body["samples"])
     assert world["hidden_ps"]["qb"] not in listed
     assert body["missing"] == []
 
@@ -421,19 +422,20 @@ async def test_a_narrowed_out_prep_sample_gets_no_handle(ctx, world):
     resp = await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])
 
     assert resp.status_code == 200, resp.text
-    for name in ("hidden_ps", "shared"):
-        assert (
-            await _live_qm(
-                ctx["pool"], mask_idx=world["mask"], prep_sample_idx=world[name]["prep_sample_idx"]
-            )
-            is None
-        ), name
+    assert (
+        await _live_qm(
+            ctx["pool"],
+            mask_idx=world["mask"],
+            prep_sample_idx=world["hidden_ps"]["prep_sample_idx"],
+        )
+        is None
+    )
 
 
 async def test_a_run_covers_every_pool_on_it(ctx, world):
     body = (await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])).json()
 
-    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "public_ps")
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "shared", "public_ps")
     assert set(_by_qb(body["left_out"])) == _qbs(world, "unmasked")
 
 
@@ -466,7 +468,7 @@ async def test_selectors_combine_as_and(ctx, world):
         )
     ).json()
 
-    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second")
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "shared")
     assert set(_by_qb(body["left_out"])) == _qbs(world, "unmasked")
 
 
@@ -581,7 +583,7 @@ async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_with
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "elsewhere")
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "shared", "elsewhere")
     entry = _by_qb(body["left_out"])[sample["qb"]]
     assert (entry["state"], entry["reason"]) == (
         SampleResolutionState.NOT_PROCESSED,
@@ -635,8 +637,8 @@ async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
     body = (await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])).json()
 
     entries = _by_qb(body["samples"]) | _by_qb(body["left_out"])
-    assert set(entries) == _qbs(world, "done", "second", "elsewhere", "unmasked")
-    for name in ("done", "second", "elsewhere", "unmasked"):
+    assert set(entries) == _qbs(world, "done", "second", "shared", "elsewhere", "unmasked")
+    for name in ("done", "second", "shared", "elsewhere", "unmasked"):
         ql = await _live_ql(ctx["pool"], prep_sample_idx=world[name]["prep_sample_idx"])
         assert ql is not None and ql.startswith(PREP_SAMPLE_EXPORT_PREFIX), name
         assert entries[world[name]["qb"]]["export_prep_sample_id"] == ql, name
@@ -712,23 +714,15 @@ async def test_a_roster_above_the_cap_is_413(ctx, world, monkeypatch, name):
     assert "instrument_run_id" not in resp.text
 
 
-@pytest.mark.parametrize("name", ["study", "run"])
-async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(
-    ctx, world, monkeypatch, name
-):
-    """The user may read 4 of the study's 5 listed prep_samples (`shared` is linked to
-    `hidden` too), and 4 of the run's 6. At a cap of 4 both are answered whole, so
-    neither a refusal nor its absence says how many the user cannot read."""
-    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 4)
-    params = (
-        {"study": world["qs"]["granted"]}
-        if name == "study"
-        else {"instrument_run_id": world["run"]}
-    )
-    resp = await _roster(ctx["user"], world["mask"], **params)
+async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(ctx, world, monkeypatch):
+    """The user may read 5 of the run's 6 listed prep_samples (not `hidden_ps`). At a
+    cap of 5 the run is answered whole, so neither a refusal nor its absence says how
+    many the user cannot read."""
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 5)
+    resp = await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert len(body["samples"]) + len(body["left_out"]) == 4
+    assert len(body["samples"]) + len(body["left_out"]) == 5
 
 
 @pytest.mark.parametrize(
@@ -1314,7 +1308,7 @@ async def test_under_the_flag_a_prep_sample_not_complete_there_is_left_out_with_
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "elsewhere")
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "shared", "elsewhere")
     left_out = _by_qb(body["left_out"])
     assert {qb: entry["reason"] for qb, entry in left_out.items()} == {
         world["second"]["qb"]: SampleResolutionReason.WITHDRAWN,

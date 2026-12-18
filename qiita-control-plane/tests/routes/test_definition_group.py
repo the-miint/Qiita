@@ -55,6 +55,7 @@ from qiita_control_plane.repositories.mask_definition import set_mask_sample_sta
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
+    retire_biosample_to_study_link,
     seed_action_if_absent,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -685,10 +686,15 @@ async def test_an_assembly_ticket_counts_for_the_processing_it_records(
 
 
 async def test_resolve_refuses_a_cohort_with_an_unreadable_study_403(ctx, alignment_group_world):
-    """ps_b is in study_2 only; ps_e is in study_1 and study_2. Either refuses the
-    whole request rather than narrowing it."""
+    """ps_b is in study_2 only, so a cohort holding it refuses the whole request
+    rather than narrowing it. ps_e is in study_1 as well, which opens it."""
     w = alignment_group_world
-    for samples in ([w["ps_a"], w["ps_b"]], [w["ps_e"]]):
+    resp = await ctx["user"].post(
+        URL_DEFINITION_GROUP_RESOLVE,
+        json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_e"]]),
+    )
+    assert resp.status_code == 200, resp.text
+    for samples in ([w["ps_a"], w["ps_b"]], [w["ps_b"], w["ps_e"]]):
         resp = await ctx["user"].post(
             URL_DEFINITION_GROUP_RESOLVE,
             json=_body(DefinitionKind.ALIGNMENT, w["align_1"], samples),
@@ -700,9 +706,9 @@ async def test_resolve_refuses_a_cohort_with_an_unreadable_study_403(ctx, alignm
 async def test_resolve_reads_a_cohort_through_a_public_default(
     ctx, alignment_group_world, public_alignment_seed
 ):
-    """study_1 is read through its public default instead of a grant: ps_a
-    resolves, and ps_e, shared into the private study_2, still refuses the whole
-    request."""
+    """study_1 is read through its public default instead of a grant: ps_a and
+    ps_e (also in the private study_2) resolve, and ps_b, in the private study_2
+    alone, refuses the whole request."""
     w = alignment_group_world
     resp = await ctx["user"].post(
         URL_DEFINITION_GROUP_RESOLVE,
@@ -714,6 +720,13 @@ async def test_resolve_reads_a_cohort_through_a_public_default(
     resp = await ctx["user"].post(
         URL_DEFINITION_GROUP_RESOLVE,
         json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_a"], w["ps_e"]]),
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(_by_sample(resp)) == sorted([w["ps_a"], w["ps_e"]])
+
+    resp = await ctx["user"].post(
+        URL_DEFINITION_GROUP_RESOLVE,
+        json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_a"], w["ps_b"]]),
     )
     assert resp.status_code == 403, resp.text
     assert str(w["study_2"]) in resp.json()["detail"]
@@ -866,6 +879,50 @@ async def test_a_deprecated_alignments_cohort_listing_leaves_out_a_failed_run(
             "reason": R.FAILED,
         }
     ]
+
+
+async def test_a_left_out_prep_sample_names_only_a_biosample_the_caller_may_read(
+    ctx, alignment_group_world, tickets
+):
+    """ps_c stays readable through its prep_sample link to study_1, but its
+    biosample's only link, to study_1, is retired: the regular user, who may not read
+    that biosample, gets the entry without its handles; the wet lab admin gets them."""
+    w = alignment_group_world
+    url = URL_SEQUENCED_POOL_ALIGNMENT_COHORT.format(
+        sequencing_run_idx=w["run_idx"],
+        sequenced_pool_idx=w["pool_idx"],
+        alignment_idx=w["align_1"],
+    )
+    await tickets["block"](
+        ALIGN_ACTION_ID,
+        samples=[w["ps_c"]],
+        state=WorkTicketState.FAILED,
+        mask_idx=w["mask_idx"],
+        alignment_idx=w["align_1"],
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.alignment_definition SET status = 'deprecated', deprecated_at = now(),"
+        "       deprecated_by_idx = (SELECT MIN(idx) FROM qiita.principal),"
+        "       deprecation_reason = 'aligner build was wrong'"
+        " WHERE alignment_idx = $1",
+        w["align_1"],
+    )
+    bs_c = await ctx["pool"].fetchval(
+        "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", w["ps_c"]
+    )
+    await retire_biosample_to_study_link(
+        ctx["pool"], biosample_idx=bs_c, study_idx=w["study_1"], retired_by_idx=w["owner_idx"]
+    )
+
+    by_user = await ctx["user"].get(url, params={"include_deprecated": True})
+    by_wet = await ctx["wet"].get(url, params={"include_deprecated": True})
+
+    assert by_user.status_code == 200, by_user.text
+    [entry] = by_user.json()["left_out"]
+    assert (entry["prep_sample_idx"], entry["biosample_export_entity_id"]) == (w["ps_c"], None)
+    assert entry["biosample_accession"] is None
+    [wet_entry] = [e for e in by_wet.json()["left_out"] if e["prep_sample_idx"] == w["ps_c"]]
+    assert wet_entry["biosample_export_entity_id"].startswith("QB")
 
 
 @pytest.mark.parametrize(

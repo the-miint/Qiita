@@ -4,6 +4,8 @@
 with the run's reads stored in Qiita and a job you can watch — one for the whole
 run on Illumina, one per prep_sample on PacBio. Read masking (host-filtering and
 the rest), alignment and feature tables come after this and are covered elsewhere.
+Step 7 is for a study admin or wet_lab_admin sharing prep_samples that are already
+loaded with another group, through a study of its own.
 
 Steps 0 through 4 need nothing but your own account, except preparing the
 preflight for submission at the end of step 4, which needs a `wet_lab_admin`
@@ -790,6 +792,53 @@ cannot be re-driven end in removing the pool, which only an
 operator can do — so take the reason to yours;
 [`fastq-to-parquet-retry-recovery.md`](fastq-to-parquet-retry-recovery.md) is the
 page they will work from.
+
+## 7. Share loaded prep_samples with another study
+
+Prep_samples already loaded under one study can be shared with a group through a study
+of their own, without loading them again. The group reads the prep_samples linked to
+their study, and what is processed from them, and no other prep_sample of the first
+study.
+
+Access follows each prep_sample's study links: anyone who can read one of the studies a
+prep_sample is linked to can read it and everything processed from it, such as its
+assemblies' LCGs and MAGs. A prep_sample linked to a public study is readable by every
+signed-in user, whatever other studies it is in. A biosample's link to a study does not
+open its prep_samples.
+
+Linking a prep_sample needs `admin` on the study it goes into and on every study it is
+already in. Linking its biosample needs `admin` on the study it goes into and owning the
+biosample. A `wet_lab_admin` needs none of these, so a `wet_lab_admin` usually does the
+linking.
+
+```bash
+# The group's study, and its people (each logs in to Qiita once first)
+GROUP=$(qiita study create --title "Group A prep_samples from the 2026 pool")
+GROUP_IDX=$(jq -r .study_idx <<<"$GROUP")
+qiita study access grant --study-idx "$GROUP_IDX" --email lead@example.org --tier admin
+
+# The group's biosamples first: a prep_sample is linked only to a study its biosample is in.
+# A TSV with an export_entity_id column of QB… ids (or --key for another identifier).
+qiita biosample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-biosamples.tsv
+
+# Then their prep_samples: every prep_sample on the pool whose biosample is now in the
+# study, with the others listed under not_in_study. Nothing is linked if the pool holds
+# a non-retired prep_sample you may not link, or one whose biosample is in the study
+# and whose link to the study is retired ...
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --sequenced-pool-idx <pool>
+# ... or a TSV with a prep_sample_idx column, all or nothing
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-prep-samples.tsv
+```
+
+The group then downloads what they read, for example an assembly run's genomes:
+
+```bash
+qiita assembly export --processing-idx <assembly processing> --study-idx "$GROUP_IDX" \
+    --output-dir group-a-genomes --data-plane-url grpc+tls://<host>:443
+```
+
+Masked reads are not shared this way: their export is `system_admin` only. Submitting
+new work on a shared prep_sample still needs `admin` on every study it is in.
 
 ## Not covered here
 

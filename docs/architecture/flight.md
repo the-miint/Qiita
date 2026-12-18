@@ -181,7 +181,7 @@ authorization models:
 | Route | Caller | Cohort source | Authorization |
 |---|---|---|---|
 | `POST /alignment/ticket/doget` | service account, `ticket:doget` | the work ticket's `action_context` | scope, then a re-check of what the runner resolver validated at submit: 409 if the alignment was deprecated or a prep_sample is no longer `completed` (for the de novo arm: only the prep_samples whose assembly completed, plus a 409 if the assembly run was deprecated or a prep_sample's assembly gate left `completed` / `no_data`) |
-| `POST /alignment/{alignment_idx}/ticket/doget` | human, `alignment:doget` | the request body | `Tier.VIEWER` on every study each `prep_sample_idx` links to, all-or-nothing, plus a completeness re-check; then 409 for any prep_sample that does not resolve to this alignment in its group (`definition_resolver`) |
+| `POST /alignment/{alignment_idx}/ticket/doget` | human, `alignment:doget` | the request body | each `prep_sample_idx` readable at `Tier.VIEWER` (`filter_prep_samples_caller_can_read`), all-or-nothing, plus a completeness re-check; then 409 for any prep_sample that does not resolve to this alignment in its group (`definition_resolver`) |
 
 The second exists because a scientist pulling their own data has no runner
 upstream to have validated anything. It is also the only place that validation

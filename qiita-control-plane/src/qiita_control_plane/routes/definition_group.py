@@ -2,8 +2,8 @@
 group that each named prep_sample resolves to (`definition_resolver` holds the
 rules).
 
-Human callers holding `prep_sample:read`, with `Tier.VIEWER` on every study each
-requested prep_sample is still linked to. The cohort is refused whole (403) rather
+Human callers holding `prep_sample:read` who read each requested prep_sample at
+`Tier.VIEWER` (`filter_prep_samples_caller_can_read`). The cohort is refused whole (403) rather
 than narrowed, as on every cohort route (`authorize_prep_sample_cohort`). The
 resolution reads one read-only snapshot, so the groups, gates and tickets it reads
 are of one moment.

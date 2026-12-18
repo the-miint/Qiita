@@ -26,7 +26,11 @@ from qiita_common.models import StudyAccessVia, StudyRecordView, Tier
 from ..deps import get_db_pool
 from ..error_responses import raises
 from ..repositories import ExistsEntity, fetch_entity_exists
-from ..repositories.biosample import fetch_active_study_idxs_by_biosample_idx
+from ..repositories.biosample import (
+    fetch_active_study_idxs_by_biosample_idx,
+    fetch_biosample_of_prep_samples,
+)
+from ..repositories.exported_entity import EntityKind, MissingExportedEntityError
 from ..repositories.prep_sample import fetch_active_study_idxs_by_prep_sample_idx
 from ..repositories.sequencing_run import (
     fetch_sequenced_pool,
@@ -350,7 +354,7 @@ _TIER_ORDER = {
     Tier.ADMIN: 3,
 }
 
-# The read tier a prep_sample cohort requires on every study its samples link to.
+# The read tier a prep_sample cohort requires (`filter_prep_samples_caller_can_read`).
 #
 # ONE definition, shared by the routes that discover a cohort and the one that
 # mints a ticket for it, because the contract between them is that a cohort
@@ -445,7 +449,7 @@ def _access_row_allows(
     study's data"), as a comparison at any `min_tier`: the caller's own tier
     (`caller_effective_tier`) must reach it, except that a study whose
     `default_tier` is `public` admits every caller when `min_tier` is `viewer`
-    or below. The every-link condition on a prep_sample is
+    or below. Which studies a prep_sample is read through is
     `filter_prep_samples_caller_can_read`'s.
 
     **The one definition of the study-access comparison**, split from the fetch
@@ -638,6 +642,96 @@ async def filter_studies_caller_can_read(
     }
 
 
+class BiosampleReadAccess(NamedTuple):
+    """Which biosamples the caller may read, and through which of their studies.
+
+    `studies_by_biosample` is None for METADATA_BYPASS_ROLE and above, who read
+    every study."""
+
+    readable: set[int]
+    studies_by_biosample: dict[int, set[int]] | None
+
+
+async def filter_biosamples_caller_can_read(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    caller: Principal,
+    owner_by_biosample_idx: Mapping[int, int],
+) -> BiosampleReadAccess:
+    """Which of `owner_by_biosample_idx`'s biosamples (non-retired ones, keyed to
+    their owner_idx; a retired one is read by nobody, so leave it out) the caller
+    may read, by the rule docs/architecture/data-model.md "Who reads a study's
+    data" gives for a biosample's global record."""
+    if caller.has_role_at_least(METADATA_BYPASS_ROLE):
+        access = BiosampleReadAccess(
+            readable=set(owner_by_biosample_idx), studies_by_biosample=None
+        )
+        return access
+    # The links come from biosample_to_study, whose study_idx references
+    # qiita.study, so every study they name exists.
+    links = await fetch_active_study_idxs_by_biosample_idx(
+        pool_or_conn, list(owner_by_biosample_idx)
+    )
+    readable_studies = await filter_studies_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        study_idxs={study_idx for studies in links.values() for study_idx in studies},
+        min_tier=Tier.VIEWER,
+        bypass_role=METADATA_BYPASS_ROLE,
+    )
+    studies_by_biosample = {
+        biosample_idx: set(links.get(biosample_idx, [])) & readable_studies
+        for biosample_idx in owner_by_biosample_idx
+    }
+    readable = {
+        biosample_idx
+        for biosample_idx, owner_idx in owner_by_biosample_idx.items()
+        if owner_idx == caller.principal_idx or studies_by_biosample[biosample_idx]
+    }
+    access = BiosampleReadAccess(readable=readable, studies_by_biosample=studies_by_biosample)
+    return access
+
+
+class BiosampleHandle(NamedTuple):
+    """The public handles of a biosample: its `QB<n>` and, when set, its accession."""
+
+    export_entity_id: str
+    biosample_accession: str | None
+
+
+async def fetch_readable_biosample_handles(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    caller: Principal,
+    prep_sample_idxs: Iterable[int],
+) -> dict[int, BiosampleHandle]:
+    """The handles of each named prep_sample's biosample that the caller may read
+    (`filter_biosamples_caller_can_read`), keyed by prep_sample_idx; a prep_sample
+    whose biosample they may not read is left out, so an answer names no more than
+    GET /biosample/{idx} would tell them. Raises MissingExportedEntityError for a
+    readable biosample with no export_entity_id, which every biosample is minted
+    with."""
+    biosamples = await fetch_biosample_of_prep_samples(pool_or_conn, list(prep_sample_idxs))
+    access = await filter_biosamples_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        owner_by_biosample_idx={
+            b.biosample_idx: b.owner_idx for b in biosamples.values() if not b.retired
+        },
+    )
+    handles = {}
+    for prep_sample_idx, biosample in biosamples.items():
+        if biosample.biosample_idx not in access.readable:
+            continue
+        if biosample.export_entity_id is None:
+            raise MissingExportedEntityError([biosample.biosample_idx], kind=EntityKind.BIOSAMPLE)
+        handles[prep_sample_idx] = BiosampleHandle(
+            export_entity_id=biosample.export_entity_id,
+            biosample_accession=biosample.biosample_accession,
+        )
+    return handles
+
+
 class PrepSampleReadAccess(NamedTuple):
     """Which prep_samples of a cohort the caller may read, and why not for the rest.
 
@@ -655,7 +749,7 @@ class PrepSampleReadAccess(NamedTuple):
 
     readable: list[int]  # deduped, input order
     unlinked: list[int]  # no active prep_sample_to_study link at all
-    blocked_by: dict[int, list[int]]  # prep_sample_idx → the studies that denied it
+    blocked_by: dict[int, list[int]]  # prep_sample_idx → its studies, none of which admits
 
 
 async def filter_prep_samples_caller_can_read(
@@ -668,10 +762,11 @@ async def filter_prep_samples_caller_can_read(
 ) -> PrepSampleReadAccess:
     """Resolve a prep_sample cohort against the caller's per-study access.
 
-    A prep_sample is readable only if the caller passes `min_tier`
-    (`_access_row_allows`) on EVERY study it is still linked to — a prep_sample
-    shared into a study you cannot see is not yours to read through the back
-    door of one you can.
+    A prep_sample is readable if the caller passes `min_tier`
+    (`_access_row_allows`, a public default included) on ANY study it is still
+    linked to: a link is how a prep_sample is shared with a study's readers.
+    How links are made: docs/architecture/data-model.md, "Who reads a study's
+    data".
 
     **A prep_sample with no active study link is NOT readable.** It has no study to
     authorize against, and failing open on a data-integrity anomaly is the wrong
@@ -719,50 +814,11 @@ async def filter_prep_samples_caller_can_read(
         studies = links.get(prep_sample_idx)
         if not studies:
             unlinked.append(prep_sample_idx)
-        elif denied := sorted(set(studies) - readable_studies):
-            blocked_by[prep_sample_idx] = denied
+        elif readable_studies.isdisjoint(studies):
+            blocked_by[prep_sample_idx] = sorted(set(studies))
         else:
             readable.append(prep_sample_idx)
     return PrepSampleReadAccess(readable=readable, unlinked=unlinked, blocked_by=blocked_by)
-
-
-async def filter_biosamples_caller_can_read(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
-    *,
-    caller: HumanUser,
-    biosamples: Iterable[tuple[int, int]],
-    min_tier: Tier,
-    bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
-) -> dict[int, set[int] | None]:
-    """The biosamples of `biosamples` (`(biosample_idx, owner_idx)` pairs) that the
-    caller may read, each mapped to its linked studies that the read rule admits the
-    caller to at `min_tier`. At or above `bypass_role` the caller may read every
-    biosample and every study, and each maps to None. Below it, the caller may read a
-    biosample that they own, and one with an active link to a study that the read rule
-    admits them to.
-
-    One readable link is enough here, where a prep_sample needs every link
-    (`filter_prep_samples_caller_can_read`). The links are read from
-    `biosample_to_study`, whose study_idx references `qiita.study`, so every study
-    they name exists. Refusing a retired biosample is the caller's job, before this
-    call."""
-    biosamples = dict(biosamples)
-    if caller.has_role_at_least(bypass_role):
-        return dict.fromkeys(biosamples)
-    links = await fetch_active_study_idxs_by_biosample_idx(pool_or_conn, list(biosamples))
-    studies = await filter_studies_caller_can_read(
-        pool_or_conn,
-        caller=caller,
-        study_idxs={s for linked in links.values() for s in linked},
-        min_tier=min_tier,
-        bypass_role=bypass_role,
-    )
-    readable: dict[int, set[int] | None] = {}
-    for idx, owner_idx in biosamples.items():
-        through = set(links.get(idx, ())) & studies
-        if through or owner_idx == caller.principal_idx:
-            readable[idx] = through
-    return readable
 
 
 async def keep_readable_prep_samples[R: Mapping](
@@ -847,8 +903,7 @@ async def require_caller_has_admin_on_all_studies(
 ) -> None:
     """`Tier.ADMIN` form of `require_caller_has_tier_on_all_studies`.
 
-    The authoring routes' gate (sequenced-sample compose, prep_sample-scoped
-    work-ticket submit). Kept as a named entry point rather than folded into
+    The authoring routes' gate. Kept as a named entry point rather than folded into
     its callers so the ADMIN policy stays greppable and its call sites read
     as a policy, not a parameter.
     """

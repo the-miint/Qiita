@@ -685,16 +685,16 @@ async def test_an_unreadable_study_403s_before_it_is_resolved(
     assert run["fetched"] == []
 
 
-async def test_a_readable_study_with_a_prep_sample_linked_elsewhere_403s(
+async def test_a_readable_study_reads_its_prep_sample_also_linked_elsewhere(
     role_keyed_clients, amplicon_run
 ):
-    """Passing the study's own gate is not enough: ps_e is linked to study_1 (readable)
-    and study_2 (not), so the resolved cohort is refused whole, before any read."""
+    """ps_e is linked to study_1 (readable) and study_2 (not). Its study_1 link is
+    enough, so study_1's cohort is read with ps_e in it."""
     run, db = amplicon_run, role_keyed_clients["pool"]
     run["runs"].append(await _mint_run(db, run["owner_idx"], [run["ps_e"]]))
     resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
-    assert resp.status_code == 403, resp.text
-    assert run["fetched"] == []
+    assert resp.status_code == 200, resp.text
+    assert any(run["ps_e"] in prep_sample_idxs for _, _, prep_sample_idxs in run["fetched"])
 
 
 async def test_biosamples_name_their_processed_samples_by_any_identifier(

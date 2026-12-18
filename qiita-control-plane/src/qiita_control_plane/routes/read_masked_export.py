@@ -38,7 +38,6 @@ from qiita_common.models import (
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
-    METADATA_BYPASS_ROLE,
     filter_biosamples_caller_can_read,
     filter_prep_samples_caller_can_read,
     filter_studies_caller_can_read,
@@ -246,8 +245,8 @@ async def get_masked_read_export_roster(
     unreadable, so the roster answers no question about what exists: a study the
     caller cannot read, a biosample they have no read path to (as
     `GET /biosample/{idx}`), a run with no prep_sample they may read. Inside a
-    selection, a prep_sample is kept only when the rule holds on every study it is
-    linked to (`filter_prep_samples_caller_can_read`); the rest are narrowed out,
+    selection, a prep_sample is kept only when the caller may read it
+    (`filter_prep_samples_caller_can_read`); the rest are narrowed out,
     without a handle minted for them, as a discovery read narrows.
 
     404 for an unknown mask. 409 when the mask is deprecated, unless
@@ -289,14 +288,12 @@ async def get_masked_read_export_roster(
                 conn, key=EXPORT_ENTITY_ID, values=biosample_names
             )
             rows = await fetch_biosamples_by_idxs(conn, list(idx_by_name.values()))
-            readable = await filter_biosamples_caller_can_read(
+            access = await filter_biosamples_caller_can_read(
                 conn,
                 caller=caller,
-                biosamples=[(idx, row["owner_idx"]) for idx, row in rows.items()],
-                min_tier=COHORT_MIN_TIER,
-                bypass_role=METADATA_BYPASS_ROLE,
+                owner_by_biosample_idx={idx: row["owner_idx"] for idx, row in rows.items()},
             )
-            idx_by_name = {name: idx for name, idx in idx_by_name.items() if idx in readable}
+            idx_by_name = {name: idx for name, idx in idx_by_name.items() if idx in access.readable}
             missing.extend(n for n in biosample_names if n not in idx_by_name)
             biosample_idxs = sorted(idx_by_name.values())
         run_idx = None
@@ -425,9 +422,10 @@ async def create_masked_read_export_ticket(
     **Access first, and a refusal of access is a 404.** A `QM` that names no pair the
     roster would select (`fetch_live_mask_export_pair`: unknown, retired, of another
     kind, or naming a retired or ENA-flagged prep_sample), and one naming a
-    prep_sample the caller may not read (`Tier.VIEWER` on every study it is linked
-    to), get the same answer, so the route tells nobody whether a `QM` exists, or
-    whether a prep_sample they cannot read is masked or complete.
+    prep_sample the caller may not read at `Tier.VIEWER`
+    (`filter_prep_samples_caller_can_read`), get the same answer, so the route tells
+    nobody whether a `QM` exists, or whether a prep_sample they cannot read is masked
+    or complete.
 
     Then: a deprecated mask is 409 unless `include_deprecated` (`deprecated_read`),
     and with it the prep_sample must resolve to the mask exactly. The `mask_sample`

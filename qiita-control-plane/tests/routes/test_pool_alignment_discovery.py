@@ -58,8 +58,8 @@ def _cohort_url(s, alignment_idx):
 
 
 async def test_pool_alignment_list_counts_only_the_callers_readable_samples(ctx, seeded):
-    """The reader holds study_1 only, so alignment_1 reports 1 of 2 — not the
-    pool's real 3 of 4.
+    """The reader holds study_1 only, so alignment_1 reports 2 of 3 (ps_a, ps_e
+    completed; ps_c pending) — not the pool's real 4 of 5.
 
     Caller-scoped counts are not cosmetic: the mint is all-or-nothing, so a
     caller shown "3 completed" would ask for three samples and get a 403. The
@@ -72,8 +72,8 @@ async def test_pool_alignment_list_counts_only_the_callers_readable_samples(ctx,
     assert body["sequencing_run_idx"] == seeded["run_idx"]
 
     by_idx = {a["alignment_idx"]: a for a in body["alignments"]}
-    assert by_idx[seeded["align_1"]]["samples_completed"] == 1
-    assert by_idx[seeded["align_1"]]["samples_total"] == 2
+    assert by_idx[seeded["align_1"]]["samples_completed"] == 2
+    assert by_idx[seeded["align_1"]]["samples_total"] == 3
     assert by_idx[seeded["align_1"]]["params"]["aligner"] == "minimap2"
 
 
@@ -81,21 +81,21 @@ async def test_pool_alignment_discovery_narrows_through_a_public_default(
     ctx, public_alignment_seed
 ):
     """study_1 is read through its public default instead of a grant, and the
-    discovery reads narrow as they do for a grantee: alignment_1 reports 1 of 2
-    (ps_a and the pending ps_c; ps_e is shared into the private study_2), its
-    cohort is ps_a alone, and alignment_2, which touches only study_2, is not
-    listed."""
+    discovery reads narrow as they do for a grantee: alignment_1 reports 2 of 3
+    (ps_a, the pending ps_c, and ps_e, which study_1's public default opens though
+    it is also in the private study_2), its cohort is ps_a and ps_e, and
+    alignment_2, which touches only study_2's ps_b, is not listed."""
     seeded = public_alignment_seed
     listing = await ctx["user"].get(_list_url(seeded))
     assert listing.status_code == 200, listing.text
     by_idx = {a["alignment_idx"]: a for a in listing.json()["alignments"]}
     assert seeded["align_2"] not in by_idx
-    assert by_idx[seeded["align_1"]]["samples_completed"] == 1
-    assert by_idx[seeded["align_1"]]["samples_total"] == 2
+    assert by_idx[seeded["align_1"]]["samples_completed"] == 2
+    assert by_idx[seeded["align_1"]]["samples_total"] == 3
 
     cohort = await ctx["user"].get(_cohort_url(seeded, seeded["align_1"]))
     assert cohort.status_code == 200, cohort.text
-    assert cohort.json()["prep_sample_idx"] == [seeded["ps_a"]]
+    assert cohort.json()["prep_sample_idx"] == [seeded["ps_a"], seeded["ps_e"]]
 
 
 async def test_pool_alignment_list_reports_a_params_hash_the_caller_can_recompute(ctx, seeded):
@@ -187,11 +187,11 @@ async def test_pool_alignment_list_excludes_an_orphaned_prep_sample(ctx, seeded)
 
     An unlinked sample has no study to authorize against, and failing OPEN on a
     data-integrity anomaly is the wrong default for a read. The reader's total
-    of 2 (ps_a + ps_c) is what proves ps_d was dropped.
+    of 3 (ps_a, ps_c, ps_e) is what proves ps_d was dropped.
     """
     resp = await ctx["user"].get(_list_url(seeded))
     by_idx = {a["alignment_idx"]: a for a in resp.json()["alignments"]}
-    assert by_idx[seeded["align_1"]]["samples_total"] == 2
+    assert by_idx[seeded["align_1"]]["samples_total"] == 3
 
 
 # ---------------------------------------------------------------------------
@@ -200,32 +200,30 @@ async def test_pool_alignment_list_excludes_an_orphaned_prep_sample(ctx, seeded)
 
 
 async def test_cohort_returns_only_completed_and_readable_samples(ctx, seeded):
-    """Every filter at once: ps_a survives; ps_b is in a study this caller cannot
-    see, ps_c is pending, ps_d is orphaned, ps_e is shared into study_2."""
+    """Every filter at once: ps_a and ps_e survive (ps_e through its study_1 link);
+    ps_b is only in a study this caller cannot see, ps_c is pending, ps_d is
+    orphaned."""
     resp = await ctx["user"].get(_cohort_url(seeded, seeded["align_1"]))
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["alignment_idx"] == seeded["align_1"]
-    assert body["prep_sample_idx"] == [seeded["ps_a"]]
+    assert body["prep_sample_idx"] == [seeded["ps_a"], seeded["ps_e"]]
 
 
-async def test_cohort_excludes_a_sample_shared_into_an_unreadable_study(ctx, seeded):
-    """ps_e is linked to study_1 (readable) AND study_2 (not), and is excluded.
+async def test_cohort_reads_a_shared_sample_through_any_readable_study(ctx, seeded):
+    """ps_e is linked to study_1 (readable) and study_2 (not), and is included:
+    one readable link is enough. ps_b, linked to study_2 alone, stays out — a
+    sample's other links never open it.
 
-    This is the all-of rule, and it is the one property the discovery/mint
-    contract cannot be wrong about: a signed cohort is the whole authorization
-    boundary, with no second check behind it. A gate that granted a sample on ANY
-    readable link would leak every sample that had ever been shared into a study
-    the caller happens to see. Named separately from the composite test above so a
-    regression reads as "all-of broke" rather than "a list changed".
+    Named separately from the composite test above so a regression reads as "the
+    any-of rule broke" rather than "a list changed". A sample with no readable link
+    is what must never reach a signed cohort, which carries no second check.
     """
     resp = await ctx["user"].get(_cohort_url(seeded, seeded["align_1"]))
     assert resp.status_code == 200, resp.text
-    assert seeded["ps_e"] not in resp.json()["prep_sample_idx"]
-
-    # And the admin bypass still sees it — the sample is real, only unreadable.
-    resp = await ctx["wet"].get(_cohort_url(seeded, seeded["align_1"]))
-    assert seeded["ps_e"] in resp.json()["prep_sample_idx"]
+    cohort = resp.json()["prep_sample_idx"]
+    assert seeded["ps_e"] in cohort
+    assert seeded["ps_b"] not in cohort
 
 
 async def test_cohort_excludes_a_pending_alignment_sample(ctx, seeded):

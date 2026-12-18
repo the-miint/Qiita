@@ -308,12 +308,21 @@ bypass role reads every study.
 
 A read or mint that names prep_samples outside a study's path (a cohort in the
 request body, a prep_sample idx, a study named in the query, or the prep_samples
-of a pool or run) admits a prep_sample only when the rule holds on every study
-it is still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery read leaves out
-a prep_sample that fails it, and a mint or a read of one prep_sample refuses.
-A read under a study's path (`/api/v1/study/{idx}/…`) decides on that study
-alone: a prep_sample linked to it is readable there even when it is also linked
-to a study the caller cannot read.
+of a pool or run) admits a prep_sample when the rule holds on any one study it is
+still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery
+read leaves out a prep_sample that fails it, and a mint or a read of one
+prep_sample refuses. A read under a study's path (`/api/v1/study/{idx}/…`)
+decides on that study alone. Both rules admit a prep_sample linked to a study the
+caller can read.
+
+Access follows the prep_sample, not its biosample. A biosample in a public study
+and a private one can have prep_samples linked to either: those linked to the
+public study are readable by every signed-in caller, and one linked to the
+private study alone only by that study's readers. Linking a prep_sample into
+another study opens it to that study's readers. A link is made with the
+prep_sample, by whichever path creates it, or later by
+`POST /api/v1/study/{idx}/prep-sample/bulk-link`, whose gate says who may share an
+existing prep_sample.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may

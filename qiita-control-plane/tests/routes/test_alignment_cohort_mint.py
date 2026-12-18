@@ -106,7 +106,7 @@ async def test_the_discovered_cohort_is_a_valid_mint_body(ctx, pool_alignment_se
     discovered = await ctx["user"].get(cohort_url)
     assert discovered.status_code == 200, discovered.text
     cohort = discovered.json()["prep_sample_idx"]
-    assert cohort == [pool_alignment_seed["ps_a"]]
+    assert cohort == [pool_alignment_seed["ps_a"], pool_alignment_seed["ps_e"]]
 
     minted = await ctx["user"].post(
         _mint_url(pool_alignment_seed["align_1"]),
@@ -152,23 +152,29 @@ async def test_human_mint_rejects_a_cohort_the_caller_cannot_fully_read_403(
     assert resp.status_code == 403, resp.text
 
 
-async def test_human_mint_denies_a_sample_shared_into_an_unreadable_study_403(
-    ctx, pool_alignment_seed
-):
-    """ps_e is linked to study_1 (readable) AND study_2 (not), and is denied.
-
-    The mint's authorization is all-of over a sample's links, and this is the only
-    cohort member that can prove it — every other sample has exactly one link, so
-    a gate that granted on ANY readable link would pass the whole suite. Since the
-    ticket this route signs is the entire authorization boundary, with no second
-    check at the data plane, that distinction is the one this test exists for.
+async def test_human_mint_signs_a_sample_shared_with_a_readable_study(ctx, pool_alignment_seed):
+    """ps_e is linked to study_1 (readable) and study_2 (not), and is signed: one
+    readable link is enough. ps_b, linked to study_2 alone, is refused naming
+    study_2. ps_e is the only cohort member that tells any-of from all-of, since
+    every other sample has exactly one link.
     """
     resp = await ctx["user"].post(
         _mint_url(pool_alignment_seed["align_1"]),
         json={"prep_sample_idx": [pool_alignment_seed["ps_e"]], "columns": _COLUMNS},
     )
+    assert resp.status_code == 201, resp.text
+    assert _decode_ticket_payload(resp.json()["ticket"])["filter"]["prep_sample_idx"] == [
+        pool_alignment_seed["ps_e"]
+    ]
+
+    resp = await ctx["user"].post(
+        _mint_url(pool_alignment_seed["align_1"]),
+        json={
+            "prep_sample_idx": [pool_alignment_seed["ps_b"], pool_alignment_seed["ps_e"]],
+            "columns": _COLUMNS,
+        },
+    )
     assert resp.status_code == 403, resp.text
-    # And the study it names is the one the caller lacks, not the one they hold.
     detail = resp.json()["detail"]
     assert str(pool_alignment_seed["study_2"]) in detail
     assert str(pool_alignment_seed["study_1"]) not in detail
@@ -188,15 +194,21 @@ async def test_human_mint_signs_a_cohort_read_through_a_public_default(ctx, publ
     ]
 
 
-async def test_human_mint_refuses_a_cohort_mixing_a_public_and_a_private_study_403(
+async def test_human_mint_signs_a_sample_a_public_study_shares_but_not_a_private_one(
     ctx, public_alignment_seed
 ):
     """ps_e is linked to study_1 (public default) and study_2 (member default, no
-    grant). The rule must hold on every study a prep_sample links to, so the
-    public default on one does not open the other: 403, naming study_2. Adding a
-    readable prep_sample to the request does not narrow it to that one."""
+    grant): the public study opens it to the reader. ps_b is linked to the private
+    study_2 alone and stays closed: 403, naming study_2, and a readable sample in
+    the same request does not narrow the refusal away."""
     seed = public_alignment_seed
-    for cohort in ([seed["ps_e"]], [seed["ps_a"], seed["ps_e"]]):
+    resp = await ctx["user"].post(
+        _mint_url(seed["align_1"]),
+        json={"prep_sample_idx": [seed["ps_a"], seed["ps_e"]], "columns": _COLUMNS},
+    )
+    assert resp.status_code == 201, resp.text
+
+    for cohort in ([seed["ps_b"]], [seed["ps_a"], seed["ps_b"]]):
         resp = await ctx["user"].post(
             _mint_url(seed["align_1"]),
             json={"prep_sample_idx": cohort, "columns": _COLUMNS},

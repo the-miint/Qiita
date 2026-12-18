@@ -139,6 +139,7 @@ from ..actions.sequenced_pool import (
 )
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    fetch_readable_biosample_handles,
     filter_prep_samples_caller_can_read,
     require_caller_owns_run,
     require_complete_profile,
@@ -175,7 +176,6 @@ from ..repositories.alignment_definition import (
     list_completed_alignment_samples,
     list_pool_prep_sample_idxs,
 )
-from ..repositories.biosample import fetch_biosample_handles
 from ..repositories.mask_definition import MaskDefinitionDeprecated
 from ..repositories.sequencing_run import (
     PayloadMismatch,
@@ -915,10 +915,12 @@ async def get_sequenced_pool_alignment_cohort(
                 include_deprecated_upstream=include_deprecated_upstream,
             )
         if exact and prep_sample_idxs:
-            cohort, left_out = await _exact_cohort(snapshot, alignment_idx, prep_sample_idxs)
+            cohort, left_out = await _exact_cohort(
+                snapshot, caller, alignment_idx, prep_sample_idxs
+            )
         elif admitted:
             cohort, left_out = await _upstream_read_cohort(
-                snapshot, alignment_idx, cohort, admitted, as_of_event
+                snapshot, caller, alignment_idx, cohort, admitted, as_of_event
             )
     return PoolAlignmentCohort(
         sequencing_run_idx=sequencing_run_idx,
@@ -931,6 +933,7 @@ async def get_sequenced_pool_alignment_cohort(
 
 async def _upstream_read_cohort(
     snapshot: TxConnFactory,
+    caller: HumanUser,
     alignment_idx: int,
     cohort: list[int],
     admitted: frozenset[DefinitionKind],
@@ -950,30 +953,38 @@ async def _upstream_read_cohort(
             groups=await load_groups_as_of(conn, as_of_event),
         )
         left = upstream_read_left_out(resolution.samples.values())
-        return await _with_handles(conn, cohort, left)
+        return await _with_handles(conn, caller, cohort, left)
 
 
 async def _with_handles(
-    conn: asyncpg.Connection, cohort: list[int], left: list[SampleResolution]
+    conn: asyncpg.Connection,
+    caller: HumanUser,
+    cohort: list[int],
+    left: list[SampleResolution],
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`cohort` less `left`, and `left` as listing entries with their biosample's
-    accession and `QB<n>` handle."""
-    handles = await fetch_biosample_handles(conn, [r.prep_sample_idx for r in left])
-    gone = {r.prep_sample_idx for r in left}
-    return sorted(ps for ps in cohort if ps not in gone), [
+    accession and `QB<n>` handle, both None when the caller may not read that
+    biosample (`fetch_readable_biosample_handles`)."""
+    handles = await fetch_readable_biosample_handles(
+        conn, caller=caller, prep_sample_idxs=[r.prep_sample_idx for r in left]
+    )
+    entries = [
         PoolAlignmentCohortLeftOut(
             prep_sample_idx=r.prep_sample_idx,
-            biosample_accession=handles[r.prep_sample_idx][0],
-            biosample_export_entity_id=handles[r.prep_sample_idx][1],
+            biosample_accession=handle.biosample_accession if handle else None,
+            biosample_export_entity_id=handle.export_entity_id if handle else None,
             state=r.state,
             reason=r.reason,
         )
         for r in left
+        for handle in [handles.get(r.prep_sample_idx)]
     ]
+    gone = {r.prep_sample_idx for r in left}
+    return sorted(ps for ps in cohort if ps not in gone), entries
 
 
 async def _exact_cohort(
-    snapshot: TxConnFactory, alignment_idx: int, prep_sample_idxs: list[int]
+    snapshot: TxConnFactory, caller: HumanUser, alignment_idx: int, prep_sample_idxs: list[int]
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`prep_sample_idxs` read under `alignment_idx` alone (`resolve_exact`): those it
     resolves `processed`, and those it leaves out (`definition_resolver.NO_RUN_TO_READ`
@@ -989,7 +1000,7 @@ async def _exact_cohort(
             ps for ps, r in resolution.samples.items() if r.state is SampleResolutionState.PROCESSED
         ]
         left = exact_read_left_out(resolution.samples.values())
-        _, entries = await _with_handles(conn, processed, left)
+        _, entries = await _with_handles(conn, caller, processed, left)
     return sorted(processed), entries
 
 
