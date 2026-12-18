@@ -72,10 +72,10 @@ def portal_from(by_run: dict[str, list[tuple]]):
         for run in run_accessions:
             rows = by_run.get(run)
             records[run] = [
-                _PortalRun(None, None, "SINGLE", 0)
+                _PortalRun(None, None, "SINGLE", 0, 0)
                 if rows is None
                 else _PortalRun(
-                    len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows), "SINGLE", 0
+                    len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows), "SINGLE", 0, 0
                 )
             ]
         return records

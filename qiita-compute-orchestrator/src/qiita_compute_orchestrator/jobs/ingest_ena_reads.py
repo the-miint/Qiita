@@ -15,7 +15,7 @@ ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised 
 those are, and a run the Portal has no record of, answers for with rows that
 disagree, or gives a layout other than PAIRED or SINGLE, is refused by both sources
 before either is read (`_no_portal_record`, `_portal_rows_disagree`,
-`_unknown_layout`). Each stored run is listed in `run_outcomes` with its source and
+`_checked_layout`). Each stored run is listed in `run_outcomes` with its source and
 the check that its reads passed or skipped (`IntegrityCheck`), kept beside its durable
 copy (`compute_read_source_path`) so a ticket retry that skips the run still reports
 it. Recorded before the run's read numbering is minted, it also keeps a retry of the
@@ -56,8 +56,7 @@ Gotchas specific to the ENA source:
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
   bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
   reads without the check is stored, and the run recorded `fastq_md5_skipped`
-  (`_md5_skipped`), except a copy whose pairs are not compared with the Portal's
-  counts (`_fetch`).
+  (`_md5_skipped`), except in the copy `_is_uncompared_ena_copy` names.
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -380,30 +379,75 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
 
 
 class _PortalRun(NamedTuple):
-    """The ENA Portal's record of a run: its counts, its `library_layout`, and how many
-    FASTQs its `fastq_ftp` lists."""
+    """The ENA Portal's record of a run: its counts, its `library_layout`, how many
+    FASTQs its `fastq_ftp` lists, and how many digests its `fastq_md5` lists."""
 
     read_count: int | None
     base_count: int | None
     library_layout: str | None
     fastq_files: int
+    fastq_md5s: int
 
 
-_LAYOUTS = ("PAIRED", "SINGLE")
+_PAIRED = "PAIRED"
+_LAYOUTS = (_PAIRED, "SINGLE")
 
 
-def _unknown_layout(
-    source: DownloadSource, run_accession: str, layout: str | None
-) -> _SourceRefused | None:
-    """A source's refusal of a run whose Portal `library_layout` is not one of
-    `_LAYOUTS` (in any case), else None: the layout decides which reads are stored
-    (`_stores_pairs_only`), so a value other than the two that the Portal gives is
+def _checked_layout(source: DownloadSource, run_accession: str, layout: str | None) -> str:
+    """The run's Portal `library_layout`, one of `_LAYOUTS` exactly. Raises
+    `_SourceRefused` for any other value, a different case included: the layout decides
+    which reads are stored (`_stores_pairs_only`) and which files miint reads, and
+    miint matches `PAIRED` case-sensitively (it reads only the first file of a run
+    whose layout is `paired`), so a value other than the two that the Portal gives is
     named rather than guessed at."""
-    if (layout or "").upper() in _LAYOUTS:
-        return None
-    return _SourceRefused(
+    if layout in _LAYOUTS:
+        return layout
+    raise _SourceRefused(
         f"{source.name} run {run_accession}: the ENA Portal gives library_layout "
         f"{layout!r}, neither {' nor '.join(_LAYOUTS)}, so its {source.name} copy was not read"
+    )
+
+
+def _is_uncompared_ena_copy(source: DownloadSource, layout: str, portal: _PortalRun) -> bool:
+    """Whether `source`'s copy of the run is stored without comparing it with the
+    Portal's counts: ENA's copy of a PAIRED run whose Portal record lists more than two
+    FASTQs. This is permanent, by design.
+
+    ENA's third file, `<run>.fastq.gz`, holds the run's unpaired spots. The Portal's
+    `read_count` and `base_count` include them, but a PAIRED run stores only its pairs
+    (`_stores_pairs_only`), and `read_ena_sequences` does not read that file (which
+    files it reads: https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
+    Reading it would download spots the run never keeps only to count them, so ENA's
+    pairs have no count to be compared with. SRA's copy, which holds every spot, is
+    compared, and is tried first by default.
+
+    Such a copy's only check is miint's md5 of each file, which shows the files are the
+    ones ENA published, not that they hold every pair. A copy read without that check
+    would have no check at all, so it is refused (`_unchecked_uncompared_copy`): before
+    any file is fetched when the Portal does not list one `fastq_md5` per FASTQ (miint
+    then checks none of the run's files), and after the read when miint reports any
+    other skip (`_md5_skipped`)."""
+    return source is DownloadSource.ENA and layout == _PAIRED and portal.fastq_files > 2
+
+
+def _unchecked_uncompared_copy(
+    run_accession: str, portal: _PortalRun, unchecked: str, *, sra_asked: bool
+) -> _SourceRefused:
+    """ENA's refusal of the copy `_is_uncompared_ena_copy` names when its md5s go
+    unchecked; `unchecked` says how. Unless the ticket already names SRA, the reason
+    says that naming it lets the run be stored."""
+    next_step = (
+        ""
+        if sra_asked
+        else (
+            "; adding sra to the ticket's download_source lets the run be stored from "
+            "SRA's copy, which is compared with the Portal's counts"
+        )
+    )
+    return _SourceRefused(
+        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs, so "
+        f"its pairs cannot be compared with the Portal's counts, and {unchecked}, so its "
+        f"ENA copy was not stored{next_step}"
     )
 
 
@@ -415,7 +459,8 @@ def _portal_rows_disagree(
     answer's row order decide, so neither is."""
     stated = "; ".join(
         f"read_count {a.read_count} and base_count {a.base_count}, "
-        f"library_layout {a.library_layout}, {a.fastq_files} FASTQs"
+        f"library_layout {a.library_layout}, {a.fastq_files} FASTQs, "
+        f"{a.fastq_md5s} fastq_md5 values"
         for a in answers
     )
     return _SourceRefused(
@@ -433,8 +478,8 @@ def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
     with open_miint_conn() as conn:
         rows = conn.execute(
             "SELECT run_accession, read_count, base_count, library_layout, "
-            "coalesce(len(fastq_ftp), 0) FROM read_ena(?, fields => "
-            "'run_accession,read_count,base_count,library_layout,fastq_ftp')",
+            "coalesce(len(fastq_ftp), 0), coalesce(len(fastq_md5), 0) FROM read_ena(?, "
+            "fields => 'run_accession,read_count,base_count,library_layout,fastq_ftp,fastq_md5')",
             [run_accessions],
         ).fetchall()
     answers: dict[str, list[_PortalRun]] = {}
@@ -452,13 +497,13 @@ def _stores_pairs_only(library_layout: str, spots: int, paired: int) -> bool:
     The rest of the system assumes a prep_sample is all single-end or all paired (a
     sharded alignment refuses a mixed batch), and SRA's `split_3` returns a run's
     unpaired spots beside its pairs, with `sequence2` NULL. A run the Portal calls
-    PAIRED (in any case) stores its pairs. A SINGLE run, the only other layout read
-    (`_unknown_layout`), stores them only when they outnumber its unpaired spots: the
+    PAIRED stores its pairs. A SINGLE run, the only other layout read
+    (`_checked_layout`), stores them only when they outnumber its unpaired spots: the
     Portal calls some runs SINGLE whose FASTQs hold mostly pairs (SRR30783722; 85 of
     20,000 Illumina SINGLE runs made public since 2025-06-01 list three FASTQs, probed
     2026-12-16), and others SINGLE whose few pairs would leave most spots behind.
     Storing such a run single-end keeps every spot and the source's numbering."""
-    if library_layout.upper() == "PAIRED":
+    if library_layout == _PAIRED:
         return True
     return paired > spots - paired
 
@@ -778,6 +823,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     sources = _sources_to_try(inputs.download_source)
+    sra_asked = DownloadSource.SRA in inputs.download_source
 
     workspace.mkdir(parents=True, exist_ok=True)
     # register-files maps the `read/` subdir's part files -> the `read` table.
@@ -845,7 +891,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             (portal,) = answers
-            if refusal := _unknown_layout(source, run_accession, portal.library_layout):
+            try:
+                layout = _checked_layout(source, run_accession, portal.library_layout)
+                uncompared = _is_uncompared_ena_copy(source, layout, portal)
+                if uncompared and portal.fastq_md5s != portal.fastq_files:
+                    raise _unchecked_uncompared_copy(
+                        run_accession,
+                        portal,
+                        f"it lists {portal.fastq_md5s} fastq_md5 values, so miint would "
+                        "read them without an md5 check",
+                        sra_asked=sra_asked,
+                    )
+            except _SourceRefused as refusal:
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             md5_skipped = False
@@ -874,7 +931,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     )
                 # A paired run with no pairs here, such as an ERR run that NCBI holds
                 # unpaired (ERR10360961), falls back to the next source.
-                pairs_only = _stores_pairs_only(portal.library_layout, spots, paired)
+                pairs_only = _stores_pairs_only(layout, spots, paired)
                 count = paired if pairs_only else spots
                 if count == 0:
                     failed.append(
@@ -884,24 +941,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # ENA's pairs of a run whose Portal record lists a third FASTQ are not
-                # compared with the Portal's counts: the Portal counts that file's
-                # unpaired spots, which a paired run does not keep, and
-                # `read_ena_sequences` does not read it (which files it reads:
-                # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
-                # SRA's copy, tried first by default, is compared. ENA's is stored only
-                # when miint checked its md5s, which show its files are the ones ENA
-                # published, not that they hold every pair.
-                uncounted = source is DownloadSource.ENA and pairs_only and portal.fastq_files > 2
-                if uncounted and md5_skipped:
-                    raise _SourceRefused(
-                        f"ENA run {run_accession}: the ENA Portal lists "
-                        f"{portal.fastq_files} FASTQs, so its pairs cannot be compared "
-                        "with the Portal's counts, and miint read them without an md5 "
-                        "check, so its ENA copy was not stored"
+                if uncompared and md5_skipped:
+                    raise _unchecked_uncompared_copy(
+                        run_accession,
+                        portal,
+                        "miint read them without an md5 check",
+                        sra_asked=sra_asked,
                     )
                 compared = False
-                if not uncounted:
+                if not uncompared:
                     compared = _check_portal_counts(
                         source,
                         run_accession,
@@ -939,9 +987,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     file=sys.stderr,
                 )
             if source is DownloadSource.ENA:
-                # ENA's unpaired spots of a paired run are never read (see above), so only
-                # the Portal shows them: a read_count above the pairs that does not agree
-                # with them.
+                # ENA's unpaired spots of a paired run are never read
+                # (`_is_uncompared_ena_copy`), so only the Portal shows them: a
+                # read_count above the pairs that does not agree with them.
                 read_count = portal.read_count or 0
                 if (
                     pairs_only
