@@ -628,6 +628,50 @@ async def prep_sample_with_study_link(postgres_pool, prep_sample_idx, admin_toke
 
 
 @pytest.fixture
+async def user_audience_pool_action(postgres_pool):
+    """An enabled, sequenced_pool-targeting action whose audience admits USER, as
+    amplicon's does. Drives the pool submit gate; scopes left empty."""
+    action_id, version = await _seed_action(
+        postgres_pool,
+        context_schema={},
+        target_kind="sequenced_pool",
+        action_id="wt-test-pool-action",
+        scopes=[],
+        human_roles=[
+            SystemRole.USER.value,
+            SystemRole.WET_LAB_ADMIN.value,
+            SystemRole.SYSTEM_ADMIN.value,
+        ],
+    )
+    yield action_id, version
+    await _drop_action(postgres_pool, action_id, version)
+
+
+@pytest.fixture
+async def pool_with_study_link(postgres_pool, prep_sample_with_study_link, admin_token):
+    """A pool, created by the admin principal, holding the shared prep_sample,
+    which is linked to a study the admin owns. Returns `(sequenced_pool_idx,
+    sequencing_run_idx, study_idx, study_owner_idx)`; no study_access row is
+    seeded."""
+    from qiita_control_plane.testing.db_seeds import seed_sequenced_sample_subtype
+
+    prep_sample_idx, study_idx, admin_idx = prep_sample_with_study_link
+    run_idx, pool_idx, ss_idx = await seed_sequenced_sample_subtype(
+        postgres_pool,
+        prep_sample_idx=prep_sample_idx,
+        owner_idx=admin_idx,
+        sequenced_pool_item_id=f"wt-pool-item-{uuid.uuid4()}",
+    )
+    yield pool_idx, run_idx, study_idx, admin_idx
+    await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
+    )
+    await postgres_pool.execute("DELETE FROM qiita.sequenced_sample WHERE idx = $1", ss_idx)
+    await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+    await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
+@pytest.fixture
 async def reference_action_with_schema(postgres_pool):
     """Same shape as `reference_action` but the context_schema requires a
     `sample_count: integer` — drives the 422-on-invalid-context tests."""
@@ -1125,6 +1169,133 @@ async def test_submit_prep_sample_admin_bypasses_study_access(
     )
     assert resp.status_code == 202, resp.text
     wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
+
+
+async def _submit_pool(
+    wt_client, token: str, action, sequenced_pool_idx: int, sequencing_run_idx: int
+):
+    action_id, version = action
+    resp = await wt_client.post(
+        URL_WORK_TICKET_PREFIX,
+        json={
+            "action_id": action_id,
+            "action_version": version,
+            "scope_target": {
+                "kind": "sequenced_pool",
+                "sequenced_pool_idx": sequenced_pool_idx,
+                "sequencing_run_idx": sequencing_run_idx,
+            },
+            "action_context": {},
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    if resp.status_code == 202:
+        wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
+    return resp
+
+
+async def test_submit_pool_user_without_admin_on_its_study_is_403(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    """A USER who did not create the pool and holds nothing on its prep_sample's
+    study is refused, also when the study is public: a public default admits
+    reads, not jobs."""
+    token, _ = regular_token
+    pool_idx, run_idx, study_idx, _ = pool_with_study_link
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert resp.status_code == 403, resp.text
+    assert f"study {study_idx}" in resp.json()["detail"]
+
+    await postgres_pool.execute(
+        "UPDATE qiita.study SET default_tier = 'public' WHERE idx = $1", study_idx
+    )
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert resp.status_code == 403, resp.text
+
+
+async def test_submit_pool_user_with_admin_on_its_study_passes(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_its_creator_passes_without_study_access(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    token, user_idx = regular_token
+    pool_idx, run_idx, _, _ = pool_with_study_link
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, admin_token
+):
+    """An empty pool has no study whose admin could answer for it: only its
+    creator, or a wet_lab_admin+, submits on it."""
+    token, user_idx = regular_token
+    _, admin_idx = admin_token
+    run_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        f"wt-empty-pool-{uuid.uuid4()}",
+        admin_idx,
+    )
+    pool_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.sequenced_pool (sequencing_run_idx, created_by_idx)"
+        " VALUES ($1, $2) RETURNING idx",
+        run_idx,
+        admin_idx,
+    )
+    try:
+        resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == f"caller does not own sequenced_pool {pool_idx}"
+
+        await postgres_pool.execute(
+            "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1",
+            pool_idx,
+            user_idx,
+        )
+        resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+        assert resp.status_code == 202, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
+        )
+        await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+        await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
+async def test_submit_pool_admin_bypasses_and_unknown_pool_is_404(
+    wt_client, regular_token, admin_token, user_audience_pool_action, pool_with_study_link
+):
+    admin, _ = admin_token
+    token, _ = regular_token
+    pool_idx, run_idx, _, _ = pool_with_study_link
+
+    resp = await _submit_pool(wt_client, admin, user_audience_pool_action, pool_idx, run_idx)
+    assert resp.status_code == 202, resp.text
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, 2**62, run_idx)
+    assert resp.status_code == 404, resp.text
 
 
 async def test_submit_unknown_action_returns_404(wt_client, admin_token, reference_idx):

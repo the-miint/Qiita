@@ -39,6 +39,10 @@ _None yet._
 
 ### 5. Verify
 
+- (#TBD) The landing page announces open sign-up; expect `1`:
+  ```
+  curl -s https://qiita-miint.ucsd.edu/ | grep -c 'open sign-up'
+  ```
 - The bulk biosample route takes a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422`, the control plane refusing a body that is not JSON; `413` means nginx refused it (#1103):
   ```
   head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://qiita-miint.ucsd.edu/api/v1/study/1/biosample/bulk
@@ -46,11 +50,12 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- (#TBD) Open sign-up: in the AuthRocket dashboard, on the qiita-miint realm, enable self-signup (keep email verification required; `docs/runbooks/authrocket-realm-setup.md`). Then run `qiita login` from a browser session that is signed out of AuthRocket and confirm the sign-in page offers to create an account. Wait for bucket 5: the landing page that announces open sign-up, and the pool-job gate, are in this deploy.
 
 ### Notes (no host action)
 
 - (#1106) Reads of a prep_sample (alignment, assembly, feature-table, QC-check, sequence-range, SynDNA-count, definition-group, the `QM`/`QP` mints and the pool alignment listings) admit a caller who can read any one study it is linked to; before, every linked study had to admit them. A cohort that used to `403` because one sample was also linked to an unreadable study now succeeds. New route `POST /api/v1/study/{idx}/prep-sample/bulk-link` (`qiita prep-sample bulk-link`) links already-loaded prep_samples into another study.
+- (#TBD) `POST /api/v1/work-ticket` on a `sequenced_pool` scope target now answers `403` to a caller below wet_lab_admin who neither created the pool nor is `admin` on every study its non-retired prep_samples are linked to, and `404` for an unknown pool. `amplicon` is the one pool-scoped action a `user` may submit.
 - (#1102) The `golay_demux` job's default `golay_error_threshold` goes from 1.5 to 3.5, and the `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 schema defaults follow it in place at the deploy's action sync, with a one-word wording change to `golay-demux`'s description; no version bump. The job applies its default when it runs, so in every ticket without its own threshold that runs after the deploy, a read whose index read carries a barcode up to 3 bit-errors from a prep_sample's barcode is assigned to that prep_sample (before: up to 1). The changelog entry says what that means per substituted base.
 - (#1103) A bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`, `qiita biosample bulk-create`) accepts up to 2,000 columns and 50,000 metadata values, and nginx takes a body up to 4m on that route (it was nginx's 1m default, which a file with legacy Qiita column names exceeds before reaching the value cap). The CLI checks the column and value limits before sending, so users need an updated `qiita` CLI to send a file over 200 columns or 25,000 values.
 

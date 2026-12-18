@@ -43,6 +43,26 @@ async def fetch_active_study_idxs_for_prep_sample(
     )
 
 
+async def fetch_active_study_idxs_for_sequenced_pool(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    sequenced_pool_idx: int,
+) -> list[int]:
+    """The studies, ascending, that the pool's non-retired prep_samples have a
+    non-retired link to. Empty when the pool has no such prep_sample, or none of
+    them is linked. Uncapped, as the per-study admin gate must see every study."""
+    rows = await pool_or_conn.fetch(
+        "SELECT ss.prep_sample_idx FROM qiita.sequenced_sample ss"
+        " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+        " WHERE ss.sequenced_pool_idx = $1 AND NOT ps.retired",
+        sequenced_pool_idx,
+    )
+    links = await fetch_active_study_idxs_by_prep_sample_idx(
+        pool_or_conn, [row["prep_sample_idx"] for row in rows]
+    )
+    study_idxs = sorted({study_idx for studies in links.values() for study_idx in studies})
+    return study_idxs
+
+
 async def fetch_active_study_idxs_by_prep_sample_idx(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     prep_sample_idxs: Sequence[int],

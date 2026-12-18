@@ -83,8 +83,11 @@ In **Users**:
 - **Email verification**: confirm the test user's email is verified.
   Otherwise the AuthRocket login UI will redirect to a "verify your
   email" page and the qiita flow will time out.
-- **Self-signup**: enable on dev realms so contributors can self-onboard;
-  disable on production realms so admin onboarding is the only path.
+- **Self-signup**: enabled on dev realms and on the qiita-miint production
+  realm, so anyone can create an account. Qiita gives every account it sees
+  for the first time the `user` role ([`docs/auth.md`](../auth.md)); a
+  system_admin disables or retires an account through
+  `PATCH /api/v1/admin/principal/{idx}/disabled` or `/retired`.
 
 ## The `iss=https://authrocket.com` footgun
 
