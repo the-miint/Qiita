@@ -2663,9 +2663,7 @@ async def test_get_work_ticket_non_originator_404(
 
 async def _seed_wet_lab_admin_token(postgres_pool, wt_client) -> tuple[str, int]:
     """Build a throwaway wet_lab_admin and an authenticated PAT. Mirrors
-    the `admin_token` / `regular_token` fixtures inline — only the GET
-    tests need a wet_lab_admin caller, so a per-test seed avoids a
-    file-wide fixture."""
+    the `admin_token` / `regular_token` fixtures inline."""
     from qiita_control_plane.auth.token import mint_api_token
 
     email = f"wt-wla-{uuid.uuid4()}@example.com"
