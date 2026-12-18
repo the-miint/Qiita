@@ -1286,6 +1286,28 @@ async def test_submit_pool_user_without_admin_on_its_study_is_403(
     assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
 
 
+async def _retire(postgres_pool, prep_sample_idx: int, by_idx: int) -> None:
+    await postgres_pool.execute(
+        "UPDATE qiita.prep_sample SET retired = true, retired_at = now(), retired_by_idx = $2"
+        " WHERE idx = $1",
+        prep_sample_idx,
+        by_idx,
+    )
+
+
+async def _flag_unavailable_at_ena(postgres_pool, prep_sample_idx: int, by_idx: int) -> None:
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed',"
+        " ena_availability_checked_at = now() WHERE prep_sample_idx = $1",
+        prep_sample_idx,
+    )
+
+
+# The two ways a prep_sample leaves a pool's members in use.
+_TAKE_OUT_OF_USE = {"retired": _retire, "flagged_unavailable_at_ena": _flag_unavailable_at_ena}
+
+
+@pytest.mark.parametrize("take_out_of_use", sorted(_TAKE_OUT_OF_USE))
 async def test_submit_pool_needs_admin_on_every_study_of_its_active_members(
     wt_client,
     postgres_pool,
@@ -1293,10 +1315,11 @@ async def test_submit_pool_needs_admin_on_every_study_of_its_active_members(
     user_audience_pool_action,
     pool_with_study_link,
     second_pool_member,
+    take_out_of_use,
 ):
     """The pool's two prep_samples are in two studies: ADMIN on one is refused.
-    Retire the second prep_sample and ADMIN on the first study alone passes, as a
-    pool job does not read a retired member."""
+    Take the second prep_sample out of use (retired, or flagged unavailable at ENA)
+    and ADMIN on the first study alone passes, as a pool job does not read it."""
     token, user_idx = regular_token
     pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
     second_idx, _second_study = second_pool_member
@@ -1309,12 +1332,7 @@ async def test_submit_pool_needs_admin_on_every_study_of_its_active_members(
     )
 
     refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
-    await postgres_pool.execute(
-        "UPDATE qiita.prep_sample SET retired = true, retired_at = now(), retired_by_idx = $2"
-        " WHERE idx = $1",
-        second_idx,
-        owner_idx,
-    )
+    await _TAKE_OUT_OF_USE[take_out_of_use](postgres_pool, second_idx, owner_idx)
     passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
 
     assert refused.status_code == 403, refused.text
@@ -4009,6 +4027,35 @@ async def test_run_applies_the_pool_access_gate(
         granted_by_idx=owner_idx,
     )
     resp = await _run(wt_client, token, idx)
+    assert resp.status_code == 202, resp.text
+    assert dispatched == [idx]
+
+
+async def test_run_gates_the_redriving_caller_not_the_originator(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    dispatched,
+):
+    """A wet_lab_admin redrives a failed pool ticket that a `user` with no access to
+    its study originated: the gate asks about the wet_lab_admin, so it is redriven."""
+    _, user_idx = regular_token
+    pool_idx, _, _, _ = pool_with_study_link
+    wet_lab_token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
+    idx = await _seed_scoped_ticket(
+        wt_client,
+        postgres_pool,
+        action=user_audience_pool_action,
+        originator_idx=user_idx,
+        kind=ScopeTargetKind.SEQUENCED_POOL,
+        idx=pool_idx,
+        state=WorkTicketState.FAILED,
+    )
+
+    resp = await _run(wt_client, wet_lab_token, idx)
+
     assert resp.status_code == 202, resp.text
     assert dispatched == [idx]
 
