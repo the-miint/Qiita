@@ -851,10 +851,11 @@ async def import_biosamples_bulk(
         # then found by halving and written in batches, and that row is written
         # through the per-value path, which raises the same diagnosed error, for
         # the same row, as an import that never batched.
-        # The batch write re-raises a transient DB error (deadlock, lock-wait
-        # timeout) rather than returning False; answer it with the bulk
-        # import's retryable 503, as phase 1 does, not a 500. A non-transient
-        # failure still returns False and falls through to the halving below. The
+        # `insert_new_entities_metadata_batch`'s docstring lists what it raises
+        # rather than returning False; `_with_import_error_mapping` and
+        # `_bulk_transient_errors` answer the transient ones with the bulk import's
+        # retryable 503, as in phase 1 (a serialization failure is not mapped). A
+        # non-transient failure returns False and falls through to the halving. The
         # batch is not one row, so it maps against the first -- only the transient
         # arms, which read no row fields, can fire here (every mappable
         # non-transient returns False instead of raising).

@@ -4265,11 +4265,14 @@ async def insert_new_entities_metadata_batch(
     column. Entities created in this transaction cannot already hold a value in
     any slot, so the batch needs no per-slot diagnosis on its success path.
 
-    Returns True when everything was written. On a database error that is not
-    transient, the savepoint rolls back -- the mints and every inserted value
-    -- and this returns False, having written nothing. A transient error
-    (deadlock, serialization, a cancelled statement) re-raises: replaying
-    slowly would not make it go away.
+    Returns True when everything was written. On any other asyncpg.PostgresError
+    the savepoint rolls back -- the mints and every inserted value -- and this
+    returns False, having written nothing. These re-raise, with the savepoint
+    rolled back, since replaying slowly would not make them go away:
+    asyncpg.TransactionRollbackError (a deadlock or a serialization failure),
+    asyncpg.QueryCanceledError, and any exception that is not an
+    asyncpg.PostgresError, such as TimeoutError from the pool's command timeout
+    or TransientWriteRaceError from minting a global field's study-local row.
     """
     require_transaction(conn)
     try:

@@ -58,6 +58,8 @@
   for this owner, but imports for one owner share that lock. The single import's now says
   a concurrent change held a lock; the bulk import's says that a concurrent change
   interrupted the batch. That bulk 503 now answers every transient failure in the bulk
-  import: a deadlock in the batched metadata write, which carried the single import's
-  wording, and a write that lost a race with a concurrent delete while creating the new
-  fields or writing the metadata, which said "a concurrent delete raced your … write".
+  import: a deadlock or lock wait in the batched metadata write, which carried the single
+  import's wording; a write that lost a race with a concurrent delete while creating the
+  new fields or writing the metadata, which said "a concurrent delete raced your …
+  write"; and a deadlock or lock wait raised by a row's other steps outside the import's
+  error mapping, which was a 500.
