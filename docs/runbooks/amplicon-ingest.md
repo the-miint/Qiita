@@ -82,6 +82,8 @@ see [`getting-started.md`](getting-started.md).
 
 ## Submit amplicon (denoise)
 
+- Who may submit on a pool is `_check_sequenced_pool_access`'s rule
+  (`qiita-control-plane/src/qiita_control_plane/work_ticket_submit.py`).
 - _(TODO)_ context: `sortmerna_reference` (named as above; the action receives it as
   `sortmerna_reference_idx`), `trim`. The pool's reads stream
   from the data plane at runtime (the runner

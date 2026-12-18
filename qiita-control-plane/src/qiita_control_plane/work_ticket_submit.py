@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NoReturn
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Request, status
@@ -373,6 +373,19 @@ def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[
     return "action_id = $1 AND action_version = $2", [action_id, action_version]
 
 
+def _refuse_pool_job(sequenced_pool_idx: int) -> NoReturn:
+    """The one 403 `_check_sequenced_pool_access` answers. It says who may submit and
+    names only the pool the caller sent: naming the study they lack would tell them
+    which study a pool they cannot read belongs to."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            f"only the creator of sequenced_pool {sequenced_pool_idx}, or a caller with"
+            " admin on every study its active prep_samples are linked to, may submit on it"
+        ),
+    )
+
+
 async def _check_sequenced_pool_access(
     pool: asyncpg.Pool, *, sequenced_pool_idx: int, caller: Principal
 ) -> None:
@@ -380,14 +393,13 @@ async def _check_sequenced_pool_access(
     owner) on every study the pool's active members (`list_pool_prep_sample_idxs`,
     the prep_samples a pool job reads) are linked to. 404 for an unknown pool.
 
-    Every other refusal is the one 403 that names only the pool the caller sent:
-    naming the study they lack would tell them which study a pool they cannot read
-    belongs to. A pool with no active member, or with one linked to no study, admits
-    only its creator, as no study's admin answers for the pool or for that member.
-    No code path leaves an active member without a link (links are inserted with
-    the prep_sample and never retired), so the unlinked-member refusal covers a link
-    edited by hand. A study's `public` default does not count: it admits reads of the study's data,
-    not jobs that write results over it.
+    Every other refusal is `_refuse_pool_job`'s 403. A pool with no active member,
+    or with one linked to no study, admits only its creator, as no study's admin
+    answers for the pool or for that member. No code path leaves an active member
+    without a link (links are inserted with the prep_sample and never retired), so
+    the unlinked-member refusal covers a link edited by hand. A study's `public`
+    default does not count: it admits reads of the study's data, not jobs that write
+    results over it.
 
     Policy is "caller had access at submit time", as for
     `_check_prep_sample_study_access`.
@@ -404,16 +416,14 @@ async def _check_sequenced_pool_access(
         return
     if refusal is not OwnedResourceRefusal.NOT_OWNED:
         raise_for_owned_resource_refusal(
-            refusal, resource_label="sequenced_pool", resource_idx=sequenced_pool_idx
+            refusal,
+            resource_label=ScopeTargetKind.SEQUENCED_POOL.value,
+            resource_idx=sequenced_pool_idx,
         )
     members = await list_pool_prep_sample_idxs(pool, sequenced_pool_idx)
     links = await fetch_active_study_idxs_by_prep_sample_idx(pool, members)
     if not members or any(idx not in links for idx in members):
-        raise_for_owned_resource_refusal(
-            OwnedResourceRefusal.NOT_OWNED,
-            resource_label="sequenced_pool",
-            resource_idx=sequenced_pool_idx,
-        )
+        _refuse_pool_job(sequenced_pool_idx)
     study_idxs = {study_idx for studies in links.values() for study_idx in studies}
     admin_studies = await filter_studies_caller_can_read(
         pool,
@@ -423,11 +433,7 @@ async def _check_sequenced_pool_access(
         bypass_role=SystemRole.WET_LAB_ADMIN,
     )
     if admin_studies != study_idxs:
-        raise_for_owned_resource_refusal(
-            OwnedResourceRefusal.NOT_OWNED,
-            resource_label="sequenced_pool",
-            resource_idx=sequenced_pool_idx,
-        )
+        _refuse_pool_job(sequenced_pool_idx)
 
 
 async def _check_prep_sample_study_access(

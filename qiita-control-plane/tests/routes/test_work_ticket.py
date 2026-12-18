@@ -1240,6 +1240,13 @@ async def _submit_pool(
     return resp
 
 
+def _pool_refusal(pool_idx: int) -> str:
+    return (
+        f"only the creator of sequenced_pool {pool_idx}, or a caller with admin on every"
+        " study its active prep_samples are linked to, may submit on it"
+    )
+
+
 async def test_submit_pool_user_without_admin_on_its_study_is_403(
     wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
 ):
@@ -1248,7 +1255,7 @@ async def test_submit_pool_user_without_admin_on_its_study_is_403(
     study is public, and as a `member` of it."""
     token, user_idx = regular_token
     pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
-    refusal = f"caller does not own sequenced_pool {pool_idx}"
+    refusal = _pool_refusal(pool_idx)
 
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
@@ -1351,10 +1358,7 @@ async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
     )
     passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
 
-    assert (refused.status_code, refused.json()["detail"]) == (
-        403,
-        f"caller does not own sequenced_pool {pool_idx}",
-    )
+    assert (refused.status_code, refused.json()["detail"]) == (403, _pool_refusal(pool_idx))
     assert passed.status_code == 202, passed.text
 
 
@@ -1384,7 +1388,7 @@ async def test_submit_pool_with_an_unlinked_active_member_is_403_to_all_but_its_
 
     refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert refused.status_code == 403, refused.text
-    assert refused.json()["detail"] == f"caller does not own sequenced_pool {pool_idx}"
+    assert refused.json()["detail"] == _pool_refusal(pool_idx)
 
     await postgres_pool.execute(
         "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
@@ -3931,6 +3935,44 @@ async def test_run_applies_the_study_access_gate(
         principal_idx=user_idx,
         access_tier=Tier.ADMIN,
         granted_by_idx=granted_by_idx,
+    )
+    resp = await _run(wt_client, token, idx)
+    assert resp.status_code == 202, resp.text
+    assert dispatched == [idx]
+
+
+async def test_run_applies_the_pool_access_gate(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    dispatched,
+):
+    """A redrive runs the pool gate against the caller who redrives: the pool
+    ticket they submitted is refused with the submit's 403 while they are not
+    `admin` on its prep_sample's study, and redriven once they are."""
+    token, user_idx = regular_token
+    pool_idx, _, study_idx, owner_idx = pool_with_study_link
+    idx = await _seed_scoped_ticket(
+        wt_client,
+        postgres_pool,
+        action=user_audience_pool_action,
+        originator_idx=user_idx,
+        kind=ScopeTargetKind.SEQUENCED_POOL,
+        idx=pool_idx,
+        state=WorkTicketState.FAILED,
+    )
+    resp = await _run(wt_client, token, idx)
+    assert (resp.status_code, resp.json()["detail"]) == (403, _pool_refusal(pool_idx))
+    assert dispatched == []
+
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
     )
     resp = await _run(wt_client, token, idx)
     assert resp.status_code == 202, resp.text
