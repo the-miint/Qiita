@@ -11,12 +11,14 @@ from qiita_common.api_paths import URL_ASSEMBLY_PREP_SAMPLE, URL_PREP_SAMPLE_BUL
 from qiita_common.models import Tier
 
 from qiita_control_plane.repositories._sample_helpers import insert_entity_to_study
+from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.prep_sample import (
     fetch_prep_samples_for_study_link,
     set_prep_sample_retired,
 )
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.testing.db_seeds import (
+    fetch_export_entity_id,
     retire_biosample_to_study_link,
     retire_prep_sample_to_study_link,
     seed_biosample_to_study_link,
@@ -318,8 +320,9 @@ async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
     by_pool = await _link(role_keyed_clients["wet"], w["group"], sequenced_pool_idx=w["pool_idx"])
 
     assert by_name.status_code == 422, by_name.text
-    assert (
-        by_name.json()["detail"]["problems"][0]["message"] == f"prep_sample {w['ps_2']} is retired"
+    biosample = await fetch_export_entity_id(db, kind=EntityKind.BIOSAMPLE, entity_idx=w["bs_2"])
+    assert by_name.json()["detail"]["problems"][0]["message"] == (
+        f"prep_sample {w['ps_2']} is retired (biosample {biosample})"
     )
     assert (by_pool.status_code, by_pool.json()) == (
         201,
@@ -328,6 +331,28 @@ async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
             "already_linked": [],
             "not_in_study": [w["ps_3"]],
         },
+    )
+
+
+async def test_a_biosample_not_in_the_study_is_named_by_its_handles(role_keyed_clients, world):
+    """ps_3's biosample is not linked to S: the refusal names the biosample by its
+    export_entity_id and accession, the identifiers `biosample bulk-link` takes."""
+    db, w = role_keyed_clients["pool"], world
+    bs_3 = await db.fetchval(
+        "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", w["ps_3"]
+    )
+    accession = f"SAMEA{secrets.randbelow(10**9)}"
+    await db.execute(
+        "UPDATE qiita.biosample SET biosample_accession = $2 WHERE idx = $1", bs_3, accession
+    )
+    biosample = await fetch_export_entity_id(db, kind=EntityKind.BIOSAMPLE, entity_idx=bs_3)
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_3"]])
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["problems"][0]["message"] == (
+        f"prep_sample {w['ps_3']}'s biosample is not linked to study {w['group']}; link the"
+        f" biosample first (biosample {biosample}, biosample_accession {accession})"
     )
 
 

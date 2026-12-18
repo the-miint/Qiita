@@ -62,6 +62,7 @@ from ..repositories._sample_helpers import (
     fetch_study_fields_for_study,
     insert_entity_to_study,
 )
+from ..repositories.biosample import fetch_biosample_handles
 from ..repositories.prep_sample import (
     fetch_active_study_idxs_by_prep_sample_idx,
     fetch_prep_samples_for_study_link,
@@ -400,6 +401,22 @@ async def patch_prep_sample_field(
 # administer: telling those apart would tell any study admin which prep_sample idxs
 # exist and where.
 _NOT_SHAREABLE_DETAIL = "prep_sample {idx} does not exist, or you may not link it"
+
+
+def _biosample_handle_suffix(handle: tuple[str | None, str | None] | None) -> str:
+    """` (biosample QB<n>, biosample_accession <acc>)` for a prep_sample's
+    biosample, as `fetch_biosample_handles` gives its accession and
+    `export_entity_id`; each part only when it is set, and "" when neither is."""
+    accession, export_entity_id = handle if handle is not None else (None, None)
+    parts = []
+    if export_entity_id is not None:
+        parts.append(f"biosample {export_entity_id}")
+    if accession is not None:
+        parts.append(f"biosample_accession {accession}")
+    suffix = f" ({', '.join(parts)})" if parts else ""
+    return suffix
+
+
 _POOL_NOT_SHAREABLE_DETAIL = (
     "sequenced_pool {idx} holds non-retired prep_samples you may not link: each is"
     " linked to a study you are not admin on, or to no study. Name the prep_samples to"
@@ -438,7 +455,9 @@ async def link_prep_samples_bulk(
     same 422 message whether it exists or not, so the route tells nobody which idxs
     exist or where they are linked. A shareable one that is retired, or whose
     biosample has no active link to the study (link it first with `biosample
-    bulk-link`), is a 422 too; every problem is listed and nothing is linked.
+    bulk-link`), is a 422 too; every problem is listed and nothing is linked. A
+    refusal of a prep_sample the caller may link names its biosample's
+    `export_entity_id`, and its accession when it has one.
 
     `sequenced_pool_idx` takes the pool's non-retired prep_samples whose biosample
     is linked to the study, and lists the rest under `not_in_study`. If the caller
@@ -555,8 +574,16 @@ async def link_prep_samples_bulk(
 
         if problem_by_idx:
             selected = body.prep_sample_idx if body.prep_sample_idx is not None else to_link
+            # A prep_sample the caller may link is named by its biosample's handles
+            # too; one they may not link is not, since that would say which
+            # biosample stands behind an idx they cannot see
+            linkable_problem_idxs = [i for i in problem_by_idx if i in shareable]
+            handles = await fetch_biosample_handles(conn, linkable_problem_idxs)
             problems = [
-                RequestItemProblem(item_id=str(i), message=problem_by_idx[i])
+                RequestItemProblem(
+                    item_id=str(i),
+                    message=problem_by_idx[i] + _biosample_handle_suffix(handles.get(i)),
+                )
                 for i in selected
                 if i in problem_by_idx
             ]
