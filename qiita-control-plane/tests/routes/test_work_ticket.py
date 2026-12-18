@@ -1242,11 +1242,11 @@ async def _submit_pool(
 async def test_submit_pool_user_without_admin_on_its_study_is_403(
     wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
 ):
-    """A USER who did not create the pool and holds nothing on its prep_sample's
-    study is refused with a 403 that names only the pool, also when the study is
-    public."""
-    token, _ = regular_token
-    pool_idx, run_idx, study_idx, _ = pool_with_study_link
+    """A USER who did not create the pool and is not `admin` on its prep_sample's
+    study is refused with a 403 that names only the pool: with no grant, when the
+    study is public, and as a `member` of it."""
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
     refusal = f"caller does not own sequenced_pool {pool_idx}"
 
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
@@ -1254,6 +1254,16 @@ async def test_submit_pool_user_without_admin_on_its_study_is_403(
 
     await postgres_pool.execute(
         "UPDATE qiita.study SET default_tier = $2 WHERE idx = $1", study_idx, Tier.PUBLIC
+    )
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
+
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.MEMBER,
+        granted_by_idx=owner_idx,
     )
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert (resp.status_code, resp.json()["detail"]) == (403, refusal)

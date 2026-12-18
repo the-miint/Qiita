@@ -378,14 +378,13 @@ async def _check_sequenced_pool_access(
 ) -> None:
     """Admit wet_lab_admin+, the pool's creator, or a caller with Tier.ADMIN (or
     owner) on every study the pool's active members (`list_pool_prep_sample_idxs`,
-    the samples a pool job reads) are linked to. 404 for an unknown pool.
+    the prep_samples a pool job reads) are linked to. 404 for an unknown pool.
 
     Every other refusal is the one 403 that names only the pool the caller sent:
     naming the study they lack would tell them which study a pool they cannot read
     belongs to. A pool with no linked study admits only its creator, and a study's
     `public` default does not count: it admits reads of the study's data, not jobs
-    that write results over it. The study gate counts every linked study, so the
-    link lookup is uncapped.
+    that write results over it.
 
     Policy is "caller had access at submit time", as for
     `_check_prep_sample_study_access`.
@@ -440,8 +439,7 @@ async def _check_prep_sample_study_access(
 
     Policy is "caller had access at submit time"; this read runs on the
     pool, not the work_ticket INSERT transaction, so a study_access row
-    racing with the gate decides arbitrarily. Future per-resource gates
-    on other scope kinds are expected to follow the same shape.
+    racing with the gate decides arbitrarily.
     """
     if caller.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         return
@@ -775,7 +773,8 @@ async def _gate_submission(
 ) -> dict[str, Any]:
     """Every submission gate that reads only the request and stored state, not
     the scope's in-flight tickets: action, audience, scopes, privileged knobs,
-    target kind, prep_sample access, context schema, host paths. Returns the
+    target kind, prep_sample access, sequenced_pool access, context schema, host
+    paths. Returns the
     scope target as a JSON dict.
 
     The in-flight / completed dedupe is left to the caller because a follow-on

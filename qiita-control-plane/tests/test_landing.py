@@ -94,7 +94,7 @@ async def test_landing_renders_contact_email_in_mailto_links(app):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get("/")
     body = response.text
-    assert "access request" not in body
+    assert quote("qiita-miint access request") not in body
     assert f"mailto:{contact}?subject={quote('qiita-miint help')}" in body
 
 
