@@ -550,8 +550,8 @@ A run comes from ENA instead when SRA has no object for it, miint refuses it (cS
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads (no pairs, for a paired run), its counts disagree with the Portal's (below), or a dropped
 connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
-for which it answers with rows that disagree (on counts, layout or FASTQ count), is read
-from neither source: SRA's copy is checked against the Portal and ENA's files are found
+for which it answers with rows that disagree (on counts, layout or FASTQ count) or with a
+layout other than `PAIRED` or `SINGLE`, is read from neither source: SRA's copy is checked against the Portal and ENA's files are found
 through it. The Portal's record of each run is read once per download attempt, in one read for all the ticket's runs still to fetch
 (`execute` in the job says why). A failure to read it is not a fallback: ENA's FASTQs
 are found through the same Portal, so every run still to fetch in that attempt fails as
@@ -599,8 +599,8 @@ with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, a
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
 unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is in miint's
 [docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences). A run the Portal calls `PAIRED` (in any case) stores only
-its pairs, and so does any other run whose pairs outnumber its unpaired spots. Every other
-run stores all its spots single-end, dropping the mates of its pairs (why:
+its pairs, and so does a `SINGLE` run whose pairs outnumber its unpaired spots. Every other
+`SINGLE` run stores all its spots single-end, dropping the mates of its pairs (why:
 `_stores_pairs_only` in `jobs/ingest_ena_reads.py`). Stored pairs are numbered from 1 in
 spot order. A `PAIRED` run whose copy has no pairs falls back to the next source; with no
 pairs at any source it is refused ("zero read pairs"). SRA's copy is compared with the

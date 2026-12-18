@@ -12,13 +12,14 @@ cannot supply falls back to the next source: no object, a kind
 encodings), damage, a transient error that outlasted httpfs's retries
 (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with the
 ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised errors
-those are, and a run the Portal has no record of, or answers for with rows that
-disagree, is refused by both sources before either is read (`_no_portal_record`,
-`_portal_rows_disagree`). Each stored run is listed in `run_outcomes` with
-its source and the check that its reads passed or skipped (`IntegrityCheck`), kept
-beside its durable copy (`compute_read_source_path`) so a ticket retry that skips the
-run still reports it. Recorded before the run's read numbering is minted, it also keeps
-a retry of the ticket on the source the run's reads were numbered from (`_ReadSource`).
+those are, and a run the Portal has no record of, answers for with rows that
+disagree, or gives a layout other than PAIRED or SINGLE, is refused by both sources
+before either is read (`_no_portal_record`, `_portal_rows_disagree`,
+`_unknown_layout`). Each stored run is listed in `run_outcomes` with its source and
+the check that its reads passed or skipped (`IntegrityCheck`), kept beside its durable
+copy (`compute_read_source_path`) so a ticket retry that skips the run still reports
+it. Recorded before the run's read numbering is minted, it also keeps a retry of the
+ticket on the source the run's reads were numbered from (`_ReadSource`).
 A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
@@ -388,6 +389,19 @@ class _PortalRun(NamedTuple):
     fastq_files: int
 
 
+def _unknown_layout(
+    source: DownloadSource, run_accession: str, layout: str | None
+) -> _SourceRefused:
+    """A source's refusal of a run whose Portal `library_layout` is neither PAIRED nor
+    SINGLE (in any case): the layout decides which reads are stored
+    (`_stores_pairs_only`), so a value outside the two the Portal is known to give is
+    named rather than guessed at."""
+    return _SourceRefused(
+        f"{source.name} run {run_accession}: the ENA Portal gives library_layout "
+        f"{layout!r}, neither PAIRED nor SINGLE, so its {source.name} copy was not read"
+    )
+
+
 def _portal_rows_disagree(
     source: DownloadSource, run_accession: str, answers: list[_PortalRun]
 ) -> _SourceRefused:
@@ -433,12 +447,12 @@ def _stores_pairs_only(library_layout: str | None, spots: int, paired: int) -> b
     The rest of the system assumes a prep_sample is all single-end or all paired (a
     sharded alignment refuses a mixed batch), and SRA's `split_3` returns a run's
     unpaired spots beside its pairs, with `sequence2` NULL. A run the Portal calls
-    PAIRED (in any case) stores its pairs. Any other run stores them only when they
-    outnumber its unpaired spots: the Portal calls some runs SINGLE whose FASTQs hold
-    mostly pairs (SRR30783722; 85 of 20,000 Illumina SINGLE runs made public since
-    2025-06-01 list three FASTQs, probed 2026-12-16), and others SINGLE whose few
-    pairs would leave most spots behind. Storing such a run single-end keeps every
-    spot and the source's numbering."""
+    PAIRED (in any case) stores its pairs. A SINGLE run, the only other layout read
+    (`_unknown_layout`), stores them only when they outnumber its unpaired spots: the
+    Portal calls some runs SINGLE whose FASTQs hold mostly pairs (SRR30783722; 85 of
+    20,000 Illumina SINGLE runs made public since 2025-06-01 list three FASTQs, probed
+    2026-12-16), and others SINGLE whose few pairs would leave most spots behind.
+    Storing such a run single-end keeps every spot and the source's numbering."""
     if (library_layout or "").upper() == "PAIRED":
         return True
     return paired > spots - paired
@@ -826,6 +840,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             (portal,) = answers
+            if (portal.library_layout or "").upper() not in ("PAIRED", "SINGLE"):
+                refusal = _unknown_layout(source, run_accession, portal.library_layout)
+                failed.append((source, _refusal_failure(refusal)))
+                continue
             md5_skipped = False
             try:
                 if source is DownloadSource.SRA:
@@ -862,10 +880,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # ENA's pairs of a run whose Portal record lists a third FASTQ cannot be
-                # compared with the Portal's counts: `read_ena_sequences` leaves out the
-                # unpaired spots that the Portal counts, with no option to read them
-                # (duckdb-miint#529; which files it reads:
+                # ENA's pairs of a run whose Portal record lists a third FASTQ are not
+                # compared with the Portal's counts, by design: the Portal counts that
+                # file's unpaired spots, which a paired run does not keep, and
+                # `read_ena_sequences` does not read it (which files it reads:
                 # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
                 # Such a copy is stored only when miint checked its md5s.
                 uncounted = source is DownloadSource.ENA and pairs_only and portal.fastq_files > 2
