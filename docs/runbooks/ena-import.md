@@ -571,8 +571,9 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, except the copy `_is_uncompared_ena_copy` in
-`jobs/ingest_ena_reads.py` names, which also says when that copy is refused. The check applied is recorded beside the
+counts when it reports them, except the copy that `_is_uncompared_ena_copy` in
+`jobs/ingest_ena_reads.py` names; `_unchecked_uncompared_copy` says when that copy is
+refused. The check applied is recorded beside the
 source (`download_integrity_check`), or `fastq_md5_skipped` when miint read one of the
 run's FASTQs without checking its md5. What each
 check covers and misses is on `IntegrityCheck`; the read count ENA reports for some
@@ -642,7 +643,8 @@ SRA's copy of such a run then has no pairs, so it is stored from ENA's 3,652.
 `download_integrity_check` records the strongest check a run's source has, not every
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
 to compare. A run from ENA with any FASTQ that miint read without checking its md5 (below) is
-`fastq_md5_skipped` instead; the job reads that from the warning that miint writes to
+`fastq_md5_skipped` instead, unless it is the copy that `_is_uncompared_ena_copy` names,
+which is refused; the job reads that from the warning that miint writes to
 `miint_warnings()`. The cases where a run reads `fastq_md5` though a file went unchecked
 are listed on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
 
@@ -662,7 +664,7 @@ written" answer and a gzip that ends before its end marker. A run whose file ret
 404, or a page or an empty body instead of gzip, fails at once.
 
 Where verification does not apply (miint lists the cases under `verify_md5`) the run
-still registers, recorded `fastq_md5_skipped`. A run that comes back empty fails
+still registers, recorded `fastq_md5_skipped`, except as **Integrity** above says. A run that comes back empty fails
 permanently.
 
 **Dropped connections are retried by DuckDB.** A FASTQ download retries a dropped HTTP

@@ -2481,11 +2481,9 @@ def test_enas_compared_pairs_read_without_an_md5_are_stored(fake_mint, monkeypat
     assert check == "fastq_md5_skipped"
 
 
-@pytest.mark.parametrize(
-    ("md5s", "md5_skipped"), [(3, True), (0, True)], ids=["skip-reported", "md5s-not-one-per-file"]
-)
+@pytest.mark.parametrize("md5s", [3, 0], ids=["skip-reported", "md5s-not-one-per-file"])
 def test_enas_copy_of_a_single_three_file_run_read_without_an_md5_is_stored(
-    fake_mint, monkeypatch, tmp_path, md5s, md5_skipped
+    fake_mint, monkeypatch, tmp_path, md5s
 ):
     """Only a PAIRED run's ENA copy goes uncompared (`_is_uncompared_ena_copy`); a SINGLE
     run listing three FASTQs is compared when the Portal has counts, so an md5 miint
@@ -2494,7 +2492,7 @@ def test_enas_copy_of_a_single_three_file_run_read_without_an_md5_is_stored(
     fakes = _Sources(
         ena={"SRR001": _ENA_ROWS},
         portal={"SRR001": (None, None, "SINGLE", 3, md5s)},
-        md5_skipped={"SRR001"} if md5_skipped else (),
+        md5_skipped={"SRR001"},
     ).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
 

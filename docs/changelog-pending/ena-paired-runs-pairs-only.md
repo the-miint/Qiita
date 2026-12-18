@@ -11,8 +11,8 @@
   `read_count`. A run the Portal calls `PAIRED` that has no pairs at any source is now
   refused ("zero read pairs"), where it used to be stored single-end. A run whose Portal
   rows disagree on `library_layout`, FASTQ count or `fastq_md5` count, not only on
-  counts, or whose layout is neither `PAIRED` nor `SINGLE` exactly (miint matches
-  `PAIRED` case-sensitively), is now refused. ENA's pairs of a `PAIRED` run whose Portal record lists a third FASTQ are not
+  counts, or whose layout is neither `PAIRED` nor `SINGLE` exactly (`paired` included),
+  is now refused. ENA's pairs of a `PAIRED` run whose Portal record lists a third FASTQ are not
   compared with the Portal's counts, which include that file's unpaired spots; such a copy
   is refused when its md5s go unchecked, before any file is fetched when the Portal does not
   list one `fastq_md5` per FASTQ, and the run falls back to the next source.

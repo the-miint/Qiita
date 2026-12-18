@@ -56,7 +56,7 @@ Gotchas specific to the ENA source:
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
   bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
   reads without the check is stored, and the run recorded `fastq_md5_skipped`
-  (`_md5_skipped`), except in the copy `_is_uncompared_ena_copy` names.
+  (`_md5_skipped`), except in the copy that `_is_uncompared_ena_copy` names.
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -396,10 +396,10 @@ _LAYOUTS = (_PAIRED, "SINGLE")
 def _checked_layout(source: DownloadSource, run_accession: str, layout: str | None) -> str:
     """The run's Portal `library_layout`, one of `_LAYOUTS` exactly. Raises
     `_SourceRefused` for any other value, a different case included: the layout decides
-    which reads are stored (`_stores_pairs_only`) and which files miint reads, and
-    miint matches `PAIRED` case-sensitively (it reads only the first file of a run
-    whose layout is `paired`), so a value other than the two that the Portal gives is
-    named rather than guessed at."""
+    which reads are stored (`_stores_pairs_only`) and which files miint reads
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences: a run whose
+    layout is not `PAIRED`, `paired` included, has only its first file read), so a value
+    other than the two that the Portal gives is named rather than guessed at."""
     if layout in _LAYOUTS:
         return layout
     raise _SourceRefused(
@@ -411,7 +411,7 @@ def _checked_layout(source: DownloadSource, run_accession: str, layout: str | No
 def _is_uncompared_ena_copy(source: DownloadSource, layout: str, portal: _PortalRun) -> bool:
     """Whether `source`'s copy of the run is stored without comparing it with the
     Portal's counts: ENA's copy of a PAIRED run whose Portal record lists more than two
-    FASTQs. This is permanent, by design.
+    FASTQs. Such a copy is never compared.
 
     ENA's third file, `<run>.fastq.gz`, holds the run's unpaired spots. The Portal's
     `read_count` and `base_count` include them, but a PAIRED run stores only its pairs
@@ -419,29 +419,28 @@ def _is_uncompared_ena_copy(source: DownloadSource, layout: str, portal: _Portal
     files it reads: https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
     Reading it would download spots the run never keeps only to count them, so ENA's
     pairs have no count to be compared with. SRA's copy, which holds every spot, is
-    compared, and is tried first by default.
-
-    Such a copy's only check is miint's md5 of each file, which shows the files are the
-    ones ENA published, not that they hold every pair. A copy read without that check
-    would have no check at all, so it is refused (`_unchecked_uncompared_copy`): before
-    any file is fetched when the Portal does not list one `fastq_md5` per FASTQ (miint
-    then checks none of the run's files), and after the read when miint reports any
-    other skip (`_md5_skipped`)."""
+    compared, and is tried first by default. Such a copy whose md5s go unchecked is
+    refused (`_unchecked_uncompared_copy`)."""
     return source is DownloadSource.ENA and layout == _PAIRED and portal.fastq_files > 2
 
 
 def _unchecked_uncompared_copy(
     run_accession: str, portal: _PortalRun, unchecked: str, *, sra_asked: bool
 ) -> _SourceRefused:
-    """ENA's refusal of the copy `_is_uncompared_ena_copy` names when its md5s go
-    unchecked; `unchecked` says how. Unless the ticket already names SRA, the reason
-    says that naming it lets the run be stored."""
+    """ENA's refusal of the copy that `_is_uncompared_ena_copy` names when its md5s go
+    unchecked; `unchecked` says how. That copy's only check is miint's md5 of each
+    file, which shows the files are the ones ENA published, not that they hold every
+    pair, so read without it the copy would have no check at all. `execute` refuses it
+    before any file is fetched when the Portal does not list one `fastq_md5` per FASTQ
+    (miint then checks none of the run's files), and after the read when miint reports
+    any other skip (`_md5_skipped`). Unless the ticket already names SRA, the reason says
+    that naming it lets the run be stored."""
     next_step = (
         ""
         if sra_asked
         else (
-            "; adding sra to the ticket's download_source lets the run be stored from "
-            "SRA's copy, which is compared with the Portal's counts"
+            f"; adding {DownloadSource.SRA} to the ticket's download_source lets the run "
+            "be stored from SRA's copy, which is compared with the Portal's counts"
         )
     )
     return _SourceRefused(
