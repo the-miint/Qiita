@@ -65,9 +65,10 @@ ships unfixed test failures into the next review wastes it.
 
 **A decline answers the rule.** A decline of a `[strong]` bullet names which of the
 bullet's conditions does not hold here, except one made under the stop rule "Only
-style in code-only text is left", whose reason is that rule's. Every decline, a `[soft]` or `outside the rule
-set` one included, answers the consequence the finding names (a token overwritten, a
-500 returned), not only where the code or the step sits. These reasons do not:
+style in code-only text is left", whose reason is that rule's. Every decline, a
+`[soft]` or `outside the rule set` one included, answers the consequence the finding
+names (a token overwritten, a 500 returned), not only where the code or the step sits.
+These reasons do not:
 
 - "predates this PR", for a line the PR adds or moves;
 - "documented", for a side effect that cannot be undone;
@@ -180,16 +181,17 @@ Then stop when any of these holds, and say which one in your summary:
   returning less than the last. Say so plainly and stop; you do not need a rule's
   permission.
 - **Only style in code-only text is left.** Every open finding asks for clearer
-  wording of text that only a reader of the code sees: a code comment, a test name,
-  or a docstring that no `--help`, API schema or error message is built from. None
-  of them says the text is false about the code, and none sets aside a `CLAUDE.md`
-  policy (American spelling, no issue numbers or plan vocabulary in code, a
-  rationale stated once). Record each as `declined`, with "style only, in text only
-  a reader of the code sees; accurate as written" as the reason, and stop. Text that
-  a user or an operator reads (a doc, a runbook, the changelog, the checklist, help
-  text, an error detail, a failure reason, a workflow `description:`, a migration's
-  `COMMENT ON`, a test's assertion on one of these) is never covered, and neither is
-  a false sentence anywhere.
+  wording of text that only a reader of the code sees: a code comment, a test name, or
+  a docstring that no `--help`, API schema or error message is built from. None of
+  them says the text is false about the code, and none sets aside a reviewer standing
+  policy (no editorializing, unmeasured claims) or a `CLAUDE.md` policy (American
+  spelling, no issue numbers or plan vocabulary in code, a rationale stated once).
+  Record each as `declined`, with "style only, in text only a reader of the code sees;
+  accurate as written" as the reason, and stop. Text that a user or an operator reads
+  (a doc, a runbook, the changelog, the checklist, help text, an error detail, a
+  failure reason, a workflow `description:`, a migration's `COMMENT ON`, a test's
+  assertion on one of these) is never covered, and neither is a false sentence
+  anywhere.
 
 A stop is not a pass. End with what remains open and why, so the human reviewer
 inherits the ledger rather than re-deriving it.
@@ -227,9 +229,9 @@ Open: 1 deferred (#N), 0 needs-probe.
 
 **When you stop, the last thing you write is a plain-language list of everything left
 open** — every `deferred` finding, every unrun `needs-probe`, every finding declined
-as style in code-only text, and anything else you declined that a human might reasonably
-re-decide. This is not optional and it is not
-the per-round table above: the table tracks convergence, this hands over the work.
+as style in code-only text, and anything else you declined that a human might
+reasonably re-decide. This is not optional and it is not the per-round table above:
+the table tracks convergence, this hands over the work.
 
 The reader is deciding what to do next, so write it for someone who has not read the
 diff:
