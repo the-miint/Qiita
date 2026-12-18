@@ -594,6 +594,33 @@ async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_with
     )
 
 
+async def test_a_mask_reached_only_through_a_prep_sample_with_no_usable_accession_gets_no_qp(
+    ctx, world
+):
+    """The roster publishes a `QP` only for a mask that a listed prep_sample resolves
+    to, so a mask reached only through a prep_sample left out for its accession stays
+    unpublished, and its settings editable."""
+    sample = await _sample(
+        ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]], accession=None
+    )
+    await _seed_gate_row(
+        ctx,
+        mask_idx=world["mask"],
+        prep_sample_idx=sample["prep_sample_idx"],
+        state=MASK_SAMPLE_COMPLETED,
+    )
+
+    resp = await _roster(ctx["user"], world["mask"], biosample=[sample["qb"]])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["samples"] == []
+    assert _by_qb(body["left_out"])[sample["qb"]]["reason"] == (
+        SampleResolutionReason.NO_USABLE_ACCESSION
+    )
+    assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
+
+
 async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
     """A biosample can have several prep_samples, so every entry, exported or left
     out, carries its prep_sample's own live `QL` beside its biosample's `QB`."""

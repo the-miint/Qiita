@@ -1622,7 +1622,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "mask_idx naming the similarity group of masks to export from (required)."
             " Each prep_sample is exported from the mask of the group that it resolves"
-            " to; one that is incomplete or not processed there is skipped and listed."
+            " to; one that is incomplete or not processed there, or whose biosample has no"
+            " accession that can name a file, is skipped and listed."
             " Refused when this mask is deprecated."
         ),
     )
@@ -1671,7 +1672,8 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="allow_partial",
         help=(
             "Exit 0 when some prep_samples were left out (not processed in the"
-            " group, or refused partway) and the rest were exported. Without it such"
+            " group, with no accession that can name a file, or refused partway)"
+            " and the rest were exported. Without it such"
             " an export exits 1; its files are kept and recorded either way. An export"
             " that neither writes a file nor finds one up to date exits 1 regardless."
         ),
