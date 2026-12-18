@@ -228,10 +228,14 @@ diff, and the next pass reads what the fixes wrote.
 An `[outside-subject]` finding is taken rather than deferred; the skill's disposition
 table says when it may be deferred.
 
+The loop runs what the reviewer cannot: before it stops, the author runs the tests
+the diff touches, a mutation check of each new test and guard, and every probe a
+local environment can settle, at the sha it stops at (the skill's verification pass).
+
 The loop ends by printing a `## Reviewer loop` block for the PR description: the commit
-it reviewed, each fix it made outside the PR's subject, and each finding it declined
-(with the rule it sets aside and the reason), deferred (with its issue number), or left
-unprobed.
+it reviewed, what the verification pass ran and at which commit, each fix it made
+outside the PR's subject, and each finding it declined (with the rule it sets aside and
+the reason), deferred (with its issue number), or left unprobed.
 `.github/pull_request_template.md` carries the heading. The `review-loop-check` CI job
 fails a PR whose description lacks the block, whose "Reviewed at" is not one of the
 PR's own commits, or whose "Reviewed at" line does not name, by sha, every commit the

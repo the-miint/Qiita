@@ -25,6 +25,7 @@ Something.
 ## Reviewer loop
 
 - Reviewed at: {sha} · rounds: 2 · stopped: nothing new
+- Verified at: {sha} · make test: 10 passed · mutations: 1 · probes: 0
 - Fixed: 3
 - Declined:
   - none
@@ -170,7 +171,9 @@ def test_refuses_a_base_branch_commit(repo):
     assert "a commit of the base branch" in result.stderr
 
 
-@pytest.mark.parametrize("heading", ["Fixed:", "Declined:", "Deferred:", "Not probed:"])
+@pytest.mark.parametrize(
+    "heading", ["Verified at:", "Fixed:", "Declined:", "Deferred:", "Not probed:"]
+)
 def test_refuses_a_block_missing_a_ledger_heading(repo, heading):
     body = _BLOCK.format(sha=repo["second"]).replace(f"- {heading}", "- Other:")
     result = _run(repo, body)
