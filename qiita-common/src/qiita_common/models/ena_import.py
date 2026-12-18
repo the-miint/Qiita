@@ -97,7 +97,8 @@ class IntegrityCheck(StrEnum):
       of the run's FASTQs without checking its md5, as `miint_warnings()` reported. Most
       often ENA lists no `fastq_md5` for the file; miint's docs list the other cases
       under `verify_md5` at https://the-miint.github.io/duckdb-miint/insdc_ena/. The
-      run's other files may have been checked; the run counts as unchecked.
+      run's other files may have been checked; the run counts as unchecked. A copy that
+      is not compared with the Portal's counts is refused rather than stored with it.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
