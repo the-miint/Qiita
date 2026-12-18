@@ -158,13 +158,16 @@ class BiosampleStudyLinkResponse(BaseModel):
 # Size caps for one bulk biosample import. A batch runs in one request and one
 # transaction, so it must fit the route's nginx body limit (sized from the value
 # cap in `deploy/nginx/qiita.conf`) and answer inside the gateway's 60 s read
-# timeout, which `qiita biosample bulk-create` waits out. Measured on an
-# M1 Max laptop against Postgres 17 in Docker, the CLI calling the control plane
-# directly: a 2,000-row file of 12 new columns (24,000 values) took 0.72 s to
-# report and 17.9 s to approve. The row cap bounds batches of very narrow rows.
-# A file over either cap is sent in several requests.
+# timeout, which `qiita biosample bulk-create` waits out. Measured on an M1 Max
+# laptop against Postgres 17 in Docker: through the CLI, calling the control
+# plane directly, a 2,000-row file of 12 new columns (24,000 values) took 0.72 s
+# to report and 17.9 s to approve; in-process, report and approve together took
+# 11.2 s for a 2,000-row file of 25 new columns (50,000 values), 16.4 s when it
+# was refused at its last row, and 4.6 s for a 70-row file of 717 (50,190). The
+# row cap bounds batches of very narrow rows. A file over either cap is sent in
+# several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
-BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
+BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 50_000
 
 # A batch's column list is capped too, since a column blank in every row costs
 # nothing in `rows`. The cap admits a legacy Qiita sample template, whose widest
