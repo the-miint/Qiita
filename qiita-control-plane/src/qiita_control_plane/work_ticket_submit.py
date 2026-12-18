@@ -382,9 +382,11 @@ async def _check_sequenced_pool_access(
 
     Every other refusal is the one 403 that names only the pool the caller sent:
     naming the study they lack would tell them which study a pool they cannot read
-    belongs to. A pool with an active member linked to no study admits only its
-    creator, as no study's admin answers for that member; an empty pool likewise. A
-    study's `public` default does not count: it admits reads of the study's data,
+    belongs to. A pool with no active member, or with one linked to no study, admits
+    only its creator, as no study's admin answers for it. No code path leaves an
+    active member without a link (links are inserted with the prep_sample and never
+    retired), so that refusal covers a link edited by hand. A study's `public`
+    default does not count: it admits reads of the study's data,
     not jobs that write results over it.
 
     Policy is "caller had access at submit time", as for
@@ -406,6 +408,12 @@ async def _check_sequenced_pool_access(
         )
     members = await list_pool_prep_sample_idxs(pool, sequenced_pool_idx)
     links = await fetch_active_study_idxs_by_prep_sample_idx(pool, members)
+    if not members or any(idx not in links for idx in members):
+        raise_for_owned_resource_refusal(
+            OwnedResourceRefusal.NOT_OWNED,
+            resource_label="sequenced_pool",
+            resource_idx=sequenced_pool_idx,
+        )
     study_idxs = {study_idx for studies in links.values() for study_idx in studies}
     admin_studies = await filter_studies_caller_can_read(
         pool,
@@ -414,8 +422,7 @@ async def _check_sequenced_pool_access(
         min_tier=Tier.ADMIN,
         bypass_role=SystemRole.WET_LAB_ADMIN,
     )
-    unlinked = any(idx not in links for idx in members)
-    if not study_idxs or unlinked or admin_studies != study_idxs:
+    if admin_studies != study_idxs:
         raise_for_owned_resource_refusal(
             OwnedResourceRefusal.NOT_OWNED,
             resource_label="sequenced_pool",
@@ -776,8 +783,7 @@ async def _gate_submission(
     """Every submission gate that reads only the request and stored state, not
     the scope's in-flight tickets: action, audience, scopes, privileged knobs,
     target kind, prep_sample access, sequenced_pool access, context schema, host
-    paths. Returns the
-    scope target as a JSON dict.
+    paths. Returns the scope target as a JSON dict.
 
     The in-flight / completed dedupe is left to the caller because a follow-on
     is gated here at its parent's submission, when that dedupe would be asking
