@@ -139,7 +139,7 @@ things come first, at the sha you stop at:
 - **One fresh reviewer has read the whole branch**, unscoped, after the last fix,
   before the PR is opened. Scoped rounds read what changed; this one reads how the
   changes fit together. A fix of its findings, and a commit pushed after the PR is
-  open, gets a scoped round and the verification pass, not another unscoped one.
+  open, get a scoped round and the verification pass, not another unscoped one.
 
 Then stop when any of these holds, and say which one in your summary:
 

@@ -189,11 +189,25 @@ def test_refuses_a_block_missing_a_required_line(repo, heading):
     ],
     ids=["placeholder", "unknown-sha"],
 )
-def test_refuses_an_unfilled_verified_at_line(repo, value, message):
+def test_refuses_a_verified_at_line_naming_no_commit(repo, value, message):
     body = _BLOCK.format(sha=repo["second"]).replace(
         f"- Verified at: {repo['second']} ", f"- Verified at: {value} ", 1
     )
     assert f"- Verified at: {value}" in body
+    result = _run(repo, body)
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("verified", "message"),
+    [("elsewhere", "is not on this branch"), ("first", "is before 'Reviewed at")],
+    ids=["off-branch", "before-reviewed"],
+)
+def test_refuses_a_verified_at_commit_off_the_branch_or_before_the_review(repo, verified, message):
+    body = _BLOCK.format(sha=repo["second"]).replace(
+        f"- Verified at: {repo['second']} ", f"- Verified at: {repo[verified]} ", 1
+    )
     result = _run(repo, body)
     assert result.returncode == 1
     assert message in result.stderr
@@ -236,7 +250,7 @@ def _skill_block() -> str:
 )
 def test_the_published_block_shapes_pass_once_the_sha_is_filled_in(repo, source):
     """The template and the skill each carry a copy of the block; both must be what the
-    script accepts, with only the sha placeholder replaced."""
+    script accepts, with only the two sha lines filled in."""
     text = source()
     line = next(ln for ln in text.splitlines() if ln.startswith("- Reviewed at:"))
     filled = text.replace(
