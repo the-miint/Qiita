@@ -103,7 +103,10 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    handoff** lists the pairs; add any it missed.
 3. **A behavior diff against the base** for every changed route, refusal, state,
    rollup or gate: the same fixture through the base and the branch, with a control.
-   Every answer that changes is either in the changelog entry or a bug.
+   The fixture covers every kind of caller the gate tells apart (each role it
+   names, the owner or creator, a reader, a caller with no access) and an id that
+   does not exist. Every answer that changes is either in the changelog entry or a
+   bug, and every answer the changelog or the checklist states is the one measured.
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
    deploy host, its data or an account you lack may stay under `Not probed`. A
