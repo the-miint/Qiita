@@ -207,7 +207,7 @@ def _fake_masked_export_http(roster):
     return fake_request
 
 
-def test_mask_export_writes_parquet_per_sample(monkeypatch, tmp_path):
+def test_mask_export_writes_parquet_per_prep_sample(monkeypatch, tmp_path):
     """Happy path: one <accession>.<export_id>.parquet per prep_sample, with the
     streamed rows, written 0600."""
     import duckdb
@@ -369,7 +369,7 @@ def _two_sample_export(monkeypatch, tickets):
     }
 
 
-def test_mask_export_retries_a_sample_whose_stream_dropped(monkeypatch, tmp_path):
+def test_mask_export_retries_a_prep_sample_whose_stream_dropped(monkeypatch, tmp_path):
     """A data plane that goes away mid-stream (a restart) fails that prep_sample's
     attempt; the export mints a fresh ticket and exports it again from the start, and
     the export finishes with every file whole."""
@@ -480,7 +480,7 @@ def test_export_failure_is_transient(make_exc, transient):
     assert _export_failure_is_transient(make_exc(httpx.Request("POST", "http://cp"))) is transient
 
 
-def test_mask_export_empty_sample_parquet(monkeypatch, tmp_path):
+def test_mask_export_empty_prep_sample_parquet(monkeypatch, tmp_path):
     """A prep_sample with zero masked reads → a valid empty `<stem>.parquet`. The
     ParquetWriter is opened from `reader.schema`, so even a zero-batch stream
     produces a schema-carrying file (no crash, no missing output)."""
@@ -738,13 +738,24 @@ def test_mask_export_compress_keeps_the_fastq_realignment(monkeypatch, tmp_path)
     assert options.read_options.ensure_alignment == ipc.Alignment.DataTypeSpecific
 
 
-@pytest.mark.parametrize("accession", [None, "../evil'"])
-def test_a_prep_sample_that_the_roster_leaves_out_for_its_accession_is_named_without_it(
-    monkeypatch, tmp_path, capsys, accession
+_NOT_PROCESSED = SampleResolutionState.NOT_PROCESSED
+
+
+@pytest.mark.parametrize(
+    ("accession", "state", "reason"),
+    [
+        (None, _NOT_PROCESSED, SampleResolutionReason.NO_USABLE_ACCESSION),
+        ("../evil'", _NOT_PROCESSED, SampleResolutionReason.NO_USABLE_ACCESSION),
+        ("SAMN\x1b[2J", _NOT_PROCESSED, SampleResolutionReason.NO_RUN),
+        ("a/b", SampleResolutionState.INCOMPLETE, SampleResolutionReason.IN_PROGRESS),
+    ],
+)
+def test_a_left_out_prep_sample_is_named_without_an_accession_that_cannot_name_a_file(
+    monkeypatch, tmp_path, capsys, accession, state, reason
 ):
-    """The roster leaves out a processed prep_sample whose accession cannot name a
-    file. The others are exported; it is listed by its QL and QB, without the
-    accession, and the export exits 1 as for any left-out prep_sample."""
+    """A left-out prep_sample is listed by its QL and QB, and by its accession only
+    when that can name a file, whatever the reason it is left out. The others are
+    exported, and the export exits 1 as for any left-out prep_sample."""
     import pyarrow as pa
 
     from qiita_control_plane.cli import _common
@@ -759,10 +770,7 @@ def test_a_prep_sample_that_the_roster_leaves_out_for_its_accession_is_named_wit
                 "prep_sample_idx": 43,
                 "biosample_accession": accession,
                 "resolution": _resolution(
-                    43,
-                    SampleResolutionState.NOT_PROCESSED,
-                    None,
-                    SampleResolutionReason.NO_USABLE_ACCESSION,
+                    43, state, 12 if state is SampleResolutionState.INCOMPLETE else None, reason
                 ),
             },
         ],
@@ -776,7 +784,7 @@ def test_a_prep_sample_that_the_roster_leaves_out_for_its_accession_is_named_wit
 
     assert cli.main(_export_argv(out_dir)) == 1
     err = capsys.readouterr().err
-    assert "QL643 (QB743): not_processed (no_usable_accession)" in err
+    assert f"QL643 (QB743): {state.value} ({reason.value})" in err
     if accession is not None:
         assert accession not in err
     assert (out_dir / "SAMN_A.QM542.parquet").is_file()
@@ -1402,7 +1410,7 @@ def test_mask_export_ignores_a_file_of_the_earlier_naming(monkeypatch, tmp_path,
     assert sorted(_read_export_manifest(out_dir)) == [new]
 
 
-def test_mask_export_adopted_file_of_a_refused_sample_is_listed(monkeypatch, tmp_path, capsys):
+def test_mask_export_adopted_file_of_a_refused_prep_sample_is_listed(monkeypatch, tmp_path, capsys):
     """Under --adopt-unrecorded, an unrecorded file of a prep_sample whose ticket is then
     refused (409) stays unrecorded and is listed as left in place."""
     from qiita_common.api_paths import URL_READ_MASKED_EXPORT_TICKET
@@ -1889,7 +1897,7 @@ def test_mask_export_paired_fastq_streams_all_batches(monkeypatch, tmp_path):
     assert "@p1" in r2 and "@p2" in r2
 
 
-def test_mask_export_empty_sample_fastq(monkeypatch, tmp_path):
+def test_mask_export_empty_prep_sample_fastq(monkeypatch, tmp_path):
     """A prep_sample with zero masked reads → one empty <stem>.fastq.gz, no R1/R2 split.
     `bool_or(...)` over zero rows is SQL NULL, so pairing detection must treat an
     empty prep_sample as single-end (not crash, not split)."""

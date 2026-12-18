@@ -13,7 +13,7 @@
   may read is reported as not found, whether it is unknown or unreadable. Two routes serve
   it, both under the `read_masked:export` scope: `GET /read-masked/export` returns the
   roster, naming each prep_sample by its `QL` and its biosample's `QB` and accession, and
-  each one it lists for export also by its `QM` and its mask's `QP`, which it mints on
+  each one that it lists for export also by its `QM` and its mask's `QP`, which it mints on
   read, all or none. A roster read publishes them, so each mask that it resolves such a
   prep_sample to can no longer have its settings edited. The roster's size limit counts only the
   prep_samples the caller may read.

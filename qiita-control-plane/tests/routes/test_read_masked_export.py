@@ -182,12 +182,24 @@ async def _new_run(ctx, *, pools: int) -> tuple[str, int, list[int]]:
     return instrument_run_id, run_idx, pool_idxs
 
 
-async def _sample(ctx, *, run_idx: int | None, pool_idx: int | None, studies: list[int]) -> dict:
-    """A prep_sample with a biosample accession, on `pool_idx` (unpooled when None),
-    linked to each of `studies`. Returns its idxs, accession and `QB`."""
+_FRESH = object()
+
+
+async def _sample(
+    ctx,
+    *,
+    run_idx: int | None,
+    pool_idx: int | None,
+    studies: list[int],
+    accession: str | None | object = _FRESH,
+) -> dict:
+    """A prep_sample on `pool_idx` (unpooled when None), linked to each of `studies`,
+    its biosample with `accession`, a fresh one unless given. Returns its idxs,
+    accession and `QB`."""
     pool = ctx["pool"]
     owner = ctx["admin_session"]["principal_idx"]
-    accession = f"SAMN{secrets.token_hex(4)}"
+    if accession is _FRESH:
+        accession = f"SAMN{secrets.token_hex(4)}"
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
         pool, owner_idx=owner, biosample_accession=accession
     )
@@ -338,7 +350,7 @@ def _qbs(world, *names: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_viewer_reads_a_studys_processed_samples_by_public_handles(ctx, world):
+async def test_a_viewer_reads_a_studys_processed_prep_samples_by_public_handles(ctx, world):
     """Each processed prep_sample comes back named by its minted `QM`, its mask's
     `QP`, its biosample's `QB` and accession; the one with no run is left out with
     its state and reason."""
@@ -392,7 +404,7 @@ async def test_a_public_default_study_is_read_without_a_grant(ctx, world):
     assert set(_by_qb(resp.json()["samples"])) == _qbs(world, "public_ps")
 
 
-async def test_a_sample_linked_to_a_study_the_caller_cannot_read_is_narrowed_out(ctx, world):
+async def test_a_prep_sample_linked_to_a_study_the_caller_cannot_read_is_narrowed_out(ctx, world):
     """`shared` is linked to `granted` too, but the rule must hold on every link."""
     body = (await _roster(ctx["user"], world["mask"], instrument_run_id=world["run"])).json()
 
@@ -425,7 +437,7 @@ async def test_a_run_covers_every_pool_on_it(ctx, world):
 
 
 @pytest.mark.parametrize("role", ["wet", "admin"])
-async def test_the_bypass_roles_read_every_sample(ctx, world, role):
+async def test_the_bypass_roles_read_every_prep_sample(ctx, world, role):
     body = (await _roster(ctx[role], world["mask"], instrument_run_id=world["run"])).json()
 
     assert set(_by_qb(body["samples"])) == _qbs(
@@ -435,7 +447,7 @@ async def test_the_bypass_roles_read_every_sample(ctx, world, role):
 
 
 @pytest.mark.parametrize("role", ["user", "wet"])
-async def test_retired_and_ena_flagged_samples_are_never_listed(ctx, world, role):
+async def test_retired_and_ena_flagged_prep_samples_are_never_listed(ctx, world, role):
     body = (await _roster(ctx[role], world["mask"], study=world["qs"]["granted"])).json()
 
     listed = set(_by_qb(body["samples"])) | set(_by_qb(body["left_out"]))
@@ -529,7 +541,7 @@ async def test_the_handles_are_minted_once(ctx, world):
     assert first.json()["samples"] == second.json()["samples"]
 
 
-async def test_a_left_out_sample_gets_no_handle(ctx, world):
+async def test_a_left_out_prep_sample_gets_no_handle(ctx, world):
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
 
     assert resp.status_code == 200, resp.text
@@ -550,18 +562,18 @@ async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_with
     """The export names its files by the accession, so a processed prep_sample whose
     biosample has none, or one unfit for a file name, is left out before anything is
     minted for it, and the others are still named."""
-    sample = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]])
+    sample = await _sample(
+        ctx,
+        run_idx=None,
+        pool_idx=None,
+        studies=[world["granted_study_idx"]],
+        accession=accession,
+    )
     await _seed_gate_row(
         ctx,
         mask_idx=world["mask"],
         prep_sample_idx=sample["prep_sample_idx"],
         state=MASK_SAMPLE_COMPLETED,
-    )
-    await ctx["pool"].execute(
-        "UPDATE qiita.biosample SET biosample_accession = $1"
-        " WHERE idx = (SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $2)",
-        accession,
-        sample["prep_sample_idx"],
     )
 
     resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
@@ -595,7 +607,7 @@ async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
         assert entries[world[name]["qb"]]["export_prep_sample_id"] == ql, name
 
 
-async def test_an_unpooled_sample_in_a_named_study_is_listed(ctx, world):
+async def test_an_unpooled_prep_sample_in_a_named_study_is_listed(ctx, world):
     """A sequenced_sample on no pool is still selected by its study; only the run
     filter needs a pool."""
     unpooled = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]])
@@ -877,7 +889,7 @@ async def test_the_404_names_the_qm_alone(ctx, world):
 
 @pytest.mark.parametrize("change", ["retired", "ena_status"])
 @pytest.mark.parametrize("role", ["user", "wet"])
-async def test_a_qm_whose_sample_left_the_selection_is_404_like_an_unknown_one(
+async def test_a_qm_whose_prep_sample_left_the_selection_is_404_like_an_unknown_one(
     ctx, world, role, change
 ):
     """The ticket re-applies the roster's selection rule: once a prep_sample is
@@ -1104,7 +1116,7 @@ async def test_a_409_under_a_later_mask_mints_nothing_under_an_earlier_one(ctx, 
 
 
 @pytest.mark.parametrize("anchor", ["low", "high"])
-async def test_each_sample_is_named_under_the_member_it_resolved_to(ctx, group, anchor):
+async def test_each_prep_sample_is_named_under_the_member_it_resolved_to(ctx, group, anchor):
     """Either member names the whole group. A processed prep_sample's `QM` and `QP`
     are those of the member it resolved to; the others are left out with why."""
     resp = await _roster(ctx["user"], group[anchor], study=group["qs"])
@@ -1131,7 +1143,7 @@ async def test_each_sample_is_named_under_the_member_it_resolved_to(ctx, group, 
     ) == (SampleResolutionState.NOT_PROCESSED, SampleResolutionReason.NO_RUN)
 
 
-async def test_a_qm_under_a_member_the_sample_did_not_resolve_to_is_409(ctx, group):
+async def test_a_qm_under_a_member_the_prep_sample_did_not_resolve_to_is_409(ctx, group):
     """`on_both` is complete under `low` but resolves to `high`. The refusal says so
     without sending the prep_sample's idx or a work ticket's."""
     qm = await _mint_qm(
@@ -1146,7 +1158,7 @@ async def test_a_qm_under_a_member_the_sample_did_not_resolve_to_is_409(ctx, gro
     assert not _keys_at_any_depth(detail) & _STUDY_DATA_IDX_KEYS
 
 
-async def test_a_qm_whose_sample_has_a_run_going_under_a_newer_member_is_409(ctx, group):
+async def test_a_qm_whose_prep_sample_has_a_run_going_under_a_newer_member_is_409(ctx, group):
     """`running` is complete under `low`, but a run under `high` is still going, so
     it resolves to neither: its `QM` under `low` gets no ticket."""
     qm = await _mint_qm(
@@ -1251,7 +1263,9 @@ async def _withdraw_gate(ctx, *, mask_idx: int, prep_sample_idx: int) -> None:
     )
 
 
-async def test_under_the_flag_a_sample_not_complete_there_is_left_out_with_no_handle(ctx, world):
+async def test_under_the_flag_a_prep_sample_not_complete_there_is_left_out_with_no_handle(
+    ctx, world
+):
     """The flag keeps the completion rule: under the deprecated mask alone, a
     withdrawn prep_sample and one with no run are left out with why, and get no `QM`."""
     await _withdraw_gate(

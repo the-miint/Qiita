@@ -1863,8 +1863,8 @@ class ExportedProcessingResponse(BaseModel):
 
 # A biosample accession that a masked-read export can name its files by. The
 # accession leads the file name (`<accession>.<QM>`), so only [A-Za-z0-9._-] passes:
-# no '/', which would place the file outside the output directory, and nothing a
-# terminal would act on when the name is printed. ENA and NCBI accessions are
+# no '/', so the file lands in the output directory itself, and nothing a terminal
+# would act on when the name is printed. ENA and NCBI accessions are
 # alphanumeric in practice. Unanchored, so a file-name pattern can embed it.
 EXPORT_ACCESSION_PATTERN = r"[A-Za-z0-9._-]+"
 

@@ -122,8 +122,8 @@ class Scope(StrEnum):
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
     # The masked-read export that `qiita mask export` drives, as a HUMAN: its roster,
-    # which names each prep_sample it lists for export by a mask-kind public handle
-    # (`QM`), and a `read_masked` DoGet ticket for one `QM`. Reading the roster mints
+    # which names each prep_sample that it lists for export by a mask-kind public
+    # handle (`QM`), and a `read_masked` DoGet ticket for one `QM`. Reading the roster mints
     # the `QM`s, the handles that the exported files carry, so it takes this scope
     # rather than prep_sample:read.
     #

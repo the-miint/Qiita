@@ -33,14 +33,9 @@ async def probe(postgres_pool):
     principal_idx = await seed_user_principal(
         postgres_pool, prefix="ql-schema", suffix=str(uuid.uuid4())[:8]
     )
-    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
-        postgres_pool, owner_idx=principal_idx
-    )
     accession = f"SAMEA{uuid.uuid4().int % 10**9}"
-    await postgres_pool.execute(
-        "UPDATE qiita.biosample SET biosample_accession = $2 WHERE idx = $1",
-        biosample_idx,
-        accession,
+    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=principal_idx, biosample_accession=accession
     )
     yield {
         "principal_idx": principal_idx,

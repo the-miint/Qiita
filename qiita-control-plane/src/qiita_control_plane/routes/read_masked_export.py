@@ -2,7 +2,7 @@
 
 `GET /read-masked/export` resolves public names (a study's `QS`, biosamples' `QB`, a
 run's `instrument_run_id`) to the prep_samples that the caller may read, and names each
-processed one by its `QM`. `POST /read-masked/export/ticket` signs a `read_masked`
+one that it lists for export by its `QM`. `POST /read-masked/export/ticket` signs a `read_masked`
 ticket for one `QM` (`sign_read_masked_ticket`); `Scope.READ_MASKED_EXPORT` carries why
 that scope is a human one. Both read at `Tier.VIEWER` through the read rule.
 """
@@ -220,12 +220,12 @@ async def get_masked_read_export_roster(
 ) -> MaskedReadExportRoster:
     """The roster of a masked-read export: the prep_samples that the caller's public
     names select and that the caller may read, each resolved across `mask_idx`'s
-    group (`definition_resolver`). A processed prep_sample is named by its `QM`
-    under the member it resolved to and that member's `QP`, both minted here,
-    after every refusal; the others are left out with the reason. A processed
-    prep_sample whose biosample has no accession that can name its files
-    (`EXPORT_ACCESSION_PATTERN`) is left out too, as `not_processed`,
-    `no_usable_accession`, with nothing minted for it. The caller then
+    group (`definition_resolver`). A processed prep_sample whose biosample accession
+    can name its files (`EXPORT_ACCESSION_PATTERN`) is named by its `QM` under the
+    member it resolved to and that member's `QP`, both minted here, after every
+    refusal. The others are left out with the reason, a processed one with no such
+    accession as `not_processed`, `no_usable_accession`, and nothing is minted for
+    them. The caller then
     mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
 
     **A roster read publishes handles.** It mints a `QP` for each mask of the group

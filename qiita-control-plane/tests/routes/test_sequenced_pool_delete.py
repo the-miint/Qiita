@@ -74,9 +74,10 @@ def _install_settings(app):
     )
 
 
-async def _seed_pool_with_sample(pool, owner_idx):
+async def _seed_pool_with_sample(pool, owner_idx, *, biosample_accession=None):
     """Seed a full study → biosample → prep_sample → run → pool →
-    sequenced_sample chain plus the two study links the triggers need.
+    sequenced_sample chain plus the two study links the triggers need, the
+    biosample with `biosample_accession` when given.
 
     Returns a dict of every idx so the cascade's per-table effects can be
     asserted and a blocked delete can still be torn down."""
@@ -84,7 +85,7 @@ async def _seed_pool_with_sample(pool, owner_idx):
         pool, owner_idx=owner_idx, title=f"pool-del-{secrets.token_hex(4)}"
     )
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
-        pool, owner_idx=owner_idx
+        pool, owner_idx=owner_idx, biosample_accession=biosample_accession
     )
     # biosample_to_study is required for the prep_sample_to_study
     # reject_without_biosample_link trigger to pass.
@@ -316,12 +317,9 @@ async def test_delete_pool_retires_its_prep_sample_handles(
 ):
     """A prep_sample deleted with its pool keeps its `QL`, retired, with its
     biosample's accession and `QB`."""
-    ids = await _seed_pool_with_sample(postgres_pool, human_admin_session["principal_idx"])
     accession = f"SAMEA{secrets.randbelow(10**9)}"
-    await postgres_pool.execute(
-        "UPDATE qiita.biosample SET biosample_accession = $2 WHERE idx = $1",
-        ids["biosample_idx"],
-        accession,
+    ids = await _seed_pool_with_sample(
+        postgres_pool, human_admin_session["principal_idx"], biosample_accession=accession
     )
     entity = await postgres_pool.fetchval(
         "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",

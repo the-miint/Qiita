@@ -2,8 +2,9 @@
 
 The roster route selects the prep_samples that the caller names by public handles (a
 study's `QS`, biosamples' `QB`, a run's `instrument_run_id`) and may read, and resolves
-each across the named mask's similarity group. A `processed` one is exported from the
-mask named in its resolution, and the others are listed and skipped. Each file is named
+each across the named mask's similarity group. Each prep_sample in the roster's
+`samples` is exported from the mask named in its resolution, and those in `left_out`
+are listed and skipped. Each file is named
 by public identifiers only (`_export_stem`). The output directory carries a manifest
 (`MANIFEST_NAME`) naming, per exported file, the prep_sample's and the mask's public
 handles.
@@ -378,8 +379,8 @@ def _candidate_names(stem: str, fmt: str) -> list[str]:
 
 def _sample_name(sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut) -> str:
     """A prep_sample as the export's messages name it: its `QL`, then its biosample's
-    `QB` and, when it can name a file (`EXPORT_ACCESSION_PATTERN`), the biosample
-    accession. An accession that cannot is not printed."""
+    `QB` and the biosample accession, when that can name a file
+    (`EXPORT_ACCESSION_PATTERN`). An accession that cannot is not printed."""
     ql, qb = sample.export_prep_sample_id, sample.biosample_export_entity_id
     accession = sample.biosample_accession
     if accession is None or not _EXPORT_ACCESSION.fullmatch(accession):
@@ -438,9 +439,9 @@ def _roster_params(args: argparse.Namespace) -> dict:
 def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Export the masked reads of every (non-retired) prep_sample that the names select
     (`--study`, `--biosample`, `--run`; they intersect) and the caller may read, and
-    that is processed in `--mask-idx`'s similarity group, each from the mask it
-    resolved to, to per-prep_sample files named `<biosample_accession>.<export_id>`
-    (`_export_stem`).
+    that the roster lists for export (processed in `--mask-idx`'s similarity group,
+    with an accession that can name a file), each from the mask it resolved to, to
+    per-prep_sample files named `<biosample_accession>.<export_id>` (`_export_stem`).
 
     GETs the roster, which resolves each prep_sample across the group (409 when
     `--mask-idx` is deprecated, unless `--include-deprecated`: then each prep_sample is
@@ -450,8 +451,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     processed one whose accession cannot name its files as `not_processed`,
     `no_usable_accession`), and neither is one whose export ticket is refused (409)
     partway through the export because its resolution changed since the roster was
-    read; the export lists them as `QL<n> (QB<n>, <accession>)` (without an accession
-    that cannot name a file), with the reason, on stderr after the summary. For each
+    read; the export lists them as `QL<n> (QB<n>, <accession>)` (the accession omitted
+    when it cannot name a file), with the reason, on stderr after the summary. For each
     prep_sample in the roster's `samples` it mints a just-in-time DoGet ticket by its
     `QM` and streams its read_masked rows from the data plane straight to disk
     (parquet via a pyarrow ParquetWriter; fastq.gz via one shared miint DuckDB
@@ -469,7 +470,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         roster is read, so nothing is minted;
       - a name selects nothing the caller may read (the roster's `missing`; an unknown
         name and an unreadable one are reported alike);
-      - no roster prep_sample is processed;
+      - the roster lists no prep_sample for export;
       - fastq output: a target file that the manifest records already exists;
       - an existing output file is recorded in the manifest under a different mask's
         handle: re-exporting it would replace one mask's reads with another's under
@@ -570,7 +571,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
             file=sys.stderr,
         )
         return 1
-    processed = roster.samples
+    listed = roster.samples
     left_out_lines = [_left_out_line(s) for s in roster.left_out]
 
     def print_left_out() -> None:
@@ -578,19 +579,19 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
             return
         scope = "" if deprecated else "'s group"
         print(
-            f"not exported: {len(left_out_lines)} prep_sample(s), left out of mask_idx"
-            f" {args.mask_idx}{scope} or refused:",
+            f"not exported: {len(left_out_lines)} prep_sample(s), left out by the roster"
+            f" under mask_idx {args.mask_idx}{scope}, or refused:",
             file=sys.stderr,
         )
         for line in left_out_lines:
             print(f"  {line}", file=sys.stderr)
 
-    if not processed:
+    if not listed:
         print(f"error: exported 0 prep_sample(s) to {output_dir}", file=sys.stderr)
         print_left_out()
         return 1
 
-    stems = {s.export_id: _export_stem(s.biosample_accession, s.export_id) for s in processed}
+    stems = {s.export_id: _export_stem(s.biosample_accession, s.export_id) for s in listed}
     targets = {qm: _candidate_names(stem, args.format) for qm, stem in stems.items()}
     adopted = {name for names in targets.values() for name in names if name in unrecorded}
     left_in_place = sorted(set(unrecorded) - adopted)
@@ -621,7 +622,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     conflicts = sorted(
         f"{name} (recorded under {recorded[name]['export_processing_id']},"
         f" now {s.export_processing_id})"
-        for s in processed
+        for s in listed
         for name in targets[s.export_id]
         if name in recorded
         and (output_dir / name).exists()
@@ -672,7 +673,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         # DuckDB.
         con = connect_with_miint() if args.format == "fastq" else None
         flight_client = flight.FlightClient(args.data_plane_url)
-        for s in processed:
+        for s in listed:
             stem = stems[s.export_id]
             name = _sample_name(s)
             rewrite = any(target in adopted for target in targets[s.export_id])
