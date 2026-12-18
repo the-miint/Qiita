@@ -729,9 +729,9 @@ async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(ctx, wor
 
 async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, world, monkeypatch):
     """A biosample readable through `granted` can carry a prep_sample linked to
-    `hidden` alone. Named with `done`'s biosample, the user may read one of the two
-    prep_samples: at a cap of 1 the roster answers with that one, and lists nothing
-    for the other."""
+    `hidden` alone. When it is named beside `done`'s biosample, the user may read one
+    of the two prep_samples: at a cap of 1 the roster answers with that one, and lists
+    nothing for the other."""
     other = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["hidden_study_idx"]])
     await seed_biosample_to_study_link(
         ctx["pool"],
