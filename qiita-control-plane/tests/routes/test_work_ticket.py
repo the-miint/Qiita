@@ -1348,11 +1348,12 @@ async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
 
 
 async def test_submit_pool_wet_lab_admin_bypasses(
-    wt_client, postgres_pool, user_audience_pool_action, pool_with_study_link
+    wt_client, postgres_pool, user_audience_pool_action, sequenced_pool_for_wt
 ):
-    """A wet_lab_admin who did not create the pool and holds no grant on its study."""
+    """A wet_lab_admin submits on a pool they did not create and that no study
+    answers for, which only the role admits."""
     token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
-    pool_idx, run_idx, _, _ = pool_with_study_link
+    run_idx, pool_idx = sequenced_pool_for_wt
 
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
 
@@ -1365,12 +1366,13 @@ async def test_submit_pool_system_admin_bypasses(
     admin_token,
     regular_token,
     user_audience_pool_action,
-    pool_with_study_link,
+    sequenced_pool_for_wt,
 ):
-    """A system_admin submits on a pool another user created, with no grant."""
+    """A system_admin submits on a pool another user created and that no study
+    answers for, which only the role admits."""
     token, _ = admin_token
     _, user_idx = regular_token
-    pool_idx, run_idx, _, _ = pool_with_study_link
+    run_idx, pool_idx = sequenced_pool_for_wt
     await postgres_pool.execute(
         "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
     )
