@@ -388,8 +388,7 @@ async def _check_sequenced_pool_access(
     link lookup is uncapped.
 
     Policy is "caller had access at submit time", as for
-    `_check_prep_sample_study_access`: the reads run on the pool, outside the
-    work_ticket INSERT, so a link or grant racing with the gate decides arbitrarily.
+    `_check_prep_sample_study_access`.
     """
     if caller.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         return

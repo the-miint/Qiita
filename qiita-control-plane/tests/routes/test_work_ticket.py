@@ -668,9 +668,9 @@ async def pool_with_study_link(postgres_pool, prep_sample_with_study_link, admin
         sequenced_pool_item_id=f"wt-pool-item-{uuid.uuid4()}",
     )
     yield pool_idx, run_idx, study_idx, admin_idx
-    # The pool is this fixture's own and the sequenced_sample references it under
-    # RESTRICT, so that row goes here, before the pool, rather than in the sweep the
-    # shared prep_sample fixture runs afterwards
+    # This fixture deletes its own sequenced_sample here, before the pool it
+    # references under RESTRICT, rather than leaving it to the sweep that the shared
+    # prep_sample fixture runs afterwards.
     await postgres_pool.execute(
         "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
     )
@@ -714,34 +714,6 @@ async def second_pool_member(postgres_pool, pool_with_study_link, admin_token):
         biosample_idxs=[biosample_idx],
         prep_sample_idxs=[prep_sample_idx],
     )
-
-
-@pytest.fixture
-async def wet_lab_token(postgres_pool, wt_client):
-    """A throwaway wet_lab_admin human."""
-    from qiita_control_plane.auth.token import mint_api_token
-
-    email = f"wt-wet-{uuid.uuid4()}@example.com"
-    pidx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ($1, $2, 1) RETURNING idx",
-        email,
-        SystemRole.WET_LAB_ADMIN,
-    )
-    await postgres_pool.execute(
-        "INSERT INTO qiita.user (principal_idx, email, affiliation, address, phone)"
-        " VALUES ($1, $2, 'X', 'Y', 'Z')",
-        pidx,
-        email,
-    )
-    wt_client._created_principals.append(pidx)
-    plaintext, _ = await mint_api_token(
-        postgres_pool,
-        principal_idx=pidx,
-        label="wt-wet",
-        scopes=[Scope.SELF_PROFILE, Scope.SELF_TOKEN, Scope.REFERENCE_READ],
-    )
-    return plaintext, pidx
 
 
 @pytest.fixture
@@ -1295,9 +1267,9 @@ async def test_submit_pool_needs_admin_on_every_study_of_its_active_members(
     pool_with_study_link,
     second_pool_member,
 ):
-    """The pool's two prep_samples are in two studies: ADMIN on one is refused,
-    ADMIN on both passes. Retire the second prep_sample and ADMIN on the first
-    study alone passes, as a pool job does not read a retired member."""
+    """The pool's two prep_samples are in two studies: ADMIN on one is refused.
+    Retire the second prep_sample and ADMIN on the first study alone passes, as a
+    pool job does not read a retired member."""
     token, user_idx = regular_token
     pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
     second_idx, _second_study = second_pool_member
@@ -1376,10 +1348,10 @@ async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
 
 
 async def test_submit_pool_wet_lab_admin_bypasses(
-    wt_client, wet_lab_token, user_audience_pool_action, pool_with_study_link
+    wt_client, postgres_pool, user_audience_pool_action, pool_with_study_link
 ):
     """A wet_lab_admin who did not create the pool and holds no grant on its study."""
-    token, _ = wet_lab_token
+    token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
     pool_idx, run_idx, _, _ = pool_with_study_link
 
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
