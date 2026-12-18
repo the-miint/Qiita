@@ -550,7 +550,7 @@ A run comes from ENA instead when SRA has no object for it, miint refuses it (cS
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads (no pairs, for a paired run), its counts disagree with the Portal's (below), or a dropped
 connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
-for which it answers with rows that disagree (on counts, layout or FASTQ count) or with a
+for which it answers with rows that disagree (on counts, layout, FASTQ count or `fastq_md5` count) or with a
 layout other than `PAIRED` or `SINGLE`, is read from neither source: SRA's copy is checked against the Portal and ENA's files are found
 through it. The Portal's record of each run is read once per download attempt, in one read for all the ticket's runs still to fetch
 (`execute` in the job says why). A failure to read it is not a fallback: ENA's FASTQs
@@ -571,13 +571,12 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, except the copy that the comment at the
-`_check_portal_counts` call in `jobs/ingest_ena_reads.py` names. That copy, read with an
-md5 skipped, is refused, and the run falls back to the next source. The check applied is recorded beside the
+counts when it reports them, except the copy `_is_uncompared_ena_copy` in
+`jobs/ingest_ena_reads.py` names, which also says when that copy is refused. The check applied is recorded beside the
 source (`download_integrity_check`), or `fastq_md5_skipped` when miint read one of the
 run's FASTQs without checking its md5. What each
-check covers and misses, including the read count ENA reports for some paired runs, is
-on `IntegrityCheck` and `_check_portal_counts`.
+check covers and misses is on `IntegrityCheck`; the read count ENA reports for some
+paired runs is on `_portal_read_counts`.
 
 **A retry keeps the source a run's reads were numbered from.** A run's read numbering is
 minted from the count its source returned, before the durable copy is written. If that
@@ -598,7 +597,7 @@ recorded, which read ENA only, and so left no record, is kept on ENA the same wa
 with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
 unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is in miint's
-[docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences). A run the Portal calls `PAIRED` (in any case) stores only
+[docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences). A run the Portal calls `PAIRED` stores only
 its pairs, and so does a `SINGLE` run whose pairs outnumber its unpaired spots. Every other
 `SINGLE` run stores all its spots single-end, dropping the mates of its pairs (why:
 `_stores_pairs_only` in `jobs/ingest_ena_reads.py`). Stored pairs are numbered from 1 in

@@ -88,8 +88,8 @@ class IntegrityCheck(StrEnum):
 
     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` by miint, and
       the run's spot and base counts against the Portal's `read_count` / `base_count`
-      when it reports them and the copy is compared (the comment at the
-      `_check_portal_counts` call in `jobs/ingest_ena_reads.py` says which is not). It
+      when it reports them and the copy is compared (`_is_uncompared_ena_copy` in
+      `jobs/ingest_ena_reads.py` says which is not). It
       does not record whether counts were compared. A run stored before
       `fastq_md5_skipped` existed, or under a miint build before duckdb-miint#536 (which
       added the warning that value is read from), has `fastq_md5` even if a FASTQ went unchecked.
@@ -97,9 +97,8 @@ class IntegrityCheck(StrEnum):
       of the run's FASTQs without checking its md5, as `miint_warnings()` reported. Most
       often ENA lists no `fastq_md5` for the file; miint's docs list the other cases
       under `verify_md5` at https://the-miint.github.io/duckdb-miint/insdc_ena/. The
-      run's other files may have been checked; the run counts as unchecked. ENA's pairs
-      that are not compared with the Portal's counts are refused rather than stored with
-      it.
+      run's other files may have been checked; the run counts as unchecked. The copy
+      `_is_uncompared_ena_copy` names is never stored with this value.
     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
       verifies;
