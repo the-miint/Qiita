@@ -1822,6 +1822,40 @@ def test_a_run_whose_portal_rows_disagree_only_on_layout_is_refused(
     assert "library_layout SINGLE, 1 FASTQs" in exc.value.reason
 
 
+@pytest.mark.parametrize(
+    ("row", "extra", "stated"),
+    [
+        (
+            ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz"),
+            ("SINGLE", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz"),
+            ("library_layout PAIRED, 2 FASTQs", "library_layout SINGLE, 2 FASTQs"),
+        ),
+        (
+            ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz"),
+            ("PAIRED", "h/SRR001.fastq.gz;h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz"),
+            ("library_layout PAIRED, 2 FASTQs", "library_layout PAIRED, 3 FASTQs"),
+        ),
+    ],
+    ids=["layout-only", "fastq-count-only"],
+)
+def test_portal_rows_that_differ_in_one_field_are_refused(
+    fake_mint, portal_searches, monkeypatch, tmp_path, row, extra, stated
+):
+    """Each of `library_layout` and the FASTQ count alone makes two rows two answers."""
+    counts, extra_rows, _ = portal_searches
+    counts["SRR001"] = (2, 12, *row)
+    extra_rows["SRR001"] = [("SRR001", 2, 12, *extra)]
+    monkeypatch.setattr(
+        ingest_module, "_stage_run_reads", _fake_stage_run_reads_factory({"SRR001": _ENA_ROWS})
+    )
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(_inputs(tmp_path, [(10, "SRR001")]), tmp_path / "ws")
+
+    assert fake_mint == []
+    assert all(s in exc.value.reason for s in stated)
+
+
 def test_ena_first_asks_sra_only_for_a_run_ena_lacks(fake_mint, monkeypatch, tmp_path):
     fakes = _Sources(
         sra={"SRR002": _SRA_ROWS},
@@ -2315,6 +2349,65 @@ def test_a_short_ena_copy_of_a_two_file_paired_run_is_refused(fake_mint, monkeyp
     assert exc.value.kind is FailureKind.BAD_INPUT
     assert "read_count 4 and base_count 32" in exc.value.reason
     assert fake_mint == []
+
+
+@pytest.mark.parametrize("read_count", [2, 99], ids=["counts-agree", "counts-disagree"])
+def test_enas_uncompared_pairs_read_without_an_md5_are_refused(
+    fake_mint, monkeypatch, tmp_path, read_count
+):
+    """ENA's pairs of a three-FASTQ paired run are not compared with the Portal's counts,
+    so a copy miint also read without an md5 check would have neither check: it is
+    refused, whatever the Portal's counts."""
+    _Sources(
+        ena={"SRR001": _ENA_PAIRS},
+        portal={"SRR001": (read_count, 999, "PAIRED", 3)},
+        md5_skipped={"SRR001"},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(inputs, tmp_path / "ws")
+
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "lists 3 FASTQs" in exc.value.reason
+    assert "without an md5 check" in exc.value.reason
+    assert fake_mint == []
+
+
+def test_enas_refused_uncompared_pairs_fall_back_to_sra(fake_mint, monkeypatch, tmp_path):
+    """The refusal is ENA's alone: SRA's copy, compared with the Portal's counts, is
+    stored."""
+    fakes = _Sources(
+        sra={"SRR001": _SRA_SPOTS},
+        ena={"SRR001": _ENA_PAIRS},
+        portal={"SRR001": _PAIRED_PORTAL},
+        md5_skipped={"SRR001"},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena,sra")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fakes.calls == [("ena", "SRR001"), ("sra", "SRR001")]
+    assert fake_mint == [(10, 2)]
+    outcome = _outcomes_by_run(outputs)["SRR001"]
+    assert outcome["download_integrity_check"] == "portal_counts"
+
+
+def test_enas_compared_pairs_read_without_an_md5_are_stored(fake_mint, monkeypatch, tmp_path):
+    """A two-FASTQ paired run's copy is compared with the Portal's counts, so a skipped
+    md5 alone does not refuse it."""
+    _Sources(
+        ena={"SRR001": _ENA_PAIRS},
+        portal={"SRR001": (2, 16, "PAIRED", 2)},
+        md5_skipped={"SRR001"},
+    ).install(monkeypatch)
+    inputs = _inputs(tmp_path, [(10, "SRR001")], sources="ena")
+
+    outputs = _run(inputs, tmp_path / "ws")
+
+    assert fake_mint == [(10, 2)]
+    check = _outcomes_by_run(outputs)["SRR001"]["download_integrity_check"]
+    assert check == "fastq_md5_skipped"
 
 
 def test_enas_unpaired_copy_of_a_single_three_file_run_is_compared(

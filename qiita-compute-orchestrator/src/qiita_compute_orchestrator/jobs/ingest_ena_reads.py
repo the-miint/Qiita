@@ -27,9 +27,10 @@ For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 the same mint-then-sort-and-assign pipeline as `ingest_reads` (`..read_staging`).
 Two-write-target and idempotent/re-runnable semantics are identical too.
 
-A run whose fetch fails permanently (a 404, a format error, no sequence data, zero
-reads) does not fail the pool when another run was stored: it is listed in the
-`run_outcomes` JSON for `persist-ena-run-outcomes` and the rest land. Any
+A run whose fetch fails permanently (a 404, a format error, a FASTQ URL that does not
+serve gzip, no sequence data, zero reads, zero read pairs) does not fail the pool when
+another run was stored: it is listed in the `run_outcomes` JSON for
+`persist-ena-run-outcomes` and the rest land. Any
 transient failure fails the step so the ticket retries; on its last attempt
 (`final_attempt`) the stored runs land and the transient failures are listed too. Any
 unrecognized error (OOM, local staging), or no run stored, fails the step.
@@ -54,7 +55,8 @@ Gotchas specific to the ENA source:
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
   bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
   reads without the check is stored, and the run recorded `fastq_md5_skipped`
-  (`_md5_skipped`).
+  (`_md5_skipped`), unless the run's copy is not compared with the Portal's counts
+  either (`_fetch`).
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -317,6 +319,14 @@ class _SourceRefused(Exception):
     for it that disagree. The message names the run and says why."""
 
 
+def _portal_read_counts(spots: int, paired: int) -> set[int]:
+    """The Portal `read_count` values that agree with `spots`, `paired` of them with a
+    mate: the spot count or, for a run with pairs, the read count, since ENA counts reads
+    for some paired runs submitted to it (ERR13302205: `read_count` 216,058, NCBI's
+    108,029 spots, equal bases)."""
+    return {spots, spots + paired}
+
+
 def _check_portal_counts(
     source: DownloadSource,
     run_accession: str,
@@ -329,16 +339,14 @@ def _check_portal_counts(
     `(read_count, base_count)`. False when there is nothing to compare: the Portal
     reports no reads for the run (an NCBI run ENA lacks, such as SRR32306058).
     Otherwise True when both comparisons agree, and `_SourceRefused` when either does
-    not. `read_count` must be the spot count or, for a run with pairs, the read count,
-    since ENA counts reads for some paired runs submitted to it (ERR13302205:
-    `read_count` 216,058, NCBI's 108,029 spots, equal bases). `base_count` must equal
+    not. `read_count` must be one of `_portal_read_counts`. `base_count` must equal
     the bases, unless the Portal reports none (0 or missing, as for SRR18371024, whose
     `read_count` is 907,765); then only the read count is compared. A Portal with no
     record of the run refuses both sources before either is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return False
-    if (not base_count or base_count == bases) and read_count in {spots, spots + paired}:
+    if (not base_count or base_count == bases) and read_count in _portal_read_counts(spots, paired):
         return True
     raise _SourceRefused(
         f"{source.name} run {run_accession}: {spots} spots ({paired} paired) and {bases} "
@@ -854,12 +862,23 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     )
                     continue
-                # Not compared: ENA's pairs of a run whose Portal record lists a third
-                # FASTQ, as `read_ena_sequences` leaves out the unpaired spots that the
-                # Portal counts. A copy with no pairs is compared. Which files it reads:
-                # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences
+                # ENA's pairs of a run whose Portal record lists a third FASTQ cannot be
+                # compared with the Portal's counts: `read_ena_sequences` leaves out the
+                # unpaired spots that the Portal counts, with no option to read them
+                # (duckdb-miint#529; which files it reads:
+                # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
+                # Every other copy is compared. Such a copy is stored only when miint
+                # checked its md5s, so no copy is stored with neither check.
+                uncounted = source is DownloadSource.ENA and pairs_only and portal.fastq_files > 2
+                if uncounted and md5_skipped:
+                    raise _SourceRefused(
+                        f"ENA run {run_accession}: the ENA Portal lists "
+                        f"{portal.fastq_files} FASTQs, so its pairs cannot be compared "
+                        "with the Portal's counts, and miint read them without an md5 "
+                        "check, so its ENA copy was not stored"
+                    )
                 compared = False
-                if source is DownloadSource.SRA or not pairs_only or portal.fastq_files <= 2:
+                if not uncounted:
                     compared = _check_portal_counts(
                         source,
                         run_accession,
@@ -898,10 +917,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 )
             if source is DownloadSource.ENA:
                 # ENA's unpaired spots of a paired run are never read (see above), so only
-                # the Portal shows them: a read_count above the pairs that isn't twice them,
-                # the read-count form that `_check_portal_counts` accepts.
+                # the Portal shows them: a read_count above the pairs that does not agree
+                # with them.
                 read_count = portal.read_count or 0
-                if pairs_only and read_count > paired and read_count != 2 * paired:
+                if (
+                    pairs_only
+                    and read_count > paired
+                    and read_count not in _portal_read_counts(paired, paired)
+                ):
                     print(
                         f"{YAML_STEP_NAME}: {run_accession}: dropping ENA's unpaired spots "
                         f"(Portal read_count {read_count}); storing {paired} pairs from ENA",
