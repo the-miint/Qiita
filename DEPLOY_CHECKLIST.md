@@ -35,7 +35,7 @@ psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE any_public) AS public_and
   the `hair`, `mouth`, `mucus` and `tears` terms of the `Qiita Sample Type` terminology, whose
   version it moves from `2026-12-14` to `2026-12-18`. It aborts, writing nothing, if one of the
   terms already exists or the version is not `2026-12-14`. No out-of-band setup.
-- `[operator]` (#1095) Run `make migrate` — adds `20261217120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+- `[operator]` (#1095) Run `make migrate` — adds `20261218120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
 
 ### 4. Deploy
 
