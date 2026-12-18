@@ -78,18 +78,25 @@ The reviewer reads; it never executes. A green CI run does not show that a new t
 can fail, and reading does not show what a route answers. So after every round's
 fixes, and on the head you are about to stop at, run these locally, at that sha:
 
-1. **The tests the diff touches**, not necessarily every test. That is every test
+1. **The tests the diff touches**, and no more. That is every test
    file the diff adds or changes, and the test files of every module it changes
    (find them with `grep` for the module's imports under `tests/`), each run in the
    tier its markers need: a `-m db` test against the DB tier's Postgres, an
    integration test under `tests/integration/` (`CLAUDE.md`, "Test layout and
-   tiers"; "Running a single test" shows how to run one file). A full tier is
-   needed only when the diff changes something every test goes through (a fixture,
-   `conftest.py`, a migration, a shared helper, the build). Record which files ran
-   and the counts: passed, failed, skipped.
+   tiers"; "Running a single test" shows how to run one file). Run a full tier
+   locally only when the diff changes something every test in it goes through (a
+   fixture, `conftest.py`, a migration, a shared helper, the build). CI runs every
+   tier on Linux on each push to the PR (`.github/workflows/ci.yml`; macOS with the
+   `ci-macos` label), so a local full run
+   adds nothing to it, and re-running one to refresh a claim about an earlier
+   commit is not a reason either: `Verified at` names the commit each run was at.
+   Record which files ran and the counts: passed, failed, skipped.
 2. **A mutation check of each new or changed test, and of each guard, filter or
    lock the diff adds.** Revert or invert the production line the test is said to
-   pin, run that test file, and confirm a test fails; then restore the line. A test
+   pin, run that test file, and confirm a test fails; then restore the line. A
+   mutation of `qiita-common`, data files included, reaches another component's
+   tests only after `uv sync --reinstall-package qiita-common` there (`CLAUDE.md`,
+   "Cross-package staleness"); without it the mutation looks as if it survived. A test
    that still passes pins nothing: fix the test. If the line it reverts guards a
    state no path reaches, remove the line instead (the reviewer's R4 "Mirror — don't
    over-guard"); a surviving mutation is not declined. The reviewer's **Mutation
