@@ -125,6 +125,29 @@ def test_accepts_a_later_prose_commit_named_on_the_line(repo):
     assert result.returncode == 0, result.stderr
 
 
+def test_refuses_a_named_commit_with_any_file_beyond_markdown(repo):
+    """A Markdown file listed first does not cover a code file in the same commit."""
+    path = Path(repo["path"])
+    (path / "a.md").write_text("prose")
+    (path / "f").write_text("code")
+    _git(path, "add", "a.md", "f")
+    _git(path, "commit", "-q", "-m", "prose and code")
+    mixed = _git(path, "rev-parse", "--short", "HEAD")
+    sha = f"{repo['second']} (plus 1 later commit: {mixed}, prose and code)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 1
+    assert f"{mixed[:7]}" in result.stderr
+
+
+def test_accepts_a_named_markdown_commit_with_a_non_ascii_path(repo):
+    """git quotes a non-ASCII path unless it lists NUL-delimited; a quoted name would not
+    match `*.md`."""
+    prose = _prose_commit(repo, name="na\u00efve.md")
+    sha = f"{repo['second']} (plus 1 later commit: {prose}, a runbook line)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 0, result.stderr
+
+
 def test_refuses_a_later_code_commit_named_on_the_line(repo):
     """`second` changes a file that is not Markdown, so it needs a round of its own."""
     sha = f"{repo['first']} (plus 1 later commit: {repo['second']}, round 3's fix)"
@@ -325,23 +348,80 @@ def test_a_merge_bringing_in_other_commits_has_to_be_named(repo):
     assert merge[:7] in result.stderr
 
 
+def _merge_prose_branch(repo) -> str:
+    """Merge a branch off the base whose one commit changes only Markdown into `pr`."""
+    path = Path(repo["path"])
+    _git(path, "checkout", "-q", "-b", "prose", "base")
+    (path / "pulled.md").write_text("work pushed from elsewhere")
+    _git(path, "add", "pulled.md")
+    _git(path, "commit", "-q", "-m", "pulled prose")
+    _git(path, "checkout", "-q", "pr")
+    _git(path, "merge", "-q", "--no-edit", "prose")
+    return _git(path, "rev-parse", "--short", "HEAD")
+
+
 def test_naming_the_merge_covers_what_it_brought_in(repo):
-    merge = _merge_elsewhere(repo)
-    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of elsewhere)"
+    merge = _merge_prose_branch(repo)
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of prose)"
     result = _run(repo, _BLOCK.format(sha=sha))
     assert result.returncode == 0, result.stderr
 
 
-def test_a_commit_after_a_named_merge_still_has_to_be_named(repo):
+def test_a_named_merge_that_brings_in_code_is_refused(repo):
+    """A merge named on the line is held to what it brings in: `elsewhere` changes `f`."""
     merge = _merge_elsewhere(repo)
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of elsewhere)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 1
+    assert "change more than Markdown" in result.stderr
+    assert merge[:7] in result.stderr
+
+
+def test_a_named_merge_whose_own_resolution_changes_code_is_refused(repo):
+    """A merge that brings in only Markdown but edits code while it is made is held to
+    that edit too."""
+    path = Path(repo["path"])
+    _git(path, "checkout", "-q", "-b", "prose", "base")
+    (path / "pulled.md").write_text("work pushed from elsewhere")
+    _git(path, "add", "pulled.md")
+    _git(path, "commit", "-q", "-m", "pulled prose")
+    _git(path, "checkout", "-q", "pr")
+    _git(path, "merge", "-q", "--no-commit", "--no-ff", "prose")
+    (path / "f").write_text("edited during the merge")
+    _git(path, "add", "f")
+    _git(path, "commit", "-q", "--no-edit")
+    merge = _git(path, "rev-parse", "--short", "HEAD")
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of prose)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 1
+    assert "change more than Markdown" in result.stderr
+
+
+def test_a_commit_after_a_named_merge_still_has_to_be_named(repo):
+    merge = _merge_prose_branch(repo)
     path = Path(repo["path"])
     (path / "h").write_text("after the merge")
     _git(path, "add", "h")
     _git(path, "commit", "-q", "-m", "after the merge")
-    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of elsewhere)"
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of prose)"
     result = _run(repo, _BLOCK.format(sha=sha))
     assert result.returncode == 1
     assert "not named on that line" in result.stderr
+
+
+def test_a_git_failure_listing_a_named_commits_files_fails_the_check(repo, tmp_path):
+    """A `git` that cannot list a named commit's files must not read as "only Markdown"."""
+    prose = _prose_commit(repo)
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    real_git = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    (stub / "git").write_text(
+        f'#!/bin/sh\n[ "$1" = diff-tree ] && exit 128\nexec {real_git} "$@"\n'
+    )
+    (stub / "git").chmod(0o755)
+    sha = f"{repo['second']} (plus 1 later commit: {prose}, a runbook line)"
+    result = _run(repo, _BLOCK.format(sha=sha), extra_env={"PATH": f"{stub}:{os.environ['PATH']}"})
+    assert result.returncode == 2
 
 
 def test_a_git_failure_listing_later_commits_fails_the_check(repo, tmp_path):

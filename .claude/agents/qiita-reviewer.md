@@ -132,7 +132,7 @@ Only rules whose trigger appears in the diff can fire.
 | A new Flight DoAction, payload type, export, or write-to-path; a reference or roster handed to a job as a path that comes from config | R6 |
 | A route whose response body is table data in a binary or tabular format (Parquet, Arrow IPC, CSV, TSV), or a client reading one | R6 |
 | A new `INSTALL` / `LOAD`, or a decompress step in front of a reader | R6 |
-| A test that builds or commits an input standing in for a producer's output; other committed test data; a test's expected values or lookup built by calling the reader or helper that the code under test calls | R6 |
+| A test that builds or commits an input standing in for a producer's output; other committed test data; a test's expected values or lookup built by calling the reader or helper that the code under test calls | R6, R4 (test fixture models an input that a producer emits) |
 | `qiita-compute-orchestrator/**`; a `module:` step import; a new dependency | R7 |
 | A `UNION` / `UNION ALL` whose branches project different columns or fill some with `NULL` | R8 |
 | Inline SQL against another component's tables | R7 |

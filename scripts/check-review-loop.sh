@@ -139,10 +139,18 @@ for commit in $later; do
         unnamed+=("${commit:0:8}")
         continue
     fi
-    # A commit named instead of reviewed changes only Markdown. `git diff-tree` without
-    # -m or -c lists no file for a merge, so a merge, named for what it brings in,
-    # passes here.
-    files=$(git diff-tree --no-commit-id --name-only -r "$commit") || exit 2
+    # A commit named instead of reviewed changes only Markdown. For a merge that means
+    # the commits it brings in and the files its own conflict resolution changes.
+    # NUL-delimited, so git does not quote a non-ASCII path.
+    if git rev-parse --verify --quiet "${commit}^2" >/dev/null; then
+        # shellcheck disable=SC2086 # $brought is a list of shas
+        files=$({ git log --no-walk=unsorted --format= --name-only -z $brought \
+            && git diff-tree --cc --no-commit-id --name-only -z "$commit"; } | tr '\0' '\n') \
+            || exit 2
+    else
+        files=$(git diff-tree --no-commit-id --name-only -r -z "$commit" | tr '\0' '\n') \
+            || exit 2
+    fi
     while IFS= read -r file; do
         case "$file" in
             '' | *.md) ;;

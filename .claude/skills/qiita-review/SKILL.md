@@ -98,7 +98,7 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    locally, one file at a time (`cd tests/integration && uv run pytest -m system
    <file>`). It skips when its data or network is absent, and that skip is "not
    run", with its reason, not a pass.
-   Record which files ran and the counts: passed, failed, skipped.
+   Record each command as run and the counts it printed: passed, failed, skipped.
 2. **A mutation check of each new or changed test, and of each guard, filter or
    lock the diff adds.** Revert or invert the production line the test is said to
    pin, run that test file, and confirm a test fails; then restore the line. A
@@ -116,8 +116,8 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    with no access where it treats them differently), and each of those callers
    also asks for an id that does not exist. Every answer that changes is either in
    the changelog entry or a bug, and every answer that the changelog, the checklist
-   or a comment states is the one measured, for every caller the sentence covers:
-   an unqualified "is a 404" covers them all.
+   or a comment states is the one measured, for every caller the reviewer's
+   stated-behavior bullet says the sentence covers.
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
    deploy host, its data or an account you lack may stay under `Not probed`. A
@@ -269,8 +269,8 @@ included:
   Markdown files, one made for a human review included, gets a round scoped to it
   and the verification pass before it is pushed; then move both shas. Naming a later
   commit on that line ("plus 1 later commit: 1a2b3c4d typo in a runbook") instead of
-  moving the sha is for one that changes only Markdown files (`review-loop-check`
-  refuses any other), and the line is updated for every later push. A commit that only writes the PR number into the changelog and
+  moving the sha is for one that changes only Markdown files, a merge included for
+  what it brings in (`review-loop-check` refuses any other), and the line is updated for every later push. A commit that only writes the PR number into the changelog and
   checklist tags needs no naming; `CLAUDE.md`, "Reviewing a branch", says which
   commits `review-loop-check` requires there.
 - `Verified at` names the sha the verification pass last ran at and what it ran; it
@@ -286,7 +286,8 @@ included:
   rule was set aside, and how strongly, without opening the reviewer file. List the
   `[strong]` entries first: they set aside a rule meant to be applied without asking.
   A finding from outside the rule set starts with `outside the rule set` and no
-  strength.
+  strength. A finding from a human or outside review that a bullet covers starts
+  with that bullet's heading and the strength the agent file gives it.
 - Write `none` under any other heading with no entries; do not drop the heading.
 - A deferred item names its issue by number. Every deferred issue is opened before
   the PR is, so the description carries `#N` from its first version; `issue to file`

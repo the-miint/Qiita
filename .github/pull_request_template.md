@@ -12,7 +12,8 @@
 Run the `qiita-review` skill on the branch and replace this section, heading included,
 with the block it prints.
 `review-loop-check` reads this section. A commit pushed after the reviewed one that
-changes anything but Markdown files gets a round and moves the sha (the skill says how);
+changes anything but Markdown files, a merge included for what it brings in, gets a
+round and moves the sha (the skill says how);
 name a later commit that changes only Markdown on the "Reviewed at" line by sha, except
 one that only writes this PR's number into the changelog and checklist tags. A PR that cannot run the loop carries the
 `no-agent-review` label and says why in this section.
