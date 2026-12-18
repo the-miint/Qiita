@@ -31,11 +31,14 @@ _ROW_LOCK_CLAUSES: dict[RowLock, str] = {
     "key_share": " FOR KEY SHARE",
 }
 
-ExistsEntity = Literal["study", "sequencing_run", "prep_sample", "biosample", "host_filter_profile"]
+ExistsEntity = Literal[
+    "study", "sequencing_run", "sequenced_pool", "prep_sample", "biosample", "host_filter_profile"
+]
 
 _EXISTS_ENTITY_TABLES: dict[ExistsEntity, str] = {
     "study": "qiita.study",
     "sequencing_run": "qiita.sequencing_run",
+    "sequenced_pool": "qiita.sequenced_pool",
     "prep_sample": "qiita.prep_sample",
     "biosample": "qiita.biosample",
     "host_filter_profile": "qiita.host_filter_profile",

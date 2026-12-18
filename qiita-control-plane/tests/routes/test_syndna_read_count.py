@@ -202,7 +202,12 @@ async def test_a_public_default_admits_the_table(ctx):
         ]
 
 
-async def test_a_caller_without_viewer_on_a_linked_study_is_refused(ctx):
+async def test_a_sample_also_linked_to_an_unreadable_study_is_read_through_the_readable_one(
+    ctx,
+):
+    """The counted sample is linked to the caller's study and to one they hold
+    nothing on: one readable link is enough, by study and by name. A sample linked
+    only to the other study is refused by name."""
     mask_idx = await _seed_syndna_mask(ctx)
     readable = await _viewer_study(ctx)
     other = await _seed_study(ctx, owner_idx=ctx["admin_session"]["principal_idx"], suffix="x")
@@ -223,11 +228,15 @@ async def test_a_caller_without_viewer_on_a_linked_study_is_refused(ctx):
         ctx["admin_session"]["principal_idx"],
     )
 
+    only_other, _ = await _counted_sample(ctx, mask_idx=mask_idx, study_idx=other)
+
     by_study = await ctx["user"].get(_url(mask_idx), params={"study_idx": readable})
     by_name = await ctx["user"].get(_url(mask_idx), params={"prep_sample_idx": [ps]})
+    unreadable = await ctx["user"].get(_url(mask_idx), params={"prep_sample_idx": [only_other]})
 
-    assert by_study.status_code == 403, by_study.text
-    assert by_name.status_code == 403, by_name.text
+    assert by_study.status_code == 200, by_study.text
+    assert by_name.status_code == 200, by_name.text
+    assert unreadable.status_code == 403, unreadable.text
 
 
 @pytest.mark.parametrize("client", ["wet", "admin"])

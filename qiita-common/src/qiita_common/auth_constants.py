@@ -77,8 +77,8 @@ class Scope(StrEnum):
     # different data. TICKET_DOGET signs a cohort the control plane read out of a
     # work ticket's action_context, which the runner resolver already validated
     # at submit; there is no such upstream for a client-driven request, so this
-    # scope's route resolves the cohort and authorizes it per-study (Tier.VIEWER
-    # on every study each sample links to) before signing. Reusing TICKET_DOGET
+    # scope's route resolves the cohort and authorizes each prep_sample at Tier.VIEWER
+    # (the control plane's filter_prep_samples_caller_can_read) before signing. Reusing TICKET_DOGET
     # would have put a human PAT on the worker path — and it is deliberately
     # absent from every role ceiling precisely so that cannot happen.
     #
@@ -100,8 +100,8 @@ class Scope(StrEnum):
     # Split from TICKET_DOGET on exactly the argument ALIGNMENT_DOGET above makes,
     # and reached by the same route shape: the work-ticket mint signs a run the
     # control plane read out of a validated action_context, this one resolves and
-    # authorizes the run the caller named (Tier.VIEWER on every study its
-    # prep_sample links to). The two ceilings follow from that and not from the
+    # authorizes the run the caller named (its prep_sample read at Tier.VIEWER).
+    # The two ceilings follow from that and not from the
     # data — this is on every human role ceiling and NOT on
     # SERVICE_ACCOUNT_SCOPE_CEILING, so a worker keeps the other route and one
     # surface never has two validation paths.
