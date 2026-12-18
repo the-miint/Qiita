@@ -264,7 +264,7 @@ async def test_a_pool_holding_what_the_caller_may_not_link_is_403(role_keyed_cli
 
     assert (resp.status_code, resp.json()["detail"]) == (
         403,
-        f"sequenced_pool {w['pool_idx']} holds non-retired prep_samples you may not share: each is"
+        f"sequenced_pool {w['pool_idx']} holds non-retired prep_samples you may not link: each is"
         " linked to a study you are not admin on, or to no study. Name the prep_samples"
         " to link instead, or ask a wet_lab_admin to link the pool",
     )
@@ -543,7 +543,7 @@ async def test_a_second_link_is_checked_against_the_links_the_first_made(role_ke
 
         assert resp.status_code == 422, resp.text
         assert resp.json()["detail"]["problems"][0]["message"] == (
-            f"prep_sample {w['ps_1']} does not exist, or you may not share it"
+            f"prep_sample {w['ps_1']} does not exist, or you may not link it"
         )
         assert await _linked_studies(db, w["ps_1"]) == sorted([w["agg"], w["other"]])
     finally:

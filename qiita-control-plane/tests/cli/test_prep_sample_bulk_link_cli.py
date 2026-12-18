@@ -129,7 +129,7 @@ def test_a_pool_idx_below_1_is_a_usage_error(monkeypatch, capsys, pool):
 
 
 def test_a_refused_pool_prints_the_reason_and_exits_1(monkeypatch, capsys):
-    detail = "sequenced_pool 25016 holds prep_samples you may not share"
+    detail = "sequenced_pool 25016 holds non-retired prep_samples you may not link"
     _stub_post(monkeypatch, {}, response_json={"detail": detail}, status=403)
 
     rc = main(_argv("--sequenced-pool-idx", "25016"))

@@ -669,10 +669,9 @@ async def filter_prep_samples_caller_can_read(
 
     A prep_sample is readable if the caller passes `min_tier`
     (`_access_row_allows`, a public default included) on ANY study it is still
-    linked to: a link is how a prep_sample is shared with a study's readers. A
-    link is made with the prep_sample, by whichever path creates it, or later by
-    `link_prep_samples_bulk` (routes/prep_sample.py), whose gate says who may
-    share an existing prep_sample.
+    linked to: a link is how a prep_sample is shared with a study's readers.
+    How links are made: docs/architecture/data-model.md, "Who reads a study's
+    data".
 
     **A prep_sample with no active study link is NOT readable.** It has no study to
     authorize against, and failing open on a data-integrity anomaly is the wrong
