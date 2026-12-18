@@ -598,9 +598,10 @@ async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_with
 async def test_a_mask_reached_only_through_a_prep_sample_with_no_usable_accession_gets_no_qp(
     ctx, world
 ):
-    """The roster publishes a `QP` only for a mask that a prep_sample it lists for
-    export resolves to, so a mask reached only through a prep_sample left out for its
-    accession gets no handle, and its settings stay editable."""
+    """The roster publishes a mask's `QP` only when it lists for export a prep_sample
+    that resolves to that mask. A mask reached only through a prep_sample whose
+    biosample has no usable accession therefore gets no handle, and its settings stay
+    editable."""
     sample = await _sample(
         ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]], accession=None
     )

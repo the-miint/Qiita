@@ -448,7 +448,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     resolved to that mask alone, a stderr line says so, and each manifest entry
     records `"deprecated": true`) and names each by public handles only. A prep_sample
     that is `incomplete` or `not_processed` is not exported (the roster counts a
-    processed one whose accession cannot name its files as `not_processed`,
+    processed one whose biosample's accession cannot name its files as `not_processed`,
     `no_usable_accession`), and neither is one whose export ticket is refused (409)
     partway through the export because its resolution changed since the roster was
     read; the export lists them as `QL<n> (QB<n>, <accession>)` (the accession omitted
