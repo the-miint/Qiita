@@ -397,8 +397,9 @@ def _checked_layout(source: DownloadSource, run_accession: str, layout: str | No
     """The run's Portal `library_layout`, one of `_LAYOUTS` exactly. Raises
     `_SourceRefused` for any other value, a different case included: the layout decides
     which reads are stored (`_stores_pairs_only`) and which files miint reads
-    (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences: a run whose
-    layout is not `PAIRED`, `paired` included, has only its first file read), so a value
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences), whose
+    match is case-sensitive though its docs do not say so (probed 2026-12-18: a run
+    whose layout is `paired` had only the first of its three files read), so a value
     other than the two that the Portal gives is named rather than guessed at."""
     if layout in _LAYOUTS:
         return layout

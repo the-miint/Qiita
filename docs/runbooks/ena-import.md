@@ -644,7 +644,7 @@ SRA's copy of such a run then has no pairs, so it is stored from ENA's 3,652.
 check that ran: `fastq_md5` for a run from ENA whether or not the Portal reported counts
 to compare. A run from ENA with any FASTQ that miint read without checking its md5 (below) is
 `fastq_md5_skipped` instead, unless it is the copy that `_is_uncompared_ena_copy` names,
-which is refused; the job reads that from the warning that miint writes to
+which is refused; the job learns of the skip from the warning that miint writes to
 `miint_warnings()`. The cases where a run reads `fastq_md5` though a file went unchecked
 are listed on `IntegrityCheck` (`qiita_common/models/ena_import.py`).
 
