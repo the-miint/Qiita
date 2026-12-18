@@ -406,7 +406,7 @@ shows, and then run the file unchanged.
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
 file is limited to 2,000 rows, 25,000 metadata values and 2,000 columns besides the
-owner's biosample name, and the request the command sends for it to 4 MiB (each value
+owner's biosample name, and the request that the command sends for it to 4 MiB (each value
 is sent with its column name, so long column names or values reach this before the
 value limit; the command says so when the server refuses a file as too large). A file
 over the row, value or request-size limit can be split by rows into several files, with

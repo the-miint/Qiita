@@ -16,7 +16,7 @@
   near-match lists alone came to 317 MB of JSON, measured offline; it now keeps the 5
   closest, 1 MB for the same names. The comparison also skips a pair that cannot beat
   the matches already kept and analyzes each field name once, with the same result:
-  offline, 2,000 such columns against 2,000 such fields went from 55 s to 10 s, and the
+  offline (M1 Max, Python 3.14.4), 2,000 such columns against 2,000 such fields went from 55 s to 10 s, and the
   American Gut Project template's own names from 1.8 s to 0.4 s.
 
 ### Fixed

@@ -518,11 +518,11 @@ async def _with_import_error_mapping[T](
         )
     except _LOCK_WAIT_ERRORS:
         # A lock wait past the pool's command timeout lands here, such as on the
-        # owner lock each biosample INSERT takes while a delete of that user holds
+        # owner lock that each biosample INSERT takes while a delete of that user holds
         # it (`tg_principal_must_be_user`): nothing was written, and it clears once
         # the other transaction ends.
         raise_transient_retry(
-            "a concurrent change held a lock this import needed for too long;"
+            "a concurrent change held a lock that this import needed for too long;"
             " nothing was stored — resubmit the identical request"
         )
 

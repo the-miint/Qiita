@@ -170,8 +170,8 @@ BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
 # nothing in `rows`. The cap admits a legacy Qiita sample template, whose widest
 # public study has 1,731 columns. Each new column is classified, compared with
 # the study's field names for near matches (`NEAR_MATCH_MAX_PER_NAME` in the
-# control plane's `repositories/_sample_helpers.py` gives that comparison's
-# cost), then created as a study field, and adds ~26 bytes of request body
+# control plane's `repositories/_sample_helpers.py` bounds that comparison's
+# report), then created as a study field, and adds ~26 bytes of request body
 # (test-measured with 14 global biosample fields), ~52 KB at the cap. Measured on
 # an M1 Max laptop against Postgres 17 in Docker: a 30-row file of 717 columns,
 # 704 of them new, 21,510 values, took 0.71 s to report and 3.22 s to approve,

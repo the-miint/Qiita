@@ -3752,7 +3752,7 @@ def _near_matches_by_column(
     at least NEAR_MATCH_MIN_SIMILARITY."""
     column_keys = [_near_match_key(column) for column in columns]
     # Per column, a min-heap of (ratio, -position) holding its closest so far, so
-    # its root is the match a closer candidate would displace.
+    # its root is the match that a closer candidate would displace.
     closest: list[list[tuple[float, int]]] = [[] for _ in columns]
     for position, candidate in enumerate(candidates):
         name_key = _near_match_key(candidate.name)
