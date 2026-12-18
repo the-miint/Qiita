@@ -48,12 +48,15 @@ not_control:
   - food
   - fresh_water
   - fruit
+  - hair
   - leaf
   - lung_tissue
   - marine_sediment
   - meconium
   - menstrual_fluid
   - mesenteric_fat
+  - mouth
+  - mucus
   - nasal_mucus
   - oral_swab
   - oropharynx_mucus
@@ -71,6 +74,7 @@ not_control:
   - sputum
   - stem
   - surface
+  - tears
   - tissue
   - tumor
   - unknown

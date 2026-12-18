@@ -31,7 +31,10 @@ psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE any_public) AS public_and
 
 ### 3. Migrations
 
-_None yet._
+- `20261218000000_add_qiita_sample_type_hair_mouth_mucus_tears.sql`: adds `hair`, `mouth`,
+  `mucus` and `tears` to the `Qiita Sample Type` terminology and sets its version to
+  `2026-12-18`; it aborts if one of the terms already exists or the version is not
+  `2026-12-14`. Plain `make migrate`. (#N)
 
 ### 4. Deploy
 
