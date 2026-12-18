@@ -3743,9 +3743,9 @@ def _near_match_key(name: str) -> str:
 
 
 def _beats(ratio: float, floor: float | None) -> bool:
-    """Return whether a near-match ratio, or an upper bound on one, reaches the
-    cutoff and, when a column's kept matches are full (`floor` is the farthest of
-    them), is higher than it."""
+    """Return whether a near-match ratio, or an upper bound on one, reaches
+    NEAR_MATCH_MIN_SIMILARITY and is higher than `floor`. `floor` is the ratio of
+    the farthest of a column's kept matches once they are full, and None before."""
     return ratio >= NEAR_MATCH_MIN_SIMILARITY and (floor is None or ratio > floor)
 
 

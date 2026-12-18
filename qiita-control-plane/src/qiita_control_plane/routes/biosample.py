@@ -517,9 +517,9 @@ async def _with_import_error_mapping[T](
             " import; nothing was stored — resubmit the identical request"
         )
     except _LOCK_WAIT_ERRORS:
-        # A lock wait past the pool's command timeout lands here. One such lock is
-        # the owner lock that each biosample INSERT takes shared, which waits while a
-        # delete of that user holds it exclusive (`tg_principal_must_be_user`).
+        # A lock wait past the pool's command timeout lands here. Each biosample
+        # INSERT takes the owner lock shared (`tg_principal_must_be_user`), so it
+        # waits while a delete of that user holds the lock exclusive.
         # Nothing was written, and it clears once the other transaction ends.
         raise_transient_retry(
             "a concurrent change held a lock that this import needed for too long;"
@@ -527,20 +527,24 @@ async def _with_import_error_mapping[T](
         )
 
 
+def _bulk_interruption(exc: HTTPException) -> HTTPException:
+    """Return the bulk import's 503 for a transient 503 that `exc` carries (a
+    deadlock, or a lock wait that timed out): the batch's own wording, keeping
+    the Retry-After."""
+    return HTTPException(status_code=503, detail=_MSG_BULK_IMPORT_INTERRUPTED, headers=exc.headers)
+
+
 @contextlib.asynccontextmanager
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
-    """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
-    lock wait that timed out) is the batch's, not the row's: it keeps its
-    Retry-After and gets the batch's own wording. Any other HTTPException gets
+    """Name the bulk row a failure came from. A transient 503 is the batch's, not
+    the row's, and becomes `_bulk_interruption`'s. Any other HTTPException gets
     the row prefix; an unmapped exception stays a 500 with its traceback and a
     note naming the row."""
     try:
         yield
     except HTTPException as exc:
         if exc.status_code == 503:
-            raise HTTPException(
-                status_code=503, detail=_MSG_BULK_IMPORT_INTERRUPTED, headers=exc.headers
-            ) from exc
+            raise _bulk_interruption(exc) from exc
         raise HTTPException(
             status_code=exc.status_code,
             detail=(
@@ -848,18 +852,23 @@ async def import_biosamples_bulk(
         # arms, which read no row fields, can fire here (every mappable
         # non-transient returns False instead of raising).
         async def write_batch(start: int, stop: int) -> bool:
-            batch_written = await _with_import_error_mapping(
-                conn,
-                body.rows[0],
-                tiers,
-                lambda: insert_new_entities_metadata_batch(
+            try:
+                batch_written = await _with_import_error_mapping(
                     conn,
-                    spec=BIOSAMPLE_METADATA_SPEC,
-                    study_idx=study_idx,
-                    caller_idx=user.principal_idx,
-                    entries=deferred[start:stop],
-                ),
-            )
+                    body.rows[0],
+                    tiers,
+                    lambda: insert_new_entities_metadata_batch(
+                        conn,
+                        spec=BIOSAMPLE_METADATA_SPEC,
+                        study_idx=study_idx,
+                        caller_idx=user.principal_idx,
+                        entries=deferred[start:stop],
+                    ),
+                )
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    raise _bulk_interruption(exc) from exc
+                raise
             return batch_written
 
         start = 0

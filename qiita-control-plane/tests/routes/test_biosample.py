@@ -7089,7 +7089,7 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
     assert "a concurrent change held a lock" in single.json()["detail"]
     assert bulk.status_code == 503, bulk.text
     assert bulk.headers.get("Retry-After")
-    assert "a concurrent change" in bulk.json()["detail"]
+    assert bulk.json()["detail"] == routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
 
 
 @pytest.mark.parametrize(
@@ -7116,6 +7116,7 @@ async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 503, resp.text
     assert resp.headers.get("Retry-After")
+    assert resp.json()["detail"] == routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
 
 
 async def test_bulk_import_unexpected_error_names_the_row(ctx, monkeypatch):
