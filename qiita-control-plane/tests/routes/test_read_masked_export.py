@@ -195,8 +195,8 @@ async def _sample(
     accession: str | None | object = _FRESH,
 ) -> dict:
     """A prep_sample on `pool_idx` (unpooled when None), linked to each of `studies`,
-    its biosample with `accession`, a fresh one unless given. Returns its idxs,
-    accession and `QB`."""
+    its biosample with `accession`, a fresh one unless given. Returns its idxs (its
+    biosample's too), accession and `QB`."""
     pool = ctx["pool"]
     owner = ctx["admin_session"]["principal_idx"]
     if accession is _FRESH:
@@ -234,6 +234,7 @@ async def _sample(
         )
     return {
         "prep_sample_idx": prep_sample_idx,
+        "biosample_idx": biosample_idx,
         "accession": accession,
         "qb": await _export_entity_id(pool, column="biosample_idx", idx=biosample_idx),
     }
@@ -317,6 +318,7 @@ async def world(ctx):
     yield {
         "mask": mask,
         "granted_study_idx": granted,
+        "hidden_study_idx": hidden,
         "qs": {
             "granted": await _export_entity_id(pool, column="study_idx", idx=granted),
             "hidden": await _export_entity_id(pool, column="study_idx", idx=hidden),
@@ -723,6 +725,35 @@ async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(ctx, wor
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert len(body["samples"]) + len(body["left_out"]) == 5
+
+
+async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, world, monkeypatch):
+    """A biosample readable through `granted` can carry a prep_sample linked to
+    `hidden` alone. Named with `done`'s biosample, the user may read one of the two
+    prep_samples: at a cap of 1 the roster answers with that one, and lists nothing
+    for the other."""
+    other = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["hidden_study_idx"]])
+    await seed_biosample_to_study_link(
+        ctx["pool"],
+        biosample_idx=other["biosample_idx"],
+        study_idx=world["granted_study_idx"],
+        created_by_idx=ctx["admin_session"]["principal_idx"],
+    )
+    await _seed_gate_row(
+        ctx,
+        mask_idx=world["mask"],
+        prep_sample_idx=other["prep_sample_idx"],
+        state=MASK_SAMPLE_COMPLETED,
+    )
+    monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 1)
+
+    resp = await _roster(ctx["user"], world["mask"], biosample=[world["done"]["qb"], other["qb"]])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["missing"] == []
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done")
+    assert body["left_out"] == []
 
 
 @pytest.mark.parametrize(

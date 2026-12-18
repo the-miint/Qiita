@@ -129,8 +129,8 @@ class Scope(StrEnum):
     #
     # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
     # READ_MASKED_DOGET signs what a service names, while this scope's ticket route
-    # resolves the handle and authorizes it per study (Tier.VIEWER on every study that
-    # the prep_sample links to, which a public default satisfies) before signing. Its
+    # resolves the handle and checks that the caller may read its prep_sample at
+    # Tier.VIEWER (`filter_prep_samples_caller_can_read`) before signing. Its
     # ceilings are ALIGNMENT_DOGET's, for the reasons given there: every human role
     # holds it, and no service account does. Its ticket reaches no rows that
     # READ_MASKED_DOGET's does not: host-depleted reads only, never raw `read`

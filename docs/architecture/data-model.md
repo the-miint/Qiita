@@ -308,7 +308,7 @@ bypass role reads every study.
 
 A read or mint that names prep_samples outside a study's path (a cohort in the
 request body, a prep_sample idx, a study named in the query, or the prep_samples
-of a pool or run) admits a prep_sample when the rule holds on any one study it is
+of a biosample, a pool or a run) admits a prep_sample when the rule holds on any one study it is
 still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery
 read leaves out a prep_sample that fails it, and a mint or a read of one
 prep_sample refuses. A read under a study's path (`/api/v1/study/{idx}/…`)
