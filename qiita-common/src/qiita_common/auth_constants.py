@@ -123,9 +123,10 @@ class Scope(StrEnum):
     READ_MASKED_DOGET = "read_masked:doget"
     # The masked-read export that `qiita mask export` drives, as a HUMAN: its roster,
     # which names each processed prep_sample by a mask-kind public handle (`QM`), and
-    # a `read_masked` DoGet ticket for one `QM`. Reading the roster mints public
-    # handles, which lock the mask's settings. Minting them is part of the export, so
-    # the roster takes this scope; prep_sample:read admits reads that change nothing.
+    # a `read_masked` DoGet ticket for one `QM`. Reading the roster mints the `QM`s,
+    # the handles that the exported files carry, so it takes this scope rather than
+    # prep_sample:read. (A prep_sample:read route may still mint a mask's `QP`, as the
+    # SynDNA count read does; minting `QM`s is the export's.)
     #
     # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
     # READ_MASKED_DOGET signs what a service names, while this scope's ticket route
