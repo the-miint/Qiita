@@ -65,10 +65,10 @@ def _run(inputs: Inputs, workspace) -> dict:
 
 @pytest.fixture(autouse=True)
 def _portal_without_counts(request, monkeypatch):
-    """The Portal reports no counts for a run unless a test says otherwise (`_Sources`),
-    so a test about something else is not also a count check, and none reaches the
-    network. The live tests (marked `_LIVE`) read the real Portal, and a test using
-    `portal_searches` reads its stand-in."""
+    """The Portal reports no counts for a run, and layout SINGLE, unless a test says
+    otherwise (`_Sources`), so a test about something else is not also a count check,
+    and none reaches the network. The live tests (marked `_LIVE`) read the real Portal,
+    and a test using `portal_searches` reads its stand-in."""
     live = any(
         LIVE_OPT_IN in str(mark.kwargs.get("reason", ""))
         for mark in request.node.iter_markers("skipif")
@@ -2420,12 +2420,10 @@ def test_enas_unpaired_copy_of_a_single_three_file_run_is_compared(
     assert fake_mint == []
 
 
-@pytest.mark.parametrize("layout", ["paired", "SINGLE"])
-def test_a_run_mostly_of_pairs_stores_only_them_whatever_its_layout(
-    fake_mint, monkeypatch, tmp_path, layout
-):
+@pytest.mark.parametrize("layout", ["SINGLE", "single"])
+def test_a_single_run_mostly_of_pairs_stores_only_them(fake_mint, monkeypatch, tmp_path, layout):
     """The Portal calls some runs SINGLE whose files hold mostly pairs (SRR30783722), so
-    the pairs decide when the layout is not PAIRED."""
+    the pairs decide."""
     _Sources(sra={"SRR001": _SRA_SPOTS}, portal={"SRR001": (3, 18, layout, 3)}).install(monkeypatch)
     inputs = _inputs(tmp_path, [(10, "SRR001")], sources="sra")
 
@@ -2489,8 +2487,8 @@ def test_a_run_mostly_unpaired_stores_every_spot_single_end(
 def test_a_layout_other_than_paired_or_single_is_refused_by_both_sources(
     fake_mint, monkeypatch, tmp_path, layout
 ):
-    """The layout decides which reads are stored, so a value outside the two the Portal
-    gives is named, and neither copy is read."""
+    """The layout decides which reads are stored, so a value other than the two that the
+    Portal gives is named, and neither copy is read."""
     fakes = _Sources(
         sra={"SRR001": _SRA_SPOTS},
         ena={"SRR001": _ENA_PAIRS},
@@ -2502,6 +2500,7 @@ def test_a_layout_other_than_paired_or_single_is_refused_by_both_sources(
         _run(inputs, tmp_path / "ws")
 
     assert f"library_layout {layout!r}, neither PAIRED nor SINGLE" in exc.value.reason
+    assert "SRA run SRR001" in exc.value.reason and "ENA run SRR001" in exc.value.reason
     assert fakes.calls == []
     assert fake_mint == []
 

@@ -389,16 +389,21 @@ class _PortalRun(NamedTuple):
     fastq_files: int
 
 
+_LAYOUTS = ("PAIRED", "SINGLE")
+
+
 def _unknown_layout(
     source: DownloadSource, run_accession: str, layout: str | None
-) -> _SourceRefused:
-    """A source's refusal of a run whose Portal `library_layout` is neither PAIRED nor
-    SINGLE (in any case): the layout decides which reads are stored
-    (`_stores_pairs_only`), so a value outside the two the Portal is known to give is
+) -> _SourceRefused | None:
+    """A source's refusal of a run whose Portal `library_layout` is not one of
+    `_LAYOUTS` (in any case), else None: the layout decides which reads are stored
+    (`_stores_pairs_only`), so a value other than the two that the Portal gives is
     named rather than guessed at."""
+    if (layout or "").upper() in _LAYOUTS:
+        return None
     return _SourceRefused(
         f"{source.name} run {run_accession}: the ENA Portal gives library_layout "
-        f"{layout!r}, neither PAIRED nor SINGLE, so its {source.name} copy was not read"
+        f"{layout!r}, neither {' nor '.join(_LAYOUTS)}, so its {source.name} copy was not read"
     )
 
 
@@ -440,7 +445,7 @@ def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
     return answers
 
 
-def _stores_pairs_only(library_layout: str | None, spots: int, paired: int) -> bool:
+def _stores_pairs_only(library_layout: str, spots: int, paired: int) -> bool:
     """Whether a run stores only its pairs, of the `spots` its source returned, `paired`
     of them with a mate. Otherwise it stores every spot single-end, mates dropped.
 
@@ -453,7 +458,7 @@ def _stores_pairs_only(library_layout: str | None, spots: int, paired: int) -> b
     20,000 Illumina SINGLE runs made public since 2025-06-01 list three FASTQs, probed
     2026-12-16), and others SINGLE whose few pairs would leave most spots behind.
     Storing such a run single-end keeps every spot and the source's numbering."""
-    if (library_layout or "").upper() == "PAIRED":
+    if library_layout.upper() == "PAIRED":
         return True
     return paired > spots - paired
 
@@ -840,8 +845,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             (portal,) = answers
-            if (portal.library_layout or "").upper() not in ("PAIRED", "SINGLE"):
-                refusal = _unknown_layout(source, run_accession, portal.library_layout)
+            if refusal := _unknown_layout(source, run_accession, portal.library_layout):
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             md5_skipped = False
@@ -881,11 +885,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     )
                     continue
                 # ENA's pairs of a run whose Portal record lists a third FASTQ are not
-                # compared with the Portal's counts, by design: the Portal counts that
-                # file's unpaired spots, which a paired run does not keep, and
+                # compared with the Portal's counts: the Portal counts that file's
+                # unpaired spots, which a paired run does not keep, and
                 # `read_ena_sequences` does not read it (which files it reads:
                 # https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
-                # Such a copy is stored only when miint checked its md5s.
+                # SRA's copy, tried first by default, is compared. ENA's is stored only
+                # when miint checked its md5s, which show its files are the ones ENA
+                # published, not that they hold every pair.
                 uncounted = source is DownloadSource.ENA and pairs_only and portal.fastq_files > 2
                 if uncounted and md5_skipped:
                     raise _SourceRefused(
