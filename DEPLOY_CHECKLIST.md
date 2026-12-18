@@ -20,13 +20,13 @@ _None yet._
 ### 2. One-time host setup
 
 ```bash
-# (#TBD) [admin] BEFORE the deploy: count the prep_samples linked to more than one
+# (#1106) [admin] BEFORE the deploy: count the prep_samples linked to more than one
 # study. From this deploy on, a prep_sample is readable through any one study it is
 # linked to, instead of only by callers who read all of them. `public_and_private`
 # become readable by every signed-in user; `private_only` by the readers of each of
 # their studies. If either is not 0, decide with those studies' owners before deploying.
 set -a; . /etc/qiita/control-plane.env; set +a
-psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE any_public) AS public_and_private, count(*) FILTER (WHERE NOT any_public) AS private_only FROM (SELECT pts.prep_sample_idx, bool_or(s.default_tier = 'public') AS any_public, bool_and(s.default_tier = 'public') AS all_public FROM qiita.prep_sample_to_study pts JOIN qiita.study s ON s.idx = pts.study_idx WHERE NOT pts.retired GROUP BY pts.prep_sample_idx HAVING count(*) > 1) AS shared WHERE NOT all_public"   # (#TBD)
+psql "$DATABASE_URL" -c "SELECT count(*) FILTER (WHERE any_public) AS public_and_private, count(*) FILTER (WHERE NOT any_public) AS private_only FROM (SELECT pts.prep_sample_idx, bool_or(s.default_tier = 'public') AS any_public, bool_and(s.default_tier = 'public') AS all_public FROM qiita.prep_sample_to_study pts JOIN qiita.study s ON s.idx = pts.study_idx WHERE NOT pts.retired GROUP BY pts.prep_sample_idx HAVING count(*) > 1) AS shared WHERE NOT all_public"   # (#1106)
 ```
 
 ### 3. Migrations
@@ -47,7 +47,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) Reads of a prep_sample (alignment, assembly, feature-table, QC-check, sequence-range, SynDNA-count, definition-group, the `QM`/`QP` mints and the pool alignment listings) admit a caller who can read any one study it is linked to; before, every linked study had to admit them. A cohort that used to `403` because one sample was also linked to an unreadable study now succeeds. New route `POST /api/v1/study/{idx}/prep-sample/bulk-link` (`qiita prep-sample bulk-link`) links already-loaded prep_samples into another study.
+- (#1106) Reads of a prep_sample (alignment, assembly, feature-table, QC-check, sequence-range, SynDNA-count, definition-group, the `QM`/`QP` mints and the pool alignment listings) admit a caller who can read any one study it is linked to; before, every linked study had to admit them. A cohort that used to `403` because one sample was also linked to an unreadable study now succeeds. New route `POST /api/v1/study/{idx}/prep-sample/bulk-link` (`qiita prep-sample bulk-link`) links already-loaded prep_samples into another study.
 - (#1102) The `golay_demux` job's default `golay_error_threshold` goes from 1.5 to 3.5, and the `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 schema defaults follow it in place at the deploy's action sync, with a one-word wording change to `golay-demux`'s description; no version bump. The job applies its default when it runs, so in every ticket without its own threshold that runs after the deploy, a read whose index read carries a barcode up to 3 bit-errors from a prep_sample's barcode is assigned to that prep_sample (before: up to 1). The changelog entry says what that means per substituted base.
 
 ## Deployed history

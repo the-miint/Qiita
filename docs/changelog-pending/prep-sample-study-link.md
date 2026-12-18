@@ -1,6 +1,6 @@
 ### Added
 
-- **Existing prep_samples can be linked into another study (#TBD).**
+- **Existing prep_samples can be linked into another study (#1106).**
   `POST /api/v1/study/{study_idx}/prep-sample/bulk-link`, and `qiita prep-sample
   bulk-link --study-idx S (--tsv-file F | --sequenced-pool-idx P)`, link prep_samples
   that are already loaded, named by a TSV file's `prep_sample_idx` column or as the
@@ -15,7 +15,7 @@
 
 ### Changed
 
-- **A prep_sample is readable through any study it is linked to (#TBD).** The
+- **A prep_sample is readable through any study it is linked to (#1106).** The
   pool alignment listings, alignment, assembly, feature-table, QC-check, sequence-range, SynDNA-count and
   definition-group reads, and the `QM`/`QP` handle mints, used to admit a prep_sample
   only when the caller could read every study it was linked to. They now admit it
