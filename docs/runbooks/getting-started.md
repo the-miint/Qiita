@@ -27,9 +27,12 @@ Either way, Qiita can then automatically create and link the biosamples for its
 extraction blanks (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
-paths, and its protocol numbers. You need an account: sign-up is by invitation,
-and logging in goes through your site's identity provider, which has to give
-Qiita your email address.
+paths, and its protocol numbers. You need an account: on qiita-miint anyone can
+create one from the sign-in page that `qiita login` opens (step 0), and verify
+its email; if `qiita login` does not finish, run it again once the email is
+verified. Logging in
+goes through your site's identity provider, which has to give Qiita your email
+address.
 
 ## 0. Get the CLI and log in
 
