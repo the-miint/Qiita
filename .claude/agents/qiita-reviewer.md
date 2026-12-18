@@ -132,7 +132,7 @@ Only rules whose trigger appears in the diff can fire.
 | A new Flight DoAction, payload type, export, or write-to-path; a reference or roster handed to a job as a path that comes from config | R6 |
 | A route whose response body is table data in a binary or tabular format (Parquet, Arrow IPC, CSV, TSV), or a client reading one | R6 |
 | A new `INSTALL` / `LOAD`, or a decompress step in front of a reader | R6 |
-| A test that builds or commits an input standing in for a producer's output; other committed test data; a test's expected values or lookup built by calling the reader or helper that the code under test calls | R6, R4 (test fixture models an input that a producer emits) |
+| A test that builds or commits an input standing in for a producer's output; other committed test data; a test's expected values or lookup built by calling the reader or helper that the code under test calls | R6, R4 (test fixture modeling an input no producer can emit) |
 | `qiita-compute-orchestrator/**`; a `module:` step import; a new dependency | R7 |
 | A `UNION` / `UNION ALL` whose branches project different columns or fill some with `NULL` | R8 |
 | Inline SQL against another component's tables | R7 |
@@ -296,7 +296,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **Cause, not aftermath** [soft]. For a fix that removes bad state after it lands, ask whether the state can be refused where it is created.
 - **A bound on one form of an input bounds every form.** When a request can name its population in more than one way (an explicit list, or a study that resolves to one), a cap on the list applies to the resolved population too, and a route that reads a whole stream into one response has a cap that bounds it. The test sends the uncapped form over the cap.
 - **A check of an artifact is as deep as its siblings' checks and takes the cheapest form that settles the question** [soft]. Ask before a functional check (running the tool on a known answer, a structural comparison of two trees) where sibling artifacts get none, or where a checksum, a magic value or comparing two files' digests answers the same question. A check of data the system already holds is "Mirror — don't over-guard" below; a check repeated on every use is R9 "Per-invocation setup that belongs once".
-- **A test fixture models an input that a producer emits** [soft]. A fixture modeling an input no producer can emit pins nothing; ask which producer emits it.
+- **A test fixture modeling an input no producer can emit** [soft]. It pins nothing; ask which producer emits it.
 - **Mirror — don't over-guard.** A guard for an unreachable state, re-validation of data the system already owns, and handling for output a tool does not emit all mask an upstream bug or pin nothing. For miint specifically: no presence-probe or fallback for a missing function in a request or job path. `CLAUDE.md` ("miint is a core dependency") makes its absence a hard failure and names the boot, deploy and staged-directory checks this does not cover.
 
 ### R5 — Schema-design questions [strong, asked as questions]

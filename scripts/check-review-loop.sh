@@ -140,13 +140,14 @@ for commit in $later; do
         continue
     fi
     # A commit named instead of reviewed changes only Markdown. For a merge that means
-    # the commits it brings in and the files its own conflict resolution changes.
+    # the commits it brings in and its own conflict resolution: `--cc` lists the files
+    # a merge's result changes beyond its parents, which a plain listing leaves out,
+    # for this merge and for any merge among the commits it brings in.
     # NUL-delimited, so git does not quote a non-ASCII path.
     if git rev-parse --verify --quiet "${commit}^2" >/dev/null; then
         # shellcheck disable=SC2086 # $brought is a list of shas
-        files=$({ git log --no-walk=unsorted --format= --name-only -z $brought \
-            && git diff-tree --cc --no-commit-id --name-only -z "$commit"; } | tr '\0' '\n') \
-            || exit 2
+        files=$(git log --no-walk=unsorted --cc --format= --name-only -z $brought "$commit" \
+            | tr '\0' '\n') || exit 2
     else
         files=$(git diff-tree --no-commit-id --name-only -r -z "$commit" | tr '\0' '\n') \
             || exit 2

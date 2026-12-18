@@ -397,6 +397,44 @@ def test_a_named_merge_whose_own_resolution_changes_code_is_refused(repo):
     assert "change more than Markdown" in result.stderr
 
 
+def test_a_named_merge_bringing_in_an_inner_merge_that_changes_code_is_refused(repo):
+    """A merge among the commits brought in is held to its own conflict resolution."""
+    path = Path(repo["path"])
+    _git(path, "checkout", "-q", "-b", "inner-a", "base")
+    (path / "a.md").write_text("a")
+    _git(path, "add", "a.md")
+    _git(path, "commit", "-q", "-m", "inner a")
+    _git(path, "checkout", "-q", "-b", "inner-b", "base")
+    (path / "b.md").write_text("b")
+    _git(path, "add", "b.md")
+    _git(path, "commit", "-q", "-m", "inner b")
+    _git(path, "merge", "-q", "--no-commit", "--no-ff", "inner-a")
+    (path / "f").write_text("edited in the inner merge")
+    _git(path, "add", "f")
+    _git(path, "commit", "-q", "--no-edit")
+    _git(path, "checkout", "-q", "pr")
+    _git(path, "merge", "-q", "--no-edit", "-X", "ours", "inner-b")
+    merge = _git(path, "rev-parse", "--short", "HEAD")
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of inner-b)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 1
+    assert "change more than Markdown" in result.stderr
+
+
+def test_a_git_failure_listing_a_named_merges_files_fails_the_check(repo, tmp_path):
+    """A `git` that cannot list what a named merge brings in must not read as "only
+    Markdown"."""
+    merge = _merge_prose_branch(repo)
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    real_git = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    (stub / "git").write_text(f'#!/bin/sh\n[ "$1" = log ] && exit 128\nexec {real_git} "$@"\n')
+    (stub / "git").chmod(0o755)
+    sha = f"{repo['second']} (plus 1 later commit: {merge}, merge of prose)"
+    result = _run(repo, _BLOCK.format(sha=sha), extra_env={"PATH": f"{stub}:{os.environ['PATH']}"})
+    assert result.returncode == 2
+
+
 def test_a_commit_after_a_named_merge_still_has_to_be_named(repo):
     merge = _merge_prose_branch(repo)
     path = Path(repo["path"])

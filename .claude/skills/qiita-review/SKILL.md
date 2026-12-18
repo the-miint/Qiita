@@ -116,8 +116,9 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    with no access where it treats them differently), and each of those callers
    also asks for an id that does not exist. Every answer that changes is either in
    the changelog entry or a bug, and every answer that the changelog, the checklist
-   or a comment states is the one measured, for every caller the reviewer's
-   stated-behavior bullet says the sentence covers.
+   or a comment states is the one measured, for every caller the sentence
+   covers (the reviewer's R4 "behavior that the changelog, the deploy checklist or
+   a code comment states is pinned by a test").
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
    deploy host, its data or an account you lack may stay under `Not probed`. A
@@ -270,7 +271,8 @@ included:
   and the verification pass before it is pushed; then move both shas. Naming a later
   commit on that line ("plus 1 later commit: 1a2b3c4d typo in a runbook") instead of
   moving the sha is for one that changes only Markdown files, a merge included for
-  what it brings in (`review-loop-check` refuses any other), and the line is updated for every later push. A commit that only writes the PR number into the changelog and
+  what it brings in and what its conflict resolution changes (`review-loop-check`
+  refuses any other), and the line is updated for every later push. A commit that only writes the PR number into the changelog and
   checklist tags needs no naming; `CLAUDE.md`, "Reviewing a branch", says which
   commits `review-loop-check` requires there.
 - `Verified at` names the sha the verification pass last ran at and what it ran; it
