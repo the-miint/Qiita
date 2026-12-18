@@ -27,10 +27,11 @@ def edit_preflight(
     *,
     keep: set[int],
     clear: dict[int, tuple[InputSampleIdentifierKind, ...]],
+    sample_type: dict[int, str] | None = None,
 ) -> bytes:
     """Return `preflight_bytes` with every input sample outside `keep` flagged
-    do-not-use and, for each input_sample_idx in `clear`, those identifier
-    kinds cleared."""
+    do-not-use, for each input_sample_idx in `clear` those identifier kinds
+    cleared, and for each in `sample_type` that sample_type set."""
     sqlite_conn = load_db_bytes(preflight_bytes)
     try:
         for input_sample_identity in get_input_sample_identities(
@@ -43,6 +44,15 @@ def edit_preflight(
                 set_input_sample_identifier(
                     sqlite_conn, identifier_kind, None, input_sample_idx=input_sample_idx
                 )
+        # run_preflight has no setter for a sample_type, so it is written directly
+        for input_sample_idx, name in (sample_type or {}).items():
+            sqlite_conn.execute(
+                "UPDATE input_sample SET sample_type_idx ="
+                " (SELECT sample_type_idx FROM sample_type WHERE name = ?)"
+                " WHERE input_sample_idx = ?",
+                (name, input_sample_idx),
+            )
+        sqlite_conn.commit()
         edited = dump_db_bytes(sqlite_conn)
     finally:
         sqlite_conn.close()

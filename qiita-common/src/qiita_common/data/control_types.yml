@@ -16,7 +16,15 @@ negative:
   control_sea_water: {}
   control_sterile_water: {}
 positive:
-  control_katharoseq: {}
+  control_katharoseq:
+    preflight_sample_types:
+      katharoseq_cells_positive_control:
+        metadata_checklist: ERC000011
+        metadata:
+          fixed:
+            taxon_id: "256318"
+            collection_date: "missing: control sample"
+            geographic_location_country_or_sea: "missing: control sample"
   control_mock_community: {}
   control_spike_in: {}
 not_control:

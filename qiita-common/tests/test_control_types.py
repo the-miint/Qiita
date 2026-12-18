@@ -131,6 +131,15 @@ def test_load_preflight_control_templates():
                 "collection_date": "missing: control sample",
                 "geographic_location_country_or_sea": "missing: control sample",
             },
-        )
+        ),
+        "katharoseq_cells_positive_control": PreflightControlTemplate(
+            qiita_sample_type_term_id="control_katharoseq",
+            metadata_checklist="ERC000011",
+            fixed_metadata={
+                "taxon_id": "256318",
+                "collection_date": "missing: control sample",
+                "geographic_location_country_or_sea": "missing: control sample",
+            },
+        ),
     }
     assert load_preflight_control_templates() == expected
