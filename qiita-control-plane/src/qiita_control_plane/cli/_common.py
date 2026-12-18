@@ -918,7 +918,7 @@ def call_with_structured_refusal[M: BaseModel](
 def exit_on_proxy_body_limit(what: str, advice: str | None = None) -> Iterator[None]:
     """Print that `what` is larger than the server accepts, then `advice` if
     given, and exit 1 when a call inside answers 413; any other error passes
-    through. For routes that set no size cap of their own, where a 413 is the
+    through. For routes that never answer 413 themselves, so that a 413 is the
     proxy's request-body limit."""
     try:
         yield

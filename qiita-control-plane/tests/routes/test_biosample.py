@@ -7051,9 +7051,10 @@ async def test_bulk_import_transient_failure_keeps_retry_after(ctx, monkeypatch)
 
 
 async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, postgres_url):
-    """Each biosample INSERT takes pg_advisory_xact_lock(owner_idx) until commit.
-    With that lock held elsewhere, both import routes wait past the pool's
-    command timeout and must answer the retryable 503, not a 500."""
+    """Each biosample INSERT takes the owner's advisory lock until commit, shared.
+    With that lock held exclusive elsewhere, as a delete of the user holds it,
+    both import routes wait past the pool's command timeout and must answer the
+    retryable 503, not a 500."""
     from qiita_control_plane.db import get_pool
     from qiita_control_plane.main import app
 
@@ -7085,7 +7086,7 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
 
     assert single.status_code == 503, single.text
     assert single.headers.get("Retry-After")
-    assert "another import for this biosample owner" in single.json()["detail"]
+    assert "a concurrent change held a lock" in single.json()["detail"]
     assert bulk.status_code == 503, bulk.text
     assert bulk.headers.get("Retry-After")
 
@@ -7248,24 +7249,39 @@ async def test_bulk_import_writes_every_rows_metadata_in_one_batch(ctx, monkeypa
     assert host == 3
 
 
-async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(ctx, monkeypatch):
-    """Rows 0 and 2 give the same value to a unique_in_study field. Validation
-    cannot see that; the batched INSERT can, and only as an anonymous unique
-    violation. The batch rolls back and replays row by row, so the caller gets
-    the per-value diagnosis for row 2 and nothing is stored."""
+@pytest.mark.parametrize(
+    ("values", "failing_row"),
+    [
+        (["SAME", "OTHER", "SAME"], 2),
+        (["SAME", "SAME", "B", "C", "D"], 1),
+        (["A", "B", "C", "D", "E", "F", "A"], 6),
+    ],
+)
+async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
+    ctx, monkeypatch, values, failing_row
+):
+    """Two rows give the same value to a unique_in_study field. Validation cannot
+    see that; the batched INSERT can, and only as an anonymous unique violation.
+    The batch rolls back, the rows before the second of the two are found by
+    halving and written in batches, and the rows from it on are replayed row by
+    row, so the caller gets the per-value diagnosis for that row after one
+    per-value write, and nothing is stored."""
     per_value = _spy_per_value_writes(monkeypatch)
-    study_idx, field_name, _ = await _seed_study_with_unique_field(ctx, suffix="bulk-uniqfall")
+    study_idx, field_name, _ = await _seed_study_with_unique_field(
+        ctx, suffix=f"bulk-uniqfall-{len(values)}"
+    )
     wet_idx = ctx["wet_session"]["principal_idx"]
-    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B", "C"])
-    for row, value in zip(rows, ["SAME", "OTHER", "SAME"], strict=True):
+    names = [f"R{i}" for i in range(len(values))]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), names)
+    for row, value in zip(rows, values, strict=True):
         row["metadata"] = {field_name: value}
 
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"].startswith(
-        "row 2 (counting from 0; owner_biosample_id_value='C'): "
+        f"row {failing_row} (counting from 0; owner_biosample_id_value='R{failing_row}'): "
     )
-    assert len(per_value) == 3  # replayed rows 0, 1, 2; row 2 raised
+    assert len(per_value) == 1
     links = await ctx["pool"].fetchval(
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )

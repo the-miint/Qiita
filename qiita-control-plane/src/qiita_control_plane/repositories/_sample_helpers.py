@@ -3742,41 +3742,53 @@ def _near_match_key(name: str) -> str:
     return key
 
 
-def _near_match_ratio(header_key: str, name_key: str) -> float | None:
-    """Return how closely a field name resembles a column header, or None when it
-    is below the near-match cutoff; both are given as `_near_match_key` returns
-    them."""
-    # The two cheap upper bounds on the ratio rule out most pairs before it is
-    # computed.
-    matcher = difflib.SequenceMatcher(None, header_key, name_key)
-    if (
-        matcher.real_quick_ratio() < NEAR_MATCH_MIN_SIMILARITY
-        or matcher.quick_ratio() < NEAR_MATCH_MIN_SIMILARITY
-    ):
-        return None
-    ratio = matcher.ratio()
-    return ratio if ratio >= NEAR_MATCH_MIN_SIMILARITY else None
-
-
 def _near_matches_by_column(
     columns: Sequence[str], candidates: Sequence[FieldNearMatch]
 ) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns`, in input order, to the `candidates` that it
     resembles, in candidate order: the NEAR_MATCH_MAX_PER_NAME closest, the
-    earlier candidate kept on a tie."""
-    keyed_candidates = [(_near_match_key(c.name), c) for c in candidates]
-    near_matches: dict[str, list[FieldNearMatch]] = {}
-    for column in columns:
-        column_key = _near_match_key(column)
-        scored = [
-            (ratio, position)
-            for position, (name_key, _) in enumerate(keyed_candidates)
-            if (ratio := _near_match_ratio(column_key, name_key)) is not None
-        ]
-        closest = heapq.nsmallest(NEAR_MATCH_MAX_PER_NAME, scored, key=lambda s: (-s[0], s[1]))
-        near_matches[column] = [
-            keyed_candidates[p][1] for _, p in sorted(closest, key=lambda s: s[1])
-        ]
+    earlier candidate kept on a tie. A candidate resembles a column when the
+    difflib.SequenceMatcher ratio of their `_near_match_key`s, column first, is
+    at least NEAR_MATCH_MIN_SIMILARITY."""
+    column_keys = [_near_match_key(column) for column in columns]
+    # Per column, a min-heap of (ratio, -position) holding its closest so far, so
+    # its root is the match a closer candidate would displace.
+    closest: list[list[tuple[float, int]]] = [[] for _ in columns]
+    for position, candidate in enumerate(candidates):
+        name_key = _near_match_key(candidate.name)
+        # SequenceMatcher caches its analysis of the second sequence, so each
+        # candidate is analyzed once and compared with every column.
+        matcher = difflib.SequenceMatcher(None, b=name_key)
+        for heap, column_key in zip(closest, column_keys, strict=True):
+            # A later candidate displaces a kept match only with a higher ratio, and
+            # each bound below is an upper bound on the ratio (real_quick_ratio's
+            # is computed from the lengths), so a pair whose bound is no higher
+            # than the cutoff, or than the farthest kept match once the heap is
+            # full, is skipped before the ratio is computed.
+            floor = heap[0][0] if len(heap) == NEAR_MATCH_MAX_PER_NAME else None
+            total_length = len(column_key) + len(name_key)
+            shorter = min(len(column_key), len(name_key))
+            # As difflib does, two empty keys are identical.
+            length_bound = 2 * shorter / total_length if total_length else 1.0
+            if length_bound < NEAR_MATCH_MIN_SIMILARITY or (
+                floor is not None and length_bound <= floor
+            ):
+                continue
+            matcher.set_seq1(column_key)
+            quick = matcher.quick_ratio()
+            if quick < NEAR_MATCH_MIN_SIMILARITY or (floor is not None and quick <= floor):
+                continue
+            ratio = matcher.ratio()
+            if ratio < NEAR_MATCH_MIN_SIMILARITY or (floor is not None and ratio <= floor):
+                continue
+            if floor is None:
+                heapq.heappush(heap, (ratio, -position))
+            else:
+                heapq.heapreplace(heap, (ratio, -position))
+    near_matches = {
+        column: [candidates[-negated] for _, negated in sorted(heap, key=lambda kept: -kept[1])]
+        for column, heap in zip(columns, closest, strict=True)
+    }
     return near_matches
 
 

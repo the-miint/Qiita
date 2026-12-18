@@ -80,7 +80,6 @@ from qiita_control_plane.repositories._sample_helpers import (
     _get_or_create_local_study_field,
     _insert_metadata,
     _near_match_key,
-    _near_match_ratio,
     _near_matches_by_column,
     _update_metadata,
     classify_metadata_columns,
@@ -5051,12 +5050,13 @@ def test__near_match_key(name, expected):
         ("collection_method", "collection_depth", False),
     ],
 )
-def test__near_match_ratio_cutoff(header, name, expected):
+def test__near_matches_by_column_cutoff(header, name, expected):
     """Tests the case where a header equals a field name once normalized, is a
     typo of it, or is a different name, including pairs either side of the
     cutoff: only names at or above the cutoff are near matches."""
-    ratio = _near_match_ratio(_near_match_key(header), _near_match_key(name))
-    assert (ratio is not None) is expected
+    candidate = FieldNearMatch(name=name, source="study", name_kind="display_name")
+    near = _near_matches_by_column([header], [candidate])
+    assert near == {header: [candidate] if expected else []}
 
 
 def test__near_matches_by_column_keeps_the_closest():

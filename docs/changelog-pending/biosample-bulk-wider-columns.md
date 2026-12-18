@@ -14,7 +14,10 @@
   similarly named columns against a study of similarly named fields got a report naming
   every field under every column: for 2,000 such columns against 2,000 such fields, the
   near-match lists alone came to 317 MB of JSON, measured offline; it now keeps the 5
-  closest, 1 MB for the same names.
+  closest, 1 MB for the same names. The comparison also skips a pair that cannot beat
+  the matches already kept and analyzes each field name once, with the same result:
+  offline, 2,000 such columns against 2,000 such fields went from 55 s to 10 s, and the
+  American Gut Project template's own names from 1.8 s to 0.4 s.
 
 ### Fixed
 
@@ -33,3 +36,12 @@
   committed the batch: a 2,000-row file of 12 new columns took 17.9 s to approve on a
   laptop, so the CLI exited with a timeout, wrote no output TSV, and a rerun was refused
   because the biosamples already existed.
+- **A bulk biosample import that fails on a row's metadata answers sooner (#1103).** When
+  the batched metadata write was refused, every row was written again value by value to
+  find the row to name; the rows before it are now found by halving and written in
+  batches, and only the rows from it on go value by value. A 2,000-row, 12-column file
+  refused at its last row took 37.5 s to report and approve before, and 10.8 s after
+  (route test against Postgres 17 in Docker, M1 Max).
+- **A bulk or single biosample import that times out on a lock no longer blames another
+  import (#1103).** The 503 said another import for the same owner held the lock, but
+  imports for one owner share it; it now says a concurrent change held a lock.

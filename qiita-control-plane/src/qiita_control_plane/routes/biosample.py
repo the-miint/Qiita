@@ -517,14 +517,13 @@ async def _with_import_error_mapping[T](
             " import; nothing was stored — resubmit the identical request"
         )
     except _LOCK_WAIT_ERRORS:
-        # Each biosample INSERT takes a per-owner lock held until commit, so an
-        # import waits behind any other open import for the same owner -- a bulk
-        # batch holds it for its whole run. Waiting past the pool's command
-        # timeout lands here: nothing was written, and it clears once the other
-        # import commits.
+        # A lock wait past the pool's command timeout lands here, such as on the
+        # owner lock each biosample INSERT takes while a delete of that user holds
+        # it (`tg_principal_must_be_user`): nothing was written, and it clears once
+        # the other transaction ends.
         raise_transient_retry(
-            "another import for this biosample owner held a lock this one needed"
-            " for too long; nothing was stored — resubmit the identical request"
+            "a concurrent change held a lock this import needed for too long;"
+            " nothing was stored — resubmit the identical request"
         )
 
 
@@ -835,32 +834,47 @@ async def import_biosamples_bulk(
                 )
                 results.append(response)
                 deferred.append((response.biosample_idx, resolved or ()))
+
         # Phase 2: every row's metadata in a few statements. A rejected batch
-        # rolls back to before it and is written again row by row through the
-        # per-value path, which raises the same diagnosed error, for the same
-        # row, as an import that never batched.
+        # rolls back to before it. The rows before the first one that fails are
+        # then found by halving and written in batches, and the rest are written
+        # row by row through the per-value path, which raises the same diagnosed
+        # error, for the same row, as an import that never batched.
         # The batch write re-raises a transient DB error (deadlock, serialization,
         # lock-wait timeout) rather than returning False; map it to the same
         # retryable 503 the single import and phase 1 send, not a 500. A
         # non-transient failure still returns False and falls through to the
-        # row-by-row replay below. The batch is not one row, so it maps against the
+        # halving and replay below. The batch is not one row, so it maps against the
         # first -- only the transient arms, which read no row fields, can fire here
         # (every mappable non-transient returns False instead of raising).
-        written = await _with_import_error_mapping(
-            conn,
-            body.rows[0],
-            tiers,
-            lambda: insert_new_entities_metadata_batch(
+        async def write_batch(start: int, stop: int) -> bool:
+            batch_written = await _with_import_error_mapping(
                 conn,
-                spec=BIOSAMPLE_METADATA_SPEC,
-                study_idx=study_idx,
-                caller_idx=user.principal_idx,
-                entries=deferred,
-            ),
-        )
-        if not written:
+                body.rows[0],
+                tiers,
+                lambda: insert_new_entities_metadata_batch(
+                    conn,
+                    spec=BIOSAMPLE_METADATA_SPEC,
+                    study_idx=study_idx,
+                    caller_idx=user.principal_idx,
+                    entries=deferred[start:stop],
+                ),
+            )
+            return batch_written
+
+        if not await write_batch(0, len(deferred)):
+            # The rows [start, stop) fail as one batch after the rows before start
+            # are written: write the first half if it passes, else narrow to it,
+            # until one row is left. A failed batch writes nothing.
+            start, stop = 0, len(deferred)
+            while stop - start > 1:
+                middle = (start + stop) // 2
+                if await write_batch(start, middle):
+                    start = middle
+                else:
+                    stop = middle
             for i, (row, (biosample_idx, resolved)) in enumerate(
-                zip(body.rows, deferred, strict=True)
+                zip(body.rows[start:], deferred[start:], strict=True), start=start
             ):
                 async with _named_row_errors(i, row, study_idx):
                     await _with_import_error_mapping(
