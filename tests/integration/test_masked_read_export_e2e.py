@@ -125,10 +125,9 @@ async def _sequenced_sample(postgres_pool, *, owner: int, study_idx: int, **pool
         seed_sequenced_sample_subtype,
     )
 
-    bs = await seed_biosample(postgres_pool, owner_idx=owner, created_by_idx=owner)
     accession = f"SAMN{secrets.token_hex(4)}"
-    await postgres_pool.execute(
-        "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2", accession, bs
+    bs = await seed_biosample(
+        postgres_pool, owner_idx=owner, created_by_idx=owner, biosample_accession=accession
     )
     ps = await seed_sequenced_prep_sample(postgres_pool, biosample_idx=bs, owner_idx=owner)
     await seed_biosample_to_study_link(

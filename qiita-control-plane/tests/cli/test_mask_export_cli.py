@@ -739,7 +739,7 @@ def test_mask_export_compress_keeps_the_fastq_realignment(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("accession", [None, "../evil'"])
-def test_a_sample_the_roster_leaves_out_for_its_accession_is_named_without_it(
+def test_a_prep_sample_that_the_roster_leaves_out_for_its_accession_is_named_without_it(
     monkeypatch, tmp_path, capsys, accession
 ):
     """The roster leaves out a processed prep_sample whose accession cannot name a
@@ -780,6 +780,28 @@ def test_a_sample_the_roster_leaves_out_for_its_accession_is_named_without_it(
     if accession is not None:
         assert accession not in err
     assert (out_dir / "SAMN_A.QM542.parquet").is_file()
+
+
+@pytest.mark.parametrize("accession", [None, "../evil", "a'b"])
+def test_a_roster_listing_an_accession_that_cannot_name_a_file_is_refused(
+    monkeypatch, tmp_path, capsys, accession
+):
+    """The roster's `samples` carry only accessions that can name a file; a reply that
+    lists another fails validation, and nothing is minted for a ticket or written."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import user as cli
+
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
+    served = _fake_masked_export_http(
+        {"mask_idx": 3, "samples": [{"prep_sample_idx": 42, "biosample_accession": accession}]}
+    )
+    monkeypatch.setattr(_common.httpx, "request", served)
+    out_dir = tmp_path / "exp"
+
+    assert cli.main(_export_argv(out_dir)) == 1
+    assert "biosample_accession" in capsys.readouterr().err
+    assert served.tickets == []
+    assert list(out_dir.iterdir()) == []
 
 
 def _export_argv(out_dir, fmt="parquet", *extra):

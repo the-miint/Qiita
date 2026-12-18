@@ -85,6 +85,18 @@ def test_a_prep_sample_handle_refuses_anything_but_a_ql(bad):
         _PREP_SAMPLE_HANDLE.validate_python(bad)
 
 
+@pytest.mark.parametrize("accession", [None, "", "../x", "a/b", "a'b", "SAMN1\n", "SAMN 1"])
+def test_a_roster_entry_refuses_an_accession_that_cannot_name_a_file(accession):
+    with pytest.raises(ValidationError):
+        MaskedReadExportRosterSample(
+            export_id="QM1",
+            export_processing_id="QP2",
+            export_prep_sample_id="QL3",
+            biosample_export_entity_id="QB4",
+            biosample_accession=accession,
+        )
+
+
 def test_a_roster_entry_names_its_prep_sample_by_its_ql():
     """A biosample can have several prep_samples, so each entry carries the
     prep_sample's own handle beside its biosample's."""

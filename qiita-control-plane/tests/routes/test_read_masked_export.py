@@ -187,17 +187,12 @@ async def _sample(ctx, *, run_idx: int | None, pool_idx: int | None, studies: li
     linked to each of `studies`. Returns its idxs, accession and `QB`."""
     pool = ctx["pool"]
     owner = ctx["admin_session"]["principal_idx"]
+    accession = f"SAMN{secrets.token_hex(4)}"
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
-        pool, owner_idx=owner
+        pool, owner_idx=owner, biosample_accession=accession
     )
     ctx["created"]["biosample"].append(biosample_idx)
     ctx["created"]["prep_sample"].append(prep_sample_idx)
-    accession = f"SAMN{secrets.token_hex(4)}"
-    await pool.execute(
-        "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2",
-        accession,
-        biosample_idx,
-    )
     for study_idx in studies:
         await seed_biosample_to_study_link(
             pool, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=owner
@@ -549,7 +544,7 @@ async def test_a_left_out_sample_gets_no_handle(ctx, world):
 
 
 @pytest.mark.parametrize("accession", [None, "../evil'"])
-async def test_a_processed_sample_with_no_usable_accession_is_left_out_without_a_handle(
+async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_without_a_handle(
     ctx, world, accession
 ):
     """The export names its files by the accession, so a processed prep_sample whose

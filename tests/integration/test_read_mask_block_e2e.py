@@ -217,21 +217,20 @@ async def block_pool(postgres_pool, human_admin_session):
     suffix = secrets.token_hex(4)
 
     # Sample A creates the run + pool; sample B is attached to the SAME pool.
-    bs_a, prep_a = await seed_biosample_with_sequenced_prep_sample(postgres_pool, owner_idx=owner)
+    # Each biosample has an accession: the export roster leaves out a prep_sample whose
+    # biosample has none to name its files by
+    bs_a, prep_a = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=owner, biosample_accession=f"SAMN{secrets.token_hex(4)}"
+    )
     run_idx, pool_idx, ss_a = await seed_sequenced_sample_subtype(
         postgres_pool,
         prep_sample_idx=prep_a,
         owner_idx=owner,
         sequenced_pool_item_id=f"a-{suffix}",
     )
-    bs_b, prep_b = await seed_biosample_with_sequenced_prep_sample(postgres_pool, owner_idx=owner)
-    # The export roster leaves out a biosample with no accession to name its files by
-    for bs in (bs_a, bs_b):
-        await postgres_pool.execute(
-            "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2",
-            f"SAMN{secrets.token_hex(4)}",
-            bs,
-        )
+    bs_b, prep_b = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=owner, biosample_accession=f"SAMN{secrets.token_hex(4)}"
+    )
     ss_b = await postgres_pool.fetchval(
         "INSERT INTO qiita.sequenced_sample"
         "  (prep_sample_idx, sequenced_pool_idx, sequenced_pool_item_id, created_by_idx)"

@@ -1862,9 +1862,9 @@ class ExportedProcessingResponse(BaseModel):
 
 
 # A biosample accession that a masked-read export can name its files by. The
-# accession leads the file name (`<accession>.<QM>`), and the fastq export puts that
-# path into a DuckDB COPY's SQL string literal, so only [A-Za-z0-9._-] passes: no
-# '/' (path traversal) and no "'" (a broken literal). ENA and NCBI accessions are
+# accession leads the file name (`<accession>.<QM>`), so only [A-Za-z0-9._-] passes:
+# no '/', which would place the file outside the output directory, and nothing a
+# terminal would act on when the name is printed. ENA and NCBI accessions are
 # alphanumeric in practice. Unanchored, so a file-name pattern can embed it.
 EXPORT_ACCESSION_PATTERN = r"[A-Za-z0-9._-]+"
 
@@ -1888,7 +1888,7 @@ class MaskedReadExportLeftOut(BaseModel):
     `incomplete` or `not_processed` across the mask's group, or is processed but its
     biosample has no accession that can name a file (`not_processed`,
     `no_usable_accession`). Named by its `QL` and its biosample's `QB`: it has no `QM`,
-    since the roster mints a `QM` only for a prep_sample it exports."""
+    since the roster mints a `QM` only for a prep_sample that it lists in `samples`."""
 
     export_prep_sample_id: ExportPrepSampleId
     biosample_export_entity_id: BiosampleExportEntityId
@@ -1902,7 +1902,8 @@ class MaskedReadExportRoster(BaseModel):
     select and that the caller may read, each resolved across the group of masks
     that `mask_idx` belongs to (`group`, ascending).
 
-    A processed prep_sample is in `samples`, the rest in `left_out`. Each list keeps
+    A processed prep_sample whose accession can name its files is in `samples`, the
+    rest in `left_out`. Each list keeps
     one stable order, so an unchanged selection is listed, and exported, in the same
     order on every read. A name that
     selects nothing the caller may read, because it is unknown or because the caller

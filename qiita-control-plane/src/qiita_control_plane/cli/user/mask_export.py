@@ -41,7 +41,6 @@ from qiita_common.models import (
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     PublicSampleResolution,
-    SampleResolutionReason,
     handle_pattern,
 )
 from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer
@@ -268,6 +267,7 @@ def _export_stem(biosample_accession: str, export_id: str) -> str:
 # suffix that `_candidate_names` produces. A name not matching it is not an export
 # data file, and is never counted or rewritten.
 _DATA_SUFFIX = r"\.(?:parquet|fastq\.gz|R[12]\.fastq\.gz)$"
+_EXPORT_ACCESSION = re.compile(EXPORT_ACCESSION_PATTERN)
 _EXPORT_NAME = re.compile(
     rf"^{EXPORT_ACCESSION_PATTERN}\." + handle_pattern(EXPORT_ID_PREFIX) + _DATA_SUFFIX
 )
@@ -376,23 +376,20 @@ def _candidate_names(stem: str, fmt: str) -> list[str]:
     return [name for paired in (False, True) for name in _fastq_names(stem, paired=paired)]
 
 
-def _sample_name(
-    sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut, *, with_accession: bool = True
-) -> str:
+def _sample_name(sample: MaskedReadExportRosterSample | MaskedReadExportLeftOut) -> str:
     """A prep_sample as the export's messages name it: its `QL`, then its biosample's
-    `QB` and, when it has one and `with_accession`, the biosample accession."""
+    `QB` and, when it can name a file (`EXPORT_ACCESSION_PATTERN`), the biosample
+    accession. An accession that cannot is not printed."""
     ql, qb = sample.export_prep_sample_id, sample.biosample_export_entity_id
-    if not with_accession or sample.biosample_accession is None:
+    accession = sample.biosample_accession
+    if accession is None or not _EXPORT_ACCESSION.fullmatch(accession):
         return f"{ql} ({qb})"
-    return f"{ql} ({qb}, {sample.biosample_accession})"
+    return f"{ql} ({qb}, {accession})"
 
 
 def _left_out_line(sample: MaskedReadExportLeftOut) -> str:
-    """One line for a roster prep_sample that is not exported, and why. An accession
-    that cannot name a file is not printed either."""
-    with_accession = sample.reason is not SampleResolutionReason.NO_USABLE_ACCESSION
-    name = _sample_name(sample, with_accession=with_accession)
-    return f"{name}: {sample.state.value} ({sample.reason.value})"
+    """One line for a roster prep_sample that is not exported, and why."""
+    return f"{_sample_name(sample)}: {sample.state.value} ({sample.reason.value})"
 
 
 def _refusal_line(name: str, response: httpx.Response) -> str:
@@ -453,13 +450,13 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     processed one whose accession cannot name its files as `not_processed`,
     `no_usable_accession`), and neither is one whose export ticket is refused (409)
     partway through the export because its resolution changed since the roster was
-    read; the export lists them as `QL<n> (QB<n>, <accession>)`, with the reason, on
-    stderr after the summary. For each processed
-    prep_sample it mints a just-in-time DoGet ticket by its `QM` and streams its
-    read_masked rows from the data plane straight to disk (parquet via a pyarrow
-    ParquetWriter; fastq.gz via one shared miint DuckDB connection reused across every
-    prep_sample), so a large selection never buffers in memory or on an intermediate
-    disk hop. Per-prep_sample writes are atomic and 0600.
+    read; the export lists them as `QL<n> (QB<n>, <accession>)` (without an accession
+    that cannot name a file), with the reason, on stderr after the summary. For each
+    prep_sample in the roster's `samples` it mints a just-in-time DoGet ticket by its
+    `QM` and streams its read_masked rows from the data plane straight to disk
+    (parquet via a pyarrow ParquetWriter; fastq.gz via one shared miint DuckDB
+    connection reused across every prep_sample), so a large selection never buffers in
+    memory or on an intermediate disk hop. Per-prep_sample writes are atomic and 0600.
 
     **Exit status.** 0 when every roster prep_sample was exported or found up to
     date. 1 when any was left out, unless `--allow-partial`; 1 when none was exported
@@ -581,8 +578,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
             return
         scope = "" if deprecated else "'s group"
         print(
-            f"not exported: {len(left_out_lines)} prep_sample(s) are not processed in"
-            f" mask_idx {args.mask_idx}{scope}, or were refused:",
+            f"not exported: {len(left_out_lines)} prep_sample(s), left out of mask_idx"
+            f" {args.mask_idx}{scope} or refused:",
             file=sys.stderr,
         )
         for line in left_out_lines:

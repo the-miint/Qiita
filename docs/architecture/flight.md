@@ -217,7 +217,7 @@ handles, and the calls that mint them are REST rather than signed Flight tickets
 | `POST /exported-identifier` | `(alignment_idx, prep_sample_idx)` → `export_id` | the identifier is *minted* here; it exists in Postgres only, and creating one is a write |
 | `POST /exported-feature` | `genome_idx` \| `feature_idx` → `export_feature_id` | same — a mint, and a write |
 | `POST /exported-processing` | `alignment_idx` → `export_processing_id` | same |
-| `GET /read-masked/export` | each processed prep_sample's `export_id` under its mask, and that mask's `export_processing_id`, minted as the masked-read export roster is read | same |
+| `GET /read-masked/export` | each exported prep_sample's `export_id` under its mask, and that mask's `export_processing_id`, minted as the masked-read export roster is read | same |
 
 That is the whole criterion: each answer is minted, a write to Postgres, not rows to
 read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table data to

@@ -229,7 +229,7 @@ async def get_masked_read_export_roster(
     mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
 
     **A roster read publishes handles.** It mints a `QP` for each mask of the group
-    that a selected prep_sample resolves to, and the `QM`s under it, all or none
+    that a prep_sample in `samples` resolves to, and the `QM`s under it, all or none
     (`_mint_export_handles`); they are live public handles like any other, so from
     then on that mask's settings can no longer be edited (`definition_settings`,
     published handles). Requires `read_masked:export`, as its ticket does
