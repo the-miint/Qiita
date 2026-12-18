@@ -1240,10 +1240,18 @@ async def _submit_pool(
     return resp
 
 
-def _pool_refusal(pool_idx: int) -> str:
+def _pool_refusal(pool_idx: int, *, no_study_answers: bool) -> str:
+    """The pool gate's 403 detail, written out here so a test pins its text."""
+    pool_label = f"{ScopeTargetKind.SEQUENCED_POOL.value} {pool_idx}"
+    in_use = "prep_samples in use (not retired, not ENA-flagged)"
+    if no_study_answers:
+        return (
+            f"{pool_label} has no {in_use}, or one linked to no study: only its creator,"
+            " a wet_lab_admin or a system_admin may submit on it"
+        )
     return (
-        f"only the creator of sequenced_pool {pool_idx}, or a caller with admin on every"
-        " study its active prep_samples are linked to, may submit on it"
+        f"submitting on {pool_label} needs admin on every study its {in_use} are linked"
+        " to, or to be its creator, a wet_lab_admin or a system_admin"
     )
 
 
@@ -1255,7 +1263,7 @@ async def test_submit_pool_user_without_admin_on_its_study_is_403(
     study is public, and as a `member` of it."""
     token, user_idx = regular_token
     pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
-    refusal = _pool_refusal(pool_idx)
+    refusal = _pool_refusal(pool_idx, no_study_answers=False)
 
     resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
@@ -1358,7 +1366,10 @@ async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
     )
     passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
 
-    assert (refused.status_code, refused.json()["detail"]) == (403, _pool_refusal(pool_idx))
+    assert (refused.status_code, refused.json()["detail"]) == (
+        403,
+        _pool_refusal(pool_idx, no_study_answers=True),
+    )
     assert passed.status_code == 202, passed.text
 
 
@@ -1388,7 +1399,7 @@ async def test_submit_pool_with_an_unlinked_active_member_is_403_to_all_but_its_
 
     refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
     assert refused.status_code == 403, refused.text
-    assert refused.json()["detail"] == _pool_refusal(pool_idx)
+    assert refused.json()["detail"] == _pool_refusal(pool_idx, no_study_answers=True)
 
     await postgres_pool.execute(
         "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
@@ -3964,7 +3975,10 @@ async def test_run_applies_the_pool_access_gate(
         state=WorkTicketState.FAILED,
     )
     resp = await _run(wt_client, token, idx)
-    assert (resp.status_code, resp.json()["detail"]) == (403, _pool_refusal(pool_idx))
+    assert (resp.status_code, resp.json()["detail"]) == (
+        403,
+        _pool_refusal(pool_idx, no_study_answers=False),
+    )
     assert dispatched == []
 
     await seed_study_access(

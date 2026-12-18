@@ -373,17 +373,28 @@ def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[
     return "action_id = $1 AND action_version = $2", [action_id, action_version]
 
 
-def _refuse_pool_job(sequenced_pool_idx: int) -> NoReturn:
-    """The one 403 `_check_sequenced_pool_access` answers. It says who may submit and
-    names only the pool the caller sent: naming the study they lack would tell them
-    which study a pool they cannot read belongs to."""
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=(
-            f"only the creator of sequenced_pool {sequenced_pool_idx}, or a caller with"
-            " admin on every study its active prep_samples are linked to, may submit on it"
-        ),
-    )
+# The prep_samples a pool job reads, as a user is told about them in a refusal.
+_POOL_PREP_SAMPLES_IN_USE = "prep_samples in use (not retired, not ENA-flagged)"
+
+
+def _refuse_pool_job(sequenced_pool_idx: int, *, no_study_answers: bool) -> NoReturn:
+    """Refuse a job on a sequenced pool, with a 403 that says who may submit on it.
+    The detail names only the pool that the caller sent: naming the study that they
+    lack would tell them which study the pool belongs to. `no_study_answers` is for a
+    pool with no prep_sample in use, or with one linked to no study."""
+    pool_label = f"{ScopeTargetKind.SEQUENCED_POOL.value} {sequenced_pool_idx}"
+    if no_study_answers:
+        detail = (
+            f"{pool_label} has no {_POOL_PREP_SAMPLES_IN_USE}, or one linked to no study:"
+            " only its creator, a wet_lab_admin or a system_admin may submit on it"
+        )
+    else:
+        detail = (
+            f"submitting on {pool_label} needs admin on every study its"
+            f" {_POOL_PREP_SAMPLES_IN_USE} are linked to, or to be its creator, a"
+            " wet_lab_admin or a system_admin"
+        )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 async def _check_sequenced_pool_access(
@@ -391,7 +402,7 @@ async def _check_sequenced_pool_access(
 ) -> None:
     """Admit wet_lab_admin+, the pool's creator, or a caller with Tier.ADMIN (or
     owner) on every study the pool's active members (`list_pool_prep_sample_idxs`,
-    the prep_samples a pool job reads) are linked to. 404 for an unknown pool.
+    the prep_samples that a pool job reads) are linked to. 404 for an unknown pool.
 
     Every other refusal is `_refuse_pool_job`'s 403. A pool with no active member,
     or with one linked to no study, admits only its creator, as no study's admin
@@ -423,7 +434,7 @@ async def _check_sequenced_pool_access(
     members = await list_pool_prep_sample_idxs(pool, sequenced_pool_idx)
     links = await fetch_active_study_idxs_by_prep_sample_idx(pool, members)
     if not members or any(idx not in links for idx in members):
-        _refuse_pool_job(sequenced_pool_idx)
+        _refuse_pool_job(sequenced_pool_idx, no_study_answers=True)
     study_idxs = {study_idx for studies in links.values() for study_idx in studies}
     admin_studies = await filter_studies_caller_can_read(
         pool,
@@ -433,7 +444,7 @@ async def _check_sequenced_pool_access(
         bypass_role=SystemRole.WET_LAB_ADMIN,
     )
     if admin_studies != study_idxs:
-        _refuse_pool_job(sequenced_pool_idx)
+        _refuse_pool_job(sequenced_pool_idx, no_study_answers=False)
 
 
 async def _check_prep_sample_study_access(
