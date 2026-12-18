@@ -80,16 +80,12 @@ class PrepSampleBulkLinkRequest(BaseModel):
 class PrepSampleBulkLinkResponse(BaseModel):
     """The prep_samples of a bulk link, by outcome, each list ascending: `linked`
     were linked by this request, `already_linked` were linked before it. Under
-    `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples,
-    of those the caller may link, left out because their biosample is not linked to
-    the study, and `not_shareable` counts the pool's non-retired prep_samples the
-    caller may not link, which are left out unnamed. For a request that names its
-    prep_samples, `not_in_study` is empty and `not_shareable` is 0; a prep_sample
-    it may not link is refused by name."""
+    `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples
+    left out because their biosample is not linked to the study. For a request that
+    names its prep_samples, `not_in_study` is empty."""
 
     model_config = ConfigDict(extra="forbid")
 
     linked: list[int]
     already_linked: list[int]
     not_in_study: list[int]
-    not_shareable: Annotated[int, Field(ge=0)]

@@ -1414,8 +1414,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         help=(
             "link the pool's non-retired prep_samples whose biosample is already linked to"
-            " the study; the others you may link are listed under not_in_study, and ones"
-            " you may not link are counted under not_shareable, with a warning"
+            " the study; the others are listed under not_in_study. Nothing is linked if"
+            " the pool holds a prep_sample you may not link, or one whose link to the"
+            " study is retired"
         ),
     )
     p_prepsample_bulk_link.set_defaults(handler=_handle_prep_sample_bulk_link)

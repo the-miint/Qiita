@@ -400,12 +400,17 @@ async def patch_prep_sample_field(
 # administer: telling those apart would tell any study admin which prep_sample idxs
 # exist and where.
 _NOT_SHAREABLE_DETAIL = "prep_sample {idx} does not exist, or you may not share it"
+_POOL_NOT_SHAREABLE_DETAIL = (
+    "sequenced_pool {idx} holds prep_samples you may not share: each is linked to a study"
+    " you are not admin on, or to no study. Name the prep_samples to link instead, or ask"
+    " a wet_lab_admin to link the pool"
+)
 
 
 @study_scoped_router.post(
     PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY,
     status_code=201,
-    responses=error_responses(404)
+    responses=error_responses(403, 404)
     | {422: unprocessable_or("prep_samples could not be linked; detail is an AllOrNothingFailure")},
 )
 async def link_prep_samples_bulk(
@@ -435,11 +440,12 @@ async def link_prep_samples_bulk(
     biosample has no active link to the study (link it first with `biosample
     bulk-link`), is a 422 too; every problem is listed and nothing is linked.
 
-    `sequenced_pool_idx` takes the pool's non-retired prep_samples that the caller
-    may share and whose biosample is linked to the study, and lists the shareable
-    rest under `not_in_study`. Prep_samples the caller may not share are counted
-    under `not_shareable`, not named, so a study admin learns how many there are but
-    not which. 404 on an unknown pool.
+    `sequenced_pool_idx` takes the pool's non-retired prep_samples whose biosample
+    is linked to the study, and lists the rest under `not_in_study`. If the caller
+    may not share every non-retired prep_sample on the pool, the request is a 403
+    that says so without naming or counting them, and nothing is linked: a pool
+    link never leaves a prep_sample out unannounced, and a study admin learns no
+    more than that such prep_samples exist. 404 on an unknown pool.
 
     Either way, a prep_sample whose link to the study is retired is a 422. 201 when
     any link was created; 200 when every prep_sample was already linked.
@@ -479,6 +485,12 @@ async def link_prep_samples_bulk(
                 for c in candidates
                 if c.prep_sample_idx in links and admin_studies.issuperset(links[c.prep_sample_idx])
             }
+
+        if body.sequenced_pool_idx is not None and len(shareable) < len(candidates):
+            raise HTTPException(
+                status_code=403,
+                detail=_POOL_NOT_SHAREABLE_DETAIL.format(idx=body.sequenced_pool_idx),
+            )
 
         # Sort the selected prep_samples into those to link and those that cannot be
         problem_by_idx: dict[int, str] = {}
@@ -553,11 +565,7 @@ async def link_prep_samples_bulk(
 
     if not linked:
         response.status_code = 200
-    not_shareable = 0 if body.prep_sample_idx is not None else len(candidates) - len(shareable)
     link_response = PrepSampleBulkLinkResponse(
-        linked=linked,
-        already_linked=not_linked_now,
-        not_in_study=not_in_study,
-        not_shareable=not_shareable,
+        linked=linked, already_linked=not_linked_now, not_in_study=not_in_study
     )
     return link_response

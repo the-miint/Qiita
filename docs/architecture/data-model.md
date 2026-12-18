@@ -318,8 +318,12 @@ Access follows the prep_sample, not its biosample. A biosample in a public study
 and a private one can have prep_samples linked to either: those linked to the
 public study are readable by every signed-in caller, and one linked to the
 private study alone only by that study's readers. Linking a prep_sample into
-another study opens it to that study's readers; who may create that link is the
-link route's gate (`POST /api/v1/study/{idx}/prep-sample/bulk-link`).
+another study opens it to that study's readers. A link is created when the
+prep_sample is made
+(`POST /api/v1/sequencing-run/{idx}/sequenced-pool/{idx}/sequenced-sample`, which
+needs `admin` on every study it links to), or later by
+`POST /api/v1/study/{idx}/prep-sample/bulk-link`; each route's gate says who may
+create it.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may

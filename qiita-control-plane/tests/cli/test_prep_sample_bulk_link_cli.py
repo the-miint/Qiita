@@ -37,7 +37,7 @@ def _tsv(tmp_path: Path, text: str) -> Path:
 def test_a_tsv_file_sends_its_prep_sample_idx_column(monkeypatch, tmp_path, capsys):
     """Every row's prep_sample_idx, padding stripped, rides one request as ints; the
     other column is ignored and the answer is printed as JSON."""
-    answer = {"linked": [41], "already_linked": [42], "not_in_study": [], "not_shareable": 0}
+    answer = {"linked": [41], "already_linked": [42], "not_in_study": []}
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=answer)
     tsv_file = _tsv(tmp_path, "prep_sample_idx\tnote\n 41 \tone\n42\t\n")
@@ -50,7 +50,7 @@ def test_a_tsv_file_sends_its_prep_sample_idx_column(monkeypatch, tmp_path, caps
 
 
 def test_a_pool_sends_only_the_pool(monkeypatch, capsys):
-    answer = {"linked": [41], "already_linked": [], "not_in_study": [43], "not_shareable": 0}
+    answer = {"linked": [41], "already_linked": [], "not_in_study": [43]}
     captured: dict = {}
     _stub_post(monkeypatch, captured, response_json=answer)
 
@@ -128,21 +128,11 @@ def test_a_pool_idx_below_1_is_a_usage_error(monkeypatch, capsys, pool):
     assert outcome == (2, [], True)
 
 
-def test_a_pool_link_warns_about_what_it_left_out(monkeypatch, capsys):
-    answer = {"linked": [], "already_linked": [], "not_in_study": [], "not_shareable": 3}
-    _stub_post(monkeypatch, {}, response_json=answer, status=200)
+def test_a_refused_pool_prints_the_reason_and_exits_1(monkeypatch, capsys):
+    detail = "sequenced_pool 25016 holds prep_samples you may not share"
+    _stub_post(monkeypatch, {}, response_json={"detail": detail}, status=403)
 
     rc = main(_argv("--sequenced-pool-idx", "25016"))
 
     captured = capsys.readouterr()
-    assert (rc, json.loads(captured.out)) == (0, answer)
-    assert "3 prep_sample(s) on this pool were left out" in captured.err
-
-
-def test_a_pool_link_with_nothing_left_out_prints_no_warning(monkeypatch, capsys):
-    answer = {"linked": [41], "already_linked": [], "not_in_study": [], "not_shareable": 0}
-    _stub_post(monkeypatch, {}, response_json=answer)
-
-    rc = main(_argv("--sequenced-pool-idx", "25016"))
-
-    assert (rc, capsys.readouterr().err) == (0, "")
+    assert (rc, captured.out, detail in captured.err) == (1, "", True)

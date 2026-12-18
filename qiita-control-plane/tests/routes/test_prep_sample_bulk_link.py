@@ -154,7 +154,7 @@ async def test_a_link_opens_the_prep_sample_to_the_group_study_only(role_keyed_c
 
     assert (resp.status_code, resp.json()) == (
         201,
-        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": [], "not_shareable": 0},
+        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": []},
     )
     assert await _linked_studies(db, w["ps_1"]) == sorted([w["agg"], w["group"]])
     assert await _reader_status(reader, w["ps_1"]) == 404
@@ -176,7 +176,6 @@ async def test_linking_again_is_200_and_already_linked(role_keyed_clients, world
             "linked": [w["ps_2"]],
             "already_linked": [w["ps_1"]],
             "not_in_study": [],
-            "not_shareable": 0,
         },
     )
     again = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_2"]])
@@ -205,7 +204,6 @@ async def test_a_pool_links_the_samples_whose_biosample_is_in_the_study(role_key
             "linked": sorted([w["ps_1"], w["ps_2"]]),
             "already_linked": [],
             "not_in_study": [w["ps_3"]],
-            "not_shareable": 0,
         },
     )
     assert await _linked_studies(db, w["ps_3"]) == [w["agg"]]
@@ -242,7 +240,6 @@ async def test_a_study_admin_must_be_admin_where_the_prep_sample_already_is(
     assert resp.status_code == 422, resp.text
     messages = [p["message"] for p in resp.json()["detail"]["problems"]]
     assert messages[0].replace(str(w["ps_1"]), "N") == messages[1].replace(str(missing), "N")
-    assert str(w["agg"]) not in resp.text
     assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
 
     await seed_study_access(
@@ -256,19 +253,22 @@ async def test_a_study_admin_must_be_admin_where_the_prep_sample_already_is(
     assert resp.status_code == 201, resp.text
 
 
-async def test_a_pool_leaves_out_what_the_caller_may_not_link(role_keyed_clients, world):
+async def test_a_pool_holding_what_the_caller_may_not_link_is_403(role_keyed_clients, world):
     """The regular user, `admin` on S and nothing on AGG, links the pool: every
-    prep_sample is AGG's, so none is linked or named, ps_3 included, and all three
-    are counted under not_shareable. As `admin` on AGG too, they get the wet lab
-    admin's answer."""
+    prep_sample is AGG's, so the request is refused without naming or counting them,
+    and nothing is linked. As `admin` on AGG too, they get the wet lab admin's
+    answer."""
     db, w = role_keyed_clients["pool"], world
 
     resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
 
-    assert (resp.status_code, resp.json()) == (
-        200,
-        {"linked": [], "already_linked": [], "not_in_study": [], "not_shareable": 3},
+    assert (resp.status_code, resp.json()["detail"]) == (
+        403,
+        f"sequenced_pool {w['pool_idx']} holds prep_samples you may not share: each is"
+        " linked to a study you are not admin on, or to no study. Name the prep_samples"
+        " to link instead, or ask a wet_lab_admin to link the pool",
     )
+    assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
     await seed_study_access(
         db,
         study_idx=w["agg"],
@@ -277,17 +277,13 @@ async def test_a_pool_leaves_out_what_the_caller_may_not_link(role_keyed_clients
         granted_by_idx=w["owner"],
     )
     resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
-    assert (resp.status_code, resp.json()["not_in_study"], resp.json()["not_shareable"]) == (
-        201,
-        [w["ps_3"]],
-        0,
-    )
+    assert (resp.status_code, resp.json()["not_in_study"]) == (201, [w["ps_3"]])
 
 
-async def test_a_pool_counts_only_what_the_caller_may_not_link(role_keyed_clients, world):
+async def test_one_prep_sample_the_caller_may_not_link_refuses_the_pool(role_keyed_clients, world):
     """The regular user is `admin` on AGG and S, and ps_2 is also linked to a third
-    study they hold nothing on: ps_1 is linked, ps_3 is not_in_study, and ps_2 alone
-    is counted under not_shareable."""
+    study they hold nothing on: the pool is refused for ps_2 alone, and ps_1, which
+    they may link, is not linked either."""
     db, w = role_keyed_clients["pool"], world
     await seed_study_access(
         db,
@@ -305,15 +301,8 @@ async def test_a_pool_counts_only_what_the_caller_may_not_link(role_keyed_client
 
     resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
 
-    assert (resp.status_code, resp.json()) == (
-        201,
-        {
-            "linked": [w["ps_1"]],
-            "already_linked": [],
-            "not_in_study": [w["ps_3"]],
-            "not_shareable": 1,
-        },
-    )
+    assert resp.status_code == 403, resp.text
+    assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
 
 
 async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
@@ -338,7 +327,6 @@ async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
             "linked": [w["ps_1"]],
             "already_linked": [],
             "not_in_study": [w["ps_3"]],
-            "not_shareable": 0,
         },
     )
 
@@ -460,4 +448,106 @@ async def test_a_biosample_link_retirement_waits_for_the_link_checked_against_it
         if not committed:
             await tr.rollback()
         await cancel_unfinished(retire)
+        await db.release(conn)
+
+
+async def test_a_prep_sample_retirement_waits_for_the_link(role_keyed_clients, world):
+    """The link's read locks the prep_sample row, so retiring the prep_sample waits
+    until the link's transaction ends instead of landing between the read and the
+    insert, which the insert trigger would not refuse."""
+    db, w = role_keyed_clients["pool"], world
+    conn = await db.acquire()
+    tr = conn.transaction()
+    await tr.start()
+    retire = None
+    committed = False
+    try:
+        candidates = await fetch_prep_samples_for_study_link(
+            conn, study_idx=w["group"], prep_sample_idxs=[w["ps_1"]]
+        )
+        assert [c.retired for c in candidates] == [False]
+
+        async def _retire_prep_sample() -> None:
+            async with db.acquire() as other, other.transaction():
+                await set_prep_sample_retired(
+                    other,
+                    prep_sample_idx=w["ps_1"],
+                    retired=True,
+                    retired_by_idx=w["owner"],
+                    reason=None,
+                )
+
+        retire = asyncio.create_task(_retire_prep_sample())
+        await asyncio.wait_for(until_blocked_by(db, conn, retire), 10)
+        assert not retire.done()
+
+        await insert_entity_to_study(
+            conn,
+            spec=PREP_SAMPLE_METADATA_SPEC,
+            entity_idx=w["ps_1"],
+            study_idx=w["group"],
+            created_by_idx=w["owner"],
+        )
+        await tr.commit()
+        committed = True
+        await asyncio.wait_for(retire, 10)
+    finally:
+        if not committed:
+            await tr.rollback()
+        await cancel_unfinished(retire)
+        await db.release(conn)
+
+
+async def test_a_second_link_is_checked_against_the_links_the_first_made(role_keyed_clients, world):
+    """ps_1 is linked to AGG. While a link of ps_1 into a third study, which the
+    regular user holds nothing on, holds its read, the regular user (`admin` on AGG
+    and S) links ps_1 into S: their link waits, then finds ps_1 also linked to the
+    third study and is refused, so ps_1 ends up linked to AGG and the third study
+    only."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_study_access(
+        db,
+        study_idx=w["agg"],
+        principal_idx=w["user"],
+        access_tier=Tier.ADMIN,
+        granted_by_idx=w["owner"],
+    )
+    await seed_biosample_to_study_link(
+        db, biosample_idx=w["bs_1"], study_idx=w["other"], created_by_idx=w["owner"]
+    )
+    conn = await db.acquire()
+    tr = conn.transaction()
+    await tr.start()
+    second = None
+    committed = False
+    try:
+        await fetch_prep_samples_for_study_link(
+            conn, study_idx=w["other"], prep_sample_idxs=[w["ps_1"]]
+        )
+        second = asyncio.create_task(
+            _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_1"]])
+        )
+        await asyncio.wait_for(until_blocked_by(db, conn, second), 10)
+        assert not second.done()
+
+        await insert_entity_to_study(
+            conn,
+            spec=PREP_SAMPLE_METADATA_SPEC,
+            entity_idx=w["ps_1"],
+            study_idx=w["other"],
+            created_by_idx=w["owner"],
+        )
+        await tr.commit()
+        committed = True
+        resp = await asyncio.wait_for(second, 10)
+
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["detail"]["problems"][0]["message"] == (
+            f"prep_sample {w['ps_1']} does not exist, or you may not share it"
+        )
+        assert await _linked_studies(db, w["ps_1"]) == sorted([w["agg"], w["other"]])
+    finally:
+        if not committed:
+            await tr.rollback()
+        await cancel_unfinished(second)
         await db.release(conn)

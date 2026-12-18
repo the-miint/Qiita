@@ -5,11 +5,10 @@
   bulk-link --study-idx S (--tsv-file F | --sequenced-pool-idx P)`, link prep_samples
   that are already loaded, named by a TSV file's `prep_sample_idx` column or as the
   prep_samples of a pool. A pool link takes the pool's non-retired prep_samples whose
-  biosample is linked to the study, lists the others the caller may link under
-  `not_in_study`, and counts the ones they may not link under `not_shareable`, with
-  a warning from the CLI; a named list is linked all or
-  nothing, and a prep_sample the caller may not link is refused with the same message
-  whether it exists or not. The caller needs `admin` on the study and on every
+  biosample is linked to the study and lists the others under `not_in_study`; it is
+  refused with a 403, and links nothing, when the pool holds a prep_sample the
+  caller may not link. A named list is linked all or nothing, and a prep_sample the
+  caller may not link is refused with the same message whether it exists or not. The caller needs `admin` on the study and on every
   study each prep_sample is already linked to; `wet_lab_admin` and above need
   neither. Link the biosamples first, with `qiita biosample bulk-link`.
 
