@@ -7102,11 +7102,12 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
     ids=["deadlock", "query-canceled", "write-race"],
 )
 async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
-    """A transient DB error raised from the phase-2 batched metadata write (a
-    deadlock, or a lock wait that timed out on the batched statement) is the
-    batch's, not the row's: a retryable 503 with a Retry-After, not a 500. Phase 2
-    is the slow statement most likely to hit the pool's command timeout, so it must
-    map transients like the single import and phase 1 do."""
+    """A transient failure raised from the phase-2 batched metadata write (a
+    deadlock, a lock wait that timed out on the batched statement, or a write that
+    lost a race with a concurrent delete) is the batch's, not the row's: the bulk
+    import's retryable 503 with a Retry-After, not a 500. Phase 2 is the slow
+    statement most likely to hit the pool's command timeout, so it must map
+    transients as phase 1 does."""
 
     async def boom(*args, **kwargs):
         raise exc

@@ -39,7 +39,8 @@
   the 200-column limit too. The route now takes up to 4 MiB.
 - **`qiita biosample bulk-create` says a file is too large when the server answers 413
   (#1103).** It printed the proxy's response through the generic HTTP error; it now says
-  the file is larger than the server accepts and to split it by rows, and exits 1.
+  the file is larger than the server accepts and to split it by rows, or, for a file of
+  one row, to ask the Qiita admin, and exits 1.
 - **`qiita biosample bulk-create` waits as long as the gateway for the import to answer
   (#1103).** It gave up after the CLI's 10 s default, while the server went on and
   committed the batch: a 2,000-row file of 12 new columns took 17.9 s to approve on a
