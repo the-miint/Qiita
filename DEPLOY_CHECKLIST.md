@@ -31,7 +31,10 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- The bulk biosample route takes a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422`, the control plane refusing a body that is not JSON; `413` means nginx refused it (#1103):
+  ```
+  head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data-binary @- https://qiita-miint.ucsd.edu/api/v1/study/1/biosample/bulk
+  ```
 
 ### 6. After the deploy verifies green
 
@@ -40,6 +43,7 @@ _None yet._
 ### Notes (no host action)
 
 - (#1102) The `golay_demux` job's default `golay_error_threshold` goes from 1.5 to 3.5, and the `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 schema defaults follow it in place at the deploy's action sync, with a one-word wording change to `golay-demux`'s description; no version bump. The job applies its default when it runs, so in every ticket without its own threshold that runs after the deploy, a read whose index read carries a barcode up to 3 bit-errors from a prep_sample's barcode is assigned to that prep_sample (before: up to 1). The changelog entry says what that means per substituted base.
+- (#1103) A bulk biosample import (`POST /api/v1/study/{study_idx}/biosample/bulk`, `qiita biosample bulk-create`) accepts up to 2,000 columns and 50,000 metadata values, and nginx takes a body up to 4m on that route (it was nginx's 1m default, which a file with legacy Qiita column names exceeds before reaching the value cap). The CLI checks the column and value limits before sending, so users need an updated `qiita` CLI to send a file over 200 columns or 25,000 values.
 
 ## Deployed history
 

@@ -38,7 +38,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import NoReturn
@@ -98,7 +98,8 @@ CLI_HTTP_TIMEOUT_SECONDS = 10
 # timeout below.
 GATEWAY_READ_TIMEOUT_SECONDS = 60
 
-# Read-phase timeout for a bulk body, above the gateway's own ceiling so a control
+# Read-phase timeout for a call whose answer may take up to the gateway's own
+# ceiling (a bulk download, a bulk import), set above that ceiling so a control
 # plane too slow to answer surfaces as the gateway's 504 — which says a gateway
 # gave up — rather than as a local ReadTimeout, which says nothing about where
 # the time went. Every other CLI call keeps CLI_HTTP_TIMEOUT_SECONDS.
@@ -895,13 +896,14 @@ def call_with_structured_refusal[M: BaseModel](
     marker_key: str,
     model: type[M],
     on_refusal: Callable[[M], NoReturn],
+    timeout: float = CLI_HTTP_TIMEOUT_SECONDS,
 ) -> dict | list:
     """Call a route, returning the decoded body of a 2xx answer. A refusal that
     `structured_detail_from` recognizes by `status_code`, `marker_key` and
     `model` goes to `on_refusal`, which reports it and exits; any other non-2xx
-    answer raises httpx.HTTPStatusError."""
+    answer raises httpx.HTTPStatusError. `timeout` is as `call` takes it."""
     try:
-        body = call(method, base_url, token, path, json=json)
+        body = call(method, base_url, token, path, json=json, timeout=timeout)
     except httpx.HTTPStatusError as exc:
         refusal = structured_detail_from(
             exc, status_code=status_code, marker_key=marker_key, model=model
@@ -910,6 +912,22 @@ def call_with_structured_refusal[M: BaseModel](
             raise
         on_refusal(refusal)
     return body
+
+
+@contextlib.contextmanager
+def exit_on_proxy_body_limit(what: str, advice: str | None = None) -> Iterator[None]:
+    """Print that `what` is larger than the server accepts, then `advice` if
+    given, and exit 1 when a call inside answers 413; any other error passes
+    through. For routes that never answer 413 themselves, so that a 413 is the
+    proxy's request-body limit."""
+    try:
+        yield
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 413:
+            raise
+        message = f"error: {what} is larger than the server accepts (HTTP 413)"
+        print(message if advice is None else f"{message}; {advice}", file=sys.stderr)
+        sys.exit(1)
 
 
 def validation_messages(exc: ValidationError) -> str:

@@ -2,6 +2,7 @@
 
 import asyncio
 import difflib
+import heapq
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,6 +68,13 @@ MAX_PG_NUMERIC_SCALE_DIGITS = 16383
 # no field. At this value `colection_date` is offered for `collection_date`, and
 # `sample_time` is not offered for `sample_type`.
 NEAR_MATCH_MIN_SIMILARITY = 0.85
+
+# The most near matches offered for one name, the closest kept. A bulk import may
+# carry thousands of new columns, each compared with every field of the study, so
+# without a bound a file of similarly named columns against a study of similarly
+# named fields gets a report listing every field under every column.
+# `docs/runbooks/getting-started.md` gives the number to users.
+NEAR_MATCH_MAX_PER_NAME = 5
 
 # Maps each data_type to the qiita.*_metadata.value_* column carrying its typed
 # value. Every member of FieldDataType must appear: a data_type absent here has
@@ -235,8 +243,9 @@ class MetadataColumnClassification:
     """How each metadata column of an import would be used on one study.
 
     resolved maps each column that names an existing field to that field, and
-    new_columns maps each column that names no field to the field names that
-    it resembles (possibly none); both keep the columns' input order.
+    new_columns maps each column that names no field to the closest of the
+    field names that it resembles (possibly none); both keep the columns' input
+    order.
     """
 
     resolved: dict[str, ResolvedField]
@@ -3733,32 +3742,52 @@ def _near_match_key(name: str) -> str:
     return key
 
 
-def _is_near_match(header_key: str, name_key: str) -> bool:
-    """Return whether a field name resembles a column header closely enough to
-    offer it as a near match; both are given as `_near_match_key` returns them."""
-    # The two cheap upper bounds on the ratio rule out most pairs before it is
-    # computed.
-    matcher = difflib.SequenceMatcher(None, header_key, name_key)
-    is_near = (
-        matcher.real_quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
-        and matcher.quick_ratio() >= NEAR_MATCH_MIN_SIMILARITY
-        and matcher.ratio() >= NEAR_MATCH_MIN_SIMILARITY
-    )
-    return is_near
+def _beats(ratio: float, floor: float | None) -> bool:
+    """Return whether a near-match ratio, or an upper bound on one, reaches
+    NEAR_MATCH_MIN_SIMILARITY and is higher than `floor`. `floor` is the ratio of
+    the farthest of a column's kept matches once they are full, and None before."""
+    return ratio >= NEAR_MATCH_MIN_SIMILARITY and (floor is None or ratio > floor)
 
 
 def _near_matches_by_column(
     columns: Sequence[str], candidates: Sequence[FieldNearMatch]
 ) -> dict[str, list[FieldNearMatch]]:
     """Map each of `columns`, in input order, to the `candidates` that it
-    resembles, in candidate order."""
-    keyed_candidates = [(_near_match_key(c.name), c) for c in candidates]
-    near_matches: dict[str, list[FieldNearMatch]] = {}
-    for column in columns:
-        column_key = _near_match_key(column)
-        near_matches[column] = [
-            c for name_key, c in keyed_candidates if _is_near_match(column_key, name_key)
-        ]
+    resembles, in candidate order: the NEAR_MATCH_MAX_PER_NAME closest, the
+    earlier candidate kept on a tie. A candidate resembles a column when the
+    difflib.SequenceMatcher ratio of their `_near_match_key`s, column first, is
+    at least NEAR_MATCH_MIN_SIMILARITY."""
+    column_keys = [_near_match_key(column) for column in columns]
+    # Per column, a min-heap of (ratio, -position) holding its closest so far, so
+    # its root is the match that a closer candidate would displace.
+    closest: list[list[tuple[float, int]]] = [[] for _ in columns]
+    for position, candidate in enumerate(candidates):
+        name_key = _near_match_key(candidate.name)
+        # SequenceMatcher caches its analysis of the second sequence, so each
+        # candidate is analyzed once and compared with every column.
+        matcher = difflib.SequenceMatcher(None, b=name_key)
+        for heap, column_key in zip(closest, column_keys, strict=True):
+            # A later candidate displaces a kept match only with a higher ratio, and
+            # real_quick_ratio and quick_ratio are upper bounds on the ratio, so a
+            # pair whose bound is below the cutoff, or no higher than the farthest
+            # kept match once the heap is full, is skipped before the ratio is
+            # computed.
+            floor = heap[0][0] if len(heap) == NEAR_MATCH_MAX_PER_NAME else None
+            matcher.set_seq1(column_key)
+            if not (
+                _beats(matcher.real_quick_ratio(), floor)
+                and _beats(matcher.quick_ratio(), floor)
+                and _beats(ratio := matcher.ratio(), floor)
+            ):
+                continue
+            if floor is None:
+                heapq.heappush(heap, (ratio, -position))
+            else:
+                heapq.heapreplace(heap, (ratio, -position))
+    near_matches = {
+        column: [candidates[-negated] for _, negated in sorted(heap, key=lambda kept: -kept[1])]
+        for column, heap in zip(columns, closest, strict=True)
+    }
     return near_matches
 
 
@@ -3769,9 +3798,11 @@ async def fetch_near_matches(
     study_idx: int,
     columns: Sequence[str],
 ) -> dict[str, list[FieldNearMatch]]:
-    """Map each of `columns` to the field names that it resembles, in input order:
-    every global field's display_name and internal_name, then every study_idx
-    field's display_name, kept in that order."""
+    """Map each of `columns`, in input order, to the field names that it
+    resembles, at most NEAR_MATCH_MAX_PER_NAME, the closest kept. The candidates
+    are every global field's display_name and internal_name, then every
+    study_idx field's display_name, and a column's matches are listed in that
+    candidate order."""
     if not columns:
         return {}
     global_rows = await fetch_global_fields(conn, spec=spec)
@@ -4234,13 +4265,14 @@ async def insert_new_entities_metadata_batch(
     column. Entities created in this transaction cannot already hold a value in
     any slot, so the batch needs no per-slot diagnosis on its success path.
 
-    Returns True when everything was written. On a database error that is not
-    transient, the savepoint rolls back -- the mints and every inserted value
-    -- and this returns False; the caller then writes entity by entity through
-    `write_resolved_metadata_entries`, whose per-value savepoints raise the
-    same diagnosed error, for the same value, that the batch would otherwise
-    have hidden. A transient error (deadlock, serialization, a cancelled
-    statement) re-raises: replaying slowly would not make it go away.
+    Returns True when everything was written. On any other asyncpg.PostgresError
+    the savepoint rolls back -- the mints and every inserted value -- and this
+    returns False, having written nothing. These re-raise, with the savepoint
+    rolled back, since replaying slowly would not make them go away:
+    asyncpg.TransactionRollbackError (a deadlock or a serialization failure),
+    asyncpg.QueryCanceledError, and any exception that is not an
+    asyncpg.PostgresError, such as TimeoutError from the pool's command timeout
+    or TransientWriteRaceError from minting a global field's study-local row.
     """
     require_transaction(conn)
     try:

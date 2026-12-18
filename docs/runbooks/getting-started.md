@@ -260,9 +260,9 @@ The first run of `bulk-create` on a file creates nothing, unless its report woul
 empty (only the owner's names, under a field the study already has, and fully filled
 attribute columns). It prints a report to stderr of how each column would be used — the
 columns that would fill a global field or an existing study field, with each field's
-data type; those that would become new `text` fields, with any field names that they
+data type; those that would become new `text` fields, with up to 5 field names that they
 resemble, to catch a misspelled header; the owner's biosample name field, when the run
-would create it, with the field names that it resembles; the columns with blank cells;
+would create it, with up to 5 field names that it resembles; the columns with blank cells;
 and the columns blank in every row, which are skipped — and exits with status 1. The
 report's first lines carry an approval code.
 
@@ -405,11 +405,17 @@ shows, and then run the file unchanged.
 
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
-file is limited to 2,000 rows, 25,000 metadata values and 200 columns besides the
-owner's biosample name. A file over the row or value limit can be split by rows into
-several files, with the command run once for each. A file over the column limit cannot
-be split that way, since each file would create the same biosamples again; ask your
-Qiita admin, as raising the limit needs a change to Qiita itself.
+file is limited to 2,000 rows, 50,000 metadata values and 2,000 columns besides the
+owner's biosample name. The request that the command sends for a file is limited to 4
+MiB; each value is sent with its column name, so long column names or values reach
+this limit before the value limit, and the command says so when the server refuses a
+file as too large. A file over the row, value or request-size limit can be split by
+rows into several files, with the command run once for each, as long as each row's own
+request fits in 4 MiB (quotes, backslashes and characters below U+0020 in a value are
+sent escaped, as two to six characters each). A file over the column limit cannot be
+split that way, since each file would create the same biosamples again. For a row too
+large on its own or a file over the column limit, ask your operator, as raising either
+limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
 column names (`biosample_idx`, `export_entity_id`) or one of the reserved names; nor,
