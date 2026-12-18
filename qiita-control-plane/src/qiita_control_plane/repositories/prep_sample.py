@@ -50,16 +50,12 @@ async def fetch_active_study_idxs_by_prep_sample_idx(
     """Batched `fetch_active_study_idxs_for_prep_sample`: one query for a whole
     cohort, keyed by prep_sample_idx.
 
-    A sample with no active link is **absent from the mapping**, not present
-    with an empty list — the caller must decide what an unlinked sample means,
-    and the gates that ask differ. The prep_sample work-ticket gate lets it pass;
-    the sequenced_pool work-ticket gate refuses a pool holding one; the alignment
-    read gate denies it, because failing open on a data-integrity
-    anomaly is the wrong default when the question is "may this person read
-    this".
+    A prep_sample with no active link is **absent from the mapping**, not
+    present with an empty list: the caller decides what an unlinked prep_sample
+    means.
 
     Exists so a per-study access check over a large cohort costs one query plus
-    one lookup per DISTINCT study, rather than one round trip per sample — a
+    one lookup per DISTINCT study, rather than one round trip per prep_sample — a
     pool's cohort can run to thousands. Uncapped for the same reason the
     single-sample version is: the gate must see every linked study to be
     correct. Empty input short-circuits, mirroring
