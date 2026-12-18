@@ -213,6 +213,23 @@ def test_refuses_a_verified_at_commit_off_the_branch_or_before_the_review(repo, 
     assert message in result.stderr
 
 
+def test_accepts_a_verified_at_commit_after_the_reviewed_one(repo):
+    """The verification pass may run at a later commit than the last round read."""
+    body = (
+        _BLOCK.format(sha=repo["first"])
+        .replace(
+            f"- Reviewed at: {repo['first']} ",
+            f"- Reviewed at: {repo['first']} "
+            f"(plus 1 later commit: {repo['second']} a runbook typo) ",
+            1,
+        )
+        .replace(f"- Verified at: {repo['first']} ", f"- Verified at: {repo['second']} ", 1)
+    )
+    assert f"- Verified at: {repo['second']} " in body
+    result = _run(repo, body)
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_later_section_does_not_supply_the_block(repo):
     """Only lines under the heading count; the same lines under another heading do not."""
     body = _BLOCK.format(sha=repo["first"]).replace("## Reviewer loop", "## Something else")
@@ -248,7 +265,7 @@ def _skill_block() -> str:
 @pytest.mark.parametrize(
     "source", [_PR_TEMPLATE.read_text, _skill_block], ids=["pr-template", "skill-example"]
 )
-def test_the_published_block_shapes_pass_once_the_sha_is_filled_in(repo, source):
+def test_the_published_block_shapes_pass_once_the_shas_are_filled_in(repo, source):
     """The template and the skill each carry a copy of the block; both must be what the
     script accepts, with only the two sha lines filled in."""
     text = source()

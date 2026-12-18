@@ -251,7 +251,9 @@ included:
   later push. A commit that only writes the PR number into the changelog and
   checklist tags needs no naming; `CLAUDE.md`, "Reviewing a branch", says which
   commits `review-loop-check` requires there.
-- `Verified at` names the sha the verification pass last ran at and what it ran. A
+- `Verified at` names the sha the verification pass last ran at and what it ran; it
+  is on the branch, at or after `Reviewed at` (`CLAUDE.md`, "Reviewing a branch", says
+  what `review-loop-check` requires). A
   touched test not run says why (`tests/integration/test_x.py: not run, no Docker`);
   a stated reason is the only form of "not run".
 - Under `Fixed:`, list only the `[outside-subject]` fixes; the count includes them.
