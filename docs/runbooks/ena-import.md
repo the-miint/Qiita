@@ -571,8 +571,11 @@ the batch status and, as a count per source, on the download ticket's digest row
 no reads for has only those checksums (`sra_checksums`), and one it reports a
 `read_count` but no `base_count` for (0 or none) is compared by its read count alone; a
 run read from ENA is checked against `fastq_md5` (below), and also against the Portal's
-counts when it reports them, except the copy that the comment at the
-`_check_portal_counts` call in `jobs/ingest_ena_reads.py` names. The check applied is recorded beside the
+counts when it reports them, except its pairs of a run stored paired whose Portal record
+lists a third FASTQ: miint leaves that file's unpaired spots out
+([duckdb-miint#529](https://github.com/the-miint/duckdb-miint/issues/529)), and the
+Portal counts them. Such a copy read without an md5 check would have neither check, so it
+is refused and the run falls back to the next source. The check applied is recorded beside the
 source (`download_integrity_check`), or `fastq_md5_skipped` when miint read one of the
 run's FASTQs without checking its md5. What each
 check covers and misses, including the read count ENA reports for some paired runs, is
@@ -596,15 +599,15 @@ recorded, which read ENA only, and so left no record, is kept on ENA the same wa
 **A run is stored all paired or all single-end.** ENA lists three FASTQs for a paired run
 with unpaired spots: `<run>_1.fastq.gz` and `<run>_2.fastq.gz` with the pairs, and
 `<run>.fastq.gz` with the spots that have one read. From SRA, miint returns every spot, an
-unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is linked from
-the comment at the `_check_portal_counts` call in `jobs/ingest_ena_reads.py`. A run the Portal calls `PAIRED` (in any case) stores only
+unpaired one with `sequence2` NULL; which files `read_ena_sequences` reads is in miint's
+[docs](https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences). A run the Portal calls `PAIRED` (in any case) stores only
 its pairs, and so does any other run whose pairs outnumber its unpaired spots. Every other
 run stores all its spots single-end, dropping the mates of its pairs (why:
 `_stores_pairs_only` in `jobs/ingest_ena_reads.py`). Stored pairs are numbered from 1 in
 spot order. A `PAIRED` run whose copy has no pairs falls back to the next source; with no
 pairs at any source it is refused ("zero read pairs"). SRA's copy is compared with the
 Portal's `read_count` and `base_count` on every spot before anything is dropped. ENA's
-copy is compared too, except as that comment says.
+copy is compared too, except as **Integrity** above says.
 
 | Run | Portal `read_count` | Pairs in SRA's copy (2026-12-13) | Pairs in ENA's `_1`/`_2` (2026-12-01) |
 |---|---|---|---|
@@ -615,9 +618,9 @@ copy is compared too, except as that comment says.
 `test_sra_and_ena_store_the_same_reads_live` compares the rows each source stores.
 
 A run stored by an earlier build can hold both kinds of row (all 42,008 rows of
-DRR274142, say), and a sharded alignment refuses its prep_sample. In `make lake-shell`,
-these prep_samples are the ones that hold both kinds of row (the query reads every row of
-`read`):
+DRR274142, say), and a sharded alignment refuses its prep_sample. `[admin]` In
+`make lake-shell`, these prep_samples are the ones that hold both kinds of row (the query
+reads every row of `read`):
 
 ```sql
 SELECT prep_sample_idx, count(*) AS reads, count(sequence2) AS pairs
@@ -627,8 +630,9 @@ HAVING 0 < count(sequence2) AND count(sequence2) < count(*)
 ORDER BY prep_sample_idx;
 ```
 
-Importing one again means removing its pool first (`qiita delete-sequenced-pool --force`,
-which takes every prep_sample in the pool with it).
+`[operator]` Importing one again means removing its pool first
+(`qiita delete-sequenced-pool --force`, system_admin only, which takes every prep_sample in
+the pool with it).
 
 The row-for-row match holds for runs NCBI or DDBJ took in (SRR, DRR). For a run ENA took
 in (ERR), NCBI's object is its own rendering of ENA's, and can number or pair the spots
