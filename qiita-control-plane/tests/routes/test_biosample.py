@@ -7300,12 +7300,12 @@ async def test_bulk_import_row_refused_only_by_the_batch_is_written_and_the_rest
     per_value = _spy_per_value_writes(monkeypatch)
     real_batch = routes_biosample.insert_new_entities_metadata_batch
 
-    async def refuse_row_2(*args, entries, **kwargs):
+    async def refuse_disputed_row(*args, entries, **kwargs):
         if any(value == f"depth {disputed}" for _, resolved in entries for _, value in resolved):
             return False
         return await real_batch(*args, entries=entries, **kwargs)
 
-    monkeypatch.setattr(routes_biosample, "insert_new_entities_metadata_batch", refuse_row_2)
+    monkeypatch.setattr(routes_biosample, "insert_new_entities_metadata_batch", refuse_disputed_row)
     study_idx, field_name, field_idx = await _seed_study_with_unique_field(
         ctx, suffix=f"bulk-disagree-{disputed}", unique_in_study=False
     )
