@@ -1,0 +1,290 @@
+"""DB tests for POST /study/{study_idx}/prep-sample/bulk-link, and for what a link
+opens: a reader of the study it links into reads the prep_sample, while its other
+studies stay as they were."""
+
+import secrets
+
+import pytest
+import pytest_asyncio
+from qiita_common.api_paths import URL_ASSEMBLY_PREP_SAMPLE, URL_PREP_SAMPLE_BULK_LINK_BY_STUDY
+from qiita_common.models import Tier
+
+from qiita_control_plane.testing.db_seeds import (
+    retire_prep_sample_to_study_link,
+    seed_biosample_to_study_link,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_prep_sample_to_study_link,
+    seed_sequenced_sample_subtype,
+    seed_study,
+    seed_study_access,
+)
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+
+pytestmark = pytest.mark.db
+
+# A processing_idx no row holds. The assembly roster authorizes a named prep_sample
+# before it looks the processing up, so 403 there means the caller may not read the
+# prep_sample and 404 means they may.
+_NO_SUCH_PROCESSING_IDX = 2**62
+
+
+@pytest_asyncio.fixture
+async def world(role_keyed_clients):
+    """An aggregate study AGG (private) holding three prep_samples on one pool, and a
+    group study S (private) that the regular user is `admin` on:
+
+        ps_1: biosample linked to AGG and S, prep_sample linked to AGG
+        ps_2: biosample linked to AGG and S, prep_sample linked to AGG
+        ps_3: biosample linked to AGG only,  prep_sample linked to AGG
+
+    A reader, the regular user, holds nothing on AGG. Seeds and tears down its own rows.
+    """
+    db = role_keyed_clients["pool"]
+    owner = role_keyed_clients["wet_session"]["principal_idx"]
+    user = role_keyed_clients["user_session"]["principal_idx"]
+    studies = []
+    for name in ("agg", "group"):
+        studies.append(
+            await seed_study(
+                db, owner_idx=owner, title=f"ps-bulk-link-{name}-{secrets.token_hex(4)}"
+            )
+        )
+    agg, group = studies
+    await seed_study_access(
+        db, study_idx=group, principal_idx=user, access_tier=Tier.ADMIN, granted_by_idx=owner
+    )
+
+    samples = []
+    run_idx = pool_idx = None
+    for i in range(3):
+        bs, ps = await seed_biosample_with_sequenced_prep_sample(db, owner_idx=owner)
+        run_idx, pool_idx, _ = await seed_sequenced_sample_subtype(
+            db,
+            prep_sample_idx=ps,
+            owner_idx=owner,
+            sequenced_pool_item_id=f"link-{i}",
+            sequencing_run_idx=run_idx,
+            sequenced_pool_idx=pool_idx,
+        )
+        await seed_biosample_to_study_link(
+            db, biosample_idx=bs, study_idx=agg, created_by_idx=owner
+        )
+        await seed_prep_sample_to_study_link(
+            db, prep_sample_idx=ps, study_idx=agg, created_by_idx=owner
+        )
+        if i < 2:
+            await seed_biosample_to_study_link(
+                db, biosample_idx=bs, study_idx=group, created_by_idx=owner
+            )
+        samples.append((bs, ps))
+
+    yield {
+        "agg": agg,
+        "group": group,
+        "owner": owner,
+        "user": user,
+        "pool_idx": pool_idx,
+        "ps_1": samples[0][1],
+        "ps_2": samples[1][1],
+        "ps_3": samples[2][1],
+    }
+
+    await teardown_entity_graph(
+        db,
+        study_idxs=studies,
+        biosample_idxs=[bs for bs, _ in samples],
+        prep_sample_idxs=[ps for _, ps in samples],
+    )
+    await db.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+    await db.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
+async def _link(client, study_idx: int, **body):
+    resp = await client.post(
+        URL_PREP_SAMPLE_BULK_LINK_BY_STUDY.format(study_idx=study_idx), json=body
+    )
+    return resp
+
+
+async def _linked_studies(db, prep_sample_idx: int) -> list[int]:
+    rows = await db.fetch(
+        "SELECT study_idx FROM qiita.prep_sample_to_study"
+        " WHERE prep_sample_idx = $1 AND NOT retired ORDER BY study_idx",
+        prep_sample_idx,
+    )
+    return [row["study_idx"] for row in rows]
+
+
+async def _reader_status(client, prep_sample_idx: int) -> int:
+    resp = await client.get(
+        URL_ASSEMBLY_PREP_SAMPLE.format(processing_idx=_NO_SUCH_PROCESSING_IDX),
+        params={"prep_sample_idx": prep_sample_idx},
+    )
+    return resp.status_code
+
+
+async def test_a_link_opens_the_prep_sample_to_the_group_study_only(role_keyed_clients, world):
+    """The wet lab admin links ps_1 into S. A reader holding `viewer` on S alone
+    then reads ps_1 though the private AGG also holds it, and still cannot read
+    ps_2, which stays in AGG only."""
+    db, w = role_keyed_clients["pool"], world
+    await db.execute(
+        "UPDATE qiita.study_access SET access_tier = 'viewer'"
+        " WHERE study_idx = $1 AND principal_idx = $2",
+        w["group"],
+        w["user"],
+    )
+    reader = role_keyed_clients["user"]
+    assert await _reader_status(reader, w["ps_1"]) == 403
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"]])
+
+    assert (resp.status_code, resp.json()) == (
+        201,
+        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": []},
+    )
+    assert await _linked_studies(db, w["ps_1"]) == sorted([w["agg"], w["group"]])
+    assert await _reader_status(reader, w["ps_1"]) == 404
+    assert await _reader_status(reader, w["ps_2"]) == 403
+
+
+async def test_linking_again_is_200_and_already_linked(role_keyed_clients, world):
+    w = world
+    first = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"]])
+    assert first.status_code == 201, first.text
+
+    resp = await _link(
+        role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"], w["ps_2"]]
+    )
+
+    assert (resp.status_code, resp.json()) == (
+        201,
+        {"linked": [w["ps_2"]], "already_linked": [w["ps_1"]], "not_in_study": []},
+    )
+    again = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_2"]])
+    assert (again.status_code, again.json()["already_linked"]) == (200, [w["ps_2"]])
+
+
+async def test_a_pool_links_the_samples_whose_biosample_is_in_the_study(role_keyed_clients, world):
+    """ps_3's biosample is not linked to S, so a pool link takes ps_1 and ps_2 and
+    reports ps_3 under not_in_study instead of refusing."""
+    db, w = role_keyed_clients["pool"], world
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], sequenced_pool_idx=w["pool_idx"])
+
+    assert (resp.status_code, resp.json()) == (
+        201,
+        {
+            "linked": sorted([w["ps_1"], w["ps_2"]]),
+            "already_linked": [],
+            "not_in_study": [w["ps_3"]],
+        },
+    )
+    assert await _linked_studies(db, w["ps_3"]) == [w["agg"]]
+
+
+async def test_named_prep_samples_are_linked_all_or_nothing(role_keyed_clients, world):
+    """ps_3's biosample is not in S and the last idx names nothing: 422 listing both,
+    and ps_1, linkable on its own, is not linked either."""
+    db, w = role_keyed_clients["pool"], world
+    missing = _NO_SUCH_PROCESSING_IDX
+
+    resp = await _link(
+        role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"], w["ps_3"], missing]
+    )
+
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert [p["item_id"] for p in detail["problems"]] == [str(w["ps_3"]), str(missing)]
+    assert "biosample is not linked" in detail["problems"][0]["message"]
+    assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
+
+
+async def test_a_study_admin_must_be_admin_where_the_sample_already_is(role_keyed_clients, world):
+    """The regular user is `admin` on S but holds nothing on AGG, so linking AGG's
+    ps_1 into S is refused naming AGG, and nothing is linked. Once they are `admin`
+    on AGG too, the same request links it."""
+    db, w = role_keyed_clients["pool"], world
+
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_1"]])
+
+    assert resp.status_code == 403, resp.text
+    assert str(w["agg"]) in resp.json()["detail"]
+    assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
+
+    await seed_study_access(
+        db,
+        study_idx=w["agg"],
+        principal_idx=w["user"],
+        access_tier=Tier.ADMIN,
+        granted_by_idx=w["owner"],
+    )
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_1"]])
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize("tier", [Tier.VIEWER, Tier.MEMBER])
+async def test_below_admin_on_the_target_study_is_403(role_keyed_clients, world, tier):
+    db, w = role_keyed_clients["pool"], world
+    await db.execute(
+        "UPDATE qiita.study_access SET access_tier = $3"
+        " WHERE study_idx = $1 AND principal_idx = $2",
+        w["group"],
+        w["user"],
+        str(tier),
+    )
+
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_1"]])
+
+    assert resp.status_code == 403, resp.text
+    assert await _linked_studies(db, w["ps_1"]) == [w["agg"]]
+
+
+async def test_a_sample_with_no_active_link_is_linked_only_by_a_wet_lab_admin(
+    role_keyed_clients, world
+):
+    """ps_1's only link is retired, so no study admin could share it: the regular
+    user, `admin` on S, is refused with a 422, and the wet lab admin links it."""
+    db, w = role_keyed_clients["pool"], world
+    await retire_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["agg"], retired_by_idx=w["owner"]
+    )
+
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_1"]])
+
+    assert resp.status_code == 422, resp.text
+    assert "no active study link" in resp.json()["detail"]["problems"][0]["message"]
+    resp = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"]])
+    assert resp.status_code == 201, resp.text
+
+
+async def test_a_retired_link_to_the_study_is_422(role_keyed_clients, world):
+    db, w = role_keyed_clients["pool"], world
+    await seed_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], created_by_idx=w["owner"]
+    )
+    await retire_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], retired_by_idx=w["owner"]
+    )
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_1"]])
+
+    assert resp.status_code == 422, resp.text
+    assert "retired link" in resp.json()["detail"]["problems"][0]["message"]
+
+
+async def test_an_unknown_pool_is_404(role_keyed_clients, world):
+    resp = await _link(
+        role_keyed_clients["wet"], world["group"], sequenced_pool_idx=_NO_SUCH_PROCESSING_IDX
+    )
+    assert resp.status_code == 404, resp.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"prep_sample_idx": [1], "sequenced_pool_idx": 1}, {"prep_sample_idx": [1, 1]}],
+    ids=["neither", "both", "repeated"],
+)
+async def test_a_malformed_selector_is_422(role_keyed_clients, world, body):
+    resp = await _link(role_keyed_clients["wet"], world["group"], **body)
+    assert resp.status_code == 422, resp.text

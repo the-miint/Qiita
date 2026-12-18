@@ -366,7 +366,7 @@ procedure is
 - **The resolver** (`definition_resolver`) answers, for each prep_sample, which member
   of a group its results are read from: `processed` under that member, `incomplete`,
   or `not_processed`, with a reason. `POST /definition-group/resolve` exposes it to any
-  caller whom every study of every prep_sample admits at `Tier.VIEWER`. Its other callers are
+  caller who reads every named prep_sample at `Tier.VIEWER`. Its other callers are
   the masked-read export roster and ticket routes, the SynDNA count export, `qiita
   feature-table build` (one part per resolved alignment; see [flight.md](flight.md))
   and the human alignment cohort DoGet; the ticket routes refuse a prep_sample that

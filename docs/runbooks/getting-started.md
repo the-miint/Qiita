@@ -785,6 +785,48 @@ operator can do — so take the reason to yours;
 [`fastq-to-parquet-retry-recovery.md`](fastq-to-parquet-retry-recovery.md) is the
 page they will work from.
 
+## 7. Share loaded samples with another study
+
+Samples already loaded under one study can be shared with a group through a study of
+their own, without loading them again. The group reads what is linked to their study and
+nothing else of the first one.
+
+Access follows each prep_sample's study links: anyone who can read one of the studies a
+prep_sample is linked to can read it and everything processed from it, such as its
+assemblies' LCGs and MAGs. A prep_sample linked to a public study is readable by every
+signed-in user, whatever other studies it is in. A biosample's link to a study does not
+open its prep_samples.
+
+Linking a prep_sample needs `admin` on the study it goes into and on every study it is
+already in; a `wet_lab_admin` needs neither.
+
+```bash
+# The group's study, and its people (each logs in to Qiita once first)
+GROUP=$(qiita study create --title "Group A samples from the 2026 pool")
+GROUP_IDX=$(jq -r .study_idx <<<"$GROUP")
+qiita study access grant --study-idx "$GROUP_IDX" --email lead@example.org --tier admin
+
+# The group's biosamples first: a prep_sample is linked only to a study its biosample is in.
+# A TSV with an export_entity_id column of QB… ids (or --key for another identifier).
+qiita biosample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-biosamples.tsv
+
+# Then their prep_samples: every prep_sample on the pool whose biosample is now in the
+# study, with the rest listed under not_in_study ...
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --sequenced-pool-idx <pool>
+# ... or a TSV with a prep_sample_idx column, all or nothing
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-prep-samples.tsv
+```
+
+The group then downloads what they read, for example an assembly run's genomes:
+
+```bash
+qiita assembly export --processing-idx <assembly processing> --study-idx "$GROUP_IDX" \
+    --output-dir group-a-genomes --data-plane-url grpc+tls://<host>:443
+```
+
+Masked reads are not shared this way: their export is `system_admin` only. Submitting
+new work on a shared prep_sample still needs `admin` on every study it is in.
+
 ## Not covered here
 
 - **What happens to the reads next** — read masking (host-filtering among it),

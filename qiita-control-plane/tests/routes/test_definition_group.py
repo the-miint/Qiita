@@ -685,10 +685,15 @@ async def test_an_assembly_ticket_counts_for_the_processing_it_records(
 
 
 async def test_resolve_refuses_a_cohort_with_an_unreadable_study_403(ctx, alignment_group_world):
-    """ps_b is in study_2 only; ps_e is in study_1 and study_2. Either refuses the
-    whole request rather than narrowing it."""
+    """ps_b is in study_2 only, so a cohort holding it refuses the whole request
+    rather than narrowing it. ps_e is in study_1 as well, which opens it."""
     w = alignment_group_world
-    for samples in ([w["ps_a"], w["ps_b"]], [w["ps_e"]]):
+    resp = await ctx["user"].post(
+        URL_DEFINITION_GROUP_RESOLVE,
+        json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_e"]]),
+    )
+    assert resp.status_code == 200, resp.text
+    for samples in ([w["ps_a"], w["ps_b"]], [w["ps_b"], w["ps_e"]]):
         resp = await ctx["user"].post(
             URL_DEFINITION_GROUP_RESOLVE,
             json=_body(DefinitionKind.ALIGNMENT, w["align_1"], samples),
@@ -700,9 +705,9 @@ async def test_resolve_refuses_a_cohort_with_an_unreadable_study_403(ctx, alignm
 async def test_resolve_reads_a_cohort_through_a_public_default(
     ctx, alignment_group_world, public_alignment_seed
 ):
-    """study_1 is read through its public default instead of a grant: ps_a
-    resolves, and ps_e, shared into the private study_2, still refuses the whole
-    request."""
+    """study_1 is read through its public default instead of a grant: ps_a and
+    ps_e (also in the private study_2) resolve, and ps_b, in the private study_2
+    alone, refuses the whole request."""
     w = alignment_group_world
     resp = await ctx["user"].post(
         URL_DEFINITION_GROUP_RESOLVE,
@@ -714,6 +719,13 @@ async def test_resolve_reads_a_cohort_through_a_public_default(
     resp = await ctx["user"].post(
         URL_DEFINITION_GROUP_RESOLVE,
         json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_a"], w["ps_e"]]),
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(_by_sample(resp)) == sorted([w["ps_a"], w["ps_e"]])
+
+    resp = await ctx["user"].post(
+        URL_DEFINITION_GROUP_RESOLVE,
+        json=_body(DefinitionKind.ALIGNMENT, w["align_1"], [w["ps_a"], w["ps_b"]]),
     )
     assert resp.status_code == 403, resp.text
     assert str(w["study_2"]) in resp.json()["detail"]

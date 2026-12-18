@@ -576,8 +576,8 @@ async def create_alignment_cohort_doget_ticket(
     scientist-facing counterpart of the work-ticket mint above.
 
     Human-callable (``alignment:doget``, on every role ceiling — see that scope
-    for why, including where the reasoning stops applying): the caller must hold
-    ``Tier.VIEWER`` on every study each requested prep_sample is still linked to.
+    for why, including where the reasoning stops applying): the caller must read
+    each requested prep_sample at ``Tier.VIEWER`` (`filter_prep_samples_caller_can_read`).
     Service accounts are deliberately excluded — a worker has the other route,
     and one surface with two validation paths is what splitting the scopes
     prevented.

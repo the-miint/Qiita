@@ -349,7 +349,7 @@ _TIER_ORDER = {
     Tier.ADMIN: 3,
 }
 
-# The read tier a prep_sample cohort requires on every study its samples link to.
+# The read tier a prep_sample cohort requires (`filter_prep_samples_caller_can_read`).
 #
 # ONE definition, shared by the routes that discover a cohort and the one that
 # mints a ticket for it, because the contract between them is that a cohort
@@ -654,7 +654,7 @@ class PrepSampleReadAccess(NamedTuple):
 
     readable: list[int]  # deduped, input order
     unlinked: list[int]  # no active prep_sample_to_study link at all
-    blocked_by: dict[int, list[int]]  # prep_sample_idx → the studies that denied it
+    blocked_by: dict[int, list[int]]  # prep_sample_idx → its studies, none of which admits
 
 
 async def filter_prep_samples_caller_can_read(
@@ -667,10 +667,14 @@ async def filter_prep_samples_caller_can_read(
 ) -> PrepSampleReadAccess:
     """Resolve a prep_sample cohort against the caller's per-study access.
 
-    A prep_sample is readable only if the caller passes `min_tier`
-    (`_access_row_allows`) on EVERY study it is still linked to — a prep_sample
-    shared into a study you cannot see is not yours to read through the back
-    door of one you can.
+    A prep_sample is readable if the caller passes `min_tier`
+    (`_access_row_allows`, a public default included) on ANY study it is still
+    linked to. A link is how a sample is shared with a study's readers, so every
+    study a sample is linked to opens it. What keeps that from being a back door
+    is who may create a link: linking an existing prep_sample into a study needs
+    `admin` on every study it is already linked to (`link_prep_samples_bulk` in
+    routes/prep_sample.py), so a link is made only by someone who could already
+    share the sample.
 
     **A prep_sample with no active study link is NOT readable.** It has no study to
     authorize against, and failing open on a data-integrity anomaly is the wrong
@@ -718,8 +722,8 @@ async def filter_prep_samples_caller_can_read(
         studies = links.get(prep_sample_idx)
         if not studies:
             unlinked.append(prep_sample_idx)
-        elif denied := sorted(set(studies) - readable_studies):
-            blocked_by[prep_sample_idx] = denied
+        elif readable_studies.isdisjoint(studies):
+            blocked_by[prep_sample_idx] = sorted(set(studies))
         else:
             readable.append(prep_sample_idx)
     return PrepSampleReadAccess(readable=readable, unlinked=unlinked, blocked_by=blocked_by)

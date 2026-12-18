@@ -10,6 +10,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import Field
 from qiita_common.api_paths import (
+    PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_ROOT,
     PATH_PREP_SAMPLE_GLOBAL_FIELD_TERM,
@@ -23,10 +24,13 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    PrepSampleBulkLinkRequest,
+    PrepSampleBulkLinkResponse,
     PrepSampleGlobalFieldResponse,
     PrepSampleRetiredUpdate,
     PrepSampleStudyFieldCreateRequest,
     PrepSampleStudyFieldResponse,
+    RequestItemProblem,
     SampleStudyFieldPatchRequest,
     StudyListResponse,
     TerminologyTermResponse,
@@ -36,6 +40,7 @@ from qiita_common.models import (
 from ..auth.guards import (
     METADATA_BYPASS_ROLE,
     caller_metadata_tiers,
+    require_caller_has_admin_on_all_studies,
     require_complete_profile,
     require_human,
     require_role_at_least,
@@ -46,25 +51,33 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
-from ..error_responses import error_responses
+from ..error_responses import error_responses, unprocessable_or
 from ..repositories import fetch_entity_exists
 from ..repositories._sample_helpers import (
     SampleEntityKind,
     fetch_active_studies_for_entity,
+    fetch_entity_to_study_links_by_entity_idxs,
     fetch_global_fields,
     fetch_study_fields_for_study,
+    insert_entity_to_study,
 )
-from ..repositories.prep_sample import set_prep_sample_retired
+from ..repositories.prep_sample import (
+    fetch_active_study_idxs_by_prep_sample_idx,
+    fetch_prep_samples_for_study_link,
+    set_prep_sample_retired,
+)
 from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from ._helpers import (
     GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_STUDIES_HARD_CAP,
     build_study_list_response,
     create_and_map_study_field,
+    detail_for_retired_link,
     etag_for_updated_at,
     map_global_field_row,
     map_study_field_row,
     patch_and_map_study_field,
+    raise_all_or_nothing_failure,
     read_and_map_study_field,
     read_global_field_terms,
 )
@@ -379,3 +392,151 @@ async def patch_prep_sample_field(
 
     response.headers[ETAG_HEADER] = etag_for_updated_at(updated.updated_at)
     return updated
+
+
+@study_scoped_router.post(
+    PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY,
+    status_code=201,
+    responses=error_responses(403, 404)
+    | {422: unprocessable_or("prep_samples could not be linked; detail is an AllOrNothingFailure")},
+)
+async def link_prep_samples_bulk(
+    study_idx: Annotated[int, Field(gt=0)],
+    body: PrepSampleBulkLinkRequest,
+    response: Response,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_complete_profile),
+    _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_WRITE)),
+    _exists: None = Depends(require_study_exists),
+    _access: None = Depends(
+        require_study_access(min_tier=Tier.ADMIN, bypass_role=METADATA_BYPASS_ROLE)
+    ),
+) -> PrepSampleBulkLinkResponse:
+    """Link existing prep_samples into the path's study, all or nothing.
+
+    A link opens the prep_sample, and everything processed from it, to every
+    reader of the study (`filter_prep_samples_caller_can_read`). So the caller
+    needs `admin` on the path's study AND on every study each prep_sample is
+    already linked to, the gate that composing a sample with secondary studies
+    applies; wet_lab_admin and above need neither. A prep_sample with no active
+    study link is linked only by wet_lab_admin and above, since it has no study
+    whose admin could share it.
+
+    `prep_sample_idx` names each prep_sample: one that does not exist, is
+    retired, or whose biosample has no active link to the study (link it first
+    with `biosample bulk-link`) refuses the whole request with a 422 listing each.
+    `sequenced_pool_idx` takes the pool's non-retired prep_samples whose biosample
+    is linked to the study and reports the rest under `not_in_study`; 404 on an
+    unknown pool. Either way, a prep_sample whose link to the study is retired is
+    a 422, and a 403 names a study the caller lacks `admin` on.
+
+    201 when any link was created; 200 when every prep_sample was already linked.
+    """
+    bypasses = user.has_role_at_least(METADATA_BYPASS_ROLE)
+    async with tx() as conn:
+        if body.sequenced_pool_idx is not None and not await fetch_entity_exists(
+            conn, "sequenced_pool", body.sequenced_pool_idx
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail("sequenced_pool", body.sequenced_pool_idx),
+            )
+        candidates = await fetch_prep_samples_for_study_link(
+            conn,
+            study_idx=study_idx,
+            prep_sample_idxs=body.prep_sample_idx,
+            sequenced_pool_idx=body.sequenced_pool_idx,
+        )
+
+        # Sort the selected prep_samples into those to link and those that cannot be
+        problem_by_idx: dict[int, str] = {}
+        not_in_study: list[int] = []
+        to_link: list[int] = []
+        if body.prep_sample_idx is not None:
+            found = {c.prep_sample_idx: c for c in candidates}
+            for prep_sample_idx in body.prep_sample_idx:
+                candidate = found.get(prep_sample_idx)
+                if candidate is None:
+                    problem_by_idx[prep_sample_idx] = resource_not_found_detail(
+                        SampleEntityKind.PREP_SAMPLE, prep_sample_idx
+                    )
+                elif candidate.retired:
+                    problem_by_idx[prep_sample_idx] = f"prep_sample {prep_sample_idx} is retired"
+                elif not candidate.biosample_linked:
+                    problem_by_idx[prep_sample_idx] = (
+                        f"prep_sample {prep_sample_idx}'s biosample is not linked to study"
+                        f" {study_idx}; link the biosample first"
+                    )
+                else:
+                    to_link.append(prep_sample_idx)
+        else:
+            for candidate in candidates:
+                if candidate.biosample_linked:
+                    to_link.append(candidate.prep_sample_idx)
+                else:
+                    not_in_study.append(candidate.prep_sample_idx)
+
+        # Only someone who could already share a prep_sample may link it
+        links = await fetch_active_study_idxs_by_prep_sample_idx(conn, to_link)
+        if not bypasses:
+            for prep_sample_idx in to_link:
+                if prep_sample_idx not in links:
+                    problem_by_idx[prep_sample_idx] = (
+                        f"prep_sample {prep_sample_idx} has no active study link;"
+                        " only a wet_lab_admin can link it"
+                    )
+        await require_caller_has_admin_on_all_studies(
+            conn,
+            caller=user,
+            study_idxs=sorted({s for studies in links.values() for s in studies}),
+            bypass_role=METADATA_BYPASS_ROLE,
+        )
+
+        # Insert each link, unless the request is already refused; a pair already
+        # linked is skipped
+        linked: list[int] = []
+        if not problem_by_idx:
+            for prep_sample_idx in to_link:
+                created_at = await insert_entity_to_study(
+                    conn,
+                    spec=PREP_SAMPLE_METADATA_SPEC,
+                    entity_idx=prep_sample_idx,
+                    study_idx=study_idx,
+                    created_by_idx=user.principal_idx,
+                    on_conflict="ignore",
+                )
+                if created_at is not None:
+                    linked.append(prep_sample_idx)
+
+        # Of those not linked just now, one whose existing link is retired is refused
+        linked_set = set(linked)
+        not_linked_now = [i for i in to_link if i not in linked_set]
+        existing_links = await fetch_entity_to_study_links_by_entity_idxs(
+            conn, spec=PREP_SAMPLE_METADATA_SPEC, study_idx=study_idx, entity_idxs=not_linked_now
+        )
+        for prep_sample_idx in not_linked_now:
+            existing_link = existing_links.get(prep_sample_idx)
+            if existing_link is not None and existing_link["retired"]:
+                problem_by_idx[prep_sample_idx] = detail_for_retired_link(
+                    subject=f"prep_sample {prep_sample_idx}", study_idx=study_idx
+                )
+
+        if problem_by_idx:
+            selected = body.prep_sample_idx if body.prep_sample_idx is not None else to_link
+            problems = [
+                RequestItemProblem(item_id=str(i), message=problem_by_idx[i])
+                for i in selected
+                if i in problem_by_idx
+            ]
+            raise_all_or_nothing_failure(
+                problems, item_count=len(selected), outcome="prep_samples could not be linked"
+            )
+
+    if not linked:
+        response.status_code = 200
+    link_response = PrepSampleBulkLinkResponse(
+        linked=linked,
+        already_linked=sorted(not_linked_now),
+        not_in_study=not_in_study,
+    )
+    return link_response
