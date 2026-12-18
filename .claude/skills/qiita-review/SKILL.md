@@ -112,7 +112,9 @@ up is a finding of this round, with the same dispositions as the reviewer's.
 nothing else:
 
 1. **Scope** — the paths that changed since the last round, and any rule family
-   already settled. This is what keeps a fresh spawn from costing a full-branch read.
+   already settled for the code that the fixes left alone (a fix is new code, so the
+   Trigger map runs over it in every family). This is what keeps a fresh spawn from
+   costing a full-branch read.
    Name the commits of `[outside-subject]` fixes, and any later commit that corrects
    one, so the reviewer can tell which lines they wrote.
 2. **The standing ledger** — every `declined` finding with its rule and reason, and every `deferred` finding with its reason.
@@ -136,8 +138,8 @@ things come first, at the sha you stop at:
   nothing about what was run.
 - **One fresh reviewer has read the whole branch**, unscoped, after the last fix,
   before the PR is opened. Scoped rounds read what changed; this one reads how the
-  changes fit together. A commit pushed after the PR is open gets a scoped round and
-  the verification pass, not another unscoped one.
+  changes fit together. A fix of its findings, and a commit pushed after the PR is
+  open, gets a scoped round and the verification pass, not another unscoped one.
 
 Then stop when any of these holds, and say which one in your summary:
 

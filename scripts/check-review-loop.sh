@@ -136,12 +136,19 @@ for commit in $later; do
     [ "$found" -eq 1 ] || unnamed+=("${commit:0:8}")
 done
 if [ "${#unnamed[@]}" -gt 0 ]; then
-    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. Run another round and move the sha, or name each one there (\"plus 1 later commit: <sha> <what it does>\")."
+    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. A commit that changes code or tests gets another round, and the sha moves; name one that changes only prose there (\"plus 1 later commit: <sha> <what it does>\")."
 fi
 
 for heading in "Verified at:" "Fixed:" "Declined:" "Deferred:" "Not probed:"; do
     grep -q "^- ${heading}" <<<"$section" \
         || fail "the Reviewer loop section has no '- ${heading}' line."
 done
+
+# "Verified at" names the commit the verification pass ran at, as "Reviewed at" names
+# the one a round read: a placeholder is an unfilled line, not a pass.
+verified=$(sed -nE "s/^- Verified at:[[:space:]]*\`?(${sha_re}).*/\1/p" <<<"$section" | head -n1)
+[ -n "$verified" ] || fail "'- Verified at:' does not name a commit sha."
+git cat-file -e "${verified}^{commit}" 2>/dev/null \
+    || fail "'Verified at: ${verified}' is not a commit in this repository."
 
 echo "Reviewer loop block present; reviewed at ${sha}, later commits named."

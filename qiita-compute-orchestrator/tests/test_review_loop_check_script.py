@@ -181,6 +181,24 @@ def test_refuses_a_block_missing_a_required_line(repo, heading):
     assert f"no '- {heading}' line" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("<sha> · <tests run, with counts>", "'- Verified at:' does not name a commit sha"),
+        ("0123456789abcdef · make test: 1 passed", "is not a commit in this repository"),
+    ],
+    ids=["placeholder", "unknown-sha"],
+)
+def test_refuses_an_unfilled_verified_at_line(repo, value, message):
+    body = _BLOCK.format(sha=repo["second"]).replace(
+        f"- Verified at: {repo['second']} ", f"- Verified at: {value} ", 1
+    )
+    assert f"- Verified at: {value}" in body
+    result = _run(repo, body)
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
 def test_a_later_section_does_not_supply_the_block(repo):
     """Only lines under the heading count; the same lines under another heading do not."""
     body = _BLOCK.format(sha=repo["first"]).replace("## Reviewer loop", "## Something else")
@@ -224,6 +242,8 @@ def test_the_published_block_shapes_pass_once_the_sha_is_filled_in(repo, source)
     filled = text.replace(
         line, f"- Reviewed at: {repo['second']} · rounds: 1 · stopped: nothing new"
     )
+    verified = next(ln for ln in text.splitlines() if ln.startswith("- Verified at:"))
+    filled = filled.replace(verified, f"- Verified at: {repo['second']} · make test: 1 passed")
     result = _run(repo, filled)
     assert result.returncode == 0, result.stderr
 
