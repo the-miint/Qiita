@@ -1,4 +1,4 @@
 ### Added
 
-- **`qiita sample type` accepts `hair`, `mouth`, `mucus` and `tears` (#N).** None of the four
+- **`qiita sample type` accepts `hair`, `mouth`, `mucus` and `tears` (#1111).** None of the four
   is a control.
