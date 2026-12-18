@@ -1445,14 +1445,33 @@ async def test_submit_pool_system_admin_bypasses(
 
 
 async def test_submit_pool_unknown_pool_is_404(
-    wt_client, regular_token, user_audience_pool_action, pool_with_study_link
+    wt_client,
+    postgres_pool,
+    regular_token,
+    admin_token,
+    user_audience_pool_action,
+    pool_with_study_link,
 ):
-    token, _ = regular_token
+    """An unknown pool is a 404 to every caller kind, the roles that bypass the
+    study check included."""
     _, run_idx, _, _ = pool_with_study_link
+    wet_lab_token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
+    unknown = 2**62
 
-    resp = await _submit_pool(wt_client, token, user_audience_pool_action, 2**62, run_idx)
+    answers = {
+        role: await _submit_pool(wt_client, token, user_audience_pool_action, unknown, run_idx)
+        for role, token in (
+            (SystemRole.USER, regular_token[0]),
+            (SystemRole.WET_LAB_ADMIN, wet_lab_token),
+            (SystemRole.SYSTEM_ADMIN, admin_token[0]),
+        )
+    }
 
-    assert resp.status_code == 404, resp.text
+    assert {role: resp.status_code for role, resp in answers.items()} == {
+        SystemRole.USER: 404,
+        SystemRole.WET_LAB_ADMIN: 404,
+        SystemRole.SYSTEM_ADMIN: 404,
+    }
 
 
 async def test_submit_unknown_action_returns_404(wt_client, admin_token, reference_idx):

@@ -403,7 +403,8 @@ async def _check_sequenced_pool_access(
 ) -> None:
     """Admit wet_lab_admin+, the pool's creator, or a caller with Tier.ADMIN (or
     owner) on every study that the pool's active members (`list_pool_prep_sample_idxs`,
-    the prep_samples that a pool job reads) are linked to. 404 for an unknown pool.
+    the prep_samples that a pool job reads) are linked to. 404 for an unknown pool,
+    whoever asks.
 
     Every other refusal is `_refuse_pool_job`'s 403. A pool with no active member, or
     with one that is linked to no study, admits only its creator (and wet_lab_admin+),
@@ -416,13 +417,11 @@ async def _check_sequenced_pool_access(
     Policy is "caller had access at submit time", as for
     `_check_prep_sample_study_access`.
     """
-    if caller.has_role_at_least(SystemRole.WET_LAB_ADMIN):
-        return
     refusal = classify_owned_resource_refusal(
         await fetch_sequenced_pool_created_by(pool, sequenced_pool_idx),
         retired=False,
         caller_idx=caller.principal_idx,
-        bypasses_ownership=False,
+        bypasses_ownership=caller.has_role_at_least(SystemRole.WET_LAB_ADMIN),
     )
     if refusal is None:
         return
