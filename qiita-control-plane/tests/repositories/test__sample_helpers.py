@@ -48,6 +48,7 @@ from qiita_control_plane.repositories._sample_helpers import (
     MAX_PG_NUMERIC_INTEGER_DIGITS,
     MAX_PG_NUMERIC_SCALE_DIGITS,
     METADATA_VALUE_COLUMNS_SELECT,
+    NEAR_MATCH_MAX_PER_NAME,
     ChecklistRequirementRow,
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -78,8 +79,8 @@ from qiita_control_plane.repositories._sample_helpers import (
     _get_or_create_globally_linked_study_field,
     _get_or_create_local_study_field,
     _insert_metadata,
-    _is_near_match,
     _near_match_key,
+    _near_matches_by_column,
     _update_metadata,
     classify_metadata_columns,
     coordinate_degree_bound,
@@ -5049,11 +5050,39 @@ def test__near_match_key(name, expected):
         ("collection_method", "collection_depth", False),
     ],
 )
-def test__is_near_match(header, name, expected):
+def test__near_matches_by_column_cutoff(header, name, expected):
     """Tests the case where a header equals a field name once normalized, is a
     typo of it, or is a different name, including pairs either side of the
     cutoff: only names at or above the cutoff are near matches."""
-    assert _is_near_match(_near_match_key(header), _near_match_key(name)) is expected
+    candidate = FieldNearMatch(name=name, source="study", name_kind="display_name")
+    near = _near_matches_by_column([header], [candidate])
+    assert near == {header: [candidate] if expected else []}
+
+
+def test__near_matches_by_column_keeps_the_closest():
+    """Tests the case where more field names resemble a column than are offered:
+    the closest are kept, the earlier one on a tie, and listed in field order."""
+    names = [
+        "sample_field_x9",  # 0.897
+        "sample_field_1",  # 1.0
+        "sample_field_2",  # 0.929
+        "sample_field_3",  # 0.929
+        "sample_field_10",  # 0.966
+        "sample_field_4",  # 0.929
+        "sample_field_5",  # 0.929
+    ]
+    candidates = [FieldNearMatch(name=n, source="study", name_kind="display_name") for n in names]
+
+    near = _near_matches_by_column(["sample_field_1"], candidates)
+
+    expected = [
+        "sample_field_1",
+        "sample_field_2",
+        "sample_field_3",
+        "sample_field_10",
+        "sample_field_4",
+    ]
+    assert (NEAR_MATCH_MAX_PER_NAME, [m.name for m in near["sample_field_1"]]) == (5, expected)
 
 
 @pytest.mark.parametrize(
