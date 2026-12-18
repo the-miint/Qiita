@@ -396,7 +396,7 @@ async def patch_prep_sample_field(
 
 
 # The one answer, below the bypass role, for a named prep_sample the caller may not
-# share, whether it is missing, unlinked, or linked to a study they do not
+# link, whether it is missing, unlinked, or linked to a study they do not
 # administer: telling those apart would tell any study admin which prep_sample idxs
 # exist and where.
 _NOT_SHAREABLE_DETAIL = "prep_sample {idx} does not exist, or you may not link it"

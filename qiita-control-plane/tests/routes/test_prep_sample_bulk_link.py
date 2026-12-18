@@ -382,6 +382,56 @@ async def test_a_retired_link_to_the_study_is_422(role_keyed_clients, world):
     assert "retired link" in resp.json()["detail"]["problems"][0]["message"]
 
 
+async def test_a_retired_link_refuses_a_pool_when_the_biosample_is_in_the_study(
+    role_keyed_clients, world
+):
+    """ps_1's link to S is retired and its biosample's link to S is active: the pool
+    link is a 422 naming ps_1, and ps_2 is not linked either."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], created_by_idx=w["owner"]
+    )
+    await retire_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], retired_by_idx=w["owner"]
+    )
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], sequenced_pool_idx=w["pool_idx"])
+
+    assert resp.status_code == 422, resp.text
+    problems = resp.json()["detail"]["problems"]
+    assert [p["item_id"] for p in problems] == [str(w["ps_1"])]
+    assert "retired link" in problems[0]["message"]
+    assert await _linked_studies(db, w["ps_2"]) == [w["agg"]]
+
+
+async def test_a_retired_link_does_not_refuse_a_pool_once_the_biosample_left_the_study(
+    role_keyed_clients, world
+):
+    """ps_1's link to S and its biosample's link to S are both retired: the pool link
+    lists ps_1 under not_in_study and links ps_2."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], created_by_idx=w["owner"]
+    )
+    await retire_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_1"], study_idx=w["group"], retired_by_idx=w["owner"]
+    )
+    await retire_biosample_to_study_link(
+        db, biosample_idx=w["bs_1"], study_idx=w["group"], retired_by_idx=w["owner"]
+    )
+
+    resp = await _link(role_keyed_clients["wet"], w["group"], sequenced_pool_idx=w["pool_idx"])
+
+    assert (resp.status_code, resp.json()) == (
+        201,
+        {
+            "linked": [w["ps_2"]],
+            "already_linked": [],
+            "not_in_study": sorted([w["ps_1"], w["ps_3"]]),
+        },
+    )
+
+
 async def test_an_unknown_pool_is_404(role_keyed_clients, world):
     resp = await _link(
         role_keyed_clients["wet"], world["group"], sequenced_pool_idx=_NO_SUCH_PROCESSING_IDX
