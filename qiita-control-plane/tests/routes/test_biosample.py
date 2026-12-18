@@ -7086,7 +7086,7 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
 
     assert single.status_code == 503, single.text
     assert single.headers.get("Retry-After")
-    assert "a concurrent change held a lock" in single.json()["detail"]
+    assert single.json()["detail"] == routes_biosample._MSG_IMPORT_LOCK_WAIT
     assert bulk.status_code == 503, bulk.text
     assert bulk.headers.get("Retry-After")
     assert bulk.json()["detail"] == routes_biosample._MSG_BULK_IMPORT_INTERRUPTED

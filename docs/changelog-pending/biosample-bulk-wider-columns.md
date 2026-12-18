@@ -55,5 +55,5 @@
   import (#1103).** The single import's lock-wait 503 said another import for the same
   owner held the lock, and the bulk import's 503 said it waited on another import or edit
   for this owner, but imports for one owner share that lock. The single import's now says
-  a concurrent change held a lock; the bulk import's says that a concurrent change (a
-  deadlock, or a lock held too long) interrupted the batch.
+  a concurrent change held a lock; the bulk import's says that a concurrent change
+  interrupted the batch.

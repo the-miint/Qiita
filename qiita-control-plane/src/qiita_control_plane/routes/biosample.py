@@ -256,7 +256,10 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 # A lock wait past the pool's command timeout surfaces as either of these.
 _LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
-_MSG_BULK_IMPORT_INTERRUPTED = "a concurrent change (a deadlock, or a lock held too long) interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
+_MSG_BULK_IMPORT_INTERRUPTED = (
+    "a concurrent change interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
+)
+_MSG_IMPORT_LOCK_WAIT = "a concurrent change held a lock that this import needed for too long; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
@@ -521,24 +524,36 @@ async def _with_import_error_mapping[T](
         # INSERT takes the owner lock shared (`tg_principal_must_be_user`), so it
         # waits while a delete of that user holds the lock exclusive.
         # Nothing was written, and it clears once the other transaction ends.
-        raise_transient_retry(
-            "a concurrent change held a lock that this import needed for too long;"
-            " nothing was stored — resubmit the identical request"
-        )
+        raise_transient_retry(_MSG_IMPORT_LOCK_WAIT)
+
+
+@contextlib.asynccontextmanager
+async def _bulk_transient_errors():
+    """Answer a transient failure inside a bulk import with the batch's own
+    retryable 503: a 503 that the import's error mapping raised, or a deadlock or
+    lock wait that reaches here unmapped."""
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
+    except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
+        raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
 
 
 @contextlib.asynccontextmanager
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
-    """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
-    lock wait that timed out) is the batch's, not the row's, and is answered in
-    the batch's own wording. Any other HTTPException gets
-    the row prefix; an unmapped exception stays a 500 with its traceback and a
-    note naming the row."""
+    """Name the bulk row a failure came from. A transient failure is the batch's,
+    not the row's, and gets `_bulk_transient_errors`' 503. Any other
+    HTTPException gets the row prefix; an unmapped exception stays a 500 with its
+    traceback and a note naming the row."""
     try:
-        yield
+        async with _bulk_transient_errors():
+            yield
     except HTTPException as exc:
         if exc.status_code == 503:
-            raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
+            raise
         raise HTTPException(
             status_code=exc.status_code,
             detail=(
@@ -805,12 +820,10 @@ async def import_biosamples_bulk(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
         # A wait on another transaction's field insert is the batch's transient 503.
-        try:
+        async with _bulk_transient_errors():
             await _create_new_column_fields(
                 conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
             )
-        except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
-            raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []
@@ -846,7 +859,7 @@ async def import_biosamples_bulk(
         # arms, which read no row fields, can fire here (every mappable
         # non-transient returns False instead of raising).
         async def write_batch(start: int, stop: int) -> bool:
-            try:
+            async with _bulk_transient_errors():
                 batch_written = await _with_import_error_mapping(
                     conn,
                     body.rows[0],
@@ -859,10 +872,6 @@ async def import_biosamples_bulk(
                         entries=deferred[start:stop],
                     ),
                 )
-            except HTTPException as exc:
-                if exc.status_code == 503:
-                    raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
-                raise
             return batch_written
 
         start = 0

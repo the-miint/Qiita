@@ -410,9 +410,11 @@ owner's biosample name. The request that the command sends for a file is limited
 4 MiB; each value is sent with its column name, so long column names or values reach
 this limit before the value limit, and the command says so when the server refuses a
 file as too large. A file over the row, value or request-size limit can be split by
-rows into several files, with the command run once for each. A file over the column
-limit cannot be split that way, since each file would create the same biosamples
-again; ask your Qiita admin, as raising the limit needs a change to Qiita itself.
+rows into several files, with the command run once for each, as long as each row's own
+request fits in 4 MiB (a quote or backslash in a value is sent as two characters). A
+file over the column limit cannot be split that way, since each file would create the
+same biosamples again. For a row too large on its own or a file over the column limit,
+ask your Qiita admin, as raising either limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
 column names (`biosample_idx`, `export_entity_id`) or one of the reserved names; nor,
