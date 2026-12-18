@@ -140,12 +140,14 @@ def write_read_parts(
         where = " AND ".join(conditions)
         counted = f"(SELECT * FROM read_parquet(?) WHERE {where})"
         counted_params = [source, *filter_params]
+        # Both sides of the join carry the filter: a dynamic join filter on `r` alone
+        # would not prune golay's intermediate by row group on `prep_sample_idx`.
         relation = (
-            "(SELECT r.*, k.local_index FROM read_parquet(?) r JOIN (SELECT sequence_index, "
+            f"(SELECT r.*, k.local_index FROM {counted} r JOIN (SELECT sequence_index, "
             "ROW_NUMBER() OVER (ORDER BY sequence_index) AS local_index "
-            f"FROM read_parquet(?) WHERE {where}) k USING (sequence_index))"
+            f"FROM {counted}) k USING (sequence_index))"
         )
-        relation_params = [source, source, *filter_params]
+        relation_params = [*counted_params, *counted_params]
     else:
         counted, counted_params = "read_parquet(?)", [source]
         relation = "(SELECT *, sequence_index AS local_index FROM read_parquet(?))"

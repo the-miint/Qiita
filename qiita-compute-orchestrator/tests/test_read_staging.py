@@ -8,6 +8,7 @@ ceiling bounded by detected host RAM, the same contract as
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -204,6 +205,46 @@ def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
     assert not out.exists()
     read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, pooled=True)
     assert [r["read_id"] for r in _read_out(out)] == ["s7"]
+
+
+def test_write_read_parts_pooled_scans_only_its_prep_samples_row_groups(tmp_path, monkeypatch):
+    """Every scan of golay's pooled intermediate in a part's write carries the
+    `prep_sample_idx` filter, so its row groups are pruned on it. A scan left to the
+    join's dynamic `sequence_index` filter reads the whole pool."""
+    src = tmp_path / "demuxed.parquet"
+    _write_source(
+        src,
+        [(9, 1, "s9", "AAAA", "IIII", None, None), (7, 2, "s7", "CCCC", "IIII", None, None)],
+        _SOURCE_COLS,
+    )
+    copies: list[tuple[str, list]] = []
+    real_open_conn = read_staging.open_conn
+
+    @contextlib.contextmanager
+    def recording_open_conn():
+        with real_open_conn() as conn:
+
+            class Recorder:
+                def execute(self, sql, params=None):
+                    if sql.startswith("COPY"):
+                        copies.append((sql, params))
+                    return conn.execute(sql, params)
+
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+            yield Recorder()
+
+    monkeypatch.setattr(read_staging, "open_conn", recording_open_conn)
+    read_staging.write_read_parts(src, 7, 1, tmp_path / "read.parquet", tmp_path, 1, 1, pooled=True)
+    assert copies
+    with duckdb.connect() as conn:
+        for sql, params in copies:
+            select = sql[len("COPY (") : sql.rindex(") TO")]
+            plan = "\n".join(row[1] for row in conn.execute(f"EXPLAIN {select}", params).fetchall())
+            scans = plan.count("READ_PARQUET")
+            assert scans == 2, plan
+            assert plan.count("Filters: prep_sample_idx = 7") == scans, plan
 
 
 def _many_reads(path: Path, n: int, *, gap_at: int | None = None) -> None:
