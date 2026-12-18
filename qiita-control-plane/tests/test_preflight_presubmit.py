@@ -1327,8 +1327,13 @@ async def test_presubmit_preflight_creates_control(
 
 
 @pytest.mark.db
+@pytest.mark.parametrize(
+    "sample_type",
+    [DB_TYPE_EXTRACTION_BLANK, DB_TYPE_KATHAROSEQ_POSITIVE],
+    ids=["blank", "katharoseq"],
+)
 async def test_presubmit_preflight_rerun_reuses_created_control(
-    postgres_pool, build_amplicon_preflight
+    postgres_pool, build_amplicon_preflight, sample_type
 ):
     """Tests the case where the same preflight bytes, whose control has no
     identifier, are presubmitted twice: the second presubmit creates no
@@ -1341,6 +1346,7 @@ async def test_presubmit_preflight_rerun_reuses_created_control(
         original,
         keep={control.input_sample_idx},
         clear={control.input_sample_idx: ("biosample_accession", "matrix_tube_id")},
+        sample_type={control.input_sample_idx: sample_type},
     )
     input_sample_identities, project_identities = read_preflight(preflight_bytes)
     (project_identity,) = project_identities.values()
