@@ -527,24 +527,18 @@ async def _with_import_error_mapping[T](
         )
 
 
-def _bulk_interruption(exc: HTTPException) -> HTTPException:
-    """Return the bulk import's 503 for a transient 503 that `exc` carries (a
-    deadlock, or a lock wait that timed out): the batch's own wording, keeping
-    the Retry-After."""
-    return HTTPException(status_code=503, detail=_MSG_BULK_IMPORT_INTERRUPTED, headers=exc.headers)
-
-
 @contextlib.asynccontextmanager
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
-    """Name the bulk row a failure came from. A transient 503 is the batch's, not
-    the row's, and becomes `_bulk_interruption`'s. Any other HTTPException gets
+    """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
+    lock wait that timed out) is the batch's, not the row's, and is answered in
+    the batch's own wording. Any other HTTPException gets
     the row prefix; an unmapped exception stays a 500 with its traceback and a
     note naming the row."""
     try:
         yield
     except HTTPException as exc:
         if exc.status_code == 503:
-            raise _bulk_interruption(exc) from exc
+            raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
         raise HTTPException(
             status_code=exc.status_code,
             detail=(
@@ -845,8 +839,8 @@ async def import_biosamples_bulk(
         # through the per-value path, which raises the same diagnosed error, for
         # the same row, as an import that never batched.
         # The batch write re-raises a transient DB error (deadlock, serialization,
-        # lock-wait timeout) rather than returning False; map it to a retryable
-        # 503, as the single import and phase 1 do, not a 500. A non-transient
+        # lock-wait timeout) rather than returning False; answer it with the bulk
+        # import's retryable 503, as phase 1 does, not a 500. A non-transient
         # failure still returns False and falls through to the halving below. The
         # batch is not one row, so it maps against the first -- only the transient
         # arms, which read no row fields, can fire here (every mappable
@@ -867,7 +861,7 @@ async def import_biosamples_bulk(
                 )
             except HTTPException as exc:
                 if exc.status_code == 503:
-                    raise _bulk_interruption(exc) from exc
+                    raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
                 raise
             return batch_written
 
