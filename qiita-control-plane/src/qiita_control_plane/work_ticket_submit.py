@@ -374,7 +374,7 @@ def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[
 
 
 # The prep_samples that a pool job reads, named as a user reads them in a refusal.
-_POOL_PREP_SAMPLES_IN_USE = "prep_samples in use (not retired, not withdrawn at ENA)"
+_POOL_PREP_SAMPLES_IN_USE = "prep_samples in use (not retired, not flagged unavailable at ENA)"
 
 
 def _refuse_pool_job(sequenced_pool_idx: int, *, no_study_answers: bool) -> NoReturn:
@@ -391,9 +391,9 @@ def _refuse_pool_job(sequenced_pool_idx: int, *, no_study_answers: bool) -> NoRe
         )
     else:
         detail = (
-            f"only a caller with {Tier.ADMIN.value} on every study that the"
-            f" {_POOL_PREP_SAMPLES_IN_USE} of {pool_label} are linked to, its creator,"
-            f" {roles} may submit on it"
+            f"{pool_label}: only its creator, {roles}, or a caller with"
+            f" {Tier.ADMIN.value} on every study that its {_POOL_PREP_SAMPLES_IN_USE} are"
+            " linked to may submit on it"
         )
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
