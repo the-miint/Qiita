@@ -1,6 +1,6 @@
 ### Changed
 
-- **Anyone can create a qiita-miint account (#TBD).** The landing page says sign-up is
+- **Anyone can create a qiita-miint account (#1109).** The landing page says sign-up is
   open and drops the invitation request; the account is created from the sign-in page
   that `qiita login` opens, once self-signup is enabled on the AuthRocket realm. A new
   account gets the `user` role, as an invited one did, and reads its own studies, public
@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- **A job on a sequenced pool needs a say over the pool (#TBD).** Submitting a
+- **A job on a sequenced pool needs a say over the pool (#1109).** Submitting a
   pool-scoped work ticket (`amplicon` is the one a `user` may submit) admitted any caller
   in the action's audience, whoever's pool it named. It now admits the pool's creator, or
   a caller with `admin` on every study the pool's active prep_samples (non-retired, not
