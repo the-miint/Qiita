@@ -380,7 +380,7 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
 
 class _PortalRun(NamedTuple):
     """The ENA Portal's record of a run: its counts, its `library_layout`, how many
-    FASTQs its `fastq_ftp` lists, and how many digests its `fastq_md5` lists."""
+    FASTQs its `fastq_ftp` lists, and how many non-empty digests its `fastq_md5` lists."""
 
     read_count: int | None
     base_count: int | None
@@ -427,28 +427,27 @@ def _is_uncompared_ena_copy(source: DownloadSource, layout: str, portal: _Portal
 
 
 def _unchecked_uncompared_copy(
-    run_accession: str, portal: _PortalRun, unchecked: str, *, sra_asked: bool
+    run_accession: str, portal: _PortalRun, unchecked: str, *, suggest_sra: bool
 ) -> _SourceRefused:
     """ENA's refusal of the copy that `_is_uncompared_ena_copy` names when its md5s go
     unchecked; `unchecked` says how. That copy's only check is miint's md5 of each
     file, which shows the files are the ones ENA published, not that they hold every
-    pair, so read without it the copy would have no check at all. `execute` refuses it
-    before any file is fetched when the Portal does not list one `fastq_md5` per FASTQ
-    (miint then checks none of the run's files), and after the read when miint reports
-    any other skip (`_md5_skipped`). Unless the ticket already names SRA, the reason says
-    that naming it lets the run be stored."""
+    pair: read without it, the copy would have no check at all. `execute` refuses the
+    copy before any file is fetched when the Portal does not list one non-empty
+    `fastq_md5` per FASTQ (miint then checks none of the run's files), and after the
+    read when miint reports any other skip (`_md5_skipped`). `suggest_sra` adds the
+    next step of naming SRA in the ticket."""
     next_step = (
-        ""
-        if sra_asked
-        else (
-            f"; adding {DownloadSource.SRA} to the ticket's download_source lets the run "
-            "be stored from SRA's copy, which is compared with the Portal's counts"
-        )
+        f" Adding {DownloadSource.SRA} to the ticket's download_source lets SRA's copy be "
+        "tried; SRA's copy is compared with the Portal's counts."
+        if suggest_sra
+        else ""
     )
     return _SourceRefused(
-        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs, so "
-        f"its pairs cannot be compared with the Portal's counts, and {unchecked}, so its "
-        f"ENA copy was not stored{next_step}"
+        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs and "
+        f"{portal.fastq_md5s} fastq_md5 digests for this run. ENA's copy of the run's pairs "
+        f"cannot be compared with the Portal's read and base counts, and {unchecked}. "
+        f"ENA's copy was not stored.{next_step}"
     )
 
 
@@ -461,7 +460,7 @@ def _portal_rows_disagree(
     stated = "; ".join(
         f"read_count {a.read_count} and base_count {a.base_count}, "
         f"library_layout {a.library_layout}, {a.fastq_files} FASTQs, "
-        f"{a.fastq_md5s} fastq_md5 values"
+        f"{a.fastq_md5s} fastq_md5 digests"
         for a in answers
     )
     return _SourceRefused(
@@ -475,11 +474,13 @@ def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
     by run accession, in one `read_ena` call, which miint searches in batches of runs
     (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its own.
     Identical rows for a run are one answer; more than one answer is
-    `_portal_rows_disagree`. Raises `duckdb.Error` when the Portal cannot be read."""
+    `_portal_rows_disagree`. An empty `fastq_md5` digest is not counted: miint checks no
+    file against it. Raises `duckdb.Error` when the Portal cannot be read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
             "SELECT run_accession, read_count, base_count, library_layout, "
-            "coalesce(len(fastq_ftp), 0), coalesce(len(fastq_md5), 0) FROM read_ena(?, "
+            "coalesce(len(fastq_ftp), 0), "
+            "coalesce(len(list_filter(fastq_md5, lambda d: d <> '')), 0) FROM read_ena(?, "
             "fields => 'run_accession,read_count,base_count,library_layout,fastq_ftp,fastq_md5')",
             [run_accessions],
         ).fetchall()
@@ -824,7 +825,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     sources = _sources_to_try(inputs.download_source)
-    sra_asked = DownloadSource.SRA in inputs.download_source
+    # Naming SRA helps only where `_sources_to_try` would keep it.
+    suggest_sra = DownloadSource.SRA not in inputs.download_source and (
+        DownloadSource.SRA in _sources_to_try((*inputs.download_source, DownloadSource.SRA))
+    )
 
     workspace.mkdir(parents=True, exist_ok=True)
     # register-files maps the `read/` subdir's part files -> the `read` table.
@@ -899,9 +903,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     raise _unchecked_uncompared_copy(
                         run_accession,
                         portal,
-                        f"it lists {portal.fastq_md5s} fastq_md5 values, so miint would "
-                        "read them without an md5 check",
-                        sra_asked=sra_asked,
+                        "miint checks no file's md5 unless the Portal lists one non-empty "
+                        "fastq_md5 digest per FASTQ",
+                        suggest_sra=suggest_sra,
                     )
             except _SourceRefused as refusal:
                 failed.append((source, _refusal_failure(refusal)))
@@ -946,8 +950,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     raise _unchecked_uncompared_copy(
                         run_accession,
                         portal,
-                        "miint read them without an md5 check",
-                        sra_asked=sra_asked,
+                        "miint read at least one of the run's files without an md5 check",
+                        suggest_sra=suggest_sra,
                     )
                 compared = False
                 if not uncompared:

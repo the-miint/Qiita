@@ -1840,10 +1840,15 @@ def test_a_run_whose_portal_rows_disagree_is_refused(
         (
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";" + "b" * 32),
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32),
-            ("2 FASTQs, 2 fastq_md5 values", "2 FASTQs, 1 fastq_md5 values"),
+            ("2 FASTQs, 2 fastq_md5 digests", "2 FASTQs, 1 fastq_md5 digests"),
+        ),
+        (
+            ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";" + "b" * 32),
+            ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";"),
+            ("2 FASTQs, 2 fastq_md5 digests", "2 FASTQs, 1 fastq_md5 digests"),
         ),
     ],
-    ids=["layout-only", "fastq-count-only", "md5-count-only"],
+    ids=["layout-only", "fastq-count-only", "md5-count-only", "empty-md5-not-counted"],
 )
 def test_portal_rows_that_differ_in_one_field_are_refused(
     fake_mint, portal_searches, monkeypatch, tmp_path, row, extra, stated
@@ -2383,9 +2388,11 @@ def test_enas_uncompared_pairs_read_without_an_md5_are_refused(
         _run(inputs, tmp_path / "ws")
 
     assert exc.value.kind is FailureKind.BAD_INPUT
-    assert "lists 3 FASTQs" in exc.value.reason
-    assert "miint read them without an md5 check" in exc.value.reason
-    assert "adding sra to the ticket's download_source" in exc.value.reason
+    assert "lists 3 FASTQs and 3 fastq_md5 digests for this run" in exc.value.reason
+    assert "miint read at least one of the run's files without an md5 check" in exc.value.reason
+    assert "Adding sra to the ticket's download_source lets SRA's copy be tried" in (
+        exc.value.reason
+    )
     assert fake_mint == []
 
 
@@ -2406,10 +2413,55 @@ def test_enas_uncompared_pairs_without_one_md5_per_fastq_are_refused_unread(
 
     assert fakes.calls == []
     assert exc.value.kind is FailureKind.BAD_INPUT
-    assert exc.value.reason.startswith("ENA run SRR001: the ENA Portal lists 3 FASTQs")
-    assert f"it lists {md5s} fastq_md5 values" in exc.value.reason
-    assert "adding sra to the ticket's download_source" in exc.value.reason
+    assert exc.value.reason.startswith(
+        f"ENA run SRR001: the ENA Portal lists 3 FASTQs and {md5s} fastq_md5 digests for this run. "
+    )
+    assert "Adding sra to the ticket's download_source lets SRA's copy be tried" in (
+        exc.value.reason
+    )
     assert fake_mint == []
+
+
+def test_enas_uncompared_pairs_with_an_empty_md5_are_refused_unread(
+    fake_mint, portal_searches, monkeypatch, tmp_path
+):
+    """An empty `fastq_md5` digest is not counted, so a three-FASTQ paired run whose
+    Portal record lists `<md5>;;<md5>` is refused before any file is fetched."""
+    counts, _, _ = portal_searches
+    counts["SRR001"] = (
+        2,
+        16,
+        "PAIRED",
+        "h/SRR001.fastq.gz;h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz",
+        "a" * 32 + ";;" + "b" * 32,
+    )
+    fakes = _Sources(ena={"SRR001": _ENA_PAIRS})
+    monkeypatch.setattr(ingest_module, "_stage_run_reads", fakes.stage_ena)
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(_inputs(tmp_path, [(10, "SRR001")], sources="ena"), tmp_path / "ws")
+
+    assert fakes.calls == []
+    assert exc.value.kind is FailureKind.BAD_INPUT
+    assert "lists 3 FASTQs and 2 fastq_md5 digests for this run" in exc.value.reason
+    assert fake_mint == []
+
+
+def test_enas_uncompared_refusal_names_no_next_step_under_the_portal_override(
+    fake_mint, monkeypatch, tmp_path
+):
+    """Under `MIINT_ENA_PORTAL_URL_BASE` SRA is never tried (`_sources_to_try`), so an
+    ENA-only ticket is not told to add it."""
+    monkeypatch.setenv(MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:9/portal/api")
+    _Sources(ena={"SRR001": _ENA_PAIRS}, portal={"SRR001": (*_PAIRED_PORTAL, 2)}).install(
+        monkeypatch
+    )
+
+    with pytest.raises(BackendFailure) as exc:
+        _run(_inputs(tmp_path, [(10, "SRR001")], sources="ena"), tmp_path / "ws")
+
+    assert "lists 3 FASTQs and 2 fastq_md5 digests" in exc.value.reason
+    assert "download_source" not in exc.value.reason
 
 
 def test_enas_unread_uncompared_pairs_fall_back_to_sra(fake_mint, monkeypatch, tmp_path):
@@ -2441,7 +2493,7 @@ def test_enas_uncompared_refusal_names_no_next_step_when_sra_was_asked(
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert "it lists 2 fastq_md5 values" in exc.value.reason
+    assert "lists 3 FASTQs and 2 fastq_md5 digests" in exc.value.reason
     assert "download_source" not in exc.value.reason
 
 
