@@ -7,3 +7,5 @@
   256318, linked to its plate's studies, and one that names an existing biosample is
   linked to them. Its cell count and rack id stay in the preflight, which is kept with
   the pool.
+  `submit-host-filter-pool --dry-run` now counts such pools' "control(s)" where it said
+  "blank(s)".

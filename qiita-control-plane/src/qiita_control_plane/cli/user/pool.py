@@ -605,7 +605,7 @@ def _dry_run_summary(
     """Print what the submission WOULD do, per sample, and return the summary dict.
 
     Grouped by the decision rather than listed per sample: a 384-sample pool that
-    resolves to two groups is comprehensible; 384 lines is not. Controls (blanks and
+    resolves to two groups is comprehensible; 384 lines is not. Controls (negative and
     positive controls) are counted separately from the samples that gave them their
     host, because "131 controls are being filtered against human" is the fact an
     operator most wants to sanity-check — it is the one decision no sample made for
