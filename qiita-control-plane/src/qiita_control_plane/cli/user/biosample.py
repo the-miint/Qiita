@@ -163,12 +163,12 @@ def _handle_prep_sample_bulk_link(args: argparse.Namespace, parser: argparse.Arg
 def _warn_not_shareable(link_response: dict) -> None:
     """Say on stderr how many of a pool's prep_samples the caller may not link,
     which the answer counts without naming."""
-    count = link_response.get("not_shareable", 0)
+    count = link_response["not_shareable"]
     if count:
         print(
-            f"warning: {count} prep_sample(s) on this pool were left out: you may not"
-            " share them, because you are not admin on a study they are linked to."
-            " A wet_lab_admin, or an admin of those studies, can link them.",
+            f"warning: {count} prep_sample(s) on this pool were left out because you may"
+            " not link them: each is linked to a study you are not admin on, or to no"
+            " study. A wet_lab_admin can link them.",
             file=sys.stderr,
         )
 

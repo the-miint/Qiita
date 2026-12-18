@@ -83,8 +83,9 @@ class PrepSampleBulkLinkResponse(BaseModel):
     `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples,
     of those the caller may link, left out because their biosample is not linked to
     the study, and `not_shareable` counts the pool's non-retired prep_samples the
-    caller may not link, which are left out unnamed. Both are empty for a request
-    that names its prep_samples, whose refusals list each one."""
+    caller may not link, which are left out unnamed. For a request that names its
+    prep_samples, `not_in_study` is empty and `not_shareable` is 0; a prep_sample
+    it may not link is refused by name."""
 
     model_config = ConfigDict(extra="forbid")
 

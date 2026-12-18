@@ -52,13 +52,13 @@ async def world(role_keyed_clients):
     owner = role_keyed_clients["wet_session"]["principal_idx"]
     user = role_keyed_clients["user_session"]["principal_idx"]
     studies = []
-    for name in ("agg", "group"):
+    for name in ("agg", "group", "other"):
         studies.append(
             await seed_study(
                 db, owner_idx=owner, title=f"ps-bulk-link-{name}-{secrets.token_hex(4)}"
             )
         )
-    agg, group = studies
+    agg, group, other = studies
     await seed_study_access(
         db, study_idx=group, principal_idx=user, access_tier=Tier.ADMIN, granted_by_idx=owner
     )
@@ -90,10 +90,12 @@ async def world(role_keyed_clients):
     yield {
         "agg": agg,
         "group": group,
+        "other": other,
         "owner": owner,
         "user": user,
         "pool_idx": pool_idx,
         "bs_1": samples[0][0],
+        "bs_2": samples[1][0],
         "ps_1": samples[0][1],
         "ps_2": samples[1][1],
         "ps_3": samples[2][1],
@@ -275,7 +277,43 @@ async def test_a_pool_leaves_out_what_the_caller_may_not_link(role_keyed_clients
         granted_by_idx=w["owner"],
     )
     resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
-    assert (resp.status_code, resp.json()["not_in_study"]) == (201, [w["ps_3"]])
+    assert (resp.status_code, resp.json()["not_in_study"], resp.json()["not_shareable"]) == (
+        201,
+        [w["ps_3"]],
+        0,
+    )
+
+
+async def test_a_pool_counts_only_what_the_caller_may_not_link(role_keyed_clients, world):
+    """The regular user is `admin` on AGG and S, and ps_2 is also linked to a third
+    study they hold nothing on: ps_1 is linked, ps_3 is not_in_study, and ps_2 alone
+    is counted under not_shareable."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_study_access(
+        db,
+        study_idx=w["agg"],
+        principal_idx=w["user"],
+        access_tier=Tier.ADMIN,
+        granted_by_idx=w["owner"],
+    )
+    await seed_biosample_to_study_link(
+        db, biosample_idx=w["bs_2"], study_idx=w["other"], created_by_idx=w["owner"]
+    )
+    await seed_prep_sample_to_study_link(
+        db, prep_sample_idx=w["ps_2"], study_idx=w["other"], created_by_idx=w["owner"]
+    )
+
+    resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
+
+    assert (resp.status_code, resp.json()) == (
+        201,
+        {
+            "linked": [w["ps_1"]],
+            "already_linked": [],
+            "not_in_study": [w["ps_3"]],
+            "not_shareable": 1,
+        },
+    )
 
 
 async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
