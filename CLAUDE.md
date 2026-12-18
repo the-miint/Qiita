@@ -238,8 +238,8 @@ the reason), deferred (with its issue number), or left unprobed.
 `.github/pull_request_template.md` carries the heading. The `review-loop-check` CI job
 fails a PR whose description lacks the block or one of its lines, whose "Reviewed at"
 is not one of the PR's own commits, or whose "Reviewed at" line does not name, by sha,
-every commit the branch added after it, or whose "Verified at" names no commit of the
-branch at or after the reviewed one. A merge of the base needs no naming; a merge that brings in
+every commit the branch added after it, names one there that changes more than Markdown
+files, or whose "Verified at" names no commit of the branch at or after the reviewed one. A merge of the base needs no naming; a merge that brings in
 other commits (a pull of work pushed from elsewhere, another PR's branch) is named
 itself. A commit that only writes the PR's number into the `(#N)` tags under
 `docs/changelog-pending/` and in `DEPLOY_CHECKLIST.md`, replacing a placeholder or adding

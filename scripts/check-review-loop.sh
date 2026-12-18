@@ -139,7 +139,7 @@ for commit in $later; do
         unnamed+=("${commit:0:8}")
         continue
     fi
-    # A commit named instead of reviewed changes only prose. `git diff-tree` without
+    # A commit named instead of reviewed changes only Markdown. `git diff-tree` without
     # -m or -c lists no file for a merge, so a merge, named for what it brings in,
     # passes here.
     files=$(git diff-tree --no-commit-id --name-only -r "$commit") || exit 2
@@ -151,10 +151,10 @@ for commit in $later; do
     done <<<"$files"
 done
 if [ "${#not_prose[@]}" -gt 0 ]; then
-    fail "commits named on the 'Reviewed at' line change more than Markdown: ${not_prose[*]}. A commit that changes code or tests gets a round, and the sha moves."
+    fail "commits named on the 'Reviewed at' line change more than Markdown: ${not_prose[*]}. Such a commit gets a round, and the sha moves."
 fi
 if [ "${#unnamed[@]}" -gt 0 ]; then
-    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. A commit that changes code or tests gets another round, and the sha moves; name one that changes only prose there (\"plus 1 later commit: <sha> <what it does>\")."
+    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. A commit that changes more than Markdown gets another round, and the sha moves; name one that changes only Markdown there (\"plus 1 later commit: <sha> <what it does>\")."
 fi
 
 for heading in "Verified at:" "Fixed:" "Declined:" "Deferred:" "Not probed:"; do

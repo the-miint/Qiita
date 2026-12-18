@@ -265,12 +265,12 @@ included:
   - <the question> — <why it was not run>
 ```
 
-- `Reviewed at` is a commit on the branch. A later commit that changes code or tests,
-  one made for a human review included, gets a round scoped to it and the
-  verification pass before it is pushed; then move both shas. Naming a later commit
-  on that line ("plus 1 later commit: 1a2b3c4d typo in a runbook") instead of moving
-  the sha is for one that changes only prose, and the line is updated for every
-  later push. A commit that only writes the PR number into the changelog and
+- `Reviewed at` is a commit on the branch. A later commit that changes anything but
+  Markdown files, one made for a human review included, gets a round scoped to it
+  and the verification pass before it is pushed; then move both shas. Naming a later
+  commit on that line ("plus 1 later commit: 1a2b3c4d typo in a runbook") instead of
+  moving the sha is for one that changes only Markdown files (`review-loop-check`
+  refuses any other), and the line is updated for every later push. A commit that only writes the PR number into the changelog and
   checklist tags needs no naming; `CLAUDE.md`, "Reviewing a branch", says which
   commits `review-loop-check` requires there.
 - `Verified at` names the sha the verification pass last ran at and what it ran; it
