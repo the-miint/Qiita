@@ -109,10 +109,29 @@ def test_refuses_a_later_commit_the_line_does_not_name(repo):
     assert repo["second"][:7] in result.stderr
 
 
-def test_accepts_a_later_commit_named_on_the_line(repo):
-    sha = f"{repo['first']} (plus 1 later commit: {repo['second']}, round 3's fix)"
+def _prose_commit(repo, name: str = "notes.md") -> str:
+    """Add a commit on `pr` that changes one Markdown file, and return its sha."""
+    path = Path(repo["path"])
+    (path / name).write_text("a runbook line")
+    _git(path, "add", name)
+    _git(path, "commit", "-q", "-m", "a runbook line")
+    return _git(path, "rev-parse", "--short", "HEAD")
+
+
+def test_accepts_a_later_prose_commit_named_on_the_line(repo):
+    prose = _prose_commit(repo)
+    sha = f"{repo['second']} (plus 1 later commit: {prose}, a runbook line)"
     result = _run(repo, _BLOCK.format(sha=sha))
     assert result.returncode == 0, result.stderr
+
+
+def test_refuses_a_later_code_commit_named_on_the_line(repo):
+    """`second` changes a file that is not Markdown, so it needs a round of its own."""
+    sha = f"{repo['first']} (plus 1 later commit: {repo['second']}, round 3's fix)"
+    result = _run(repo, _BLOCK.format(sha=sha))
+    assert result.returncode == 1
+    assert "change more than Markdown" in result.stderr
+    assert f"{repo['second'][:7]}" in result.stderr
 
 
 def test_a_later_commit_named_outside_the_line_does_not_count(repo):
@@ -215,17 +234,14 @@ def test_refuses_a_verified_at_commit_off_the_branch_or_before_the_review(repo, 
 
 def test_accepts_a_verified_at_commit_after_the_reviewed_one(repo):
     """The verification pass may run at a later commit than the last round read."""
-    body = (
-        _BLOCK.format(sha=repo["first"])
-        .replace(
-            f"- Reviewed at: {repo['first']} ",
-            f"- Reviewed at: {repo['first']} "
-            f"(plus 1 later commit: {repo['second']} a runbook typo) ",
-            1,
-        )
-        .replace(f"- Verified at: {repo['first']} ", f"- Verified at: {repo['second']} ", 1)
+    prose = _prose_commit(repo)
+    body = _BLOCK.format(sha=repo["second"]).replace(
+        f"- Reviewed at: {repo['second']} ",
+        f"- Reviewed at: {repo['second']} (plus 1 later commit: {prose} a runbook typo) ",
+        1,
     )
-    assert f"- Verified at: {repo['second']} " in body
+    body = body.replace(f"- Verified at: {repo['second']} ", f"- Verified at: {prose} ", 1)
+    assert f"- Verified at: {prose} " in body
     result = _run(repo, body)
     assert result.returncode == 0, result.stderr
 

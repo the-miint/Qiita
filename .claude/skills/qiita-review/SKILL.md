@@ -49,7 +49,9 @@ Agent(subagent_type: "qiita-reviewer",
 
 **Between rounds — disposition, then fix.**
 
-Give every finding exactly one disposition, and write it into the ledger:
+Give every finding exactly one disposition, and write it into the ledger. That covers
+the findings of a human or outside review of the branch too: each one enters the
+ledger like the reviewer's, and none leaves it without a disposition:
 
 | Disposition | Means | Next |
 |---|---|---|
@@ -62,7 +64,9 @@ Then apply the fixes and run the verification pass below on the result. A round 
 ships unfixed test failures into the next review wastes it.
 
 **A decline answers the rule.** A decline of a `[strong]` bullet names which of the
-bullet's conditions does not hold here. These reasons do not:
+bullet's conditions does not hold here. Every decline, a `[soft]` or `outside the rule
+set` one included, answers the consequence the finding names (a token overwritten, a
+500 returned), not only where the code or the step sits. These reasons do not:
 
 - "predates this PR", for a line the PR adds or moves;
 - "documented", for a side effect that cannot be undone;
@@ -109,17 +113,19 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    rollup or gate: the same fixture through the base and the branch, with a control.
    For a route, refusal or gate, the fixture covers each kind of caller that it
    tells apart (each role it names, and an owner or creator, a reader or a caller
-   with no access where it treats them differently) and an id that does not
-   exist. Every answer that changes is either in the changelog entry or a bug, and
-   every answer that the changelog, the checklist or a comment states is the one
-   measured.
+   with no access where it treats them differently), and each of those callers
+   also asks for an id that does not exist. Every answer that changes is either in
+   the changelog entry or a bug, and every answer that the changelog, the checklist
+   or a comment states is the one measured, for every caller the sentence covers:
+   an unqualified "is a 404" covers them all.
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
    deploy host, its data or an account you lack may stay under `Not probed`. A
    `git merge-tree` the reviewer's overlapping-open-PRs check asks for is one of
    these.
 
-Write what ran into the ledger: the sha, the test files or tiers and their counts,
+Write what ran into the ledger: the sha, each command as it was run and the counts
+it printed,
 each mutation and the test that failed for it, each behavior diff and what changed,
 each probe and its result. A finding a step turns
 up is a finding of this round, with the same dispositions as the reviewer's.
@@ -247,7 +253,7 @@ included:
 ## Reviewer loop
 
 - Reviewed at: <short sha of the last commit a round read> · rounds: <N> · stopped: <which stop rule>
-- Verified at: <short sha> · <tests run (files or tiers), with passed/failed/skipped> · mutations: <N, each failed a test> · behavior diffs: <N> · probes: <N>
+- Verified at: <short sha> · <each test command as run, with passed/failed/skipped> · mutations: <N, each failed a test> · behavior diffs: <N> · probes: <N>
 - Fixed: <count>
   - <what, `path`> — outside the PR's subject, <its commit shas>
 - Declined:
