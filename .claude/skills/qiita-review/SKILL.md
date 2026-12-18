@@ -178,6 +178,12 @@ Then stop when any of these holds, and say which one in your summary:
 - **Diminishing returns.** The findings are real but minor, and each round is
   returning less than the last. Say so plainly and stop; you do not need a rule's
   permission.
+- **Only internal wording is left.** Every open finding is the wording of a
+  docstring, a code comment or a test name, and none of them misstates what a route,
+  a refusal or a job does for a user or an operator. Record each as `declined`, with
+  "internal wording" as the reason, and stop. Wording in a doc, a runbook, the
+  changelog, the checklist, help text or an error detail is not internal: someone
+  outside the code acts on it.
 
 A stop is not a pass. End with what remains open and why, so the human reviewer
 inherits the ledger rather than re-deriving it.
@@ -214,8 +220,9 @@ Open: 1 deferred (#N), 0 needs-probe.
 ## Always end with the deferred list, in prose
 
 **When you stop, the last thing you write is a plain-language list of everything left
-open** — every `deferred` finding, every unrun `needs-probe`, and anything you
-declined that a human might reasonably re-decide. This is not optional and it is not
+open** — every `deferred` finding, every unrun `needs-probe`, every finding declined
+as internal wording, and anything else you declined that a human might reasonably
+re-decide. This is not optional and it is not
 the per-round table above: the table tracks convergence, this hands over the work.
 
 The reader is deciding what to do next, so write it for someone who has not read the
