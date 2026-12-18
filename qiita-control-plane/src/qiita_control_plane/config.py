@@ -293,10 +293,10 @@ class Settings:
     # than admitting an arbitrary absolute path.
     path_ingest_roots: tuple[Path, ...] = ()
     # Contact email rendered on the public landing page (`GET /`) as the
-    # destination for both the "request access" and "need help" mailto
-    # links. Required at boot so the landing page never ships with a
-    # placeholder; validated as a minimal `local@domain` shape since the
-    # only real test is whether mail can be delivered to it. Optional in
+    # destination for its "need help" mailto link. Required at boot so the
+    # landing page never ships with a placeholder; validated as a minimal
+    # `local@domain` shape since the only real test is whether mail can be
+    # delivered to it. Optional in
     # the dataclass shape so tests that don't exercise the landing page
     # don't have to set it; required by from_env(). The landing route is
     # the only consumer — `None` is safe everywhere else in the codebase.

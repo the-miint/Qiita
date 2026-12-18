@@ -31,6 +31,7 @@ from qiita_common.models import (
     ReferenceStatus,
     ResourceOverride,
     ScopeTargetKind,
+    Tier,
     WorkTicket,
     WorkTicketCreateRequest,
     WorkTicketFollowOn,
@@ -46,9 +47,12 @@ from .actions.reference import (
     transition_reference_status,
 )
 from .auth.guards import (
+    OwnedResourceRefusal,
+    classify_owned_resource_refusal,
+    filter_studies_caller_can_read,
+    raise_for_owned_resource_refusal,
     require_caller_has_admin_on_all_studies,
     resource_not_found_detail,
-    resource_not_owned_detail,
 )
 from .auth.principal import HumanUser, Principal, ServiceAccount
 from .config import Settings
@@ -56,9 +60,10 @@ from .dispatch import schedule_dispatch
 from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
+from .repositories.alignment_definition import list_pool_prep_sample_idxs
 from .repositories.prep_sample import (
+    fetch_active_study_idxs_by_prep_sample_idx,
     fetch_active_study_idxs_for_prep_sample,
-    fetch_active_study_idxs_for_sequenced_pool,
 )
 from .repositories.reference_handle import reference_label
 from .repositories.reference_index import active_krepp_build
@@ -371,31 +376,51 @@ def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[
 async def _check_sequenced_pool_access(
     pool: asyncpg.Pool, *, sequenced_pool_idx: int, caller: Principal
 ) -> None:
-    """Admit the pool's creator, or a caller with Tier.ADMIN (or owner) on every
-    study the pool's non-retired prep_samples are linked to; wet_lab_admin+
-    bypass. 404 for a pool that does not exist; 403 for one whose prep_samples
-    are linked to no study, unless the caller created it.
+    """Admit wet_lab_admin+, the pool's creator, or a caller with Tier.ADMIN (or
+    owner) on every study the pool's active members (`list_pool_prep_sample_idxs`,
+    the samples a pool job reads) are linked to. 404 for an unknown pool.
 
-    Unlike `_check_prep_sample_study_access`, a target with no linked study is
-    refused: the creator is the one caller who answers for an unlinked pool, and
-    a public default on a linked study admits reads, not jobs."""
+    Every other refusal is the one 403 that names only the pool the caller sent:
+    naming the study they lack would tell them which study a pool they cannot read
+    belongs to. A pool with no linked study admits only its creator, and a study's
+    `public` default does not count: it admits reads of the study's data, not jobs
+    that write results over it. The study gate counts every linked study, so the
+    link lookup is uncapped.
+
+    Policy is "caller had access at submit time", as for
+    `_check_prep_sample_study_access`: the reads run on the pool, outside the
+    work_ticket INSERT, so a link or grant racing with the gate decides arbitrarily.
+    """
     if caller.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         return
-    created_by_idx = await fetch_sequenced_pool_created_by(pool, sequenced_pool_idx)
-    if created_by_idx is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=resource_not_found_detail("sequenced_pool", sequenced_pool_idx),
-        )
-    if created_by_idx == caller.principal_idx:
+    refusal = classify_owned_resource_refusal(
+        await fetch_sequenced_pool_created_by(pool, sequenced_pool_idx),
+        retired=False,
+        caller_idx=caller.principal_idx,
+        bypasses_ownership=False,
+    )
+    if refusal is None:
         return
-    study_idxs = await fetch_active_study_idxs_for_sequenced_pool(pool, sequenced_pool_idx)
-    if not study_idxs:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=resource_not_owned_detail("sequenced_pool", sequenced_pool_idx),
+    if refusal is not OwnedResourceRefusal.NOT_OWNED:
+        raise_for_owned_resource_refusal(
+            refusal, resource_label="sequenced_pool", resource_idx=sequenced_pool_idx
         )
-    await require_caller_has_admin_on_all_studies(pool, caller=caller, study_idxs=study_idxs)
+    members = await list_pool_prep_sample_idxs(pool, sequenced_pool_idx)
+    links = await fetch_active_study_idxs_by_prep_sample_idx(pool, members)
+    study_idxs = {study_idx for studies in links.values() for study_idx in studies}
+    admin_studies = await filter_studies_caller_can_read(
+        pool,
+        caller=caller,
+        study_idxs=study_idxs,
+        min_tier=Tier.ADMIN,
+        bypass_role=SystemRole.WET_LAB_ADMIN,
+    )
+    if not study_idxs or admin_studies != study_idxs:
+        raise_for_owned_resource_refusal(
+            OwnedResourceRefusal.NOT_OWNED,
+            resource_label="sequenced_pool",
+            resource_idx=sequenced_pool_idx,
+        )
 
 
 async def _check_prep_sample_study_access(

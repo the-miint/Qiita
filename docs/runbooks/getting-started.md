@@ -28,7 +28,9 @@ extraction blanks (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
 paths, and its protocol numbers. You need an account: on qiita-miint anyone can
-create one from the sign-in page that `qiita login` opens (step 0). Logging in
+create one from the sign-in page that `qiita login` opens (step 0), and verify
+its email; if `qiita login` does not finish, run it again once the email is
+verified. Logging in
 goes through your site's identity provider, which has to give Qiita your email
 address.
 
