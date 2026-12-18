@@ -152,7 +152,7 @@ async def test_a_link_opens_the_prep_sample_to_the_group_study_only(role_keyed_c
 
     assert (resp.status_code, resp.json()) == (
         201,
-        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": []},
+        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": [], "not_shareable": 0},
     )
     assert await _linked_studies(db, w["ps_1"]) == sorted([w["agg"], w["group"]])
     assert await _reader_status(reader, w["ps_1"]) == 404
@@ -170,7 +170,12 @@ async def test_linking_again_is_200_and_already_linked(role_keyed_clients, world
 
     assert (resp.status_code, resp.json()) == (
         201,
-        {"linked": [w["ps_2"]], "already_linked": [w["ps_1"]], "not_in_study": []},
+        {
+            "linked": [w["ps_2"]],
+            "already_linked": [w["ps_1"]],
+            "not_in_study": [],
+            "not_shareable": 0,
+        },
     )
     again = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_2"]])
     assert (again.status_code, again.json()["already_linked"]) == (200, [w["ps_2"]])
@@ -198,6 +203,7 @@ async def test_a_pool_links_the_samples_whose_biosample_is_in_the_study(role_key
             "linked": sorted([w["ps_1"], w["ps_2"]]),
             "already_linked": [],
             "not_in_study": [w["ps_3"]],
+            "not_shareable": 0,
         },
     )
     assert await _linked_studies(db, w["ps_3"]) == [w["agg"]]
@@ -250,15 +256,16 @@ async def test_a_study_admin_must_be_admin_where_the_prep_sample_already_is(
 
 async def test_a_pool_leaves_out_what_the_caller_may_not_link(role_keyed_clients, world):
     """The regular user, `admin` on S and nothing on AGG, links the pool: every
-    prep_sample is AGG's, so none is linked or listed, ps_3 included. As `admin` on
-    AGG too, they get the wet lab admin's answer."""
+    prep_sample is AGG's, so none is linked or named, ps_3 included, and all three
+    are counted under not_shareable. As `admin` on AGG too, they get the wet lab
+    admin's answer."""
     db, w = role_keyed_clients["pool"], world
 
     resp = await _link(role_keyed_clients["user"], w["group"], sequenced_pool_idx=w["pool_idx"])
 
     assert (resp.status_code, resp.json()) == (
         200,
-        {"linked": [], "already_linked": [], "not_in_study": []},
+        {"linked": [], "already_linked": [], "not_in_study": [], "not_shareable": 3},
     )
     await seed_study_access(
         db,
@@ -289,7 +296,12 @@ async def test_a_retired_prep_sample_is_refused_by_name_and_left_out_of_a_pool(
     )
     assert (by_pool.status_code, by_pool.json()) == (
         201,
-        {"linked": [w["ps_1"]], "already_linked": [], "not_in_study": [w["ps_3"]]},
+        {
+            "linked": [w["ps_1"]],
+            "already_linked": [],
+            "not_in_study": [w["ps_3"]],
+            "not_shareable": 0,
+        },
     )
 
 

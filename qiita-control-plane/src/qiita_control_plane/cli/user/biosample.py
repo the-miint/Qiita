@@ -156,7 +156,21 @@ def _handle_prep_sample_bulk_link(args: argparse.Namespace, parser: argparse.Arg
         link_request=link_request,
         column=PREP_SAMPLE_LINK_COLUMN,
         noun="prep_samples",
+        on_response=_warn_not_shareable,
     )
+
+
+def _warn_not_shareable(link_response: dict) -> None:
+    """Say on stderr how many of a pool's prep_samples the caller may not link,
+    which the answer counts without naming."""
+    count = link_response.get("not_shareable", 0)
+    if count:
+        print(
+            f"warning: {count} prep_sample(s) on this pool were left out: you may not"
+            " share them, because you are not admin on a study they are linked to."
+            " A wet_lab_admin, or an admin of those studies, can link them.",
+            file=sys.stderr,
+        )
 
 
 def _post_bulk_link(
@@ -167,10 +181,12 @@ def _post_bulk_link(
     link_request: BaseModel,
     column: str,
     noun: str,
+    on_response: Callable[[dict], None] | None = None,
 ) -> int:
     """Send a study's bulk-link request to `path` (a PATH_*_BULK_LINK_BY_STUDY under
     the /study prefix) and print the route's answer. Each refused item is labeled
-    as `column` holds it, and the advice names the items as `noun`."""
+    as `column` holds it, and the advice names the items as `noun`. `on_response`,
+    when given, sees the answer before it is printed."""
 
     def _run(token: str) -> dict | list:
         _common.resolve_study_idx(args, parser, args.base_url, token)
@@ -184,6 +200,8 @@ def _post_bulk_link(
             label_for=lambda value: f"{column}={value}",
             advice=f"nothing was linked; fix these {noun} and re-run.",
         )
+        if on_response is not None:
+            on_response(link_response)
         return link_response
 
     return _common.run_http_subcommand(_run)

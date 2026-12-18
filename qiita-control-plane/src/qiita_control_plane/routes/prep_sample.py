@@ -437,8 +437,9 @@ async def link_prep_samples_bulk(
 
     `sequenced_pool_idx` takes the pool's non-retired prep_samples that the caller
     may share and whose biosample is linked to the study, and lists the shareable
-    rest under `not_in_study`. Prep_samples the caller may not share are left out of
-    both. 404 on an unknown pool.
+    rest under `not_in_study`. Prep_samples the caller may not share are counted
+    under `not_shareable`, not named, so a study admin learns how many there are but
+    not which. 404 on an unknown pool.
 
     Either way, a prep_sample whose link to the study is retired is a 422. 201 when
     any link was created; 200 when every prep_sample was already linked.
@@ -552,7 +553,11 @@ async def link_prep_samples_bulk(
 
     if not linked:
         response.status_code = 200
+    not_shareable = 0 if body.prep_sample_idx is not None else len(candidates) - len(shareable)
     link_response = PrepSampleBulkLinkResponse(
-        linked=linked, already_linked=not_linked_now, not_in_study=not_in_study
+        linked=linked,
+        already_linked=not_linked_now,
+        not_in_study=not_in_study,
+        not_shareable=not_shareable,
     )
     return link_response

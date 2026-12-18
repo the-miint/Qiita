@@ -82,10 +82,13 @@ class PrepSampleBulkLinkResponse(BaseModel):
     were linked by this request, `already_linked` were linked before it. Under
     `sequenced_pool_idx`, `not_in_study` lists the pool's non-retired prep_samples,
     of those the caller may link, left out because their biosample is not linked to
-    the study; it is always empty for a request that names its prep_samples."""
+    the study, and `not_shareable` counts the pool's non-retired prep_samples the
+    caller may not link, which are left out unnamed. Both are empty for a request
+    that names its prep_samples, whose refusals list each one."""
 
     model_config = ConfigDict(extra="forbid")
 
     linked: list[int]
     already_linked: list[int]
     not_in_study: list[int]
+    not_shareable: Annotated[int, Field(ge=0)]
