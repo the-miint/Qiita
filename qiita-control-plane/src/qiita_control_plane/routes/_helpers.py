@@ -4,6 +4,7 @@ Centralizing them keeps response wording consistent across parallel
 endpoints — same input shape, same on-the-wire output.
 """
 
+import base64
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,10 +21,12 @@ from qiita_common.models import (
     STUDY_FIELD_IDX_ATTR,
     AlignmentDefinitionStatus,
     AllOrNothingFailure,
+    DecisionProvenance,
     DefinitionGroupRefusal,
     DefinitionKind,
     DeprecatedUpstream,
     DeprecationRefusal,
+    DoGetTicketResponse,
     GlobalFieldTermsRefusal,
     IdxsListResponse,
     LookupReturnKey,
@@ -65,6 +68,7 @@ from ..auth.guards import (
     tier_at_least,
 )
 from ..auth.principal import HumanUser, Principal
+from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_read_masked
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -128,7 +132,12 @@ from ..repositories.exported_entity import (
     fetch_export_entity_ids_by_idx,
     require_export_entity_id,
 )
-from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
+from ..repositories.exported_processing import mint_exported_mask_processing
+from ..repositories.mask_definition import (
+    MaskDefinitionDeprecated,
+    MaskDefinitionNotFound,
+    MaskHasLiveWork,
+)
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
 from ..runner._reference import _resolve_reference_index_path
@@ -385,22 +394,6 @@ def deprecated_upstream_read(
             "deprecated_upstreams": [u.model_dump(mode="json") for u in upstreams],
         },
     )
-
-
-async def refuse_deprecated_mask_read(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection, mask_idx: int
-) -> NoReturn:
-    """`deprecated_read`'s 409 for a mask that a mint found deprecated without
-    `include_deprecated` (`MaskDefinitionDeprecated`)."""
-    row = await fetch_mask_definition_by_idx(pool_or_conn, mask_idx)
-    deprecated_read(
-        kind=DefinitionKind.MASK,
-        idx=mask_idx,
-        deprecated=True,
-        deprecation_reason=None if row is None else row["deprecation_reason"],
-        include_deprecated=False,
-    )
-    raise AssertionError("deprecated_read returned for a deprecated mask without the flag")
 
 
 @dataclass(frozen=True)
@@ -2271,6 +2264,67 @@ def gate_roster_narrowing_idx(caller: HumanUser) -> int | None:
 # `truncated` above it; the export roster refuses instead, because its caller writes one
 # file set from the whole roster.
 GATE_ROSTER_HARD_CAP = 100_000
+
+
+MSG_MASK_NOT_FOUND = "Mask definition not found"
+
+
+async def mint_mask_handles(
+    pool: asyncpg.Pool,
+    mask_idxs: Iterable[int],
+    *,
+    caller: HumanUser,
+    include_deprecated: bool,
+    while_reading: str,
+) -> dict[int, str]:
+    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask
+    that a read came from, for a read that hands out no `QM` under them. Each mint
+    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated
+    or deleted since the read's snapshot is a 409 naming `while_reading`. A 409 on a
+    later mask leaves the earlier masks' handles minted, and a retry reuses them.
+    Each caller states where it runs this relative to its own refusals."""
+    handles: dict[int, str] = {}
+    for m in sorted(set(mask_idxs)):
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                row = await mint_exported_mask_processing(
+                    conn,
+                    mask_idx=m,
+                    created_by_idx=caller.principal_idx,
+                    include_deprecated=include_deprecated,
+                )
+        except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"mask {m} changed while {while_reading}; retry: {exc}",
+            ) from exc
+        handles[m] = row["export_processing_id"]
+    return handles
+
+
+def sign_read_masked_ticket(
+    *,
+    prep_sample_idx: int,
+    mask_idx: int,
+    signing_key: bytes,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    decisions: DecisionProvenance | None = None,
+) -> DoGetTicketResponse:
+    """A route's `read_masked` DoGet ticket (`auth.tickets.sign_read_masked`), at the
+    route's own TTL. What the signer refuses, a non-positive idx or an unknown or
+    repeated column, is a 422."""
+    try:
+        ticket_bytes = sign_read_masked(
+            prep_sample_idx=prep_sample_idx,
+            mask_idx=mask_idx,
+            columns=columns,
+            secret=signing_key,
+            ttl_seconds=ttl_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode(), decisions=decisions)
 
 
 def cap_rows[T](rows: list[T], cap: int) -> tuple[list[T], bool]:

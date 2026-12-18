@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from qiita_common.api_paths import (
     LOOPBACK_HOST,
     PATH_ADMIN_PREFIX,
@@ -60,14 +60,18 @@ from qiita_common.auth_constants import (
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.loopback_http import LoopbackHTTPServer
 from qiita_common.models import (
+    BIOSAMPLE_EXPORT_PREFIX,
     EXPORT_ENTITY_ID,
     IDX_KEY,
     INCLUDE_DEPRECATED_FLAG,
+    STUDY_EXPORT_PREFIX,
     AllOrNothingFailure,
+    BiosampleExportEntityId,
     DefinitionKind,
     NaturalKeyLookupResponse,
     PrincipalLookupRequest,
     PrincipalLookupResponse,
+    StudyExportEntityId,
     StudyLookupRequest,
     flags_admitting_deprecated_upstream,
 )
@@ -645,6 +649,30 @@ def patch_with_if_match(base_url: str, token: str, path: str, body: dict) -> dic
 
 def whoami(base_url: str, token: str) -> dict:
     return call("GET", base_url, token, "/auth/whoami")
+
+
+def handle_metavar(prefix: str) -> str:
+    """How a usage line spells a public handle with `prefix`."""
+    return f"{prefix}<n>"
+
+
+def handle_arg(handle_type: object, prefix: str) -> Callable[[str], str]:
+    """argparse `type=` for a public handle: `<prefix><digits>`, checked against the
+    handle's model type (`StudyExportEntityId`, ...) so the CLI and the route accept
+    the same spellings."""
+    adapter = TypeAdapter(handle_type)
+
+    def parse(value: str) -> str:
+        try:
+            return adapter.validate_python(value)
+        except ValidationError:
+            raise argparse.ArgumentTypeError(f"expected {prefix}<digits>, got {value!r}") from None
+
+    return parse
+
+
+study_handle_arg = handle_arg(StudyExportEntityId, STUDY_EXPORT_PREFIX)
+biosample_handle_arg = handle_arg(BiosampleExportEntityId, BIOSAMPLE_EXPORT_PREFIX)
 
 
 def lookup_email_arg(value: str) -> str:

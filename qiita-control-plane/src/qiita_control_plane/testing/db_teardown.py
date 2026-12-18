@@ -61,6 +61,7 @@ SWEEP_TIERS = (
         ("exported_entity", (("biosample_idx", BIOSAMPLE), ("study_idx", STUDY))),
         ("exported_feature", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("exported_identifier", (("prep_sample_idx", PREP_SAMPLE),)),
+        ("exported_prep_sample", (("prep_sample_idx", PREP_SAMPLE),)),
         ("feature_genome", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("genome_derivation", (("genome_idx", GENOME_OF_PREP_SAMPLE),)),
         ("mask_sample", (("prep_sample_idx", PREP_SAMPLE),)),
@@ -282,6 +283,28 @@ async def assert_entity_graph_swept(
             raise EntityGraphNotSweptError(table, column, surviving)
 
 
+# The published-handle tables whose rows a prep_sample delete retires and detaches
+# (ON DELETE SET NULL), naming the biosample by its QB instead.
+DETACHING_HANDLE_TABLES = ("exported_identifier", "exported_prep_sample")
+
+
+async def _delete_detached_handles(pool: _Executor, biosample_idxs: list[int]) -> None:
+    """Delete the retired handles (`QM`, `QL`) of prep_samples deleted outside the
+    sweep (a pool delete, a cascade) that were of these biosamples. Such a row has no
+    prep_sample_idx left to sweep by; it names its biosample by the `QB`
+    (`named_biosample_export_entity_id`), so this runs before the tier that deletes
+    `exported_entity`."""
+    for table in DETACHING_HANDLE_TABLES:
+        await pool.execute(
+            f"DELETE FROM qiita.{table} h"
+            "  USING qiita.exported_entity ee"
+            " WHERE h.prep_sample_idx IS NULL"
+            "   AND ee.biosample_idx = ANY($1::bigint[])"
+            "   AND h.named_biosample_export_entity_id = ee.export_entity_id",
+            biosample_idxs,
+        )
+
+
 async def teardown_entity_graph(
     pool: _Executor,
     *,
@@ -307,6 +330,7 @@ async def teardown_entity_graph(
     # Resolved up front: the tier that deletes qiita.genome runs below, and the
     # genome-keyed tables cannot be matched once it has.
     idxs[GENOME_OF_PREP_SAMPLE] = await _fetch_genome_idxs(pool, idxs[PREP_SAMPLE])
+    await _delete_detached_handles(pool, idxs[BIOSAMPLE])
     for tier in SWEEP_TIERS:
         for table, keys in tier:
             await _sweep_table(pool, table, keys, idxs)

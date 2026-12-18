@@ -28,10 +28,12 @@ class SampleResolutionState(StrEnum):
 
 class SampleResolutionReason(StrEnum):
     """Why a prep_sample is `incomplete` or `not_processed`. Each code but
-    `no_syndna_counts` is set at one site in `qiita_control_plane.definition_resolver`,
-    whose docstring says when. `no_syndna_counts` is set by the SynDNA count export
-    (`routes/read_masked.py`, `get_syndna_read_count_route`), whose docstring says
-    when."""
+    `no_syndna_counts` and `no_usable_accession` is set at one site in
+    `qiita_control_plane.definition_resolver`, whose docstring says when.
+    `no_syndna_counts` is set by the SynDNA count export (`routes/read_masked.py`,
+    `get_syndna_read_count_route`), and `no_usable_accession` by the masked-read export
+    roster (`routes/read_masked_export.py`, `get_masked_read_export_roster`), whose
+    docstrings say when."""
 
     # incomplete
     IN_PROGRESS = "in_progress"
@@ -47,6 +49,7 @@ class SampleResolutionReason(StrEnum):
     UPSTREAM_NO_RUN = "upstream_no_run"
     NO_DATA = "no_data"
     NO_SYNDNA_COUNTS = "no_syndna_counts"
+    NO_USABLE_ACCESSION = "no_usable_accession"
 
 
 class DefinitionGroupRefusal(StrEnum):
@@ -190,6 +193,44 @@ class DefinitionGroupResolveRequest(BaseModel):
     include_deprecated_upstream: bool = False
 
 
+def _describe_resolution(
+    subject: str,
+    resolution: SampleResolution | PublicSampleResolution,
+    work_ticket_idx: int | None,
+) -> str:
+    """One line for a resolution: `subject`, the state and reason, the member that
+    they are about, the ticket that it waits on and the upstream that a reason
+    names, each when known."""
+    line = f"{subject}: {resolution.state.value}"
+    if resolution.reason is not None:
+        line += f" ({resolution.reason.value})"
+    if resolution.definition_idx is not None:
+        line += f", {resolution.definition_kind.value} {resolution.definition_idx}"
+    if work_ticket_idx is not None:
+        line += f", work_ticket {work_ticket_idx}"
+    if resolution.upstream_kind is not None:
+        line += f", upstream {resolution.upstream_kind.value} {resolution.upstream_definition_idx}"
+    return line
+
+
+class PublicSampleResolution(BaseModel):
+    """A `SampleResolution` as a route sends it to a caller who named the prep_sample
+    by a public handle (`SampleResolution.public`): without the prep_sample's idx or a
+    work ticket's. Each field means what it does on `SampleResolution`."""
+
+    state: SampleResolutionState
+    definition_kind: DefinitionKind
+    definition_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+    mask_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+    reason: SampleResolutionReason | None = None
+    upstream_kind: DefinitionKind | None = None
+    upstream_definition_idx: Annotated[int | None, Field(default=None, gt=0)] = None
+
+    def describe(self, subject: str) -> str:
+        """One line for a person about `subject`, the prep_sample's public name."""
+        return _describe_resolution(subject, self, None)
+
+
 class SampleResolution(BaseModel):
     """One prep_sample's resolution.
 
@@ -224,19 +265,19 @@ class SampleResolution(BaseModel):
         return self
 
     def describe(self, *, ticket: bool = True) -> str:
-        """One line for a person: the prep_sample, its state and reason, the member
-        they are about, the ticket it waits on (unless `ticket` is false) and the
-        upstream a reason names, each when known."""
-        line = f"prep_sample {self.prep_sample_idx}: {self.state.value}"
-        if self.reason is not None:
-            line += f" ({self.reason.value})"
-        if self.definition_idx is not None:
-            line += f", {self.definition_kind.value} {self.definition_idx}"
-        if ticket and self.work_ticket_idx is not None:
-            line += f", work_ticket {self.work_ticket_idx}"
-        if self.upstream_kind is not None:
-            line += f", upstream {self.upstream_kind.value} {self.upstream_definition_idx}"
-        return line
+        """One line for a person about the prep_sample (`_describe_resolution`), with
+        the ticket that it waits on unless `ticket` is false."""
+        return _describe_resolution(
+            f"prep_sample {self.prep_sample_idx}",
+            self,
+            self.work_ticket_idx if ticket else None,
+        )
+
+    def public(self) -> PublicSampleResolution:
+        """This resolution without the prep_sample's idx or a work ticket's."""
+        return PublicSampleResolution.model_validate(
+            self.model_dump(exclude={"prep_sample_idx", "work_ticket_idx"})
+        )
 
 
 class DefinitionGroupResolveResponse(BaseModel):

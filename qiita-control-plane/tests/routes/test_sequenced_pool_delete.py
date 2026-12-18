@@ -74,9 +74,10 @@ def _install_settings(app):
     )
 
 
-async def _seed_pool_with_sample(pool, owner_idx):
+async def _seed_pool_with_sample(pool, owner_idx, *, biosample_accession=None):
     """Seed a full study → biosample → prep_sample → run → pool →
-    sequenced_sample chain plus the two study links the triggers need.
+    sequenced_sample chain plus the two study links the triggers need, the
+    biosample with `biosample_accession` when given.
 
     Returns a dict of every idx so the cascade's per-table effects can be
     asserted and a blocked delete can still be torn down."""
@@ -84,7 +85,7 @@ async def _seed_pool_with_sample(pool, owner_idx):
         pool, owner_idx=owner_idx, title=f"pool-del-{secrets.token_hex(4)}"
     )
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
-        pool, owner_idx=owner_idx
+        pool, owner_idx=owner_idx, biosample_accession=biosample_accession
     )
     # biosample_to_study is required for the prep_sample_to_study
     # reject_without_biosample_link trigger to pass.
@@ -302,11 +303,6 @@ async def test_delete_pool_retires_its_published_identifiers(
             (None, mask_idx),
         ]
     finally:
-        # The retired row's prep_sample_idx is NULL, so the prep_sample-keyed sweep cannot reach it.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.exported_identifier WHERE idx = ANY($1::bigint[])",
-            [h["idx"] for h in handles],
-        )
         await _cleanup(postgres_pool, ids)
         await postgres_pool.execute(
             "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1", alignment_idx
@@ -314,6 +310,46 @@ async def test_delete_pool_retires_its_published_identifiers(
         await postgres_pool.execute(
             "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx
         )
+
+
+async def test_delete_pool_retires_its_prep_sample_handles(
+    admin_client, postgres_pool, human_admin_session
+):
+    """A prep_sample deleted with its pool keeps its `QL`, retired, with its
+    biosample's accession and `QB`."""
+    accession = f"SAMEA{secrets.randbelow(10**9)}"
+    ids = await _seed_pool_with_sample(
+        postgres_pool, human_admin_session["principal_idx"], biosample_accession=accession
+    )
+    entity = await postgres_pool.fetchval(
+        "SELECT export_entity_id FROM qiita.exported_entity WHERE biosample_idx = $1",
+        ids["biosample_idx"],
+    )
+    handle = await postgres_pool.fetchrow(
+        "SELECT idx, export_prep_sample_id FROM qiita.exported_prep_sample"
+        " WHERE prep_sample_idx = $1 AND NOT retired",
+        ids["prep_sample_idx"],
+    )
+    assert handle is not None
+    try:
+        resp = await admin_client.delete(_url(ids))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["prep_sample_deleted"] == 1
+
+        row = await postgres_pool.fetchrow(
+            "SELECT export_prep_sample_id, retired, prep_sample_idx,"
+            "       named_biosample_accession, named_biosample_export_entity_id"
+            "  FROM qiita.exported_prep_sample WHERE idx = $1",
+            handle["idx"],
+        )
+        assert row["export_prep_sample_id"] == handle["export_prep_sample_id"]
+        assert row["retired"] and row["prep_sample_idx"] is None
+        assert (row["named_biosample_accession"], row["named_biosample_export_entity_id"]) == (
+            accession,
+            entity,
+        )
+    finally:
+        await _cleanup(postgres_pool, ids)
 
 
 async def test_delete_pool_clears_completion_gate_rows(
@@ -996,11 +1032,11 @@ async def test_delete_pool_removes_the_assembly_genomes_its_samples_minted(
             is None
         )
     finally:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep
-        )
-        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
+        await _cleanup(postgres_pool, ids)
         await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
+        )
 
 
 async def test_delete_pool_refuses_when_a_reference_claims_an_assembly_genome(
@@ -1052,13 +1088,10 @@ async def test_delete_pool_refuses_when_a_reference_claims_an_assembly_genome(
         resp = await admin_client.delete(_url(ids) + "?force=true")
         assert resp.status_code == 200, resp.text
     finally:
-        # The successful delete above CASCADEs the membership row and takes the
-        # genome; this covers the path where the body failed before that.
-        await postgres_pool.execute(
-            "DELETE FROM qiita.feature_genome WHERE genome_idx = $1", genome_idx
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.assembly_membership WHERE prep_sample_idx = $1", prep
-        )
-        await postgres_pool.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
+        # The sweep reaches the genome and its rows through the prep_sample, when the
+        # body failed before the delete took them.
+        await _cleanup(postgres_pool, ids)
         await postgres_pool.execute("DELETE FROM qiita.feature WHERE feature_idx = $1", feature_idx)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", processing_idx
+        )
