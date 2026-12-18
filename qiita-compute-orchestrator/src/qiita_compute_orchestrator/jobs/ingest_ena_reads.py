@@ -434,7 +434,8 @@ def _unchecked_uncompared_copy(
     file, which shows the files are the ones ENA published, not that they hold every
     pair: read without it, the copy would have no check at all. `execute` refuses the
     copy before any file is fetched when the Portal does not list one non-empty
-    `fastq_md5` per FASTQ (miint then checks none of the run's files), and after the
+    `fastq_md5` per FASTQ (miint then reads at least one file unchecked: `verify_md5`,
+    https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences), and after the
     read when miint reports any other skip (`_md5_skipped`). `suggest_sra` adds the
     next step of naming SRA in the ticket."""
     next_step = (
@@ -474,8 +475,9 @@ def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
     by run accession, in one `read_ena` call, which miint searches in batches of runs
     (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its own.
     Identical rows for a run are one answer; more than one answer is
-    `_portal_rows_disagree`. An empty `fastq_md5` digest is not counted: miint checks no
-    file against it. Raises `duckdb.Error` when the Portal cannot be read."""
+    `_portal_rows_disagree`. An empty `fastq_md5` digest is not counted (miint checks no
+    file against one: `verify_md5`, linked above). Raises `duckdb.Error` when the Portal
+    cannot be read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
             "SELECT run_accession, read_count, base_count, library_layout, "
@@ -903,8 +905,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     raise _unchecked_uncompared_copy(
                         run_accession,
                         portal,
-                        "miint checks no file's md5 unless the Portal lists one non-empty "
-                        "fastq_md5 digest per FASTQ",
+                        "the Portal does not list one non-empty fastq_md5 digest per FASTQ, "
+                        "and miint reads at least one file of such a run without an md5 check",
                         suggest_sra=suggest_sra,
                     )
             except _SourceRefused as refusal:
