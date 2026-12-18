@@ -174,7 +174,7 @@ def test_refuses_a_base_branch_commit(repo):
 @pytest.mark.parametrize(
     "heading", ["Verified at:", "Fixed:", "Declined:", "Deferred:", "Not probed:"]
 )
-def test_refuses_a_block_missing_a_ledger_heading(repo, heading):
+def test_refuses_a_block_missing_a_required_line(repo, heading):
     body = _BLOCK.format(sha=repo["second"]).replace(f"- {heading}", "- Other:")
     result = _run(repo, body)
     assert result.returncode == 1

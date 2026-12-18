@@ -12,7 +12,7 @@ skill owns that loop. The rules, the trigger map, and the report format live in
 
 **You are the caller.** The reviewer is read-only by design: its instructions rule
 out running tests, running probes and editing files. Everything it hands back that requires
-*doing* — applying a fix, running `make test`, building a conda env for a
+*doing* — applying a fix, the verification pass below, building a conda env for a
 `[needs-probe]` — is yours.
 
 ## Every round gets its own reviewer
@@ -72,7 +72,7 @@ A reason resting on a fact ("the lists are short", "the service only returns the
 values") is a premise: check it (a query, a probe, a `grep`) before it enters the
 ledger, and cite what you ran.
 
-## The verification pass: run it, don't read it
+## The verification pass
 
 The reviewer reads; it never executes. A green CI run does not show that a new test
 can fail, and reading does not show what a route answers. So after every round's
@@ -90,17 +90,22 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
 2. **A mutation check of each new or changed test, and of each guard, filter or
    lock the diff adds.** Revert or invert the production line the test is said to
    pin, run that test file, and confirm a test fails; then restore the line. A test
-   that still passes pins nothing: fix the test, not the ledger. The reviewer's
-   **Mutation handoff** lists the pairs; add any it missed.
+   that still passes pins nothing: fix the test. If the line it reverts guards a
+   state no path reaches, remove the line instead (the reviewer's R4 "Mirror — don't
+   over-guard"); a surviving mutation is not declined. The reviewer's **Mutation
+   handoff** lists the pairs; add any it missed.
 3. **A behavior diff against the base** for every changed route, refusal, state,
    rollup or gate: the same fixture through the base and the branch, with a control.
    Every answer that changes is either in the changelog entry or a bug.
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
-   deploy host, its data or an account you lack may stay under `Not probed`.
+   deploy host, its data or an account you lack may stay under `Not probed`. A
+   `git merge-tree` the reviewer's overlapping-open-PRs check asks for is one of
+   these.
 
-Write what ran into the ledger: the sha, the tiers and their counts, each mutation
-and the test that failed for it, each probe and its result. A finding a step turns
+Write what ran into the ledger: the sha, the test files or tiers and their counts,
+each mutation and the test that failed for it, each behavior diff and what changed,
+each probe and its result. A finding a step turns
 up is a finding of this round, with the same dispositions as the reviewer's.
 
 **Round N+1 — a new agent, carrying the ledger in its prompt.** Three things, and
@@ -126,11 +131,13 @@ reviewer made — it did not make these calls and should not treat them as its o
 **There is no round cap. Stopping is your judgment, and you make the call.** Two
 things come first, at the sha you stop at:
 
-- **The verification pass has run there**, with every test passing and every
-  mutation failing a test. A stop rule describes what the reviewer read; it says
+- **The verification pass has run there**: every touched test that ran passed (one
+  not run carries its reason), and every mutation failed a test. A stop rule describes what the reviewer read; it says
   nothing about what was run.
-- **One fresh reviewer has read the whole branch**, unscoped, after the last fix. Scoped
-  rounds read what changed; this one reads how the changes fit together.
+- **One fresh reviewer has read the whole branch**, unscoped, after the last fix,
+  before the PR is opened. Scoped rounds read what changed; this one reads how the
+  changes fit together. A commit pushed after the PR is open gets a scoped round and
+  the verification pass, not another unscoped one.
 
 Then stop when any of these holds, and say which one in your summary:
 
@@ -156,8 +163,8 @@ The reviewer has its own, in the agent file. Yours:
 
 - **Scope the prompt — this is the lever.** A fresh reviewer is only expensive if you
   let it re-read the branch. Round 2+ names the changed paths and the rules still in
-  play, so it reads a slice. Independence costs one load of the agent file; it does not
-  have to cost a second full-branch pass.
+  play, so it reads a slice. Independence costs one load of the agent file. The one
+  unscoped round before the stop is the only other full-branch pass.
 - **The ledger is a token cut, not just bookkeeping.** A decline the reviewer can see
   is a decline it does not re-derive.
 - **Keep each reviewer short-lived.** A reviewer carried across rounds accumulates every
@@ -222,7 +229,7 @@ included:
 ## Reviewer loop
 
 - Reviewed at: <short sha of the last commit a round read> · rounds: <N> · stopped: <which stop rule>
-- Verified at: <short sha> · <tests run (files or tiers), with passed/failed/skipped> · mutations: <N, each failed a test> · probes: <N>
+- Verified at: <short sha> · <tests run (files or tiers), with passed/failed/skipped> · mutations: <N, each failed a test> · behavior diffs: <N> · probes: <N>
 - Fixed: <count>
   - <what, `path`> — outside the PR's subject, <its commit shas>
 - Declined:
@@ -248,7 +255,8 @@ included:
 - Under `Fixed:`, list only the `[outside-subject]` fixes; the count includes them.
   With none, the line is the count alone.
 - Under `Declined:`, each entry starts with the heading the reviewer reported its
-  finding under (`[strong] R9 copy-pasted parallel handler`), so a reader sees which
+  finding under, with the strength the agent file gives that bullet
+  (`[strong] R9 copy-pasted parallel handler`), so a reader sees which
   rule was set aside, and how strongly, without opening the reviewer file. List the
   `[strong]` entries first: they set aside a rule meant to be applied without asking.
   A finding from outside the rule set starts with `outside the rule set` and no

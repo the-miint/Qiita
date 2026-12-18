@@ -12,8 +12,8 @@
 # Passes when the 'no-agent-review' label is present, or when the description has a
 # "## Reviewer loop" section whose "Reviewed at:" line names one of the PR's own
 # commits, then names every commit the branch added after it, and whose
-# "Verified at" line and four ledger headings are present. It checks that the block
-# is there, points at this branch and accounts for every commit pushed since; it cannot check that the loop
+# "Verified at" line and four ledger headings are present. It checks that the
+# block is there, points at this branch and accounts for every commit pushed since; it cannot check that the loop
 # was run.
 set -euo pipefail
 
