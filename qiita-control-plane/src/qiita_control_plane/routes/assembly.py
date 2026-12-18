@@ -103,7 +103,7 @@ from ..repositories.assembly import (
     fetch_assembly_sample_state,
     fetch_assembly_sample_states,
 )
-from ..repositories.processing import fetch_processing_prep_samples
+from ..repositories.processing import ASSEMBLY_GATE, fetch_processing_prep_samples
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     GENOME_MAP_HARD_CAP,
@@ -563,6 +563,7 @@ async def list_assembly_export_roster(
         study_idx=study_idx,
         prep_sample_idx=prep_sample_idx,
         limit=GATE_ROSTER_HARD_CAP + 1,
+        gate=ASSEMBLY_GATE,
     )
     if len(rows) > GATE_ROSTER_HARD_CAP:
         raise HTTPException(

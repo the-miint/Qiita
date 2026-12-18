@@ -20,7 +20,12 @@ from typing import get_args
 
 import pytest
 import yaml
-from qiita_common.actions import NATIVE_MODULE_PREFIX, ActionDefinition, FlatBaselineResources
+from qiita_common.actions import (
+    NATIVE_MODULE_PREFIX,
+    ActionDefinition,
+    FlatBaselineResources,
+    context_schema_default,
+)
 
 from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 
@@ -324,20 +329,42 @@ def test_fastq_to_parquet_mem_covers_its_duckdb_limit_and_headroom():
         )
 
 
-def test_golay_demux_cpu_pins_duckdb_threads():
-    """`golay-demux`'s `golay_demux` step: baseline `cpu:` must equal
-    `golay_demux._DUCKDB_THREADS`.
+@pytest.mark.parametrize("workflow", ["golay-demux", "golay-demux-fastq"])
+def test_golay_demux_cpu_pins_duckdb_threads(workflow):
+    """The `golay_demux` step of `golay-demux` and `golay-demux-fastq`: baseline `cpu:`
+    must equal `golay_demux._DUCKDB_THREADS`.
 
     Its per-prep_sample writes run one at a time, each a sorted COPY at the at-rest zstd
     level, so the pool is what the step's cores are for, as on `fastq_to_parquet`'s pin
     above.
     """
     mod = importlib.import_module("qiita_compute_orchestrator.jobs.golay_demux")
-    for where, cpu in _baseline_cpu_every_version("golay-demux", "golay_demux"):
+    for where, cpu in _baseline_cpu_every_version(workflow, "golay_demux"):
         assert cpu == mod._DUCKDB_THREADS, (
             f"{where} baseline cpu={cpu} but "
             f"golay_demux._DUCKDB_THREADS={mod._DUCKDB_THREADS}; the pool is what the "
             "cores are for, so these must be changed together"
+        )
+
+
+@pytest.mark.parametrize("workflow", ["golay-demux", "golay-demux-fastq"])
+def test_golay_error_threshold_default_matches_the_job(workflow):
+    """Every version's `context_schema` default for `golay_error_threshold` must equal
+    `golay_demux.Inputs`' default.
+
+    The job's default is the one a ticket without its own threshold runs with (see
+    `golay_demux.Inputs`); a schema default that differs tells a submitter the wrong value.
+    """
+    mod = importlib.import_module("qiita_compute_orchestrator.jobs.golay_demux")
+    job_default = mod.Inputs.model_fields["golay_error_threshold"].default
+    yaml_paths = sorted(_WORKFLOWS_DIR.glob(f"{workflow}/*.yaml"))
+    assert yaml_paths, f"no workflow YAML under workflows/{workflow}/"
+    for yaml_path in yaml_paths:
+        action = ActionDefinition.model_validate(yaml.safe_load(yaml_path.read_text()))
+        declared = context_schema_default(action.context_schema, "golay_error_threshold")
+        assert declared == job_default, (
+            f"{yaml_path.relative_to(_REPO_ROOT)} declares golay_error_threshold default "
+            f"{declared!r} but golay_demux.Inputs' default is {job_default!r}"
         )
 
 

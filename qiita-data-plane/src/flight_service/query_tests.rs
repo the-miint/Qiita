@@ -1126,10 +1126,10 @@ fn build_query_assembly_membership_reaches_no_output_column() {
     );
 }
 
-/// A well-formed amplicon ticket: the cohort's runs over its prep_samples, and
-/// nothing else. Unlike an assembly run, BOTH columns are lists (a feature table
-/// pools many runs × prep_samples).
-fn amplicon_cohort_scope(processing: &[i64], preps: &[i64]) -> auth::TicketFilter {
+/// A well-formed stored-values ticket (amplicon, sylph): the cohort's runs over its
+/// prep_samples, and nothing else. Unlike an assembly run, BOTH columns are lists (a
+/// feature table pools many runs × prep_samples).
+fn stored_cohort_scope(processing: &[i64], preps: &[i64]) -> auth::TicketFilter {
     filter_of(&[
         (
             "processing_idx",
@@ -1149,7 +1149,7 @@ fn build_query_amplicon_sequence_resolves_the_cohort_through_the_visible_view() 
     // membership) is what keeps a blocked ASV's bytes out of the stream.
     let (sql, full) = build_query(
         "amplicon_sequence",
-        &amplicon_cohort_scope(&[7, 8], &[42, 43]),
+        &stored_cohort_scope(&[7, 8], &[42, 43]),
         &[],
         &[],
     )
@@ -1167,7 +1167,7 @@ fn build_query_amplicon_sequence_resolves_the_cohort_through_the_visible_view() 
 }
 
 #[test]
-fn build_query_amplicon_surfaces_reject_a_cohort_that_is_not_both_lists_alone() {
+fn build_query_stored_value_surfaces_reject_a_cohort_that_is_not_both_lists_alone() {
     // A non-empty but under-scoped filter must not reach the generic WHERE path:
     // `feature_idx` alone would name an ASV's counts across every study holding it.
     let cases = [
@@ -1190,7 +1190,11 @@ fn build_query_amplicon_surfaces_reject_a_cohort_that_is_not_both_lists_alone() 
         ),
         ("a feature roster alone", feature_scope(&[11, 22, 33])),
     ];
-    for table in ["amplicon_membership_visible", "amplicon_sequence"] {
+    for table in [
+        "amplicon_membership_visible",
+        "amplicon_sequence",
+        "sylph_profile",
+    ] {
         for (label, filter) in &cases {
             assert!(
                 build_query(table, filter, &[], &[]).is_err(),
@@ -1204,7 +1208,7 @@ fn build_query_amplicon_surfaces_reject_a_cohort_that_is_not_both_lists_alone() 
 fn build_query_amplicon_counts_select_the_cohort() {
     let (sql, full) = build_query(
         "amplicon_membership_visible",
-        &amplicon_cohort_scope(&[7, 8], &[42, 43]),
+        &stored_cohort_scope(&[7, 8], &[42, 43]),
         &[],
         &[],
     )
@@ -1213,6 +1217,24 @@ fn build_query_amplicon_counts_select_the_cohort() {
     assert_eq!(
         sql,
         "SELECT * FROM qiita_lake.amplicon_membership_visible \
+         WHERE processing_idx BETWEEN 7 AND 8 AND prep_sample_idx BETWEEN 42 AND 43",
+        "got: {sql}"
+    );
+}
+
+#[test]
+fn build_query_sylph_profile_selects_the_cohort() {
+    let (sql, full) = build_query(
+        "sylph_profile",
+        &stored_cohort_scope(&[7, 8], &[42, 43]),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(full, "qiita_lake.sylph_profile");
+    assert_eq!(
+        sql,
+        "SELECT * FROM qiita_lake.sylph_profile \
          WHERE processing_idx BETWEEN 7 AND 8 AND prep_sample_idx BETWEEN 42 AND 43",
         "got: {sql}"
     );
@@ -1299,7 +1321,7 @@ fn amplicon_doget_serves_the_cohort_and_the_blocklist_excludes_an_asv() {
     ))
     .unwrap();
 
-    let cohort = amplicon_cohort_scope(&[proc], &[prep_a, prep_b]);
+    let cohort = stored_cohort_scope(&[proc], &[prep_a, prep_b]);
 
     // Counts: served from the view, blocked ASV anti-joined out.
     assert_eq!(

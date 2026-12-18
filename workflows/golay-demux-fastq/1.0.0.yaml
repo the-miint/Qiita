@@ -1,0 +1,88 @@
+action_id: golay-demux-fastq
+version: 1.0.0
+target_kind: sequenced_pool
+
+description: >
+  Golay-barcode demultiplex a sequenced_pool's 16S run whose multiplexed FASTQs
+  already exist and that has no BCL folder to convert, such as a run carried over
+  from legacy Qiita. The same demux as golay-demux, minus its two bcl-convert
+  steps: golay_demux reads the index (I1), forward (R1) and optional reverse (R2)
+  FASTQs named in action_context, pairs I1 against R1/R2 by record order (I1 is
+  reverse-complemented before it is matched to the roster's barcodes), assigns
+  each read to the prep_sample whose barcode its corrected index matches, mints
+  a sequence_idx range per prep_sample, and writes its reads as sorted parts;
+  register-files loads them into `read`.
+  Downstream: amplicon, which reads the raw reads unmasked.
+
+  The roster (`barcode_map`) is checked against the pool's stored pre-flight and
+  materialized by the runner exactly as for golay-demux. The three paths are
+  checked against PATH_INGEST_ROOTS when the ticket is created.
+
+scopes: []
+
+audience:
+  service: false
+  human_roles: [wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+  required: [index_reads_path, forward_reads_path, barcode_map]
+  properties:
+    # Absolute host paths to the run's multiplexed FASTQs (gzip or plain): the
+    # Golay index read, R1, and R2 when the run has one.
+    index_reads_path:
+      type: string
+      minLength: 1
+      pattern: "^/"
+    forward_reads_path:
+      type: string
+      minLength: 1
+      pattern: "^/"
+    reverse_reads_path:
+      type: string
+      minLength: 1
+      pattern: "^/"
+    # per-prep_sample roster; the runner materializes it to a parquet.
+    # barcodes_are_rc is per-prep_sample provenance.
+    barcode_map:
+      type: array
+      minItems: 1
+      items:
+        type: object
+        required: [prep_sample_idx, barcode, barcodes_are_rc]
+        properties:
+          prep_sample_idx: {type: integer, minimum: 1}
+          barcode: {type: string, minLength: 1}
+          barcodes_are_rc: {type: boolean}
+    # assign a read whose barcode's Golay bit-errors are below this; the default
+    # is golay_demux.Inputs' (see jobs/golay_demux.py).
+    golay_error_threshold:
+      type: number
+      minimum: 0
+      default: 3.5
+
+steps:
+  - step: golay_demux
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.golay_demux
+    inputs: [index_reads_path, forward_reads_path, barcode_map, reads_staging_root]
+    # `reverse_reads_path` flows through only when the action_context carries it;
+    # a single-end run omits it.
+    optional_inputs: [reverse_reads_path]
+    params: {golay_error_threshold: golay_error_threshold}
+    outputs: [read_staging_dir]
+    # golay-demux's figures, sized for MiSeq-class runs; not yet measured on the
+    # larger (HiSeq) legacy runs this workflow also takes.
+    baseline_resources:
+      cpu: 8
+      mem_gb: 32
+      walltime: PT4H
+
+  - action: register-files
+    inputs: [read_staging_dir]
+    outputs: []
+
+action_ceiling:
+  cpu: 8
+  mem_gb: 56
+  walltime: PT8H

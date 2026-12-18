@@ -81,6 +81,19 @@ FEATURE_AXIS = RelabelAxis(
     unlabeled_sample_hint="Every processed sample the values name needs its QM",
 )
 
+# Rows are reference genomes, columns processed samples: a table of the values one or
+# more runs stored per (prep_sample, genome), such as a sylph profile.
+STORED_GENOME_AXIS = RelabelAxis(
+    output=FEATURE_OUTPUT_TABLE,
+    feature_key="genome_idx",
+    feature_label=GENOME_LABEL_TABLE,
+    sample_key=("processing_idx", "prep_sample_idx"),
+    feature_noun="genome",
+    unlabeled_feature_hint="The exported-feature mint has to cover every genome the values name",
+    sample_noun="processed sample",
+    unlabeled_sample_hint="Every processed sample the values name needs its QM",
+)
+
 
 def feature_label_table_sql(source: str, axis: RelabelAxis = GENOME_AXIS) -> str:
     """`<feature key> -> feature_id` from `source`, the exported-feature mint's response

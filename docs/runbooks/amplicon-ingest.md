@@ -3,14 +3,17 @@
 > **Status: OUTLINE.** Headings and the intended shape are here; the step-by-step
 > detail is filled in once the workflow has run end-to-end on a real deploy. The
 > workflow *contracts* live in the YAML `description:` blocks
-> (`workflows/golay-demux/1.0.0.yaml`, `workflows/amplicon/1.1.0.yaml`) — this
+> (`workflows/golay-demux/1.0.0.yaml`, `workflows/golay-demux-fastq/1.0.0.yaml`,
+> `workflows/amplicon/1.1.0.yaml`) — this
 > runbook is the operator/analyst playbook, not the contract.
 
 **For:** whoever processes an EMP-style 16S run — Golay-barcoded, with no
-per-sample Illumina indices (the per-sample identity is a Golay barcode in the
+per-prep_sample Illumina indices (a prep_sample's identity is a Golay barcode in the
 index read). Two workflows run in sequence: `golay-demux` (bcl-convert with a
 dummy sheet, then Golay demux → `read`) then `amplicon` (denoise → ASV
-`feature_idx` + counts). Auth and the general CLI flow are not repeated here —
+`feature_idx` + counts). A run that has its multiplexed FASTQs but no BCL folder
+(one carried over from legacy Qiita) takes `golay-demux-fastq` in place of
+`golay-demux`; see [FASTQ mode](#fastq-mode-a-run-with-no-bcl-folder). Auth and the general CLI flow are not repeated here —
 see [`getting-started.md`](getting-started.md).
 
 ## Prerequisites
@@ -35,13 +38,13 @@ see [`getting-started.md`](getting-started.md).
   <sqlite> --prep-protocol-idx <n>`. The CP resolves the run folder from the run
   id and reads the instrument identity from its RunInfo.xml. bcl-convert runs with
   a dummy sheet (every decodable read to Undetermined, the Golay I1 emitted), then
-  `golay_demux` demultiplexes on the Golay barcode. The per-sample `barcode_map`
+  `golay_demux` demultiplexes on the Golay barcode. The per-prep_sample `barcode_map`
   roster is built from the preflight's `amplicon_sample` rows and submitted in
   action_context. Before running, the runner rebuilds the roster from the
   preflight stored on the pool and fails the ticket (bad input) if the submitted
-  one differs in any sample, barcode or orientation, or if the pool stores no
+  one differs in any prep_sample, barcode or orientation, or if the pool stores no
   preflight to check against; it then materializes it to a parquet (the
-  orchestrator has no DB access). Loads per-sample reads into `read`.
+  orchestrator has no DB access). Loads per-prep_sample reads into `read`.
 
 - To take the run straight on to ASV counts, chain the amplicon run:
   `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
@@ -51,6 +54,31 @@ see [`getting-started.md`](getting-started.md).
   amplicon action when golay-demux is submitted; `GET /work-ticket/{idx}` on the
   golay-demux ticket shows the amplicon ticket it created
   (`follow_on_work_ticket_idx`) or why it was refused (`follow_on_error`).
+
+## FASTQ mode: a run with no BCL folder
+
+- `qiita submit-golay-demux --instrument-run-id <run id> --instrument-model <model>
+  --index-reads <I1> --forward-reads <R1> [--reverse-reads <R2>] --preflight-blob
+  <sqlite> --prep-protocol-idx <n> [--sequenced-pool-idx <legacy prep id>]`. No run
+  folder is resolved: the run row records the run id and model as given, and the
+  ticket is `golay-demux-fastq`, which runs `golay_demux` on the three files (gzip or
+  plain) and registers the reads. The paths are absolute host paths and must lie
+  under `PATH_INGEST_ROOTS`; the work-ticket route refuses any other (422).
+- `--sequenced-pool-idx` creates the pool at the legacy prep's id (below 25,000).
+  It is system_admin only; the CLI refuses it for anyone else before creating
+  anything.
+- Barcode orientation: `golay_demux` always reverse-complements the I1 read and
+  matches it against each prep_sample's barcode, itself reverse-complemented first
+  when the pre-flight sets `barcodes_are_rc`. So a run's I1 orientation is carried
+  per prep_sample by `barcodes_are_rc`. If the I1 reads do not match, that
+  prep_sample gets no reads (the ticket ends `no_data` when none match); a flag that
+  turns a barcode into a non-codeword fails the ticket ("barcodes decode to no Golay
+  codeword").
+- The roster check and the `--then-*` follow-on behave as for `golay-demux`.
+- A pool takes one demux. A `bcl-convert`, `golay-demux` or `golay-demux-fastq`
+  ticket on the pool (any version) refuses another of the three (409) while it is in
+  flight, and once COMPLETED unless `--force` is passed, which stores the pool's
+  reads a second time.
 
 ## Submit amplicon (denoise)
 

@@ -18,13 +18,22 @@ class SystemRole(StrEnum):
     """Enum mirror of the Postgres `qiita.system_role` enum.
 
     Hierarchy: SYSTEM_ADMIN > WET_LAB_ADMIN > USER. The hierarchy is
-    encoded in `auth.principal._ROLE_ORDER` and the per-role ceilings in
+    encoded in `role_at_least` and the per-role ceilings in
     `auth.scopes.ROLE_IMPLIED_SCOPES`; this enum is the closed value set.
     """
 
     USER = "user"
     WET_LAB_ADMIN = "wet_lab_admin"
     SYSTEM_ADMIN = "system_admin"
+
+
+_ROLE_ORDER = {SystemRole.USER: 0, SystemRole.WET_LAB_ADMIN: 1, SystemRole.SYSTEM_ADMIN: 2}
+
+
+def role_at_least(role: str, minimum: str) -> bool:
+    """Whether `role` is `minimum` or above in SystemRole's hierarchy; ValueError
+    for a value outside SystemRole."""
+    return _ROLE_ORDER[SystemRole(role)] >= _ROLE_ORDER[SystemRole(minimum)]
 
 
 class Scope(StrEnum):

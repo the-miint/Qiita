@@ -34,7 +34,7 @@ from enum import StrEnum
 
 import asyncpg
 import httpx
-from qiita_common.actions import LONG_READ_ASSEMBLY_ACTION_ID
+from qiita_common.actions import ASSEMBLY_SAMPLE_TABLE, LONG_READ_ASSEMBLY_ACTION_ID
 from qiita_common.hashing import canonical_params_hash
 from qiita_common.krepp import PLACEMENT_REFERENCE_IDX_BINDING
 from qiita_common.models import (
@@ -54,12 +54,12 @@ PLACEMENT_ACTION_VERSION = "1.0.0"
 # Every completed run of the long-read-assembly workflow with its Postgres membership
 # counts, and an unfinished ticket of its prep_sample that is fixed to a krepp build, or
 # not yet dispatched with a placement context, if any.
-_RUNS_SQL = """
+_RUNS_SQL = f"""
 SELECT s.prep_sample_idx, s.processing_idx,
        m.total AS membership_rows, m.missing AS membership_without_genome,
        m.doubled AS membership_doubled,
        f.work_ticket_idx AS in_flight_ticket
-  FROM qiita.assembly_sample s
+  FROM {ASSEMBLY_SAMPLE_TABLE} s
   JOIN qiita.processing p USING (processing_idx)
   CROSS JOIN LATERAL (
         SELECT count(*) AS total, count(*) FILTER (WHERE am.genome_idx IS NULL) AS missing,

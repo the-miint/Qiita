@@ -447,6 +447,43 @@ def test_load_actions_loads_on_disk_golay_demux_yaml():
     assert "convert_dir" in demux.inputs
 
 
+def test_load_actions_loads_on_disk_golay_demux_fastq_yaml():
+    """`workflows/golay-demux-fastq/1.0.0.yaml` loads as golay-demux minus the two
+    bcl-convert steps: sequenced_pool-scoped, the three FASTQ paths in context (R2
+    optional), and the chain golay_demux -> register-files."""
+    from pathlib import Path
+
+    from qiita_common.actions import GOLAY_DEMUX_FASTQ_ACTION_ID
+    from qiita_common.models import ScopeTargetKind
+
+    from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.cli.user.amplicon import _GOLAY_DEMUX_FASTQ_ACTION_VERSION
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    by_id = {a.action_id: a for a in actions}
+    assert GOLAY_DEMUX_FASTQ_ACTION_ID in by_id, "workflows/golay-demux-fastq/1.0.0.yaml must load"
+    action = by_id[GOLAY_DEMUX_FASTQ_ACTION_ID]
+
+    assert action.target_kind == ScopeTargetKind.SEQUENCED_POOL
+    # `qiita submit-golay-demux --index-reads ...` submits against this pinned version.
+    assert _GOLAY_DEMUX_FASTQ_ACTION_VERSION == action.version
+    assert action.context_schema["required"] == [
+        "index_reads_path",
+        "forward_reads_path",
+        "barcode_map",
+    ]
+    assert [s.name for s in action.steps] == ["golay_demux", "register-files"]
+    demux = action.steps[0]
+    assert demux.module == "qiita_compute_orchestrator.jobs.golay_demux"
+    assert demux.inputs == [
+        "index_reads_path",
+        "forward_reads_path",
+        "barcode_map",
+        "reads_staging_root",
+    ]
+    assert demux.optional_inputs == ["reverse_reads_path"]
+
+
 def test_load_actions_loads_on_disk_host_reference_add_yaml():
     """The actual on-disk `workflows/host-reference-add/1.0.0.yaml` loads as a
     valid ActionDefinition with the host-indexing shape:

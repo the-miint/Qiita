@@ -56,6 +56,7 @@ from qiita_common.models.definition_group import (
 )
 from qiita_common.models.reference import Platform
 from qiita_common.models.step import ProjectionColumns
+from qiita_common.models.study import LegacyIdx
 from qiita_common.models.work_ticket import WorkTicketState
 
 # A sequenced sample's ENA run accession. ENA import writes ENA's own; one written
@@ -150,10 +151,17 @@ class SequencedPoolCreateRequest(BaseModel):
     `run_preflight_blob` and `run_preflight_filename` or neither. A
     half-populated pair is rejected (422). When present, each must be
     non-empty (`min_length=1`).
+
+    `sequenced_pool_idx` places the pool at an explicit idx in the reserved band
+    below LEGACY_IDX_RESERVED_CEILING, for a legacy Qiita prep carried over under
+    its original id; who may send it is the route's decision. It requires the
+    pre-flight, whose content is what makes a resent body reuse its pool rather
+    than collide with it. `sequenced_pool_idx=None` mints one from the identity.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    sequenced_pool_idx: LegacyIdx | None = None
     run_preflight_blob: Base64Bytes | None = Field(default=None, min_length=1)
     run_preflight_filename: str | None = Field(default=None, min_length=1)
     extra_metadata: dict[str, Any] | None = None
@@ -165,6 +173,8 @@ class SequencedPoolCreateRequest(BaseModel):
                 "run_preflight_blob and run_preflight_filename must both be"
                 " provided or both be omitted"
             )
+        if self.sequenced_pool_idx is not None and self.run_preflight_blob is None:
+            raise ValueError("sequenced_pool_idx requires run_preflight_blob")
         return self
 
 

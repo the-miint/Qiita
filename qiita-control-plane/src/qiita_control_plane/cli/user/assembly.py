@@ -156,16 +156,16 @@ def _check_roster(samples: list[dict], *, processing_idx: int) -> tuple[list[dic
             f"no prep_sample under processing {processing_idx} that you can read matches"
             " these filters"
         )
-    unusable = [s for s in samples if s["assembly_state"] not in (_STATE_COMPLETED, _STATE_NO_DATA)]
+    unusable = [s for s in samples if s["gate_state"] not in (_STATE_COMPLETED, _STATE_NO_DATA)]
     if unusable:
-        listed = ", ".join(f"{s['prep_sample_idx']} ({s['assembly_state']})" for s in unusable)
+        listed = ", ".join(f"{s['prep_sample_idx']} ({s['gate_state']})" for s in unusable)
         raise ExportRefused(
             f"{len(unusable)} prep_sample(s) under processing {processing_idx} are not"
             f" completed: {listed}. Narrow the export with --prep-sample-idx, or wait for"
             " them."
         )
-    done = [s for s in samples if s["assembly_state"] == _STATE_COMPLETED]
-    empty = [s for s in samples if s["assembly_state"] == _STATE_NO_DATA]
+    done = [s for s in samples if s["gate_state"] == _STATE_COMPLETED]
+    empty = [s for s in samples if s["gate_state"] == _STATE_NO_DATA]
     unnamed = [s["prep_sample_idx"] for s in done if not s["biosample_accession"]]
     if unnamed:
         raise ExportRefused(

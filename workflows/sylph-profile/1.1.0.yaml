@@ -1,0 +1,93 @@
+action_id: sylph-profile
+version: 1.1.0
+target_kind: prep_sample
+# target_processing_kinds is omitted (empty = any kind): the input selector is
+# `sylph_mask_idx`, which names the mask whose pass-set is profiled.
+
+description: >
+  Profile one prep_sample's masked (QC'd, host-filtered) reads against a reference's
+  sylph database (`build-sylph-index`), with miint's `sylph_profile`, and land one row
+  per genome sylph reported in the DuckLake `sylph_profile` table. An assembly-free
+  taxonomic profile, for prep_samples that do not assemble.
+
+  Before the step runs, the control plane refuses the ticket unless the mask has
+  completed for the prep_sample, fixes the ticket to the reference's current sylph
+  database (the one its newest build ticket made), refuses one built at another `k` or a lower `c` than sylph_profile
+  sketches reads at (`qiita_common.sylph_constants`), and mints the run's processing_idx from the mask,
+  the reference, the database and the profile settings. The step streams the reads from the data plane itself.
+
+  A prep_sample whose mask passed no read, or in which sylph reported no genome, ends the
+  ticket at NO_DATA and closes the qiita.sylph_sample gate at 'no_data'.
+
+  A completed profile gets the public QM identifier of its processed sample, which is
+  what lets `POST /feature-table` (method `sylph-profile`) serve it.
+
+scopes: []
+
+audience:
+  # A processing workflow over a prep_sample's already-stored masked reads, as
+  # long-read-assembly is. Available to end users and above.
+  service: false
+  human_roles: [user, wet_lab_admin, system_admin]
+
+context_schema:
+  type: object
+  required: [sylph_mask_idx, sylph_reference_idx]
+  # A context naming an undeclared key is refused: the runner binds every context
+  # key, and one another workflow hashes (a `mask_idx`, a `trim`) would enter this
+  # run's processing identity.
+  additionalProperties: false
+  properties:
+    # The completed mask whose pass-set is profiled. Why it is prefixed is at
+    # `qiita_common.sylph_constants.SYLPH_MASK_IDX_BINDING`.
+    sylph_mask_idx:
+      type: integer
+      minimum: 1
+    # The reference whose current sylph database the ticket is fixed to.
+    sylph_reference_idx:
+      type: integer
+      minimum: 1
+
+steps:
+  # Stream the masked reads, profile them, and write the lake table's Parquet.
+  # `sylph_index_path` and `processing_idx` come from the runner's pre-loop
+  # resolution (`runner._sylph`, `runner._processing`).
+  - step: sylph_profile
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.sylph_profile
+    inputs: [sylph_index_path]
+    params:
+      processing_idx: processing_idx
+      sylph_mask_idx: sylph_mask_idx
+    outputs: [sylph_profile, sylph_profile_staging_dir]
+    # Not measured against WoL3: the database's resident size and the sketch of a
+    # large prep_sample are both unknown. cpu equals the job's `_DUCKDB_THREADS`; the
+    # memory split is in jobs/sylph_profile.py. A prep_sample that does not fit escalates
+    # toward the ceiling, and the first real ticket's MaxRSS settles the number.
+    baseline_resources:
+      cpu: 8
+      mem_gb: 40
+      walltime: PT4H
+
+  # Load sylph_profile.parquet into the lake table of its stem, replacing this run's
+  # rows (`REPLACE_KEY_TABLES`). Before the gate flip, so 'completed' never precedes
+  # the rows.
+  - action: register-files
+    inputs: [sylph_profile_staging_dir]
+    outputs: []
+
+  # Flip this prep_sample's sylph_sample gate to 'completed'.
+  - action: finalize-sylph-sample
+    inputs: []
+    outputs: []
+
+  # Mint this processed sample's public QM identifier (`mint_sylph_identifiers` says
+  # why it follows finalize).
+  - action: mint-sylph-identifiers
+    inputs: []
+    outputs: []
+
+action_ceiling:
+  cpu: 8
+  mem_gb: 128
+  walltime: PT12H

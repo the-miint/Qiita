@@ -133,7 +133,7 @@ from ..repositories.sequenced_sample import (
     set_sequenced_sample_download_failure,
     set_sequenced_sample_reads_source,
 )
-from ..repositories.sylph import complete_sylph_sample
+from ..repositories.sylph import assert_sylph_sample_completed, complete_sylph_sample
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_reference,
     fetch_syndna_inserts,
@@ -4523,6 +4523,26 @@ async def finalize_sylph_sample_gate(
     return {"processing_idx": processing_idx, "prep_sample_idx": prep_sample_idx}
 
 
+async def mint_sylph_identifiers(
+    pool: asyncpg.Pool, *, processing_idx: int, prep_sample_idx: int, created_by_idx: int
+) -> None:
+    """Mint the public QM identifier of the processed sample (one run's profile of one
+    prep_sample). Refuses unless its sylph_sample gate is 'completed'
+    (`assert_sylph_sample_completed`): the gate closes after register-files, so a
+    handle never names a profile whose rows did not land, and a workflow declaring
+    this action runs it after finalize-sylph-sample."""
+    async with pool.acquire() as conn, conn.transaction():
+        await assert_sylph_sample_completed(
+            conn, processing_idx=processing_idx, prep_sample_idx=prep_sample_idx
+        )
+        await mint_processing_exported_identifiers(
+            conn,
+            processing_idx=processing_idx,
+            prep_sample_idxs=[prep_sample_idx],
+            created_by_idx=created_by_idx,
+        )
+
+
 LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_FEATURES: mint_features,
     LibraryPrimitive.MINT_ANNOTATION_FEATURES: mint_annotation_features,
@@ -4556,4 +4576,5 @@ LIBRARY: dict[str, Callable[..., Awaitable[Any]]] = {
     LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS: mint_amplicon_identifiers,
     LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE: finalize_amplicon_sample,
     LibraryPrimitive.FINALIZE_SYLPH_SAMPLE: finalize_sylph_sample_gate,
+    LibraryPrimitive.MINT_SYLPH_IDENTIFIERS: mint_sylph_identifiers,
 }

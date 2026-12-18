@@ -284,3 +284,21 @@ async def mint_observed_features(
         observed=True,
     )
     return {row["feature_idx"]: row["export_feature_id"] for row in rows}
+
+
+async def mint_genome_features(
+    pool: asyncpg.Pool, *, genome_idx: list[int], created_by_idx: int
+) -> dict[int, str]:
+    """`genome_idx -> handle` for each reference genome, minting any that lack one,
+    under `mint_exported_features`' contract: the genome's accession where it has one
+    and no other genome published it first, else a minted `QF<n>`."""
+    if not genome_idx:
+        return {}
+    rows = await mint_exported_features(
+        pool,
+        genome_idx=genome_idx,
+        reference_idx=None,
+        feature_idx=[],
+        created_by_idx=created_by_idx,
+    )
+    return {row["genome_idx"]: row["export_feature_id"] for row in rows}

@@ -33,7 +33,7 @@ from qiita_common.auth_constants import (
     MSG_PRINCIPAL_NOT_FOUND,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
-    SystemRole,
+    role_at_least,
 )
 
 from ..deps import get_db_pool
@@ -44,8 +44,6 @@ from .db import insert_principal
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
 from .token import verify_api_token
-
-_ROLE_ORDER = {SystemRole.USER: 0, SystemRole.WET_LAB_ADMIN: 1, SystemRole.SYSTEM_ADMIN: 2}
 
 
 def _human_user_from_row(row, *, scopes: frozenset[str]) -> HumanUser:
@@ -118,7 +116,7 @@ class HumanUser(Principal):
         return self.system_role == role
 
     def has_role_at_least(self, role: str) -> bool:
-        return _ROLE_ORDER[self.system_role] >= _ROLE_ORDER[role]
+        return role_at_least(self.system_role, role)
 
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
