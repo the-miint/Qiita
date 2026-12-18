@@ -383,10 +383,10 @@ async def _check_sequenced_pool_access(
     Every other refusal is the one 403 that names only the pool the caller sent:
     naming the study they lack would tell them which study a pool they cannot read
     belongs to. A pool with no active member, or with one linked to no study, admits
-    only its creator, as no study's admin answers for it. No code path leaves an
-    active member without a link (links are inserted with the prep_sample and never
-    retired), so that refusal covers a link edited by hand. A study's `public`
-    default does not count: it admits reads of the study's data,
+    only its creator, as no study's admin answers for the pool or for that member.
+    No code path leaves an active member without a link (links are inserted with
+    the prep_sample and never retired), so the unlinked-member refusal covers a link
+    edited by hand. A study's `public` default does not count: it admits reads of the study's data,
     not jobs that write results over it.
 
     Policy is "caller had access at submit time", as for
