@@ -78,18 +78,20 @@ The reviewer reads; it never executes. A green CI run does not show that a new t
 can fail, and reading does not show what a route answers. So after every round's
 fixes, and on the head you are about to stop at, run these locally, at that sha:
 
-1. **The tests the diff touches**, and no more. That is every test
+1. **The tests the diff touches.** That is every test
    file the diff adds or changes, and the test files of every module it changes
    (find them with `grep` for the module's imports under `tests/`), each run in the
    tier its markers need: a `-m db` test against the DB tier's Postgres, an
    integration test under `tests/integration/` (`CLAUDE.md`, "Test layout and
-   tiers"; "Running a single test" shows how to run one file). Run a full tier
-   locally only when the diff changes something every test in it goes through (a
-   fixture, `conftest.py`, a migration, a shared helper, the build). CI runs every
-   tier on Linux on each push to the PR (`.github/workflows/ci.yml`; macOS with the
-   `ci-macos` label), so a local full run
-   adds nothing to it, and re-running one to refresh a claim about an earlier
-   commit is not a reason either: `Verified at` names the commit each run was at.
+   tiers"; "Running a single test" shows how to run one file). The pass needs a
+   full tier only when the diff changes something every test in it goes through (a
+   fixture, `conftest.py`, a migration, a shared helper, the build). CI runs the
+   unit, DB, integration and workflow tiers on Linux for the PR's head
+   (`.github/workflows/ci.yml`; macOS with the `ci-macos` label), so a local full
+   run of those adds nothing the pass needs, and refreshing a claim about an
+   earlier commit is no reason for one: `Verified at` names the commit each run was
+   at. CI does not run `make test-system`, so a touched `-m system` test runs
+   locally.
    Record which files ran and the counts: passed, failed, skipped.
 2. **A mutation check of each new or changed test, and of each guard, filter or
    lock the diff adds.** Revert or invert the production line the test is said to
@@ -103,10 +105,12 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    handoff** lists the pairs; add any it missed.
 3. **A behavior diff against the base** for every changed route, refusal, state,
    rollup or gate: the same fixture through the base and the branch, with a control.
-   The fixture covers every kind of caller the gate tells apart (each role it
-   names, the owner or creator, a reader, a caller with no access) and an id that
-   does not exist. Every answer that changes is either in the changelog entry or a
-   bug, and every answer the changelog or the checklist states is the one measured.
+   For a route, refusal or gate, the fixture covers each kind of caller that it
+   tells apart (each role it names, and an owner or creator, a reader or a caller
+   with no access where it treats them differently) and an id that does not
+   exist. Every answer that changes is either in the changelog entry or a bug, and
+   every answer that the changelog, the checklist or a comment states is the one
+   measured.
 4. **Every `[needs-probe]` a local environment can settle** (Postgres, DuckDB or
    DuckLake, miint, a tool in conda or Docker). Only a question that needs the
    deploy host, its data or an account you lack may stay under `Not probed`. A
