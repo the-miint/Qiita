@@ -535,7 +535,8 @@ def _check_ingest_paths(
         )
         detail: dict[str, Any] = {
             "reason": (
-                "naming a host path in action_context requires wet_lab_admin or system_admin"
+                "naming a host path in action_context requires"
+                f" {SystemRole.WET_LAB_ADMIN.value} or {SystemRole.SYSTEM_ADMIN.value}"
             ),
             "context_keys": sorted(named),
         }
@@ -834,7 +835,12 @@ async def _gate_submission(
     if body.force and not principal.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail={"reason": "force requires wet_lab_admin or system_admin"},
+            detail={
+                "reason": (
+                    f"force requires {SystemRole.WET_LAB_ADMIN.value}"
+                    f" or {SystemRole.SYSTEM_ADMIN.value}"
+                )
+            },
         )
 
     # resource_override is a privileged, ceiling-bounded per-run resource bump.
@@ -847,7 +853,12 @@ async def _gate_submission(
         if not principal.has_role_at_least(SystemRole.WET_LAB_ADMIN):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail={"reason": "resource_override requires wet_lab_admin or system_admin"},
+                detail={
+                    "reason": (
+                        f"resource_override requires {SystemRole.WET_LAB_ADMIN.value}"
+                        f" or {SystemRole.SYSTEM_ADMIN.value}"
+                    )
+                },
             )
         override_mem_gb = body.resource_override.mem_gb
         if override_mem_gb is not None and override_mem_gb > action["mem_ceiling_gb"]:
