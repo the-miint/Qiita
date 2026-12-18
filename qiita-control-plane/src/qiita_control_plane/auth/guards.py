@@ -14,7 +14,7 @@ underlying resolution per-request even when many guards compose.
 """
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from enum import StrEnum
 from typing import NamedTuple
 
@@ -26,6 +26,11 @@ from qiita_common.models import StudyAccessVia, StudyRecordView, Tier
 from ..deps import get_db_pool
 from ..error_responses import raises
 from ..repositories import ExistsEntity, fetch_entity_exists
+from ..repositories.biosample import (
+    fetch_active_study_idxs_by_biosample_idx,
+    fetch_biosample_of_prep_samples,
+)
+from ..repositories.exported_entity import EntityKind, MissingExportedEntityError
 from ..repositories.prep_sample import fetch_active_study_idxs_by_prep_sample_idx
 from ..repositories.sequencing_run import (
     fetch_sequenced_pool,
@@ -635,6 +640,96 @@ async def filter_studies_caller_can_read(
         # FK-backed reason.
         if _access_row_allows(rows.get(study_idx), caller=caller, min_tier=min_tier)
     }
+
+
+class BiosampleReadAccess(NamedTuple):
+    """Which biosamples the caller may read, and through which of their studies.
+
+    `studies_by_biosample` is None for METADATA_BYPASS_ROLE and above, who read
+    every study."""
+
+    readable: set[int]
+    studies_by_biosample: dict[int, set[int]] | None
+
+
+async def filter_biosamples_caller_can_read(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    caller: Principal,
+    owner_by_biosample_idx: Mapping[int, int],
+) -> BiosampleReadAccess:
+    """Which of `owner_by_biosample_idx`'s biosamples (non-retired ones, keyed to
+    their owner_idx; a retired one is read by nobody, so leave it out) the caller
+    may read, by the rule docs/architecture/data-model.md "Who reads a study's
+    data" gives for a biosample's global record."""
+    if caller.has_role_at_least(METADATA_BYPASS_ROLE):
+        access = BiosampleReadAccess(
+            readable=set(owner_by_biosample_idx), studies_by_biosample=None
+        )
+        return access
+    # The links come from biosample_to_study, whose study_idx references
+    # qiita.study, so every study they name exists.
+    links = await fetch_active_study_idxs_by_biosample_idx(
+        pool_or_conn, list(owner_by_biosample_idx)
+    )
+    readable_studies = await filter_studies_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        study_idxs={study_idx for studies in links.values() for study_idx in studies},
+        min_tier=Tier.VIEWER,
+        bypass_role=METADATA_BYPASS_ROLE,
+    )
+    studies_by_biosample = {
+        biosample_idx: set(links.get(biosample_idx, [])) & readable_studies
+        for biosample_idx in owner_by_biosample_idx
+    }
+    readable = {
+        biosample_idx
+        for biosample_idx, owner_idx in owner_by_biosample_idx.items()
+        if owner_idx == caller.principal_idx or studies_by_biosample[biosample_idx]
+    }
+    access = BiosampleReadAccess(readable=readable, studies_by_biosample=studies_by_biosample)
+    return access
+
+
+class BiosampleHandle(NamedTuple):
+    """The public handles of a biosample: its `QB<n>` and, when set, its accession."""
+
+    export_entity_id: str
+    biosample_accession: str | None
+
+
+async def fetch_readable_biosample_handles(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
+    *,
+    caller: Principal,
+    prep_sample_idxs: Iterable[int],
+) -> dict[int, BiosampleHandle]:
+    """The handles of each named prep_sample's biosample that the caller may read
+    (`filter_biosamples_caller_can_read`), keyed by prep_sample_idx; a prep_sample
+    whose biosample they may not read is left out, so an answer names no more than
+    GET /biosample/{idx} would tell them. Raises MissingExportedEntityError for a
+    readable biosample with no export_entity_id, which every biosample is minted
+    with."""
+    biosamples = await fetch_biosample_of_prep_samples(pool_or_conn, list(prep_sample_idxs))
+    access = await filter_biosamples_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        owner_by_biosample_idx={
+            b.biosample_idx: b.owner_idx for b in biosamples.values() if not b.retired
+        },
+    )
+    handles = {}
+    for prep_sample_idx, biosample in biosamples.items():
+        if biosample.biosample_idx not in access.readable:
+            continue
+        if biosample.export_entity_id is None:
+            raise MissingExportedEntityError([biosample.biosample_idx], kind=EntityKind.BIOSAMPLE)
+        handles[prep_sample_idx] = BiosampleHandle(
+            export_entity_id=biosample.export_entity_id,
+            biosample_accession=biosample.biosample_accession,
+        )
+    return handles
 
 
 class PrepSampleReadAccess(NamedTuple):

@@ -10,7 +10,8 @@
   prep_sample the caller may not link. A named list is linked all or nothing, and a
   prep_sample the caller may not link is refused with the same message whether it
   exists or not; a refusal of one the caller may link names its biosample's `QB`
-  handle and accession. The caller needs `admin` on the study and on every
+  handle, and its accession when it has one, if the caller may read that biosample.
+  The caller needs `admin` on the study and on every
   study each prep_sample is already linked to; `wet_lab_admin` and above need
   neither. Link the biosamples first, with `qiita biosample bulk-link`.
 

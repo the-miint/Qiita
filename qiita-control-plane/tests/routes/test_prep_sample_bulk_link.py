@@ -356,6 +356,67 @@ async def test_a_biosample_not_in_the_study_is_named_by_its_handles(role_keyed_c
     )
 
 
+async def test_a_study_admin_sees_the_handles_of_a_biosample_they_may_read(
+    role_keyed_clients, world
+):
+    """The regular user, `admin` on AGG and S, links ps_3, whose biosample is in AGG
+    only: they read that biosample through AGG, so the refusal names it."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_study_access(
+        db,
+        study_idx=w["agg"],
+        principal_idx=w["user"],
+        access_tier=Tier.ADMIN,
+        granted_by_idx=w["owner"],
+    )
+    bs_3 = await db.fetchval(
+        "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", w["ps_3"]
+    )
+    biosample = await fetch_export_entity_id(db, kind=EntityKind.BIOSAMPLE, entity_idx=bs_3)
+
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_3"]])
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["problems"][0]["message"] == (
+        f"prep_sample {w['ps_3']}'s biosample is not linked to study {w['group']}; link the"
+        f" biosample first (biosample {biosample})"
+    )
+
+
+async def test_a_study_admin_does_not_see_the_handles_of_a_biosample_they_may_not_read(
+    role_keyed_clients, world
+):
+    """As above, but the biosample's only link, to AGG, is retired: the regular user
+    may still link ps_3 (its prep_sample link to AGG is active), and may not read the
+    biosample (GET /biosample/{idx} is 403 to them), so the refusal names no
+    biosample. The wet lab admin reads every biosample and gets the handle."""
+    db, w = role_keyed_clients["pool"], world
+    await seed_study_access(
+        db,
+        study_idx=w["agg"],
+        principal_idx=w["user"],
+        access_tier=Tier.ADMIN,
+        granted_by_idx=w["owner"],
+    )
+    bs_3 = await db.fetchval(
+        "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", w["ps_3"]
+    )
+    await retire_biosample_to_study_link(
+        db, biosample_idx=bs_3, study_idx=w["agg"], retired_by_idx=w["owner"]
+    )
+    refusal = (
+        f"prep_sample {w['ps_3']}'s biosample is not linked to study {w['group']}; link the"
+        " biosample first"
+    )
+
+    resp = await _link(role_keyed_clients["user"], w["group"], prep_sample_idx=[w["ps_3"]])
+    by_wet = await _link(role_keyed_clients["wet"], w["group"], prep_sample_idx=[w["ps_3"]])
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["problems"][0]["message"] == refusal
+    assert by_wet.json()["detail"]["problems"][0]["message"].startswith(refusal + " (biosample QB")
+
+
 @pytest.mark.parametrize("tier", [Tier.VIEWER, Tier.MEMBER])
 async def test_below_admin_on_the_target_study_is_403(role_keyed_clients, world, tier):
     db, w = role_keyed_clients["pool"], world

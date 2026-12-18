@@ -1692,7 +1692,8 @@ class PoolAlignmentCohortLeftOut(BaseModel):
     alignment past a deprecated upstream (`include_deprecated_upstream`) leaves out a
     prep_sample whose upstream run is withdrawn. Both rules are stated at
     `definition_resolver.NO_RUN_TO_READ`. `biosample_export_entity_id` is the
-    biosample's `QB<n>`, which names it when it has no accession."""
+    biosample's `QB<n>`, which names it when it has no accession. Both handles are
+    None when the caller may not read the biosample itself."""
 
     prep_sample_idx: Annotated[int, Field(gt=0)]
     biosample_accession: str | None = None

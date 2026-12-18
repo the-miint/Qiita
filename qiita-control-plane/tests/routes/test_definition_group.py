@@ -55,6 +55,7 @@ from qiita_control_plane.repositories.mask_definition import set_mask_sample_sta
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
+    retire_biosample_to_study_link,
     seed_action_if_absent,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -878,6 +879,50 @@ async def test_a_deprecated_alignments_cohort_listing_leaves_out_a_failed_run(
             "reason": R.FAILED,
         }
     ]
+
+
+async def test_a_left_out_prep_sample_names_only_a_biosample_the_caller_may_read(
+    ctx, alignment_group_world, tickets
+):
+    """ps_c stays readable through its prep_sample link to study_1, but its
+    biosample's only link, to study_1, is retired: the regular user, who may not read
+    that biosample, gets the entry without its handles; the wet lab admin gets them."""
+    w = alignment_group_world
+    url = URL_SEQUENCED_POOL_ALIGNMENT_COHORT.format(
+        sequencing_run_idx=w["run_idx"],
+        sequenced_pool_idx=w["pool_idx"],
+        alignment_idx=w["align_1"],
+    )
+    await tickets["block"](
+        ALIGN_ACTION_ID,
+        samples=[w["ps_c"]],
+        state=WorkTicketState.FAILED,
+        mask_idx=w["mask_idx"],
+        alignment_idx=w["align_1"],
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.alignment_definition SET status = 'deprecated', deprecated_at = now(),"
+        "       deprecated_by_idx = (SELECT MIN(idx) FROM qiita.principal),"
+        "       deprecation_reason = 'aligner build was wrong'"
+        " WHERE alignment_idx = $1",
+        w["align_1"],
+    )
+    bs_c = await ctx["pool"].fetchval(
+        "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", w["ps_c"]
+    )
+    await retire_biosample_to_study_link(
+        ctx["pool"], biosample_idx=bs_c, study_idx=w["study_1"], retired_by_idx=w["owner_idx"]
+    )
+
+    by_user = await ctx["user"].get(url, params={"include_deprecated": True})
+    by_wet = await ctx["wet"].get(url, params={"include_deprecated": True})
+
+    assert by_user.status_code == 200, by_user.text
+    [entry] = by_user.json()["left_out"]
+    assert (entry["prep_sample_idx"], entry["biosample_export_entity_id"]) == (w["ps_c"], None)
+    assert entry["biosample_accession"] is None
+    [wet_entry] = [e for e in by_wet.json()["left_out"] if e["prep_sample_idx"] == w["ps_c"]]
+    assert wet_entry["biosample_export_entity_id"].startswith("QB")
 
 
 @pytest.mark.parametrize(

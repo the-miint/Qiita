@@ -103,7 +103,7 @@ from ..auth.guards import (
     caller_bypasses_ownership,
     caller_metadata_tiers,
     classify_owned_resource_refusal,
-    filter_studies_caller_can_read,
+    filter_biosamples_caller_can_read,
     no_read_path_detail,
     raise_for_owned_resource_refusal,
     require_complete_profile,
@@ -151,7 +151,6 @@ from ..repositories._sample_helpers import (
     write_resolved_metadata_entries,
 )
 from ..repositories.biosample import (
-    fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample,
     fetch_biosample_idxs_by_identifier,
     fetch_biosample_idxs_by_natural_key,
@@ -1998,25 +1997,17 @@ async def _admit_biosample_reader(
             status_code=404,
             detail=resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
         )
-    if user.has_role_at_least(METADATA_BYPASS_ROLE):
-        return row, None
-
-    # The links come from biosample_to_study, whose study_idx references
-    # qiita.study, so every study they name exists.
-    links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
-    readable = await filter_studies_caller_can_read(
-        conn,
-        caller=user,
-        study_idxs=links.get(biosample_idx, []),
-        min_tier=Tier.VIEWER,
-        bypass_role=METADATA_BYPASS_ROLE,
+    access = await filter_biosamples_caller_can_read(
+        conn, caller=user, owner_by_biosample_idx={biosample_idx: row["owner_idx"]}
     )
-    if not readable and row["owner_idx"] != user.principal_idx:
+    if biosample_idx not in access.readable:
         raise HTTPException(
             status_code=403,
             detail=no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
         )
-    return row, readable
+    if access.studies_by_biosample is None:
+        return row, None
+    return row, access.studies_by_biosample[biosample_idx]
 
 
 @biosample_router.get(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404))
