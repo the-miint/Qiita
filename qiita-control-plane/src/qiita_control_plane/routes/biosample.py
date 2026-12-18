@@ -1985,8 +1985,7 @@ async def _admit_biosample_reader(
     studies they may read: None for METADATA_BYPASS_ROLE and above, who read
     every one.
 
-    A caller is admitted at or above the bypass role, as the biosample's owner,
-    or through an active link to a study they may read at Tier.VIEWER. 404 on a
+    The read rule is `filter_biosamples_caller_can_read`'s. 404 on a
     missing biosample, and on a retired one for every role, admins included. 403 when
     no read path admits the caller; the 404 comes first, so a missing row is
     not answered as "no access".

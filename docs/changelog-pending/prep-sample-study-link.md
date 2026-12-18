@@ -26,3 +26,8 @@
   every signed-in user; one linked only to private studies stays readable only by
   their readers. Submitting work on a prep_sample still needs `admin` on every study
   it is linked to.
+- **A pool alignment cohort's `left_out` entries name only a biosample the caller
+  may read (#1106).** `GET .../sequenced-pool/{pool}/alignment/{alignment_idx}/cohort`
+  used to give every left-out prep_sample's biosample accession and `QB` handle; both
+  are now `null` when the caller may not read that biosample. `qiita feature-table
+  build` records such an entry in its manifest's `left_out` with both handles `null`.
