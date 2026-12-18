@@ -264,7 +264,7 @@ async def test_a_pool_holding_what_the_caller_may_not_link_is_403(role_keyed_cli
 
     assert (resp.status_code, resp.json()["detail"]) == (
         403,
-        f"sequenced_pool {w['pool_idx']} holds prep_samples you may not share: each is"
+        f"sequenced_pool {w['pool_idx']} holds non-retired prep_samples you may not share: each is"
         " linked to a study you are not admin on, or to no study. Name the prep_samples"
         " to link instead, or ask a wet_lab_admin to link the pool",
     )

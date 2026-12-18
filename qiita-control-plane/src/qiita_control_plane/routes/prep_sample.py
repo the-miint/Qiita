@@ -401,9 +401,9 @@ async def patch_prep_sample_field(
 # exist and where.
 _NOT_SHAREABLE_DETAIL = "prep_sample {idx} does not exist, or you may not share it"
 _POOL_NOT_SHAREABLE_DETAIL = (
-    "sequenced_pool {idx} holds prep_samples you may not share: each is linked to a study"
-    " you are not admin on, or to no study. Name the prep_samples to link instead, or ask"
-    " a wet_lab_admin to link the pool"
+    "sequenced_pool {idx} holds non-retired prep_samples you may not share: each is"
+    " linked to a study you are not admin on, or to no study. Name the prep_samples to"
+    " link instead, or ask a wet_lab_admin to link the pool"
 )
 
 
@@ -443,9 +443,9 @@ async def link_prep_samples_bulk(
     `sequenced_pool_idx` takes the pool's non-retired prep_samples whose biosample
     is linked to the study, and lists the rest under `not_in_study`. If the caller
     may not share every non-retired prep_sample on the pool, the request is a 403
-    that says so without naming or counting them, and nothing is linked: a pool
-    link never leaves a prep_sample out unannounced, and a study admin learns no
-    more than that such prep_samples exist. 404 on an unknown pool.
+    that says so without naming or counting them, and nothing is linked: every
+    non-retired prep_sample on the pool is linked or listed, and a study admin
+    learns no more than that such prep_samples exist. 404 on an unknown pool.
 
     Either way, a prep_sample whose link to the study is retired is a 422. 201 when
     any link was created; 200 when every prep_sample was already linked.
