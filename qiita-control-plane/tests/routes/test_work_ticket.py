@@ -1303,7 +1303,8 @@ async def _flag_unavailable_at_ena(postgres_pool, prep_sample_idx: int, by_idx: 
     )
 
 
-# The two ways a prep_sample leaves a pool's members in use.
+# Each condition of ACTIVE_POOL_SAMPLE that takes a prep_sample out of a pool's
+# members in use.
 _TAKE_OUT_OF_USE = {"retired": _retire, "flagged_unavailable_at_ena": _flag_unavailable_at_ena}
 
 

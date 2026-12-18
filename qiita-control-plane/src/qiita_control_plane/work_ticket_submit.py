@@ -441,7 +441,6 @@ async def _check_sequenced_pool_access(
         caller=caller,
         study_idxs=study_idxs,
         min_tier=Tier.ADMIN,
-        bypass_role=SystemRole.WET_LAB_ADMIN,
     )
     if admin_studies != study_idxs:
         _refuse_pool_job(sequenced_pool_idx, no_study_answers=False)
