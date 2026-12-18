@@ -159,12 +159,10 @@ class BiosampleStudyLinkResponse(BaseModel):
 # transaction, so it must fit the route's nginx body limit (sized from the value
 # cap in `deploy/nginx/qiita.conf`) and answer inside the gateway's 60 s read
 # timeout, which `qiita biosample bulk-create` waits out. Measured on an M1 Max
-# laptop against Postgres 17 in Docker: through the CLI, calling the control
-# plane directly, a 2,000-row file of 12 new columns (24,000 values) took 0.72 s
-# to report and 17.9 s to approve; in-process, report and approve together took
-# 11.2 s for a 2,000-row file of 25 new columns (50,000 values), 16.4 s when it
-# was refused at its last row, and 4.6 s for a 70-row file of 717 (50,190). The
-# row cap bounds batches of very narrow rows. A file over either cap is sent in
+# laptop against Postgres 17 in Docker, through the CLI calling the control plane
+# directly: a 2,000-row file of 25 new columns (50,000 values) took 0.69 s to
+# report and 16.3 s to approve, and 18.3 s to be refused at its last row. The row
+# cap bounds batches of very narrow rows. A file over either cap is sent in
 # several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
 BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 50_000
@@ -175,10 +173,7 @@ BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 50_000
 # the study's field names for near matches (`NEAR_MATCH_MAX_PER_NAME` in the
 # control plane's `repositories/_sample_helpers.py` bounds that comparison's
 # report), then created as a study field, and adds ~26 bytes of request body
-# (test-measured with 14 global biosample fields), ~52 KB at the cap. Measured on
-# an M1 Max laptop against Postgres 17 in Docker: a 30-row file of 717 columns,
-# 704 of them new, 21,510 values, took 0.71 s to report and 3.22 s to approve,
-# creating the 30 biosamples and 704 fields.
+# (test-measured with 14 global biosample fields), ~52 KB at the cap.
 BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 2_000
 
 BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12

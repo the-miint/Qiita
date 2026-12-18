@@ -3742,6 +3742,12 @@ def _near_match_key(name: str) -> str:
     return key
 
 
+def _beats(ratio: float, floor: float | None) -> bool:
+    """Return whether a near-match ratio reaches the cutoff and, when a column's
+    kept matches are full (`floor` is the farthest of them), is higher than it."""
+    return ratio >= NEAR_MATCH_MIN_SIMILARITY and (floor is None or ratio > floor)
+
+
 def _near_matches_by_column(
     columns: Sequence[str], candidates: Sequence[FieldNearMatch]
 ) -> dict[str, list[FieldNearMatch]]:
@@ -3761,25 +3767,17 @@ def _near_matches_by_column(
         matcher = difflib.SequenceMatcher(None, b=name_key)
         for heap, column_key in zip(closest, column_keys, strict=True):
             # A later candidate displaces a kept match only with a higher ratio, and
-            # each bound below is an upper bound on the ratio (real_quick_ratio's
-            # is computed from the lengths), so a pair whose bound is no higher
-            # than the cutoff, or than the farthest kept match once the heap is
-            # full, is skipped before the ratio is computed.
+            # real_quick_ratio and quick_ratio are upper bounds on the ratio, so a
+            # pair whose bound is no higher than the cutoff, or than the farthest
+            # kept match once the heap is full, is skipped before the ratio is
+            # computed.
             floor = heap[0][0] if len(heap) == NEAR_MATCH_MAX_PER_NAME else None
-            total_length = len(column_key) + len(name_key)
-            shorter = min(len(column_key), len(name_key))
-            # As difflib does, two empty keys are identical.
-            length_bound = 2 * shorter / total_length if total_length else 1.0
-            if length_bound < NEAR_MATCH_MIN_SIMILARITY or (
-                floor is not None and length_bound <= floor
-            ):
-                continue
             matcher.set_seq1(column_key)
-            quick = matcher.quick_ratio()
-            if quick < NEAR_MATCH_MIN_SIMILARITY or (floor is not None and quick <= floor):
-                continue
-            ratio = matcher.ratio()
-            if ratio < NEAR_MATCH_MIN_SIMILARITY or (floor is not None and ratio <= floor):
+            if not (
+                _beats(matcher.real_quick_ratio(), floor)
+                and _beats(matcher.quick_ratio(), floor)
+                and _beats(ratio := matcher.ratio(), floor)
+            ):
                 continue
             if floor is None:
                 heapq.heappush(heap, (ratio, -position))
@@ -4268,11 +4266,9 @@ async def insert_new_entities_metadata_batch(
 
     Returns True when everything was written. On a database error that is not
     transient, the savepoint rolls back -- the mints and every inserted value
-    -- and this returns False; the caller then writes entity by entity through
-    `write_resolved_metadata_entries`, whose per-value savepoints raise the
-    same diagnosed error, for the same value, that the batch would otherwise
-    have hidden. A transient error (deadlock, serialization, a cancelled
-    statement) re-raises: replaying slowly would not make it go away.
+    -- and this returns False, having written nothing. A transient error
+    (deadlock, serialization, a cancelled statement) re-raises: replaying
+    slowly would not make it go away.
     """
     require_transaction(conn)
     try:

@@ -406,12 +406,12 @@ shows, and then run the file unchanged.
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
 file is limited to 2,000 rows, 50,000 metadata values and 2,000 columns besides the
-owner's biosample name, and the request that the command sends for it to 4 MiB (each value
-is sent with its column name, so long column names or values reach this before the
-value limit; the command says so when the server refuses a file as too large). A file
-over the row, value or request-size limit can be split by rows into several files, with
-the command run once for each. A file over the column limit cannot
-be split that way, since each file would create the same biosamples again; ask your
+owner's biosample name. The request that the command sends for a file is limited to
+4 MiB; each value is sent with its column name, so long column names or values reach
+this limit before the value limit, and the command says so when the server refuses a
+file as too large. A file over the row, value or request-size limit can be split by
+rows into several files, with the command run once for each, unless a single row is
+over 4 MiB on its own. A file over the column limit cannot be split that way, since each file would create the same biosamples again; ask your
 Qiita admin, as raising the limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output

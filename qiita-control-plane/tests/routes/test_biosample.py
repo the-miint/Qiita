@@ -7089,6 +7089,7 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
     assert "a concurrent change held a lock" in single.json()["detail"]
     assert bulk.status_code == 503, bulk.text
     assert bulk.headers.get("Retry-After")
+    assert "a concurrent change" in bulk.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -7286,6 +7287,43 @@ async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert links == 0
+
+
+async def test_bulk_import_row_refused_only_by_the_batch_is_written_and_the_rest_batched(
+    ctx, monkeypatch
+):
+    """The batch refuses any entries that include row 2, while the per-value path
+    accepts it. Row 2 is found by halving and written value by value, the rows
+    after it go back to the batch, and every row's value is stored."""
+    per_value = _spy_per_value_writes(monkeypatch)
+    real_batch = routes_biosample.insert_new_entities_metadata_batch
+
+    async def refuse_row_2(*args, entries, **kwargs):
+        if any(value == "depth 2" for _, resolved in entries for _, value in resolved):
+            return False
+        return await real_batch(*args, entries=entries, **kwargs)
+
+    monkeypatch.setattr(routes_biosample, "insert_new_entities_metadata_batch", refuse_row_2)
+    study_idx, field_name, field_idx = await _seed_study_with_unique_field(
+        ctx, suffix="bulk-disagree", unique_in_study=False
+    )
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), [f"R{i}" for i in range(6)])
+    for i, row in enumerate(rows):
+        row["metadata"] = {field_name: f"depth {i}"}
+
+    resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
+    assert resp.status_code == 201, resp.text
+    biosample_idxs = [r["biosample_idx"] for r in resp.json()["results"]]
+    stored = await ctx["pool"].fetch(
+        "SELECT biosample_idx, value_text FROM qiita.biosample_metadata"
+        " WHERE biosample_study_field_idx = $1 ORDER BY biosample_idx",
+        field_idx,
+    )
+    assert (per_value, [(r["biosample_idx"], r["value_text"]) for r in stored]) == (
+        [biosample_idxs[2]],
+        [(idx, f"depth {i}") for i, idx in enumerate(biosample_idxs)],
+    )
 
 
 # ---------------------------------------------------------------------------

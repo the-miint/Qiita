@@ -256,7 +256,7 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 # A lock wait past the pool's command timeout surfaces as either of these.
 _LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
-_MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
+_MSG_BULK_IMPORT_INTERRUPTED = "a concurrent change (a deadlock, or a lock held too long) interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
@@ -517,10 +517,10 @@ async def _with_import_error_mapping[T](
             " import; nothing was stored — resubmit the identical request"
         )
     except _LOCK_WAIT_ERRORS:
-        # A lock wait past the pool's command timeout lands here, such as on the
-        # owner lock that each biosample INSERT takes while a delete of that user holds
-        # it (`tg_principal_must_be_user`): nothing was written, and it clears once
-        # the other transaction ends.
+        # A lock wait past the pool's command timeout lands here. One such lock is
+        # the owner lock that each biosample INSERT takes shared, which waits while a
+        # delete of that user holds it exclusive (`tg_principal_must_be_user`).
+        # Nothing was written, and it clears once the other transaction ends.
         raise_transient_retry(
             "a concurrent change held a lock that this import needed for too long;"
             " nothing was stored — resubmit the identical request"
@@ -837,16 +837,16 @@ async def import_biosamples_bulk(
 
         # Phase 2: every row's metadata in a few statements. A rejected batch
         # rolls back to before it. The rows before the first one that fails are
-        # then found by halving and written in batches, and the rest are written
-        # row by row through the per-value path, which raises the same diagnosed
-        # error, for the same row, as an import that never batched.
+        # then found by halving and written in batches, and that row is written
+        # through the per-value path, which raises the same diagnosed error, for
+        # the same row, as an import that never batched.
         # The batch write re-raises a transient DB error (deadlock, serialization,
-        # lock-wait timeout) rather than returning False; map it to the same
-        # retryable 503 the single import and phase 1 send, not a 500. A
-        # non-transient failure still returns False and falls through to the
-        # halving and replay below. The batch is not one row, so it maps against the
-        # first -- only the transient arms, which read no row fields, can fire here
-        # (every mappable non-transient returns False instead of raising).
+        # lock-wait timeout) rather than returning False; map it to a retryable
+        # 503, as the single import and phase 1 do, not a 500. A non-transient
+        # failure still returns False and falls through to the halving below. The
+        # batch is not one row, so it maps against the first -- only the transient
+        # arms, which read no row fields, can fire here (every mappable
+        # non-transient returns False instead of raising).
         async def write_batch(start: int, stop: int) -> bool:
             batch_written = await _with_import_error_mapping(
                 conn,
@@ -862,37 +862,39 @@ async def import_biosamples_bulk(
             )
             return batch_written
 
-        if not await write_batch(0, len(deferred)):
+        start = 0
+        while not await write_batch(start, len(deferred)):
             # The rows [start, stop) fail as one batch after the rows before start
             # are written: write the first half if it passes, else narrow to it,
             # until one row is left. A failed batch writes nothing.
-            start, stop = 0, len(deferred)
+            stop = len(deferred)
             while stop - start > 1:
                 middle = (start + stop) // 2
                 if await write_batch(start, middle):
                     start = middle
                 else:
                     stop = middle
-            for i, (row, (biosample_idx, resolved)) in enumerate(
-                zip(body.rows[start:], deferred[start:], strict=True), start=start
-            ):
-                async with _named_row_errors(i, row, study_idx):
-                    await _with_import_error_mapping(
+            row = body.rows[start]
+            biosample_idx, resolved = deferred[start]
+            async with _named_row_errors(start, row, study_idx):
+                await _with_import_error_mapping(
+                    conn,
+                    row,
+                    tiers,
+                    lambda: write_resolved_metadata_entries(
                         conn,
-                        row,
-                        tiers,
-                        lambda biosample_idx=biosample_idx, resolved=resolved: (
-                            write_resolved_metadata_entries(
-                                conn,
-                                spec=BIOSAMPLE_METADATA_SPEC,
-                                entity_idx=biosample_idx,
-                                study_idx=study_idx,
-                                caller_idx=user.principal_idx,
-                                resolved_metadata=resolved,
-                                tiers=tiers,
-                            )
-                        ),
-                    )
+                        spec=BIOSAMPLE_METADATA_SPEC,
+                        entity_idx=biosample_idx,
+                        study_idx=study_idx,
+                        caller_idx=user.principal_idx,
+                        resolved_metadata=resolved,
+                        tiers=tiers,
+                    ),
+                )
+            # The row that the batch refused was written value by value without
+            # an error, so the batch and the per-value path disagree on it; the
+            # rows after it go back to the batch.
+            start += 1
     return BiosampleBulkImportResponse(results=results)
 
 
