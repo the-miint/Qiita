@@ -91,7 +91,9 @@ fixes, and on the head you are about to stop at, run these locally, at that sha:
    run of those adds nothing the pass needs, and refreshing a claim about an
    earlier commit is no reason for one: `Verified at` names the commit each run was
    at. CI does not run `make test-system`, so a touched `-m system` test runs
-   locally.
+   locally, one file at a time (`cd tests/integration && uv run pytest -m system
+   <file>`). It skips when its data or network is absent, and that skip is "not
+   run", with its reason, not a pass.
    Record which files ran and the counts: passed, failed, skipped.
 2. **A mutation check of each new or changed test, and of each guard, filter or
    lock the diff adds.** Revert or invert the production line the test is said to
