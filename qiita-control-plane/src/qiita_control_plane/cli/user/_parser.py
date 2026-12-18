@@ -1671,10 +1671,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="allow_partial",
         help=(
-            "Exit 0 when some prep_samples were left out (not processed in the"
-            " group, with no accession that can name a file, or refused partway)"
-            " and the rest were exported. Without it such"
-            " an export exits 1; its files are kept and recorded either way. An export"
+            "Exit 0 when some prep_samples were left out (incomplete or not processed"
+            " in the group, with no biosample accession that can name a file, or"
+            " refused partway) and the rest were exported. Without it such an export"
+            " exits 1; its files are kept and recorded either way. An export"
             " that neither writes a file nor finds one up to date exits 1 regardless."
         ),
     )

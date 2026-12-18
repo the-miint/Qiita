@@ -3,7 +3,8 @@
   * GET  /read-masked/export — the roster. The caller names prep_samples by public names
     (a study's `QS`, a biosample's `QB`, a run's `instrument_run_id`); the route
     narrows them to the prep_samples the caller may read, resolves each across the
-    mask's group, and names each processed one by its minted `QM` and its mask's `QP`.
+    mask's group, and names each one that it lists for export by its minted `QM` and
+    its mask's `QP`.
   * POST /read-masked/export/ticket — a DoGet ticket on `read_masked` for one `QM`.
 
 Both read at `Tier.VIEWER` through the read rule (docs/architecture/data-model.md,
@@ -597,9 +598,9 @@ async def test_a_processed_prep_sample_with_no_usable_accession_is_left_out_with
 async def test_a_mask_reached_only_through_a_prep_sample_with_no_usable_accession_gets_no_qp(
     ctx, world
 ):
-    """The roster publishes a `QP` only for a mask that a listed prep_sample resolves
-    to, so a mask reached only through a prep_sample left out for its accession stays
-    unpublished, and its settings editable."""
+    """The roster publishes a `QP` only for a mask that a prep_sample it lists for
+    export resolves to, so a mask reached only through a prep_sample left out for its
+    accession gets no handle, and its settings stay editable."""
     sample = await _sample(
         ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]], accession=None
     )
@@ -619,6 +620,12 @@ async def test_a_mask_reached_only_through_a_prep_sample_with_no_usable_accessio
         SampleResolutionReason.NO_USABLE_ACCESSION
     )
     assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
+    assert (
+        await _live_qm(
+            ctx["pool"], mask_idx=world["mask"], prep_sample_idx=sample["prep_sample_idx"]
+        )
+        is None
+    )
 
 
 async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
