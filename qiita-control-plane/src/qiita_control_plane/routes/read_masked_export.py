@@ -7,6 +7,7 @@ ticket for one `QM` (`sign_read_masked_ticket`); `Scope.READ_MASKED_EXPORT` carr
 that scope is a human one. Both read at `Tier.VIEWER` through the read rule.
 """
 
+import re
 from collections.abc import Mapping
 
 import asyncpg
@@ -19,6 +20,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import MAX_NAME_LENGTH, Scope
 from qiita_common.models import (
     AS_OF_SCOPE,
+    EXPORT_ACCESSION_PATTERN,
     EXPORT_ENTITY_ID,
     MASKED_READ_EXPORT_COLUMNS,
     BiosampleExportEntityId,
@@ -29,6 +31,7 @@ from qiita_common.models import (
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     MaskedReadExportTicketRequest,
+    SampleResolutionReason,
     SampleResolutionState,
     StudyExportEntityId,
 )
@@ -76,6 +79,8 @@ from ._helpers import (
     mask_exact_read,
     sign_read_masked_ticket,
 )
+
+_EXPORT_ACCESSION = re.compile(EXPORT_ACCESSION_PATTERN)
 
 # Export tickets are minted at the data plane's maximum ticket lifetime. The data
 # plane checks expiry only when a DoGet starts, never mid-stream, so this bounds
@@ -217,7 +222,10 @@ async def get_masked_read_export_roster(
     names select and that the caller may read, each resolved across `mask_idx`'s
     group (`definition_resolver`). A processed prep_sample is named by its `QM`
     under the member it resolved to and that member's `QP`, both minted here,
-    after every refusal; the others are left out with the reason. The caller then
+    after every refusal; the others are left out with the reason. A processed
+    prep_sample whose biosample has no accession that can name its files
+    (`EXPORT_ACCESSION_PATTERN`) is left out too, as `not_processed`,
+    `no_usable_accession`, with nothing minted for it. The caller then
     mints a DoGet ticket per `QM` (`create_masked_read_export_ticket`).
 
     **A roster read publishes handles.** It mints a `QP` for each mask of the group
@@ -326,10 +334,16 @@ async def get_masked_read_export_roster(
             groups=groups,
         )
 
+    nameable = {
+        r["prep_sample_idx"]
+        for r in selected
+        if r["biosample_accession"] is not None
+        and _EXPORT_ACCESSION.fullmatch(r["biosample_accession"])
+    }
     resolved = {
         ps: r.definition_idx
         for ps, r in resolution.samples.items()
-        if r.state is SampleResolutionState.PROCESSED
+        if r.state is SampleResolutionState.PROCESSED and ps in nameable
     }
     processing_ids, export_ids = await _mint_export_handles(
         pool, resolved, caller=caller, include_deprecated=exact
@@ -350,9 +364,14 @@ async def get_masked_read_export_roster(
             )
         else:
             outcome = resolution.samples[ps]
+            state, reason = outcome.state, outcome.reason
+            if state is SampleResolutionState.PROCESSED:
+                # Left out of `resolved` for its accession
+                state = SampleResolutionState.NOT_PROCESSED
+                reason = SampleResolutionReason.NO_USABLE_ACCESSION
             left_out.append(
                 MaskedReadExportLeftOut.model_validate(
-                    {**dict(r), "state": outcome.state, "reason": outcome.reason}
+                    {**dict(r), "state": state, "reason": reason}
                 )
             )
     return MaskedReadExportRoster(

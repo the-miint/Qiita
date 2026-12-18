@@ -1861,28 +1861,34 @@ class ExportedProcessingResponse(BaseModel):
     export_processing_id: str
 
 
+# A biosample accession that a masked-read export can name its files by. The
+# accession leads the file name (`<accession>.<QM>`), and the fastq export puts that
+# path into a DuckDB COPY's SQL string literal, so only [A-Za-z0-9._-] passes: no
+# '/' (path traversal) and no "'" (a broken literal). ENA and NCBI accessions are
+# alphanumeric in practice. Unanchored, so a file-name pattern can embed it.
+EXPORT_ACCESSION_PATTERN = r"[A-Za-z0-9._-]+"
+
+
 class MaskedReadExportRosterSample(BaseModel):
     """One processed prep_sample in a masked-read export roster, named by public
     handles only: its `QM` under the mask it resolved to (`export_id`), that mask's
     `QP` (`export_processing_id`), its own `QL` (`export_prep_sample_id`), and its
-    biosample's `QB` and accession.
-
-    `biosample_accession` is None until the biosample is submitted to NCBI; the
-    export names its files by it, so it refuses such a prep_sample rather than the
-    roster dropping it."""
+    biosample's `QB` and accession, which names its files
+    (`EXPORT_ACCESSION_PATTERN`)."""
 
     export_id: ExportId
     export_processing_id: ExportProcessingId
     export_prep_sample_id: ExportPrepSampleId
     biosample_export_entity_id: BiosampleExportEntityId
-    biosample_accession: str | None
+    biosample_accession: Annotated[str, Field(pattern=f"^{EXPORT_ACCESSION_PATTERN}$")]
 
 
 class MaskedReadExportLeftOut(BaseModel):
     """A prep_sample that the roster selected and will not export, because it is
-    `incomplete` or `not_processed` across the mask's group. Named by its `QL` and
-    its biosample's `QB`: it has no `QM`, since a `QM` names a processed
-    prep_sample."""
+    `incomplete` or `not_processed` across the mask's group, or is processed but its
+    biosample has no accession that can name a file (`not_processed`,
+    `no_usable_accession`). Named by its `QL` and its biosample's `QB`: it has no `QM`,
+    since the roster mints a `QM` only for a prep_sample it exports."""
 
     export_prep_sample_id: ExportPrepSampleId
     biosample_export_entity_id: BiosampleExportEntityId

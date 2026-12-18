@@ -374,6 +374,7 @@ from qiita_common.models.sample_field import (
     unique_in_study_rejection_reason,
 )
 from qiita_common.models.sequencing import (
+    EXPORT_ACCESSION_PATTERN,
     MASKED_READ_EXPORT_COLUMNS,
     AlignmentDefinition,
     AlignmentDefinitionStatus,
@@ -1037,6 +1038,7 @@ __all__ = [
     "MaskDefinitionListResponse",
     "MaskDefinitionMintRequest",
     "MaskDefinitionSummary",
+    "EXPORT_ACCESSION_PATTERN",
     "MASKED_READ_EXPORT_COLUMNS",
     "MaskedReadExportTicketRequest",
     "MaskedReadExportLeftOut",

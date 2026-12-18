@@ -19,7 +19,10 @@
   `POST /read-masked/export/ticket` signs a DoGet ticket for one `QM`, and answers 404
   for a `QM` that the caller may not read, as for an unknown one. When its masking has
   not finished or was withdrawn, the 409 says which. Messages name a prep_sample
-  as `QL<n> (QB<n>, <accession>)`, never by its idx.
+  as `QL<n> (QB<n>, <accession>)`, never by its idx. A processed prep_sample whose
+  biosample has no accession that can name a file is left out (`no_usable_accession`)
+  rather than refusing the whole export, and an output directory holding a file its
+  manifest does not record is refused before anything is minted.
 - **A public handle for every prep_sample, `QL<n>` (#1095).** A biosample's `QB` cannot
   tell its prep_samples apart. `qiita.exported_prep_sample` mints a `QL` when a
   prep_sample is created, and the migration backfills one for each existing prep_sample.

@@ -225,6 +225,13 @@ async def block_pool(postgres_pool, human_admin_session):
         sequenced_pool_item_id=f"a-{suffix}",
     )
     bs_b, prep_b = await seed_biosample_with_sequenced_prep_sample(postgres_pool, owner_idx=owner)
+    # The export roster leaves out a biosample with no accession to name its files by
+    for bs in (bs_a, bs_b):
+        await postgres_pool.execute(
+            "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2",
+            f"SAMN{secrets.token_hex(4)}",
+            bs,
+        )
     ss_b = await postgres_pool.fetchval(
         "INSERT INTO qiita.sequenced_sample"
         "  (prep_sample_idx, sequenced_pool_idx, sequenced_pool_item_id, created_by_idx)"

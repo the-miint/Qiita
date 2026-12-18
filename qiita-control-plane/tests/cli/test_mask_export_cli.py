@@ -146,8 +146,8 @@ def _fake_masked_export_http(roster):
     The ticket POST maps the `QM` back to its `(prep_sample_idx, mask_idx)` pair and
     encodes it as the ticket bytes, which the fake Flight client reads.
 
-    The returned function carries `pairs` (QM -> pair) and `tickets` (the pair of
-    each ticket POST, in order)."""
+    The returned function carries `pairs` (QM -> pair), `tickets` (the pair of each
+    ticket POST, in order) and `requests` (each request's method and URL, in order)."""
     import base64 as _b64
     import json as _json
 
@@ -185,8 +185,10 @@ def _fake_masked_export_http(roster):
         "decisions": roster.get("decisions", ROSTER_DECISIONS),
     }
     tickets: list[tuple[int, int]] = []
+    requests: list[tuple[str, str]] = []
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        requests.append((method, url))
         request = httpx.Request(method, url)
         if method == "GET" and url.endswith(URL_READ_MASKED_EXPORT):
             return httpx.Response(200, json=served, request=request)
@@ -201,6 +203,7 @@ def _fake_masked_export_http(roster):
 
     fake_request.pairs = pairs
     fake_request.tickets = tickets
+    fake_request.requests = requests
     return fake_request
 
 
@@ -735,9 +738,15 @@ def test_mask_export_compress_keeps_the_fastq_realignment(monkeypatch, tmp_path)
     assert options.read_options.ensure_alignment == ipc.Alignment.DataTypeSpecific
 
 
-def test_mask_export_aborts_on_null_accession(monkeypatch, tmp_path, capsys):
-    """A prep_sample with a null biosample_accession (unsubmitted) fails the whole
-    export loudly before any download — no partial output."""
+@pytest.mark.parametrize("accession", [None, "../evil'"])
+def test_a_sample_the_roster_leaves_out_for_its_accession_is_named_without_it(
+    monkeypatch, tmp_path, capsys, accession
+):
+    """The roster leaves out a processed prep_sample whose accession cannot name a
+    file. The others are exported; it is listed by its QL and QB, without the
+    accession, and the export exits 1 as for any left-out prep_sample."""
+    import pyarrow as pa
+
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
 
@@ -746,101 +755,31 @@ def test_mask_export_aborts_on_null_accession(monkeypatch, tmp_path, capsys):
         "mask_idx": 3,
         "samples": [
             {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
-            {"prep_sample_idx": 43, "biosample_accession": None},
+            {
+                "prep_sample_idx": 43,
+                "biosample_accession": accession,
+                "resolution": _resolution(
+                    43,
+                    SampleResolutionState.NOT_PROCESSED,
+                    None,
+                    SampleResolutionReason.NO_USABLE_ACCESSION,
+                ),
+            },
         ],
     }
     monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
-
-    class _BoomFlightClient:
-        def __init__(self, url):
-            pass
-
-        def do_get(self, ticket):
-            raise AssertionError("must not DoGet when a prep_sample is missing its accession")
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("pyarrow.flight.FlightClient", _BoomFlightClient)
-
-    out_dir = tmp_path / "exp"
-    out_dir.mkdir()
-    rc = cli.main(
-        [
-            "mask",
-            "export",
-            "--run",
-            "run-7",
-            "--mask-idx",
-            "3",
-            "--format",
-            "parquet",
-            "--output-dir",
-            str(out_dir),
-            "--data-plane-url",
-            "grpc://dp:50051",
-        ]
+    fake_cls = _fake_flight_client_class(
+        {42: pa.table({"read_id": ["rA0"], "sequence1": ["ACGT"]})}
     )
-    assert rc == 1
-    err = capsys.readouterr().err
-    assert "biosample_accession" in err
-    assert "QB743" in err  # names the offending biosample
-    assert "QL643 (QB743)" in err  # and the prep_sample, by its QL
-    assert list(out_dir.iterdir()) == []  # nothing written
-
-
-def test_mask_export_aborts_on_unsafe_accession(monkeypatch, tmp_path, capsys):
-    """An accession outside [A-Za-z0-9._-] (here a path separator) fails the
-    export up front — guarding the filename path against traversal / SQL-string
-    injection. Exit 1, no download, nothing written."""
-    from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import user as cli
-
-    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
-    roster = {
-        "mask_idx": 3,
-        "samples": [
-            {"prep_sample_idx": 42, "biosample_accession": "SAMN_A"},
-            {"prep_sample_idx": 99, "biosample_accession": "../evil'"},
-        ],
-    }
-    monkeypatch.setattr(_common.httpx, "request", _fake_masked_export_http(roster))
-
-    class _BoomFlightClient:
-        def __init__(self, url):
-            pass
-
-        def do_get(self, ticket):
-            raise AssertionError("must not DoGet when a prep_sample's accession is unsafe")
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("pyarrow.flight.FlightClient", _BoomFlightClient)
-
+    monkeypatch.setattr("pyarrow.flight.FlightClient", fake_cls)
     out_dir = tmp_path / "exp"
-    out_dir.mkdir()
-    rc = cli.main(
-        [
-            "mask",
-            "export",
-            "--run",
-            "run-7",
-            "--mask-idx",
-            "3",
-            "--format",
-            "parquet",
-            "--output-dir",
-            str(out_dir),
-            "--data-plane-url",
-            "grpc://dp:50051",
-        ]
-    )
-    assert rc == 1
+
+    assert cli.main(_export_argv(out_dir)) == 1
     err = capsys.readouterr().err
-    assert "QB799" in err  # names the offending biosample
-    assert "QL699 (QB799)" in err  # by its QL, without the unusable accession
-    assert list(out_dir.iterdir()) == []
+    assert "QL643 (QB743): not_processed (no_usable_accession)" in err
+    if accession is not None:
+        assert accession not in err
+    assert (out_dir / "SAMN_A.QM542.parquet").is_file()
 
 
 def _export_argv(out_dir, fmt="parquet", *extra):
@@ -1352,6 +1291,8 @@ def test_mask_export_refuses_an_unrecorded_file(monkeypatch, tmp_path, capsys):
         in err
     )
     assert "--adopt-unrecorded" in err
+    # Refused from the directory alone, before the roster read that would mint handles
+    assert fake_cls.served.requests == []
     assert fake_cls.served.tickets == [] and fake_cls.instances == []
     assert sorted(p.name for p in out_dir.iterdir()) == [name, "notes.txt"]
 

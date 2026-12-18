@@ -28,10 +28,12 @@ class SampleResolutionState(StrEnum):
 
 class SampleResolutionReason(StrEnum):
     """Why a prep_sample is `incomplete` or `not_processed`. Each code but
-    `no_syndna_counts` is set at one site in `qiita_control_plane.definition_resolver`,
-    whose docstring says when. `no_syndna_counts` is set by the SynDNA count export
-    (`routes/read_masked.py`, `get_syndna_read_count_route`), whose docstring says
-    when."""
+    `no_syndna_counts` and `no_usable_accession` is set at one site in
+    `qiita_control_plane.definition_resolver`, whose docstring says when.
+    `no_syndna_counts` is set by the SynDNA count export (`routes/read_masked.py`,
+    `get_syndna_read_count_route`), and `no_usable_accession` by the masked-read export
+    roster (`routes/read_masked_export.py`, `get_masked_read_export_roster`), whose
+    docstrings say when."""
 
     # incomplete
     IN_PROGRESS = "in_progress"
@@ -47,6 +49,7 @@ class SampleResolutionReason(StrEnum):
     UPSTREAM_NO_RUN = "upstream_no_run"
     NO_DATA = "no_data"
     NO_SYNDNA_COUNTS = "no_syndna_counts"
+    NO_USABLE_ACCESSION = "no_usable_accession"
 
 
 class DefinitionGroupRefusal(StrEnum):

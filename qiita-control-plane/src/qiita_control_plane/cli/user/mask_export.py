@@ -34,12 +34,14 @@ from qiita_common.data_plane_errors import is_data_plane_transient
 from qiita_common.flight_constants import ipc_compression_headers
 from qiita_common.flight_stream import StreamRowCountMismatch, count_doget, counted_stream
 from qiita_common.models import (
+    EXPORT_ACCESSION_PATTERN,
     EXPORT_ID_PREFIX,
     MASKED_READ_EXPORT_COLUMNS,
     MaskedReadExportLeftOut,
     MaskedReadExportRoster,
     MaskedReadExportRosterSample,
     PublicSampleResolution,
+    SampleResolutionReason,
     handle_pattern,
 )
 from qiita_common.parquet import PARQUET_COMPRESSION, RowGroupBuffer
@@ -48,13 +50,6 @@ from qiita_common.sql import sql_string_literal
 from qiita_control_plane.miint import connect_with_miint
 
 from .. import _common
-
-# Conservative accession charset: the accession is the leading filename
-# component AND (via the output path) is interpolated into the DuckDB COPY SQL,
-# so reject anything outside [A-Za-z0-9._-] — that excludes '/' (path traversal)
-# and "'" (SQL-string break). ENA/NCBI accessions are alphanumeric in practice.
-_SAFE_ACCESSION = re.compile(r"^[A-Za-z0-9._-]+$")
-
 
 # The columns the fastq COPY passes to miint's FORMAT FASTQ writer, which reads them
 # by name (docs/duckdb-miint.md, "FORMAT FASTQ writer"). Listed rather than `*`, so
@@ -273,7 +268,9 @@ def _export_stem(biosample_accession: str, export_id: str) -> str:
 # suffix that `_candidate_names` produces. A name not matching it is not an export
 # data file, and is never counted or rewritten.
 _DATA_SUFFIX = r"\.(?:parquet|fastq\.gz|R[12]\.fastq\.gz)$"
-_EXPORT_NAME = re.compile(r"^[A-Za-z0-9._-]+\." + handle_pattern(EXPORT_ID_PREFIX) + _DATA_SUFFIX)
+_EXPORT_NAME = re.compile(
+    rf"^{EXPORT_ACCESSION_PATTERN}\." + handle_pattern(EXPORT_ID_PREFIX) + _DATA_SUFFIX
+)
 
 
 def _unrecorded_files(output_dir: Path, recorded: dict[str, dict]) -> list[str]:
@@ -391,8 +388,11 @@ def _sample_name(
 
 
 def _left_out_line(sample: MaskedReadExportLeftOut) -> str:
-    """One line for a roster prep_sample that is not exported, and why."""
-    return f"{_sample_name(sample)}: {sample.state.value} ({sample.reason.value})"
+    """One line for a roster prep_sample that is not exported, and why. An accession
+    that cannot name a file is not printed either."""
+    with_accession = sample.reason is not SampleResolutionReason.NO_USABLE_ACCESSION
+    name = _sample_name(sample, with_accession=with_accession)
+    return f"{name}: {sample.state.value} ({sample.reason.value})"
 
 
 def _refusal_line(name: str, response: httpx.Response) -> str:
@@ -449,10 +449,12 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     `--mask-idx` is deprecated, unless `--include-deprecated`: then each prep_sample is
     resolved to that mask alone, a stderr line says so, and each manifest entry
     records `"deprecated": true`) and names each by public handles only. A prep_sample
-    that is `incomplete` or `not_processed` is not exported, and neither is one whose
-    export ticket is refused (409) partway through the export because its resolution
-    changed since the roster was read; the export lists them as
-    `QL<n> (QB<n>, <accession>)`, with the reason, on stderr after the summary. For each processed
+    that is `incomplete` or `not_processed` is not exported (the roster counts a
+    processed one whose accession cannot name its files as `not_processed`,
+    `no_usable_accession`), and neither is one whose export ticket is refused (409)
+    partway through the export because its resolution changed since the roster was
+    read; the export lists them as `QL<n> (QB<n>, <accession>)`, with the reason, on
+    stderr after the summary. For each processed
     prep_sample it mints a just-in-time DoGet ticket by its `QM` and streams its
     read_masked rows from the data plane straight to disk (parquet via a pyarrow
     ParquetWriter; fastq.gz via one shared miint DuckDB connection reused across every
@@ -465,13 +467,12 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     recorded either way.
 
     Fails loudly (exit 1), in this order, before any ticket or download when:
+      - the output directory holds an export data file that its manifest does not
+        record (`_unrecorded_files`), unless `--adopt-unrecorded`; checked before the
+        roster is read, so nothing is minted;
       - a name selects nothing the caller may read (the roster's `missing`; an unknown
         name and an unreadable one are reported alike);
-      - a processed prep_sample lacks a usable biosample_accession (missing — not yet
-        NCBI-submitted — or outside the safe charset), since the filename needs it;
       - no roster prep_sample is processed;
-      - the output directory holds an export data file that its manifest does not
-        record (`_unrecorded_files`), unless `--adopt-unrecorded`;
       - fastq output: a target file that the manifest records already exists;
       - an existing output file is recorded in the manifest under a different mask's
         handle: re-exporting it would replace one mask's reads with another's under
@@ -515,6 +516,24 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         token = _common.read_token()
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    # Refusals that read only the output directory come before the roster read,
+    # which mints handles
+    try:
+        recorded = _read_export_manifest(output_dir)
+        unrecorded = _unrecorded_files(output_dir, recorded)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if unrecorded and not args.adopt_unrecorded:
+        print(
+            f"error: {output_dir} holds {len(unrecorded)} export file(s) that"
+            f" {MANIFEST_NAME} does not record ({_few(unrecorded)}). Export again with"
+            " --adopt-unrecorded to rewrite the ones that this export writes from the"
+            " current resolution and record them.",
+            file=sys.stderr,
+        )
         return 1
 
     roster_path = f"{PATH_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT}"
@@ -569,41 +588,9 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         for line in left_out_lines:
             print(f"  {line}", file=sys.stderr)
 
-    # Validate every exported prep_sample's accession up front so an unsubmitted/odd
-    # prep_sample fails the whole export before any download — never a partial output set.
-    # The line leaves the accession out: it is missing or not fit to print.
-    bad = sorted(
-        _sample_name(s, with_accession=False)
-        for s in processed
-        if not s.biosample_accession or not _SAFE_ACCESSION.match(s.biosample_accession)
-    )
-    if bad:
-        print(
-            f"error: {len(bad)} prep_sample(s) have no usable biosample_accession (missing"
-            f" or outside [A-Za-z0-9._-]): {', '.join(bad)}. The export filename"
-            " requires the accession — submit/repair these biosamples first.",
-            file=sys.stderr,
-        )
-        return 1
     if not processed:
         print(f"error: exported 0 prep_sample(s) to {output_dir}", file=sys.stderr)
         print_left_out()
-        return 1
-
-    try:
-        recorded = _read_export_manifest(output_dir)
-        unrecorded = _unrecorded_files(output_dir, recorded)
-    except (ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if unrecorded and not args.adopt_unrecorded:
-        print(
-            f"error: {output_dir} holds {len(unrecorded)} export file(s) that"
-            f" {MANIFEST_NAME} does not record ({_few(unrecorded)}). Export again with"
-            " --adopt-unrecorded to rewrite the ones that this export writes from the"
-            " current resolution and record them.",
-            file=sys.stderr,
-        )
         return 1
 
     stems = {s.export_id: _export_stem(s.biosample_accession, s.export_id) for s in processed}

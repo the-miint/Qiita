@@ -548,6 +548,45 @@ async def test_a_left_out_sample_gets_no_handle(ctx, world):
     )
 
 
+@pytest.mark.parametrize("accession", [None, "../evil'"])
+async def test_a_processed_sample_with_no_usable_accession_is_left_out_without_a_handle(
+    ctx, world, accession
+):
+    """The export names its files by the accession, so a processed prep_sample whose
+    biosample has none, or one unfit for a file name, is left out before anything is
+    minted for it, and the others are still named."""
+    sample = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["granted_study_idx"]])
+    await _seed_gate_row(
+        ctx,
+        mask_idx=world["mask"],
+        prep_sample_idx=sample["prep_sample_idx"],
+        state=MASK_SAMPLE_COMPLETED,
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.biosample SET biosample_accession = $1"
+        " WHERE idx = (SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $2)",
+        accession,
+        sample["prep_sample_idx"],
+    )
+
+    resp = await _roster(ctx["user"], world["mask"], study=world["qs"]["granted"])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(_by_qb(body["samples"])) == _qbs(world, "done", "second", "elsewhere")
+    entry = _by_qb(body["left_out"])[sample["qb"]]
+    assert (entry["state"], entry["reason"]) == (
+        SampleResolutionState.NOT_PROCESSED,
+        SampleResolutionReason.NO_USABLE_ACCESSION,
+    )
+    assert (
+        await _live_qm(
+            ctx["pool"], mask_idx=world["mask"], prep_sample_idx=sample["prep_sample_idx"]
+        )
+        is None
+    )
+
+
 async def test_each_entry_names_its_prep_sample_by_its_ql(ctx, world):
     """A biosample can have several prep_samples, so every entry, exported or left
     out, carries its prep_sample's own live `QL` beside its biosample's `QB`."""
