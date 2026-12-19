@@ -215,7 +215,7 @@ async def test_ena_reads_land_in_ducklake_read_via_register_files(
     }
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads", fake_stage_run_reads_factory(by_run))
     monkeypatch.setattr(ingest_ena_reads, "_stage_run_reads_sra", no_sra_object)
-    monkeypatch.setattr(ingest_ena_reads, "_runs_portal_counts", portal_from(by_run))
+    monkeypatch.setattr(ingest_ena_reads, "_portal_runs", portal_from(by_run))
 
     roster = [
         (prep_paired, _PAIRED_RUN_ACCESSION),

@@ -62,22 +62,25 @@ def no_sra_object(run_accession, *args):
 
 
 def portal_from(by_run: dict[str, list[tuple]]):
-    """A `_runs_portal_counts` fake whose `(read_count, base_count)` agree with each run's
+    """A `_portal_runs` fake whose `(read_count, base_count)` agree with each run's
     faked rows, so the step's count check passes without reaching the ENA Portal; a run
     it does not know gets no counts."""
+    from qiita_compute_orchestrator.jobs.ingest_ena_reads import _PortalRun
 
-    def _runs_portal_counts(run_accessions):
-        counts = {}
+    def _portal_runs(run_accessions):
+        records = {}
         for run in run_accessions:
             rows = by_run.get(run)
-            counts[run] = [
-                (None, None)
+            records[run] = [
+                _PortalRun(None, None, "SINGLE", 0, 0)
                 if rows is None
-                else (len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows))
+                else _PortalRun(
+                    len(rows), sum(len(r[2]) + len(r[4] or "") for r in rows), "SINGLE", 0, 0
+                )
             ]
-        return counts
+        return records
 
-    return _runs_portal_counts
+    return _portal_runs
 
 
 def local_get_sequence_range(postgres_pool):

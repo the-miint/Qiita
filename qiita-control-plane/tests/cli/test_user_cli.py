@@ -4547,7 +4547,17 @@ def test_submit_host_filter_pool_dry_run_resolves_but_posts_nothing(monkeypatch,
         monkeypatch,
         captured,
         responses=[
-            (200, _pool_samples_body([(100, 1000, "10"), (101, 1001, "11", _HF_CONTROL)])),
+            # A sample, then two controls (a blank and a positive control, say)
+            (
+                200,
+                _pool_samples_body(
+                    [
+                        (100, 1000, "10"),
+                        (101, 1001, "11", _HF_CONTROL),
+                        (102, 1002, "12", _HF_CONTROL),
+                    ]
+                ),
+            ),
             (200, _seq_run_body()),  # the run GET, now read before the dry-run return
         ],
     )
@@ -4556,9 +4566,9 @@ def test_submit_host_filter_pool_dry_run_resolves_but_posts_nothing(monkeypatch,
     assert rc == 0
     err = capsys.readouterr().err
     assert "DRY RUN" in err
+    assert "(incl. 2 control(s), inheriting the pool's host)" in err
     assert not [r for r in captured["requests"] if r["method"] == "POST"]
     # Reads only — no reference readiness GET (that is a write-path preflight).
-    assert not [r for r in captured["requests"] if "/reference/" in r["url"]]
     assert not [r for r in captured["requests"] if "/reference/" in r["url"]]
 
 
