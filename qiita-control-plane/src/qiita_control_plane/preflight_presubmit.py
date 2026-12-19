@@ -421,8 +421,7 @@ def _plan_existing_control(
     for study in studies:
         first_study_by_idx.setdefault(study.idx, study)
 
-    # A retired biosample is left alone. The warning names the studies it is not
-    # linked to and what follows: insert_prep_sample refuses its sequenced sample
+    # A retired biosample is left alone (insert_prep_sample refuses it a prep_sample)
     retired_biosample_linked_study_idxs = facts.links_of_retired_biosamples.get(biosample.idx)
     if retired_biosample_linked_study_idxs is not None:
         unlinked = [
