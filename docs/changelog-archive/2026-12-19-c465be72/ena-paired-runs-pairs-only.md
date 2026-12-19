@@ -4,7 +4,7 @@
   with both pairs and unpaired spots used to store both, with `sequence2` NULL on the
   unpaired ones, which mixed single and paired reads in one prep_sample. Now each run is
   stored one way, chosen from its Portal `library_layout` and how many of its spots are
-  pairs, by the rule in [`docs/runbooks/ena-import.md`](../runbooks/ena-import.md) ("A run
+  pairs, by the rule in [`docs/runbooks/ena-import.md`](../../runbooks/ena-import.md) ("A run
   is stored all paired or all single-end"): stored paired, it drops its unpaired spots;
   stored single-end, the mates of its pairs. SRA and ENA store the same pairs again for
   SRR and DRR runs, and a run that drops unpaired spots stores fewer reads than its Portal
