@@ -568,8 +568,7 @@ async def presubmit_preflight(
             return result
 
         # No row lock is taken, so a biosample retired after the facts were read
-        # could still be linked here, but downstream processes do not find
-        # retired biosamples, so that link would never be used
+        # could still be linked here
         for biosample_idx, study_idx in plan.study_links_to_add:
             await insert_entity_to_study(
                 conn,

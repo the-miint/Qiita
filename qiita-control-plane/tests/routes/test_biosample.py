@@ -6915,7 +6915,8 @@ async def test_bulk_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
     assert (resp.status_code, resp.json()["detail"]) == (
         409,
         f"owner_biosample_id_value 'GONE' through {field_name!r} belongs to retired"
-        f" biosample {retired['export_entity_id']}; un-retire it, or rename the row",
+        f" biosample {retired['export_entity_id']}; ask a system_admin to un-retire it, or"
+        " change the row's owner_biosample_id_value",
     )
     live = await _post_biosamples_bulk(
         ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP"])
@@ -6926,6 +6927,13 @@ async def test_bulk_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert count == 2
+    # The retired biosample holds the id through its own field only.
+    other_field = unique_field_name("OtherId")
+    for values in (["FIRST"], ["GONE"]):
+        resp = await _post_biosamples_bulk(
+            ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, other_field, values)
+        )
+        assert resp.status_code == 201, resp.text
 
 
 def _bulk_rows(owner_idx: int, field_name: str, values: list[str]) -> list[dict]:

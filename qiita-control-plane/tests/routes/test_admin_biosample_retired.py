@@ -174,6 +174,14 @@ async def test_retired_biosample_takes_no_new_prep_sample(seeded):
             await _insert_prep_sample(conn, seeded["target"], owner)
 
 
+async def test_prep_sample_insert_outside_a_transaction_is_refused(seeded):
+    """The insert's lock on the biosample only guards it when held to commit."""
+    owner = seeded["admin_session"]["principal_idx"]
+    async with seeded["pool"].acquire() as conn:
+        with pytest.raises(RuntimeError):
+            await _insert_prep_sample(conn, seeded["sibling"], owner)
+
+
 async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
     """A prep_sample inserted but not yet committed when the retire starts is seen
     by the dependency check once the retire's row lock is granted."""

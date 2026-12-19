@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import asyncpg
 
+from . import require_transaction
 from ._sample_helpers import fetch_study_idxs_by_entity_idx
 from .prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 
@@ -257,13 +258,15 @@ async def insert_prep_sample(
     no place in a supertype create call. Retirement and metadata-touch
     timestamps are populated by triggers, defaults, or schema CHECKs.
 
-    Raises RetiredBiosampleError when the biosample is retired, and
+    Must run inside a transaction. Raises RetiredBiosampleError when the
+    biosample is retired, and
     asyncpg.PostgresError on FK violation or constraint failure.
     """
-    # The share lock is held to commit, so a concurrent retire (which locks the row
-    # for update) either waits for this insert or commits first and is seen here.
+    require_transaction(conn)
+    # The lock is held to commit, so a concurrent retire (which locks the row for
+    # update) either waits for this insert or commits first and is seen here.
     retired = await conn.fetchval(
-        "SELECT retired FROM qiita.biosample WHERE idx = $1 FOR SHARE", biosample_idx
+        "SELECT retired FROM qiita.biosample WHERE idx = $1 FOR KEY SHARE", biosample_idx
     )
     if retired:
         raise RetiredBiosampleError(biosample_idx)
