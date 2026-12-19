@@ -568,7 +568,8 @@ async def presubmit_preflight(
             return result
 
         # No row lock is taken, so a biosample retired after the facts were read
-        # could still be linked here
+        # could still be linked here. Creating the sequenced sample for its well
+        # then answers 409 until the biosample is un-retired (insert_prep_sample)
         for biosample_idx, study_idx in plan.study_links_to_add:
             await insert_entity_to_study(
                 conn,

@@ -9,7 +9,8 @@
   409 when the biosample has any prep_sample, carries a BioSample or ENA sample
   accession, or has a recorded submission attempt. Its study links are left as they are.
   A retired biosample is left out of its studies' biosample lists, and creating a
-  sequenced sample on it is refused with a 409.
+  sequenced sample on it is refused with a 409. That includes a control that a
+  presubmitted preflight names: un-retire it before its sequenced sample is created.
 
 ### Changed
 

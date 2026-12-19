@@ -33,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
     URL_BIOSAMPLE_STUDY_LIST,
+    URL_SEQUENCED_SAMPLE_FROM_RUN,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -132,6 +133,7 @@ from .conftest import (
     resolve_ineligible_owner_idx,
     seed_sample_linked_to_studies,
     study_list_item,
+    unique_instrument_id,
 )
 
 pytestmark = pytest.mark.db
@@ -3670,6 +3672,82 @@ async def test_presubmit_preflight_route_creates_control(ctx, build_amplicon_pre
         InputSampleIdentifiers(None, None, export_id, None),
     )
     assert (body, returned_control.biosample) == expected
+
+
+async def test_presubmitted_control_retired_before_its_sequenced_sample_409(
+    ctx, build_amplicon_preflight
+):
+    """Tests the case where a control that presubmit created is retired before its
+    sequenced sample is created: the create answers 409 naming the biosample, and
+    succeeds once the biosample is un-retired."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(
+        ctx, owner_idx=wet_idx, suffix="presubmit-retired", bioproject_accession=bioproject
+    )
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    ctx["created"]["biosample"].extend(row["biosample_idx"] for row in rows)
+    assert resp.status_code == 200, resp.text
+    (control_idx,) = [row["biosample_idx"] for row in rows]
+
+    run_idx = await ctx["pool"].fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        unique_instrument_id("presubmit-retired"),
+        wet_idx,
+    )
+    pool_idx = await ctx["pool"].fetchval(
+        "INSERT INTO qiita.sequenced_pool (sequencing_run_idx, created_by_idx)"
+        " VALUES ($1, $2) RETURNING idx",
+        run_idx,
+        wet_idx,
+    )
+    url = URL_SEQUENCED_SAMPLE_FROM_RUN.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
+    )
+    sample_body = {
+        "biosample_idx": control_idx,
+        "prep_protocol_idx": await ctx["pool"].fetchval(
+            "SELECT idx FROM qiita.prep_protocol WHERE name = 'short_read_metagenomics'"
+        ),
+        "owner_idx": wet_idx,
+        "sequenced_pool_item_id": "control-well",
+        "primary_study_idx": study_idx,
+    }
+    retired_url = URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=control_idx)
+    prep_sample_idxs: list[int] = []
+    try:
+        retire = await ctx["admin"].patch(
+            retired_url, json={"retired": True, "reason": "control dropped from the plate"}
+        )
+        assert retire.status_code == 204, retire.text
+        refused = await ctx["wet"].post(url, json=sample_body)
+        assert (refused.status_code, refused.json()["detail"]) == (
+            409,
+            f"biosample {control_idx} is retired",
+        )
+
+        unretire = await ctx["admin"].patch(retired_url, json={"retired": False})
+        assert unretire.status_code == 204, unretire.text
+        created = await ctx["wet"].post(url, json=sample_body)
+        if created.status_code == 201:
+            prep_sample_idxs.append(created.json()["prep_sample_idx"])
+        assert created.status_code == 201, created.text
+    finally:
+        await teardown_entity_graph(
+            ctx["pool"], study_idxs=[], biosample_idxs=[], prep_sample_idxs=prep_sample_idxs
+        )
+        await ctx["pool"].execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+        await ctx["pool"].execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
 
 
 async def test_presubmit_preflight_route_problems_422(ctx, build_amplicon_preflight):
