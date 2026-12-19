@@ -156,6 +156,7 @@ from ..repositories.biosample import (
     fetch_biosample_idxs_by_natural_key,
     fetch_biosample_idxs_for_study,
     fetch_biosamples_by_idxs,
+    fetch_retired_holders_of_values,
     import_biosample_from_owner_biosample_id,
     require_owner_biosample_id_field_fit,
     update_biosample,
@@ -261,6 +262,7 @@ _MSG_BULK_IMPORT_INTERRUPTED = (
 _MSG_IMPORT_LOCK_WAIT = "a concurrent change held a lock that this import needed for too long; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
+_MSG_BULK_IMPORT_OWNER_ID_RETIRED = "owner_biosample_id_value {value!r} through {field!r} belongs to retired biosample {export_id}; un-retire it, or rename the row"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
@@ -645,6 +647,20 @@ async def _bulk_import_report(
             )
 
         await _with_import_error_mapping(conn, body.rows[0], tiers, _check_existing_owner_field)
+        # A retired biosample keeps its owner id, so a row naming it would fail on
+        # the field's unique index with a message that does not say why.
+        retired_holders = await fetch_retired_holders_of_values(
+            conn,
+            study_field_idx=existing_owner_fields[owner_field_name].idx,
+            values=[row.owner_biosample_id_value for row in body.rows],
+        )
+        held = next((r for r in body.rows if r.owner_biosample_id_value in retired_holders), None)
+        if held is not None:
+            value = held.owner_biosample_id_value
+            detail = _MSG_BULK_IMPORT_OWNER_ID_RETIRED.format(
+                value=value, field=owner_field_name, export_id=retired_holders[value]
+            )
+            raise HTTPException(status_code=409, detail=detail)
     else:
         globals_named_like_owner = await fetch_global_fields_by_keys(
             conn, spec=BIOSAMPLE_METADATA_SPEC, keys=[owner_field_name]
@@ -796,6 +812,9 @@ async def import_biosamples_bulk(
     the answer is a 409 whose detail is a `BiosampleBulkImportPreview`, and
     nothing is created. An approved run first creates a study-local text field
     for each column that the report lists as new, in the same transaction.
+
+    A row whose owner biosample id is held by a retired biosample in the study is a
+    409 naming that biosample's handle, before anything is reported or created.
     """
     # Two rows naming the same owner biosample id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
