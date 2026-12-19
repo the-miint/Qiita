@@ -1,8 +1,6 @@
-"""Admin endpoints — service accounts, principal status / role mutations,
-audit log read, bulk token revocation, biosample retire. All routes require
-system_admin role PLUS the appropriate scope (an admin:* scope, or biosample:write
-for the biosample retire), so a token-scoped-narrow system_admin can't exfiltrate
-audit data without the right scope.
+"""Admin endpoints: system_admin routes, each requiring the role plus the scope
+it names, so a system_admin token minted with narrow scopes cannot reach a route
+outside its grant.
 """
 
 import base64
