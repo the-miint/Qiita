@@ -400,7 +400,7 @@ class BiosampleBulkImportResponse(BaseModel):
 
 class BiosampleRetiredUpdate(BaseModel):
     """Body for PATCH /api/v1/admin/biosample/{idx}/retired. `reason` is
-    stored as the biosample's retire_reason."""
+    stored as the retire_reason of the biosample and of each study link it retires."""
 
     model_config = ConfigDict(extra="forbid")
 

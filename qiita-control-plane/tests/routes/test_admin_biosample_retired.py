@@ -6,9 +6,15 @@ import secrets
 import asyncpg
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_ADMIN_BIOSAMPLE_RETIRED, URL_BIOSAMPLE_LIST_BY_STUDY
+from qiita_common.auth_constants import Scope, SystemRole
 
+from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
+from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_seeds import (
+    retire_biosample_to_study_link,
     seed_biosample,
     seed_biosample_to_study_link,
     seed_prep_sample_to_study_link,
@@ -39,15 +45,17 @@ async def seeded(role_keyed_clients):
         )
         biosample_idxs.append(idx)
     prep_sample_idxs: list[int] = []
+    extra_study_idxs: list[int] = []
     yield ctx | {
         "study_idx": study_idx,
         "target": biosample_idxs[0],
         "sibling": biosample_idxs[1],
         "prep_sample_idxs": prep_sample_idxs,
+        "extra_study_idxs": extra_study_idxs,
     }
     await teardown_entity_graph(
         pool,
-        study_idxs=[study_idx],
+        study_idxs=[study_idx, *extra_study_idxs],
         biosample_idxs=biosample_idxs,
         prep_sample_idxs=prep_sample_idxs,
     )
@@ -93,6 +101,52 @@ async def test_retire_records_audit_and_drops_from_study_list(seeded):
     )
     assert listed.status_code == 200, listed.text
     assert listed.json()["idxs"] == [seeded["sibling"]]
+
+
+async def test_retire_leaves_an_already_retired_link_as_it_was(seeded):
+    pool = seeded["pool"]
+    owner = seeded["admin_session"]["principal_idx"]
+    other_study = await seed_study(pool, owner_idx=owner, title=f"other-{secrets.token_hex(4)}")
+    seeded["extra_study_idxs"].append(other_study)
+    await seed_biosample_to_study_link(
+        pool, biosample_idx=seeded["target"], study_idx=other_study, created_by_idx=owner
+    )
+    await retire_biosample_to_study_link(
+        pool, biosample_idx=seeded["target"], study_idx=other_study, retired_by_idx=owner
+    )
+    before = await pool.fetchrow(
+        "SELECT retired_at, retire_reason FROM qiita.biosample_to_study"
+        " WHERE biosample_idx = $1 AND study_idx = $2",
+        seeded["target"],
+        other_study,
+    )
+
+    assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
+    after = await pool.fetchrow(
+        "SELECT retired_at, retire_reason FROM qiita.biosample_to_study"
+        " WHERE biosample_idx = $1 AND study_idx = $2",
+        seeded["target"],
+        other_study,
+    )
+    assert (after, after["retire_reason"]) == (before, None)
+
+
+async def test_retire_requires_biosample_write_scope(seeded):
+    scopes = ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN] - {Scope.BIOSAMPLE_WRITE}
+    token, _ = await mint_api_token(
+        seeded["pool"],
+        principal_idx=seeded["admin_session"]["principal_idx"],
+        label="biosample-retire-no-write",
+        scopes=sorted(scopes),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        resp = await _retire(client, seeded["target"])
+    assert resp.status_code == 403, resp.text
+    assert (await _retirement(seeded["pool"], seeded["target"]))["retired"] is False
 
 
 async def test_retire_again_is_noop_keeping_first_reason(seeded):
