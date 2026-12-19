@@ -1798,21 +1798,12 @@ def test_the_portal_read_carries_each_runs_layout_and_fastq_counts(portal_search
                 "a" * 32 + ";" + "b" * 32,
             ),
             "SRR002": (2, 6, "SINGLE", "h/SRR002.fastq.gz"),
-            # miint drops the empty `fastq_ftp` entry but not its digest.
-            "SRR004": (
-                2,
-                12,
-                "PAIRED",
-                ";h/SRR004_1.fastq.gz;h/SRR004_2.fastq.gz",
-                ";".join(("a" * 32, "b" * 32, "c" * 32)),
-            ),
         }
     )
 
-    assert ingest_module._portal_runs(["SRR001", "SRR002", "SRR003", "SRR004"]) == {
+    assert ingest_module._portal_runs(["SRR001", "SRR002", "SRR003"]) == {
         "SRR001": [ingest_module._PortalRun(3, 18, "PAIRED", 3, 2)],
         "SRR002": [ingest_module._PortalRun(2, 6, "SINGLE", 1, 1)],
-        "SRR004": [ingest_module._PortalRun(2, 12, "PAIRED", 2, 2)],
     }
 
 
@@ -1842,8 +1833,6 @@ _MD5_A, _MD5_B, _MD5_C = "a" * 32, "b" * 32, "c" * 32
         ("SINGLE", _RUN_1_2, (_MD5_A, "", _MD5_C), 0),
         ("SINGLE", _RUN_1_2, ("", _MD5_B, _MD5_C), 1),
         ("SINGLE", ("h/SRR001.fastq.gz",), (), 1),
-        # `_portal_runs` drops an empty `fastq_ftp` entry as miint does, not its digest.
-        ("PAIRED", _RUN_1_2[1:], (_MD5_A, _MD5_B, _MD5_C), 2),
     ],
 )
 def test_unchecked_fastqs_follows_miints_choice_of_files_and_digests(
@@ -2476,8 +2465,8 @@ def test_enas_uncompared_pairs_with_a_file_read_unchecked_are_refused_unread(
         "ENA run SRR001: the ENA Portal lists 3 FASTQs for this run. "
     )
     assert (
-        f"the Portal gives no fastq_md5 digest for {unchecked} of the files miint reads, which "
-        "it would read without an md5 check" in exc.value.reason
+        f"the Portal gives no fastq_md5 digest for {unchecked} of the files miint reads, so "
+        "miint would read them without an md5 check" in exc.value.reason
     )
     assert "Adding sra to the ticket's download_source lets SRA's copy be tried" in (
         exc.value.reason
@@ -3088,8 +3077,14 @@ def _three_file_paired_run() -> dict[str, bytes]:
 
 
 def _three_unnamed_files() -> dict[str, bytes]:
-    """Three FASTQs whose names do not single out a `_1` and a `_2`."""
-    return {f"ERR1{x}.fastq.gz": _fastq_gz("ERR1", 3) for x in "xyz"}
+    """Three FASTQs whose names do not single out a `_1` and a `_2`, each with bytes, and
+    so a digest, of its own: the second is recompressed and the third holds one more read."""
+    reads = _fastq_gz("ERR1", 3)
+    return {
+        "ERR1x.fastq.gz": reads,
+        "ERR1y.fastq.gz": gzip.compress(gzip.decompress(reads), mtime=1),
+        "ERR1z.fastq.gz": _fastq_gz("ERR1", 4),
+    }
 
 
 @pytest.mark.parametrize(
@@ -3103,6 +3098,8 @@ def _three_unnamed_files() -> dict[str, bytes]:
         ("PAIRED", _three_unnamed_files, lambda d: ["", d[1], d[2]], 1),
         ("SINGLE", _three_unnamed_files, lambda d: [d[0], "", ""], 0),
         ("SINGLE", _three_unnamed_files, lambda d: ["", d[1], d[2]], 1),
+        ("PAIRED", _three_unnamed_files, lambda d: [d[0], d[1]], 2),
+        ("SINGLE", _three_unnamed_files, lambda d: [d[0]], 1),
     ],
     ids=[
         "third-file-empty",
@@ -3113,6 +3110,8 @@ def _three_unnamed_files() -> dict[str, bytes]:
         "unnamed-first-empty",
         "single-rest-empty",
         "single-first-empty",
+        "unnamed-short-list",
+        "single-short-list",
     ],
 )
 def test_unchecked_fastqs_agrees_with_what_miint_checks(
