@@ -51,6 +51,7 @@ from qiita_common.models import (
     BiosampleStudyLookupKey,
     FieldDataType,
     LookupReturnKey,
+    Platform,
     StudyRecordView,
     Tier,
     normalize_matrix_tube_id,
@@ -3701,8 +3702,9 @@ async def test_presubmitted_control_retired_before_its_sequenced_sample_409(
 
     run_idx = await ctx["pool"].fetchval(
         "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
-        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        " VALUES ($1, $2::qiita.platform, $3) RETURNING idx",
         unique_instrument_id("presubmit-retired"),
+        Platform.ILLUMINA,
         wet_idx,
     )
     pool_idx = await ctx["pool"].fetchval(
@@ -3725,12 +3727,19 @@ async def test_presubmitted_control_retired_before_its_sequenced_sample_409(
     }
     retired_url = URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=control_idx)
     prep_sample_idxs: list[int] = []
+
+    async def _create_sequenced_sample():
+        resp = await ctx["wet"].post(url, json=sample_body)
+        if resp.status_code == 201:
+            prep_sample_idxs.append(resp.json()["prep_sample_idx"])
+        return resp
+
     try:
         retire = await ctx["admin"].patch(
             retired_url, json={"retired": True, "reason": "control dropped from the plate"}
         )
         assert retire.status_code == 204, retire.text
-        refused = await ctx["wet"].post(url, json=sample_body)
+        refused = await _create_sequenced_sample()
         assert (refused.status_code, refused.json()["detail"]) == (
             409,
             f"biosample {control_idx} is retired",
@@ -3738,9 +3747,7 @@ async def test_presubmitted_control_retired_before_its_sequenced_sample_409(
 
         unretire = await ctx["admin"].patch(retired_url, json={"retired": False})
         assert unretire.status_code == 204, unretire.text
-        created = await ctx["wet"].post(url, json=sample_body)
-        if created.status_code == 201:
-            prep_sample_idxs.append(created.json()["prep_sample_idx"])
+        created = await _create_sequenced_sample()
         assert created.status_code == 201, created.text
     finally:
         await teardown_entity_graph(

@@ -693,7 +693,7 @@ async def set_biosample_retired(
     biosample that has any prep_sample (retired ones included: they still carry its
     reads and lineage), a BioSample or ENA sample accession, or a recorded
     submission attempt. 404 on an unknown biosample. A retired biosample takes no
-    new prep_sample, including a control a presubmitted preflight already names.
+    new prep_sample, including a control that a presubmitted preflight names.
     """
     async with tx() as conn:
         biosample = await fetch_biosample(conn, biosample_idx, lock="update")
