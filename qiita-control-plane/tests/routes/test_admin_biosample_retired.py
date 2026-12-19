@@ -76,6 +76,15 @@ async def _retirement(pool, biosample_idx: int):
     )
 
 
+async def _link(pool, biosample_idx: int, study_idx: int):
+    return await pool.fetchrow(
+        "SELECT retired, retired_by_idx, retired_at, retire_reason"
+        " FROM qiita.biosample_to_study WHERE biosample_idx = $1 AND study_idx = $2",
+        biosample_idx,
+        study_idx,
+    )
+
+
 async def test_retire_records_audit_and_drops_from_study_list(seeded):
     resp = await _retire(seeded["admin"], seeded["target"], {"reason": f"  {REASON} "})
     assert resp.status_code == 204, resp.text
@@ -88,13 +97,13 @@ async def test_retire_records_audit_and_drops_from_study_list(seeded):
         REASON,
     )
     assert row["retired_at"] is not None
-    link = await seeded["pool"].fetchrow(
-        "SELECT retired, retired_by_idx, retire_reason FROM qiita.biosample_to_study"
-        " WHERE biosample_idx = $1 AND study_idx = $2",
-        seeded["target"],
-        seeded["study_idx"],
+    link = await _link(seeded["pool"], seeded["target"], seeded["study_idx"])
+    assert (link["retired"], link["retired_by_idx"], link["retire_reason"]) == (
+        True,
+        admin_idx,
+        REASON,
     )
-    assert tuple(link) == (True, admin_idx, REASON)
+    assert link["retired_at"] is not None
 
     listed = await seeded["admin"].get(
         URL_BIOSAMPLE_LIST_BY_STUDY.format(study_idx=seeded["study_idx"])
@@ -114,20 +123,10 @@ async def test_retire_leaves_an_already_retired_link_as_it_was(seeded):
     await retire_biosample_to_study_link(
         pool, biosample_idx=seeded["target"], study_idx=other_study, retired_by_idx=owner
     )
-    before = await pool.fetchrow(
-        "SELECT retired_at, retire_reason FROM qiita.biosample_to_study"
-        " WHERE biosample_idx = $1 AND study_idx = $2",
-        seeded["target"],
-        other_study,
-    )
+    before = await _link(pool, seeded["target"], other_study)
 
     assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
-    after = await pool.fetchrow(
-        "SELECT retired_at, retire_reason FROM qiita.biosample_to_study"
-        " WHERE biosample_idx = $1 AND study_idx = $2",
-        seeded["target"],
-        other_study,
-    )
+    after = await _link(pool, seeded["target"], other_study)
     assert (after, after["retire_reason"]) == (before, None)
 
 
