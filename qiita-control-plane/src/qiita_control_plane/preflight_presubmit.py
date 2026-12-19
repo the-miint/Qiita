@@ -413,26 +413,32 @@ def _plan_existing_control(
     plan: PreflightPresubmitPlan,
 ) -> None:
     """Add to `plan` the links that the existing control `biosample` lacks to
-    `studies`, or, where it is retired or its link to a study is retired, a
-    warning naming that study instead of the link."""
+    `studies`, or, where its link to a study is retired, a warning naming that
+    study instead of the link. A retired `biosample` gets no links and one warning,
+    whether or not it is linked to every study."""
     # Each study once, as the first project naming it describes it
     first_study_by_idx: dict[int, ResolvedRef] = {}
     for study in studies:
         first_study_by_idx.setdefault(study.idx, study)
 
-    # A retired biosample is left alone, with a warning for each link it lacks
+    # A retired biosample is left alone. The warning names the studies it is not
+    # linked to and what follows: insert_prep_sample refuses its sequenced sample
     retired_biosample_linked_study_idxs = facts.links_of_retired_biosamples.get(biosample.idx)
     if retired_biosample_linked_study_idxs is not None:
-        for study in first_study_by_idx.values():
-            if study.idx not in retired_biosample_linked_study_idxs:
-                plan.warnings.append(
-                    _item(
-                        RequestItemWarning,
-                        identity,
-                        f"{biosample.description} is retired, so it is not linked to"
-                        f" {study.description}",
-                    )
-                )
+        unlinked = [
+            study.description
+            for study in first_study_by_idx.values()
+            if study.idx not in retired_biosample_linked_study_idxs
+        ]
+        not_linked = f", so it is not linked to {' or '.join(unlinked)}," if unlinked else ""
+        plan.warnings.append(
+            _item(
+                RequestItemWarning,
+                identity,
+                f"{biosample.description} is retired{not_linked} and the sequenced sample"
+                " for this well will be refused until the biosample is un-retired",
+            )
+        )
         return
 
     # A live biosample is linked to each study, except one whose link to it is

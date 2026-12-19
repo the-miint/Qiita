@@ -19,3 +19,8 @@
   row or a single import reusing that id was already refused, with the same message as
   for a live biosample. The 409 now names the retired biosample's `QB` handle and says
   to ask a system_admin to un-retire it, or to change the owner biosample id.
+- **Preflight presubmit warns about every retired control it names (#1113).** It
+  warned only when the retired control lacked a link to a study the preflight names, so
+  one already linked to every such study passed without a word. Each retired control
+  now gets one warning, naming any studies it is not linked to and saying that the
+  sequenced sample for its well will be refused until the biosample is un-retired.
