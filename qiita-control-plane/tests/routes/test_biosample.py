@@ -6914,7 +6914,7 @@ async def test_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
         409,
         f"owner_biosample_id_value 'GONE' through {field_name!r} belongs to retired"
         f" biosample {retired['export_entity_id']}; ask a system_admin to un-retire it, or"
-        " change the row's owner_biosample_id_value",
+        " change owner_biosample_id_value",
     )
     resp = await _post_biosamples_bulk(
         ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["NEW", "GONE"])

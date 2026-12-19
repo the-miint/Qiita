@@ -127,6 +127,7 @@ from ..preflight_presubmit import (
     presubmit_preflight,
 )
 from ..repositories._sample_helpers import (
+    FieldRow,
     LocalWriteOnGloballyLinkedFieldError,
     ResolvedFieldValue,
     SampleEntityKind,
@@ -262,7 +263,7 @@ _MSG_BULK_IMPORT_INTERRUPTED = (
 _MSG_IMPORT_LOCK_WAIT = "a concurrent change held a lock that this import needed for too long; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
-_MSG_OWNER_ID_HELD_BY_RETIRED = "owner_biosample_id_value {value!r} through {field!r} belongs to retired biosample {export_id}; ask a system_admin to un-retire it, or change the row's owner_biosample_id_value"  # noqa: E501
+_MSG_OWNER_ID_HELD_BY_RETIRED = "owner_biosample_id_value {value!r} through {field!r} belongs to retired biosample {export_id}; ask a system_admin to un-retire it, or change owner_biosample_id_value"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
 _MSG_BULK_IMPORT_APPROVAL_STALE = f"nothing was created. {BIOSAMPLE_BULK_IMPORT_STALE_CODE}"
 _MSG_BULK_IMPORT_APPROVAL_STEPS = "If every column in {report} is used as you intend, approve by resending with approval_code {code}. If not, change the file and send it again for a new report."  # noqa: E501
@@ -328,10 +329,15 @@ async def import_biosample(
     """
     async with tx() as conn:
         await _require_eligible_import_owner(conn, body.owner_idx)
+        owner_fields = await fetch_study_fields_by_display_names(
+            conn,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            study_idx=study_idx,
+            display_names=[body.owner_biosample_id_field_name],
+        )
         await _refuse_owner_ids_held_by_retired(
             conn,
-            study_idx=study_idx,
-            field_name=body.owner_biosample_id_field_name,
+            field=owner_fields.get(body.owner_biosample_id_field_name),
             values=[body.owner_biosample_id_value],
         )
         response, _ = await _import_one_biosample(
@@ -348,23 +354,19 @@ async def import_biosample(
 
 
 async def _refuse_owner_ids_held_by_retired(
-    conn: asyncpg.Connection, *, study_idx: int, field_name: str, values: list[str]
+    conn: asyncpg.Connection, *, field: FieldRow | None, values: list[str]
 ) -> None:
-    """409 naming the retired biosample that holds the first of `values` through the
-    study's field `field_name`. A retired biosample keeps its owner id, so the
-    import would otherwise fail on the field's unique index without saying why."""
-    fields = await fetch_study_fields_by_display_names(
-        conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=[field_name]
-    )
-    if field_name not in fields:
+    """409 naming the retired biosample that holds a value of `values` through the
+    study field `field` (None when the study has no such field yet), checked in
+    the order given. A retired biosample keeps its owner id, so the import would
+    otherwise fail on the field's unique index without saying why."""
+    if field is None:
         return
-    holders = await fetch_retired_holders_of_values(
-        conn, study_field_idx=fields[field_name].idx, values=values
-    )
+    holders = await fetch_retired_holders_of_values(conn, study_field_idx=field.idx, values=values)
     held = next((v for v in values if v in holders), None)
     if held is not None:
         detail = _MSG_OWNER_ID_HELD_BY_RETIRED.format(
-            value=held, field=field_name, export_id=holders[held]
+            value=held, field=field.display_name, export_id=holders[held]
         )
         raise HTTPException(status_code=409, detail=detail)
 
@@ -665,14 +667,13 @@ async def _bulk_import_report(
     # when it is new, and refuses a name that would block a global, as above. An
     # existing one must be able to hold owner names, or the approved run fails.
     owner_field_name = body.rows[0].owner_biosample_id_field_name
-    await _refuse_owner_ids_held_by_retired(
-        conn,
-        study_idx=study_idx,
-        field_name=owner_field_name,
-        values=[row.owner_biosample_id_value for row in body.rows],
-    )
     existing_owner_fields = await fetch_study_fields_by_display_names(
         conn, spec=BIOSAMPLE_METADATA_SPEC, study_idx=study_idx, display_names=[owner_field_name]
+    )
+    await _refuse_owner_ids_held_by_retired(
+        conn,
+        field=existing_owner_fields.get(owner_field_name),
+        values=[row.owner_biosample_id_value for row in body.rows],
     )
     new_owner_field = None
     if owner_field_name in existing_owner_fields:

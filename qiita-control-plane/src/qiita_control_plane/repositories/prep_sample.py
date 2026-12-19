@@ -27,8 +27,8 @@ from .prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 
 
 class RetiredBiosampleError(Exception):
-    """A prep_sample was asked for on a retired biosample. Its text is the one
-    callers show: the HTTP detail and an ENA run's failure reason."""
+    """A prep_sample was asked for on a retired biosample. Its text is the
+    user-facing refusal."""
 
     def __init__(self, biosample_idx: int) -> None:
         super().__init__(f"biosample {biosample_idx} is retired")

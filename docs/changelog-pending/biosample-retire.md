@@ -17,4 +17,4 @@
   (#TBD).** A retired biosample keeps its owner biosample id in the study, and a bulk
   row or a single import reusing that id was already refused, with the same message as
   for a live biosample. The 409 now names the retired biosample's `QB` handle and says
-  to ask a system_admin to un-retire it, or to change the row's owner biosample id.
+  to ask a system_admin to un-retire it, or to change the owner biosample id.
