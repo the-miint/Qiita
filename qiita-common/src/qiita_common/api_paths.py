@@ -856,6 +856,8 @@ PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = "/principal/{principal_idx}/revoke-all-
 # Re-identification export: owner-submitted sample names for a study (optionally
 # filtered to one sequenced_pool via ?sequenced_pool_idx=). system_admin only.
 PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = "/study/{study_idx}/owner-biosample-id"
+# Retire a biosample made by mistake (system_admin): PATCH, terminal.
+PATH_ADMIN_BIOSAMPLE_RETIRED = "/biosample/{biosample_idx}/retired"
 # Masked-read export (system_admin only): the manifest GET lists a
 # sequenced_pool's non-retired samples to export under ?mask_idx=; the ticket
 # POST mints a per-sample DoGet ticket on the data plane's read_masked macro.
@@ -884,6 +886,7 @@ URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = (
     f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS}"
 )
 URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID}"
+URL_ADMIN_BIOSAMPLE_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_BIOSAMPLE_RETIRED}"
 URL_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT = (
     f"{URL_ADMIN_PREFIX}{PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT}"
 )

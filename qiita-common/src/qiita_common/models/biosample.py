@@ -398,6 +398,15 @@ class BiosampleBulkImportResponse(BaseModel):
     results: list[BiosampleImportResponse]
 
 
+class BiosampleRetiredUpdate(BaseModel):
+    """Body for PATCH /api/v1/admin/biosample/{idx}/retired. `reason` is
+    stored as the biosample's retire_reason."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: NonBlankText
+
+
 class OwnerBiosampleIdRow(BaseModel):
     """One row of the owner-id re-identification export.
 

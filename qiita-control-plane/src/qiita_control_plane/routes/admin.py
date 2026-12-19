@@ -7,12 +7,15 @@ can't exfiltrate audit data without the right scope.
 import base64
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
+    PATH_ADMIN_BIOSAMPLE_RETIRED,
     PATH_ADMIN_MASKED_READ_EXPORT_TICKET,
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_DISABLED,
@@ -36,6 +39,7 @@ from qiita_common.auth_constants import (
 from qiita_common.models import (
     AS_OF_SCOPE,
     AuthEventResponse,
+    BiosampleRetiredUpdate,
     DecisionSetToken,
     DefinitionKind,
     DoGetTicketResponse,
@@ -56,7 +60,7 @@ from qiita_common.models import (
 
 from ..auth.audit import AuthEvent, record_event, record_event_bulk
 from ..auth.db import insert_principal, rows_affected
-from ..auth.guards import require_human_with_role, require_scope
+from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
@@ -74,6 +78,7 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..error_responses import error_responses, unprocessable_or
+from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -664,6 +669,75 @@ async def export_owner_biosample_id(
         row_count=len(rows),
         rows=rows,
     )
+
+
+# ---------------------------------------------------------------------------
+# PATCH /admin/biosample/{idx}/retired
+# ---------------------------------------------------------------------------
+
+
+@router.patch(PATH_ADMIN_BIOSAMPLE_RETIRED, status_code=204, responses=error_responses(404, 409))
+async def retire_biosample(
+    biosample_idx: Annotated[int, Field(gt=0)],
+    body: BiosampleRetiredUpdate,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
+) -> None:
+    """Withdraw a biosample made by mistake, recording who, when and why.
+
+    Terminal, like the principal retire: there is no un-retire. Allowed only
+    while nothing depends on the biosample, so 409 when it has any prep_sample
+    (retired ones included: they still carry its reads and lineage), or when it
+    has left Qiita: an INSDC accession, or a recorded submission attempt. 404 on
+    an unknown biosample. Re-retiring one is a no-op success that keeps the
+    first reason.
+    """
+    async with tx() as conn:
+        # The row lock makes a prep_sample insert (whose FK check takes a key-share
+        # lock on this row) wait for the retire, or commit before the check reads.
+        row = await conn.fetchrow(
+            "SELECT retired, biosample_accession, ena_sample_accession,"
+            "       last_submission_at IS NOT NULL AS submitted,"
+            "       EXISTS (SELECT 1 FROM qiita.prep_sample ps"
+            "                WHERE ps.biosample_idx = b.idx) AS has_prep_sample"
+            "  FROM qiita.biosample b WHERE idx = $1 FOR UPDATE",
+            biosample_idx,
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
+        if row["retired"]:
+            return
+        refusal = _biosample_retire_refusal(row)
+        if refusal is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"biosample {biosample_idx} cannot be retired: {refusal}",
+            )
+        await conn.execute(
+            "UPDATE qiita.biosample SET"
+            "  retired = true, retired_at = now(),"
+            "  retired_by_idx = $2, retire_reason = $3"
+            " WHERE idx = $1",
+            biosample_idx,
+            actor.principal_idx,
+            body.reason,
+        )
+
+
+def _biosample_retire_refusal(row: asyncpg.Record) -> str | None:
+    """Why a live biosample cannot be retired, or None when it can."""
+    if row["has_prep_sample"]:
+        return "it has a prep_sample"
+    accessions = [a for a in (row["biosample_accession"], row["ena_sample_accession"]) if a]
+    if accessions:
+        return f"it carries INSDC accession {', '.join(accessions)}"
+    if row["submitted"]:
+        return "it has a recorded INSDC submission attempt"
+    return None
 
 
 # ---------------------------------------------------------------------------
