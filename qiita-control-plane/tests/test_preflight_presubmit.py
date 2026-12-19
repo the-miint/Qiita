@@ -27,7 +27,11 @@ from run_preflight import (
     InputSampleIdentity,
     ProjectIdentity,
 )
-from run_preflight.constants import SAMPLE_TYPE_STANDARD
+from run_preflight.constants import (
+    DB_TYPE_EXTRACTION_BLANK,
+    DB_TYPE_KATHAROSEQ_POSITIVE,
+    SAMPLE_TYPE_STANDARD,
+)
 from run_preflight.db import ProjectIdentifiers
 
 from qiita_control_plane.preflight_presubmit import (
@@ -91,7 +95,7 @@ BLANK_TEMPLATE = PreflightControlTemplate(
     metadata_checklist="ERC000011",
     fixed_metadata={"taxon_id": "256318"},
 )
-TEMPLATES = {"extraction_blank": BLANK_TEMPLATE}
+TEMPLATES = {DB_TYPE_EXTRACTION_BLANK: BLANK_TEMPLATE}
 # Every lookup key of each kind, holding nothing, as a read that finds nothing returns them
 NO_BIOSAMPLES = {
     "biosample_accession": {},
@@ -260,14 +264,15 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="do-not-use",
         ),
         pytest.param(
-            [_sample(7, sample_type="katharoseq_cells_positive_control")],
+            # A control sample_type with no template
+            [_sample(7, sample_type="mock_community_positive_control")],
             False,
             PreflightPresubmitPlan(
                 problems=[
                     _item(
                         RequestItemProblem,
                         7,
-                        "control sample_type 'katharoseq_cells_positive_control' has no"
+                        "control sample_type 'mock_community_positive_control' has no"
                         " template; every control sample_type needs one",
                     )
                 ]
@@ -275,13 +280,13 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-type-unsupported",
         ),
         pytest.param(
-            [_sample(8, sample_type="extraction_blank", export_id="QB22", secondaries=(2,))],
+            [_sample(8, sample_type=DB_TYPE_EXTRACTION_BLANK, export_id="QB22", secondaries=(2,))],
             False,
             PreflightPresubmitPlan(study_links_to_add=[(22, 101), (22, 102)]),
             id="control-resolves-active",
         ),
         pytest.param(
-            [_sample(9, sample_type="extraction_blank", accession="SAMN9", secondaries=(2,))],
+            [_sample(9, sample_type=DB_TYPE_EXTRACTION_BLANK, accession="SAMN9", secondaries=(2,))],
             False,
             PreflightPresubmitPlan(
                 warnings=[
@@ -296,7 +301,11 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-resolves-retired",
         ),
         pytest.param(
-            [_sample(26, sample_type="extraction_blank", accession="SAMN7", secondaries=(2,))],
+            [
+                _sample(
+                    26, sample_type=DB_TYPE_EXTRACTION_BLANK, accession="SAMN7", secondaries=(2,)
+                )
+            ],
             False,
             PreflightPresubmitPlan(
                 study_links_to_add=[(27, 101)],
@@ -313,7 +322,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-resolves-live-with-retired-link",
         ),
         pytest.param(
-            [_sample(30, sample_type="extraction_blank", secondaries=(2,))],
+            [_sample(30, sample_type=DB_TYPE_EXTRACTION_BLANK, secondaries=(2,))],
             False,
             PreflightPresubmitPlan(
                 study_links_to_add=[(22, 101), (22, 102)], export_ids_to_write_back={30: 22}
@@ -321,7 +330,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-previously-created-live",
         ),
         pytest.param(
-            [_sample(31, sample_type="extraction_blank", secondaries=(2,))],
+            [_sample(31, sample_type=DB_TYPE_EXTRACTION_BLANK, secondaries=(2,))],
             False,
             PreflightPresubmitPlan(
                 export_ids_to_write_back={31: 29},
@@ -338,12 +347,14 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-previously-created-retired",
         ),
         pytest.param(
-            [_sample(10, sample_type="extraction_blank", tube="404", secondaries=(2,))],
+            [_sample(10, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="404", secondaries=(2,))],
             False,
             PreflightPresubmitPlan(
                 control_biosamples_to_create=[
                     ControlBiosampleToCreate(
-                        _sample(10, sample_type="extraction_blank", tube="404", secondaries=(2,)),
+                        _sample(
+                            10, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="404", secondaries=(2,)
+                        ),
                         101,
                         (102,),
                         BLANK_TEMPLATE,
@@ -353,12 +364,12 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-only-tube-names-nothing",
         ),
         pytest.param(
-            [_sample(11, name="BLANK.11", sample_type="extraction_blank")],
+            [_sample(11, name="BLANK.11", sample_type=DB_TYPE_EXTRACTION_BLANK)],
             False,
             PreflightPresubmitPlan(
                 control_biosamples_to_create=[
                     ControlBiosampleToCreate(
-                        _sample(11, name="BLANK.11", sample_type="extraction_blank"),
+                        _sample(11, name="BLANK.11", sample_type=DB_TYPE_EXTRACTION_BLANK),
                         101,
                         (),
                         BLANK_TEMPLATE,
@@ -368,7 +379,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-no-identifier",
         ),
         pytest.param(
-            [_sample(12, sample_type="extraction_blank", export_id="QB404")],
+            [_sample(12, sample_type=DB_TYPE_EXTRACTION_BLANK, export_id="QB404")],
             False,
             PreflightPresubmitPlan(
                 problems=[
@@ -378,7 +389,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-export-id-names-nothing",
         ),
         pytest.param(
-            [_sample(13, sample_type="extraction_blank", accession="SAMN1", tube="404")],
+            [_sample(13, sample_type=DB_TYPE_EXTRACTION_BLANK, accession="SAMN1", tube="404")],
             False,
             PreflightPresubmitPlan(
                 problems=[
@@ -393,7 +404,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-tube-misses-beside-hit",
         ),
         pytest.param(
-            [_sample(14, sample_type="extraction_blank", primary=3)],
+            [_sample(14, sample_type=DB_TYPE_EXTRACTION_BLANK, primary=3)],
             False,
             PreflightPresubmitPlan(
                 problems=[
@@ -405,7 +416,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="project-identifier-names-nothing",
         ),
         pytest.param(
-            [_sample(15, sample_type="extraction_blank", primary=4)],
+            [_sample(15, sample_type=DB_TYPE_EXTRACTION_BLANK, primary=4)],
             False,
             PreflightPresubmitPlan(
                 problems=[RequestItemProblem(item_id="P4", message="has no study identifier")]
@@ -413,7 +424,7 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="project-no-identifier",
         ),
         pytest.param(
-            [_sample(16, sample_type="extraction_blank", primary=5)],
+            [_sample(16, sample_type=DB_TYPE_EXTRACTION_BLANK, primary=5)],
             False,
             PreflightPresubmitPlan(
                 problems=[
@@ -444,18 +455,18 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="sample-identifier-refused",
         ),
         pytest.param(
-            [_sample(18, sample_type="extraction_blank", export_id="QB22", secondaries=(6,))],
+            [_sample(18, sample_type=DB_TYPE_EXTRACTION_BLANK, export_id="QB22", secondaries=(6,))],
             False,
             PreflightPresubmitPlan(study_links_to_add=[(22, 101)]),
             id="control-projects-share-a-study-linked-once",
         ),
         pytest.param(
-            [_sample(19, sample_type="extraction_blank", secondaries=(6,))],
+            [_sample(19, sample_type=DB_TYPE_EXTRACTION_BLANK, secondaries=(6,))],
             False,
             PreflightPresubmitPlan(
                 control_biosamples_to_create=[
                     ControlBiosampleToCreate(
-                        _sample(19, sample_type="extraction_blank", secondaries=(6,)),
+                        _sample(19, sample_type=DB_TYPE_EXTRACTION_BLANK, secondaries=(6,)),
                         101,
                         (),
                         BLANK_TEMPLATE,
@@ -466,20 +477,20 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
         ),
         pytest.param(
             [
-                _sample(23, sample_type="extraction_blank", tube="404"),
-                _sample(24, sample_type="extraction_blank", tube="0000000404"),
+                _sample(23, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="404"),
+                _sample(24, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="0000000404"),
             ],
             False,
             PreflightPresubmitPlan(
                 control_biosamples_to_create=[
                     ControlBiosampleToCreate(
-                        _sample(23, sample_type="extraction_blank", tube="404"),
+                        _sample(23, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="404"),
                         101,
                         (),
                         BLANK_TEMPLATE,
                     ),
                     ControlBiosampleToCreate(
-                        _sample(24, sample_type="extraction_blank", tube="0000000404"),
+                        _sample(24, sample_type=DB_TYPE_EXTRACTION_BLANK, tube="0000000404"),
                         101,
                         (),
                         BLANK_TEMPLATE,
@@ -505,7 +516,11 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="controls-to-create-share-a-tube",
         ),
         pytest.param(
-            [_sample(21, sample_type="extraction_blank", accession="SAMN8", secondaries=(6,))],
+            [
+                _sample(
+                    21, sample_type=DB_TYPE_EXTRACTION_BLANK, accession="SAMN8", secondaries=(6,)
+                )
+            ],
             False,
             PreflightPresubmitPlan(
                 warnings=[
@@ -568,7 +583,7 @@ def test_classify_preflight_project_not_in_run_raises():
 def test__constructed_owner_biosample_id():
     """Tests the case where a fixed control's owner biosample id is derived: the id
     equals a stored literal, so any change to its derivation fails here."""
-    control = _sample(7, sample_type="extraction_blank")
+    control = _sample(7, sample_type=DB_TYPE_EXTRACTION_BLANK)
     control_source = _control_source(FAKE_PREFLIGHT_SHA256, control)
 
     owner_biosample_id = _constructed_owner_biosample_id(control_source)
@@ -668,7 +683,7 @@ async def test_fetch_presubmit_facts(postgres_pool):
 
         input_sample_identities = [
             _sample(1, accession=live_accession),
-            _sample(2, sample_type="extraction_blank", tube=tube.lstrip("0")),
+            _sample(2, sample_type=DB_TYPE_EXTRACTION_BLANK, tube=tube.lstrip("0")),
             _sample(3, accession=unique_ena_accession("SAMN")),
             _sample(4, accession=unused_accession, do_not_use=True),
         ]
@@ -704,8 +719,8 @@ async def test_fetch_presubmit_facts_previously_created_control(postgres_pool):
     the owner biosample id derived from the file's hash and that control's
     locator: that biosample is found for the control, with its links read, and a
     nameless control whose derived id no biosample holds finds nothing."""
-    found_control = _sample(1, sample_type="extraction_blank")
-    unmatched_control = _sample(2, sample_type="extraction_blank")
+    found_control = _sample(1, sample_type=DB_TYPE_EXTRACTION_BLANK)
+    unmatched_control = _sample(2, sample_type=DB_TYPE_EXTRACTION_BLANK)
     control_source = f"preflight_sha256={FAKE_PREFLIGHT_SHA256};{found_control.locator}"
     owner_biosample_id = str(uuid5(CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE, control_source))
 
@@ -768,7 +783,7 @@ async def test_fetch_presubmit_facts_legacy_sample_name(postgres_pool):
         input_sample_identities = [
             _sample(1, name="S1"),
             _sample(2, name="S2"),
-            _sample(3, name="BLANK.1", sample_type="extraction_blank"),
+            _sample(3, name="BLANK.1", sample_type=DB_TYPE_EXTRACTION_BLANK),
         ]
         project_identities = {
             1: ProjectIdentity(1, "P1", ProjectIdentifiers(bioproject, None, None))
@@ -1019,8 +1034,10 @@ def _expected_created_control(
     owner_idx: int,
     linked_study_idxs: list[int],
     control_source: str,
+    qiita_sample_type: str = "control_blank",
 ) -> dict[str, object]:
-    """Return the dict expected for an extraction_blank control biosample: the
+    """Return the dict expected for a control biosample created from a packaged
+    template (extraction_blank's, unless `qiita_sample_type` names another): the
     given tube, owner, study links and control_source; the ERC000011 checklist;
     the template's metadata in text form; and a constructed_sample_name owner
     biosample id derived from the control_source."""
@@ -1034,7 +1051,7 @@ def _expected_created_control(
             "taxon_id": "256318",
             "collection_date": "missing: control sample",
             "geographic_location_country_or_sea": "missing: control sample",
-            BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: "control_blank",
+            BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: qiita_sample_type,
             BIOSAMPLE_FIELD_CONTROL_SOURCE: control_source,
         },
         "local_metadata": {CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD: owner_biosample_id},
@@ -1251,17 +1268,27 @@ async def test_presubmit_preflight_standard_resolves_unchanged(
         ),
     ],
 )
+@pytest.mark.parametrize(
+    ("sample_type", "qiita_sample_type"),
+    [
+        pytest.param(DB_TYPE_EXTRACTION_BLANK, "control_blank", id="blank"),
+        pytest.param(DB_TYPE_KATHAROSEQ_POSITIVE, "control_katharoseq", id="katharoseq"),
+    ],
+)
 async def test_presubmit_preflight_creates_control(
-    postgres_pool, build_amplicon_preflight, cleared, expected_tube
+    postgres_pool, build_amplicon_preflight, cleared, expected_tube, sample_type, qiita_sample_type
 ):
     """Tests the case where a control has no identifier, or only a tube that no
-    biosample has: a biosample is created from its template, linked to the
+    biosample has: a biosample is created from its type's template, linked to the
     project's study, and its export id is written into the returned preflight."""
     original = build_amplicon_preflight().read_bytes()
     original_identities, _ = read_preflight(original)
     control = by_sample_name(original_identities, AMPLICON_CONTROL_SAMPLE)
     preflight_bytes = edit_preflight(
-        original, keep={control.input_sample_idx}, clear={control.input_sample_idx: cleared}
+        original,
+        keep={control.input_sample_idx},
+        clear={control.input_sample_idx: cleared},
+        sample_type={control.input_sample_idx: sample_type},
     )
     input_sample_identities, project_identities = read_preflight(preflight_bytes)
     (project_identity,) = project_identities.values()
@@ -1293,14 +1320,20 @@ async def test_presubmit_preflight_creates_control(
             owner_idx=caller_idx,
             linked_study_idxs=[study_idx],
             control_source=f"preflight_sha256={preflight_sha256};{uploaded_control.locator}",
+            qiita_sample_type=qiita_sample_type,
         ),
     )
     assert (result, returned_control.biosample, created) == expected
 
 
 @pytest.mark.db
+@pytest.mark.parametrize(
+    "sample_type",
+    [DB_TYPE_EXTRACTION_BLANK, DB_TYPE_KATHAROSEQ_POSITIVE],
+    ids=["blank", "katharoseq"],
+)
 async def test_presubmit_preflight_rerun_reuses_created_control(
-    postgres_pool, build_amplicon_preflight
+    postgres_pool, build_amplicon_preflight, sample_type
 ):
     """Tests the case where the same preflight bytes, whose control has no
     identifier, are presubmitted twice: the second presubmit creates no
@@ -1313,6 +1346,7 @@ async def test_presubmit_preflight_rerun_reuses_created_control(
         original,
         keep={control.input_sample_idx},
         clear={control.input_sample_idx: ("biosample_accession", "matrix_tube_id")},
+        sample_type={control.input_sample_idx: sample_type},
     )
     input_sample_identities, project_identities = read_preflight(preflight_bytes)
     (project_identity,) = project_identities.values()
@@ -1347,8 +1381,8 @@ async def test__create_control_biosample_secondary_studies(postgres_pool):
     biosample is linked to both, carries the template's metadata and the
     control_source built from the hash and locator, and stores its tube
     zero-padded."""
-    identity = _sample(7, name="BLANK.1", sample_type="extraction_blank", tube="12345")
-    template = load_preflight_control_templates()["extraction_blank"]
+    identity = _sample(7, name="BLANK.1", sample_type=DB_TYPE_EXTRACTION_BLANK, tube="12345")
+    template = load_preflight_control_templates()[DB_TYPE_EXTRACTION_BLANK]
     preflight_sha256 = "ab" * 32
 
     async with rolled_back(postgres_pool) as conn:
