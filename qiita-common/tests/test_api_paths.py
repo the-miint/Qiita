@@ -524,6 +524,11 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_STUDY_PREFIX",
         "PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX",
     ),
+    (
+        "URL_PREP_SAMPLE_BULK_LINK_BY_STUDY",
+        "PATH_STUDY_PREFIX",
+        "PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY",
+    ),
     # /biosample-global-field, /prep-sample-global-field
     (
         "URL_BIOSAMPLE_GLOBAL_FIELD_LIST",

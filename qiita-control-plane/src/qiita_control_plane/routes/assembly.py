@@ -244,8 +244,8 @@ async def create_assembly_run_doget_ticket(
 
     Human-callable (``assembly:doget``, on every role ceiling and on no service
     ceiling — that scope carries why, and what it opens beyond the service
-    route: ``bin_quality``, via ``ASSEMBLY_RUN_DOGET_TABLES``). The caller must hold
-    ``Tier.VIEWER`` on every study the run's prep_sample is still linked to.
+    route: ``bin_quality``, via ``ASSEMBLY_RUN_DOGET_TABLES``). The caller must read
+    the run's prep_sample at ``Tier.VIEWER`` (`filter_prep_samples_caller_can_read`).
 
     **Access is checked BEFORE existence, which inverts the alignment mint's
     ladder.** There the 404 is about an ``alignment_definition`` — a global object
@@ -276,9 +276,10 @@ async def _authorize_assembly_run_read(
     prep_sample_idx: int,
     processing_idx: int,
 ) -> None:
-    """The two gates every human read of one run starts with: `Tier.VIEWER` on every
-    study the prep_sample links to, then a ``'completed'`` gate row. Access first,
-    for the disclosure reason `create_assembly_run_doget_ticket` gives."""
+    """The two gates every human read of one run starts with: the prep_sample read at
+    `Tier.VIEWER` (`filter_prep_samples_caller_can_read`), then a ``'completed'`` gate
+    row. Access first, for the disclosure reason `create_assembly_run_doget_ticket`
+    gives."""
     await authorize_prep_sample_cohort(
         pool, caller=caller, prep_sample_idx=[prep_sample_idx], min_tier=COHORT_MIN_TIER
     )
@@ -378,9 +379,10 @@ async def create_assembly_placement_doget_ticket(
     cohort sit on the reference's tree, for a feature table's tree:
     `denovo_placement.placement_ticket` says which placement and which rows.
 
-    ``assembly:doget``, as the genome-map ticket route. `Tier.VIEWER` on every study the
-    cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
-    each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
+    ``assembly:doget``, as the genome-map ticket route. Each prep_sample of the cohort
+    read at `Tier.VIEWER` (`filter_prep_samples_caller_can_read`), then 404 for an
+    unknown reference, then a ``'completed'`` gate for each prep_sample (404 / 409 as
+    on the genome map). 422 when `processing_idx` is
     itself a placement."""
     await authorize_prep_sample_cohort(
         pool, caller=caller, prep_sample_idx=body.prep_sample_idx, min_tier=COHORT_MIN_TIER

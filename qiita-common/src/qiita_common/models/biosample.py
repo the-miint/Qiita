@@ -156,25 +156,25 @@ class BiosampleStudyLinkResponse(BaseModel):
 
 
 # Size caps for one bulk biosample import. A batch runs in one request and one
-# transaction, so it must fit nginx's default 1 MiB request body on the REST
-# location, finish well inside the gateway's 60 s read timeout, and not hold the
-# per-owner insert lock (taken by each biosample INSERT until commit) past the
-# pool's 10 s command timeout, which would fail other imports for that owner.
-# The request body binds first: a real file runs ~34 bytes per metadata value,
-# so 25,000 values is ~0.85 MiB. With the batch writing its metadata in a few
-# statements, a 75-column file imports at ~9 ms per row, so that is ~3 s. The
-# row cap bounds batches of very narrow rows. A file over either cap is sent
-# in several requests.
+# transaction, so it must fit the route's nginx body limit (sized from the value
+# cap in `deploy/nginx/qiita.conf`) and answer inside the gateway's 60 s read
+# timeout, which `qiita biosample bulk-create` waits out. Measured on an M1 Max
+# laptop against Postgres 17 in Docker, through the CLI calling the control plane
+# directly: a 2,000-row file of 25 new columns (50,000 values) took 0.69 s to
+# report and 16.3 s to approve, and 18.3 s to be refused at its last row. The row
+# cap bounds batches of very narrow rows. A file over either cap is sent in
+# several requests.
 BIOSAMPLE_BULK_IMPORT_MAX_ROWS = 2_000
-BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 25_000
+BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES = 50_000
 
 # A batch's column list is capped too, since a column blank in every row costs
-# nothing in `rows`. The limit is set based on what a realistic user could
-# manually review, not on technical limits: each new column costs ~1 ms
-# (classified, then created as a study field) and ~26 bytes of the request body
-# (test-measured with 14 global biosample fields), so 200 columns add ~0.2 s and
-# ~5 KB, well inside the time and body limits above.
-BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 200
+# nothing in `rows`. The cap admits a legacy Qiita sample template, whose widest
+# public study has 1,731 columns. Each new column is classified, compared with
+# the study's field names for near matches (`NEAR_MATCH_MAX_PER_NAME` in the
+# control plane's `repositories/_sample_helpers.py` bounds that comparison's
+# report), then created as a study field, and adds ~26 bytes of request body
+# (test-measured with 14 global biosample fields), ~52 KB at the cap.
+BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS = 2_000
 
 BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH = 12
 _BULK_IMPORT_APPROVAL_CODE_PATTERN = rf"^[0-9a-f]{{{BIOSAMPLE_BULK_IMPORT_APPROVAL_CODE_LENGTH}}}$"
@@ -339,7 +339,7 @@ class BiosampleBulkImportStudyFieldColumn(BaseModel):
 class BiosampleBulkImportNewStudyFieldColumn(BaseModel):
     """A name that matches no field and would become a new study-local text
     field (a metadata column, or the owner_biosample_id field, which is created
-    unique), with the field names that it resembles."""
+    unique), with the closest of the field names that it resembles."""
 
     model_config = ConfigDict(extra="forbid")
 

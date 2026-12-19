@@ -104,7 +104,7 @@ def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:
     body. A 422 that lists problems prints each one, labeled by its item_id, and
     exits 1; a 413 prints that the preflight is larger than the server accepts
     and exits 1."""
-    try:
+    with _common.exit_on_proxy_body_limit("the preflight"):
         response_body = _common.call_all_or_nothing(
             "POST",
             base_url,
@@ -114,12 +114,6 @@ def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:
             label_for=str,
             advice="nothing was written; fix these problems and re-run.",
         )
-    except _common.httpx.HTTPStatusError as exc:
-        # The route sets no size cap, so a 413 is the proxy refusing the upload
-        if exc.response.status_code != 413:
-            raise
-        print("error: the preflight is larger than the server accepts (HTTP 413)", file=sys.stderr)
-        sys.exit(1)
     return response_body
 
 

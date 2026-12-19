@@ -563,8 +563,10 @@ def prep_sample_access_denied_detail(access: PrepSampleReadAccess, *, min_tier: 
     if access.blocked_by:
         studies = sorted({s for denied in access.blocked_by.values() for s in denied})
         parts.append(
-            f"requires study access at tier {str(min_tier)!r} or higher on"
-            f" {len(studies)} study/studies (e.g. {first_few(studies)})"
+            f"requires study access at tier {str(min_tier)!r} or higher on at least one"
+            f" study each refused prep_sample is linked to, and none of the"
+            f" {len(studies)} study/studies those prep_samples are linked to grants it"
+            f" (e.g. {first_few(studies)})"
         )
     if access.unlinked:
         parts.append(

@@ -345,7 +345,8 @@ async def test_resolver_rejects_revoked_token(resolver_client, postgres_pool):
 async def test_resolver_dispatches_jwt_header_shape_to_oidc_path(
     resolver_client, postgres_pool, jwks_harness
 ):
-    """A 3-segment JWT goes through the OIDC path; first login creates rows."""
+    """A 3-segment JWT goes through the OIDC path; first login creates rows, the
+    principal with the `user` role."""
     claims = _claims(jwks_harness, sub="first-login-1", email="first.login.1@example.com")
     token = jwks_harness.sign(claims)
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {token}"})
@@ -366,6 +367,10 @@ async def test_resolver_dispatches_jwt_header_shape_to_oidc_path(
         pidx,
     )
     assert (p, u, ui) == (1, 1, 1)
+    role = await postgres_pool.fetchval(
+        "SELECT system_role FROM qiita.principal WHERE idx = $1", pidx
+    )
+    assert role == SystemRole.USER
 
 
 async def test_resolver_creates_audit_event_on_first_login(

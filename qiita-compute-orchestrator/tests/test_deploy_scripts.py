@@ -27,6 +27,11 @@ import time
 from pathlib import Path
 
 import pytest
+from qiita_common.api_paths import (
+    URL_BIOSAMPLE_BULK_BY_STUDY,
+    URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
+    URL_REFERENCE_DERIVE_GENOME_SUBSET,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEPLOY = _REPO_ROOT / "deploy"
@@ -893,6 +898,30 @@ def test_nginx_flight_locations_agree_on_body_cap_and_timeouts() -> None:
     ):
         assert edge[directive] == loopback[directive], directive
     assert set(edge) - set(loopback) == {"limit_conn"}
+
+
+@pytest.mark.parametrize(
+    ("url", "neighbor"),
+    [
+        (URL_REFERENCE_DERIVE_GENOME_SUBSET.format(reference_idx=7), None),
+        (
+            URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=7),
+            URL_BIOSAMPLE_BULK_LINK_BY_STUDY.format(study_idx=7),
+        ),
+    ],
+    ids=["derive-genome-subset", "biosample-bulk"],
+)
+def test_nginx_body_size_overrides_match_their_routes(url, neighbor) -> None:
+    """Tests the case where a REST route has its own client_max_body_size: exactly
+    one regex location sets it and matches the route's path, and it does not match
+    a neighboring route that keeps nginx's default."""
+    conf = (_DEPLOY / "nginx" / "qiita.conf").read_text()
+    blocks = re.findall(r"(?ms)^\s*location ~ (\S+) \{\n(.*?)^\s*\}", conf)
+    sized = [pattern for pattern, body in blocks if "client_max_body_size" in body]
+    matching = [pattern for pattern in sized if re.search(pattern, url)]
+    assert len(matching) == 1, (url, sized)
+    if neighbor is not None:
+        assert not re.search(matching[0], neighbor)
 
 
 def test_activate_validates_data_plane_settings_before_installing_anything() -> None:

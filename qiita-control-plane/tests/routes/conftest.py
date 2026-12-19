@@ -1555,18 +1555,16 @@ async def pool_alignment_seed(role_keyed_clients):
     (`definition_resolver`).
 
     `regular_user_session` holds Tier.VIEWER on study_1 only, so that caller may
-    read ps_a and ps_c and nothing else. That single shape exercises every
+    read ps_a, ps_c and ps_e and nothing else. That single shape exercises every
     decision in the discovery/mint contract at once — per-study tier narrowing,
     the orphan denial, the completion gate, and whole-alignment invisibility
     (alignment_2 touches only ps_b).
 
-    **ps_e is what makes the all-of rule falsifiable.** Every other sample is
-    linked to exactly one study, so a gate that granted a sample on ANY readable
-    link would return the same answer as the one that requires EVERY link — the
-    two are indistinguishable without a sample that spans both. ps_e is readable
-    under any-of and denied under all-of, and since the signed cohort IS the
-    authorization boundary with no second check behind it, that difference is the
-    single most important thing in this fixture. Do not narrow it to one study.
+    **ps_e is what makes the any-of rule falsifiable.** Every other sample is
+    linked to exactly one study, so a gate that required EVERY link to admit would
+    return the same answer as the one that grants on ANY readable link — the two
+    are indistinguishable without a sample that spans both. ps_e is readable under
+    any-of and denied under all-of. Do not narrow it to one study.
 
     Seeds and tears down its own studies and their grants, so it composes with
     any module's `ctx`.
@@ -1619,7 +1617,7 @@ async def pool_alignment_seed(role_keyed_clients):
     await link(bs_c, ps_c, study_1)
     await link(bs_d, ps_d, study_1, retired=True)
     # Both, deliberately — see the docstring: this is the only sample that can
-    # tell all-of from any-of.
+    # tell any-of from all-of.
     await link(bs_e, ps_e, study_1)
     await link(bs_e, ps_e, study_2)
 
@@ -1678,8 +1676,8 @@ async def public_alignment_seed(pool_alignment_seed, role_keyed_clients):
     """`pool_alignment_seed` with the reader's VIEWER grant on study_1 swapped for
     study_1's public default, so the reader reads study_1 through that default
     alone. study_2 keeps the member default and no grant: ps_b stays unreadable,
-    and ps_e, linked to both, is the cohort that mixes a public and a private
-    study.
+    and ps_e, linked to both, is the sample that a public study opens though a
+    private one also holds it.
     """
     await swap_grant_for_public_default(
         role_keyed_clients["pool"],

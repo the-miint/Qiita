@@ -683,8 +683,7 @@ URL_ALIGNMENT_COHORT_DOGET = f"{URL_ALIGNMENT_PREFIX}{PATH_ALIGNMENT_COHORT_DOGE
 # /definition-group/* — per-sample resolution across a definition group
 # =============================================================================
 # POST .../resolve: the member of a mask, alignment or processing group that each
-# named prep_sample resolves to (human, prep_sample:read, VIEWER on every study of
-# every prep_sample).
+# named prep_sample resolves to (human, prep_sample:read, VIEWER on each prep_sample).
 
 PATH_DEFINITION_GROUP_PREFIX = "/definition-group"
 PATH_DEFINITION_GROUP_RESOLVE = "/resolve"
@@ -1234,6 +1233,9 @@ PATH_PREP_SAMPLE_RETIRED = "/{prep_sample_idx}/retired"
 # (PATCH).
 PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY = "/{study_idx}/prep-sample-field"
 PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX = "/{study_idx}/prep-sample-field/{study_field_idx}"
+# Link existing prep_samples into the study, all or nothing (POST). Hangs off the
+# /study router, like the biosample bulk link it follows.
+PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY = "/{study_idx}/prep-sample/bulk-link"
 
 # =============================================================================
 # /exported-identifier — the public handle a published table carries per sample
@@ -1295,6 +1297,7 @@ URL_PREP_SAMPLE_STUDY_LIST = f"{URL_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_STUDY_L
 URL_PREP_SAMPLE_RETIRED = f"{URL_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_RETIRED}"
 URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY}"
 URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX}"
+URL_PREP_SAMPLE_BULK_LINK_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY}"
 
 
 # =============================================================================

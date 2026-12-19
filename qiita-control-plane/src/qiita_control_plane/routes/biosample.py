@@ -103,7 +103,7 @@ from ..auth.guards import (
     caller_bypasses_ownership,
     caller_metadata_tiers,
     classify_owned_resource_refusal,
-    filter_studies_caller_can_read,
+    filter_biosamples_caller_can_read,
     no_read_path_detail,
     raise_for_owned_resource_refusal,
     require_complete_profile,
@@ -151,7 +151,6 @@ from ..repositories._sample_helpers import (
     write_resolved_metadata_entries,
 )
 from ..repositories.biosample import (
-    fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample,
     fetch_biosample_idxs_by_identifier,
     fetch_biosample_idxs_by_natural_key,
@@ -256,7 +255,10 @@ _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
 # A lock wait past the pool's command timeout surfaces as either of these.
 _LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
-_MSG_BULK_IMPORT_INTERRUPTED = "the batch waited on another import or edit on this study or for this owner and was interrupted; nothing was stored — resubmit the identical request"  # noqa: E501
+_MSG_BULK_IMPORT_INTERRUPTED = (
+    "a concurrent change interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
+)
+_MSG_IMPORT_LOCK_WAIT = "a concurrent change held a lock that this import needed for too long; nothing was stored — resubmit the identical request"  # noqa: E501
 _MSG_BULK_IMPORT_NEW_COLUMN_NAMES_GLOBAL = "column {column!r} would become a new study-local field with the same name as a global field; rename it to the global field's internal_name {internal_name!r}, or link it to that global field with create-field"  # noqa: E501
 _MSG_BULK_IMPORT_OWNER_FIELD_NAMES_GLOBAL = "owner_biosample_id_field_name {name!r} would become a new study-local field with the same name as a global field; choose a different name"  # noqa: E501
 _MSG_BULK_IMPORT_NEEDS_APPROVAL = "nothing was created: this file needs approval."
@@ -517,31 +519,40 @@ async def _with_import_error_mapping[T](
             " import; nothing was stored — resubmit the identical request"
         )
     except _LOCK_WAIT_ERRORS:
-        # Each biosample INSERT takes a per-owner lock held until commit, so an
-        # import waits behind any other open import for the same owner -- a bulk
-        # batch holds it for its whole run. Waiting past the pool's command
-        # timeout lands here: nothing was written, and it clears once the other
-        # import commits.
-        raise_transient_retry(
-            "another import for this biosample owner held a lock this one needed"
-            " for too long; nothing was stored — resubmit the identical request"
-        )
+        # A lock wait past the pool's command timeout lands here. Each biosample
+        # INSERT takes the owner lock shared (`tg_principal_must_be_user`), so it
+        # waits while a delete of that user holds the lock exclusive.
+        # Nothing was written, and it clears once the other transaction ends.
+        raise_transient_retry(_MSG_IMPORT_LOCK_WAIT)
+
+
+@contextlib.asynccontextmanager
+async def _bulk_transient_errors():
+    """Answer a transient failure inside a bulk import with the batch's own
+    retryable 503: a 503 that the import's error mapping raised, or a deadlock or
+    lock wait that reaches here unmapped."""
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
+    except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
+        raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
 
 
 @contextlib.asynccontextmanager
 async def _named_row_errors(i: int, row: BiosampleImportRequest, study_idx: int):
-    """Name the bulk row a failure came from. A transient 503 (a deadlock, or a
-    lock wait that timed out) is the batch's, not the row's: it keeps its
-    Retry-After and gets the batch's own wording. Any other HTTPException gets
-    the row prefix; an unmapped exception stays a 500 with its traceback and a
-    note naming the row."""
+    """Name the bulk row a failure came from. A transient failure is the batch's,
+    not the row's, and gets `_bulk_transient_errors`' 503. Any other
+    HTTPException gets the row prefix; an unmapped exception stays a 500 with its
+    traceback and a note naming the row."""
     try:
-        yield
+        async with _bulk_transient_errors():
+            yield
     except HTTPException as exc:
         if exc.status_code == 503:
-            raise HTTPException(
-                status_code=503, detail=_MSG_BULK_IMPORT_INTERRUPTED, headers=exc.headers
-            ) from exc
+            raise
         raise HTTPException(
             status_code=exc.status_code,
             detail=(
@@ -807,13 +818,11 @@ async def import_biosamples_bulk(
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
-        # A wait on another transaction's field insert is the batch's transient 503.
-        try:
+        # A transient failure while creating the new fields is the batch's 503.
+        async with _bulk_transient_errors():
             await _create_new_column_fields(
                 conn, study_idx=study_idx, report=report, caller_idx=user.principal_idx, tiers=tiers
             )
-        except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
-            raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
         checklist_idx_for: dict[str | None, int | None] = {}
         results: list[BiosampleImportResponse] = []
         deferred: list[tuple[int, Sequence[ResolvedFieldValue]]] = []
@@ -835,50 +844,69 @@ async def import_biosamples_bulk(
                 )
                 results.append(response)
                 deferred.append((response.biosample_idx, resolved or ()))
+
         # Phase 2: every row's metadata in a few statements. A rejected batch
-        # rolls back to before it and is written again row by row through the
-        # per-value path, which raises the same diagnosed error, for the same
-        # row, as an import that never batched.
-        # The batch write re-raises a transient DB error (deadlock, serialization,
-        # lock-wait timeout) rather than returning False; map it to the same
-        # retryable 503 the single import and phase 1 send, not a 500. A
-        # non-transient failure still returns False and falls through to the
-        # row-by-row replay below. The batch is not one row, so it maps against the
-        # first -- only the transient arms, which read no row fields, can fire here
-        # (every mappable non-transient returns False instead of raising).
-        written = await _with_import_error_mapping(
-            conn,
-            body.rows[0],
-            tiers,
-            lambda: insert_new_entities_metadata_batch(
-                conn,
-                spec=BIOSAMPLE_METADATA_SPEC,
-                study_idx=study_idx,
-                caller_idx=user.principal_idx,
-                entries=deferred,
-            ),
-        )
-        if not written:
-            for i, (row, (biosample_idx, resolved)) in enumerate(
-                zip(body.rows, deferred, strict=True)
-            ):
-                async with _named_row_errors(i, row, study_idx):
-                    await _with_import_error_mapping(
+        # rolls back to before it. The rows before the first one that fails are
+        # then found by halving and written in batches, and that row is written
+        # through the per-value path, which raises the same diagnosed error, for
+        # the same row, as an import that never batched.
+        # `insert_new_entities_metadata_batch`'s docstring lists what it raises
+        # rather than returning False; `_with_import_error_mapping` and
+        # `_bulk_transient_errors` answer the transient ones with the bulk import's
+        # retryable 503, as in phase 1 (a serialization failure is not mapped). A
+        # non-transient failure returns False and falls through to the halving. The
+        # batch is not one row, so it maps against the first -- only the transient
+        # arms, which read no row fields, can fire here (every mappable
+        # non-transient returns False instead of raising).
+        async def write_batch(start: int, stop: int) -> bool:
+            async with _bulk_transient_errors():
+                batch_written = await _with_import_error_mapping(
+                    conn,
+                    body.rows[0],
+                    tiers,
+                    lambda: insert_new_entities_metadata_batch(
                         conn,
-                        row,
-                        tiers,
-                        lambda biosample_idx=biosample_idx, resolved=resolved: (
-                            write_resolved_metadata_entries(
-                                conn,
-                                spec=BIOSAMPLE_METADATA_SPEC,
-                                entity_idx=biosample_idx,
-                                study_idx=study_idx,
-                                caller_idx=user.principal_idx,
-                                resolved_metadata=resolved,
-                                tiers=tiers,
-                            )
-                        ),
-                    )
+                        spec=BIOSAMPLE_METADATA_SPEC,
+                        study_idx=study_idx,
+                        caller_idx=user.principal_idx,
+                        entries=deferred[start:stop],
+                    ),
+                )
+            return batch_written
+
+        start = 0
+        while not await write_batch(start, len(deferred)):
+            # The rows [start, stop) fail as one batch after the rows before start
+            # are written: write the first half if it passes, else narrow to it,
+            # until one row is left. A failed batch writes nothing.
+            stop = len(deferred)
+            while stop - start > 1:
+                middle = (start + stop) // 2
+                if await write_batch(start, middle):
+                    start = middle
+                else:
+                    stop = middle
+            row = body.rows[start]
+            biosample_idx, resolved = deferred[start]
+            async with _named_row_errors(start, row, study_idx):
+                await _with_import_error_mapping(
+                    conn,
+                    row,
+                    tiers,
+                    lambda: write_resolved_metadata_entries(
+                        conn,
+                        spec=BIOSAMPLE_METADATA_SPEC,
+                        entity_idx=biosample_idx,
+                        study_idx=study_idx,
+                        caller_idx=user.principal_idx,
+                        resolved_metadata=resolved,
+                        tiers=tiers,
+                    ),
+                )
+            # The row that the batch refused was written value by value without
+            # an error, so the batch and the per-value path disagree on it; the
+            # rows after it go back to the batch.
+            start += 1
     return BiosampleBulkImportResponse(results=results)
 
 
@@ -1986,8 +2014,7 @@ async def _admit_biosample_reader(
     studies they may read: None for METADATA_BYPASS_ROLE and above, who read
     every one.
 
-    A caller is admitted at or above the bypass role, as the biosample's owner,
-    or through an active link to a study they may read at Tier.VIEWER. 404 on a
+    The read rule is `filter_biosamples_caller_can_read`'s. 404 on a
     missing biosample, and on a retired one for every role, admins included. 403 when
     no read path admits the caller; the 404 comes first, so a missing row is
     not answered as "no access".
@@ -1998,25 +2025,17 @@ async def _admit_biosample_reader(
             status_code=404,
             detail=resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
         )
-    if user.has_role_at_least(METADATA_BYPASS_ROLE):
-        return row, None
-
-    # The links come from biosample_to_study, whose study_idx references
-    # qiita.study, so every study they name exists.
-    links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
-    readable = await filter_studies_caller_can_read(
-        conn,
-        caller=user,
-        study_idxs=links.get(biosample_idx, []),
-        min_tier=Tier.VIEWER,
-        bypass_role=METADATA_BYPASS_ROLE,
+    access = await filter_biosamples_caller_can_read(
+        conn, caller=user, owner_by_biosample_idx={biosample_idx: row["owner_idx"]}
     )
-    if not readable and row["owner_idx"] != user.principal_idx:
+    if biosample_idx not in access.readable:
         raise HTTPException(
             status_code=403,
             detail=no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
         )
-    return row, readable
+    if access.studies_by_biosample is None:
+        return row, None
+    return row, access.studies_by_biosample[biosample_idx]
 
 
 @biosample_router.get(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404))

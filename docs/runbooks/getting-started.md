@@ -4,6 +4,8 @@
 with the run's reads stored in Qiita and a job you can watch — one for the whole
 run on Illumina, one per prep_sample on PacBio. Read masking (host-filtering and
 the rest), alignment and feature tables come after this and are covered elsewhere.
+Step 7 is for a study admin or wet_lab_admin sharing prep_samples that are already
+loaded with another group, through a study of its own.
 
 Steps 0 through 4 need nothing but your own account, except preparing the
 preflight for submission at the end of step 4, which needs a `wet_lab_admin`
@@ -25,9 +27,12 @@ Either way, Qiita can then automatically create and link the biosamples for its
 extraction blanks (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
-paths, and its protocol numbers. You need an account: sign-up is by invitation,
-and logging in goes through your site's identity provider, which has to give
-Qiita your email address.
+paths, and its protocol numbers. You need an account: on qiita-miint anyone can
+create one from the sign-in page that `qiita login` opens (step 0), and verify
+its email; if `qiita login` does not finish, run it again once the email is
+verified. Logging in
+goes through your site's identity provider, which has to give Qiita your email
+address.
 
 ## 0. Get the CLI and log in
 
@@ -260,9 +265,9 @@ The first run of `bulk-create` on a file creates nothing, unless its report woul
 empty (only the owner's names, under a field the study already has, and fully filled
 attribute columns). It prints a report to stderr of how each column would be used — the
 columns that would fill a global field or an existing study field, with each field's
-data type; those that would become new `text` fields, with any field names that they
+data type; those that would become new `text` fields, with up to 5 field names that they
 resemble, to catch a misspelled header; the owner's biosample name field, when the run
-would create it, with the field names that it resembles; the columns with blank cells;
+would create it, with up to 5 field names that it resembles; the columns with blank cells;
 and the columns blank in every row, which are skipped — and exits with status 1. The
 report's first lines carry an approval code.
 
@@ -405,11 +410,17 @@ shows, and then run the file unchanged.
 
 The request is all-or-nothing: if any row is refused, nothing is created, new fields
 included, and the error names the row, counting the first row after the header as 0. A
-file is limited to 2,000 rows, 25,000 metadata values and 200 columns besides the
-owner's biosample name. A file over the row or value limit can be split by rows into
-several files, with the command run once for each. A file over the column limit cannot
-be split that way, since each file would create the same biosamples again; ask your
-Qiita admin, as raising the limit needs a change to Qiita itself.
+file is limited to 2,000 rows, 50,000 metadata values and 2,000 columns besides the
+owner's biosample name. The request that the command sends for a file is limited to 4
+MiB; each value is sent with its column name, so long column names or values reach
+this limit before the value limit, and the command says so when the server refuses a
+file as too large. A file over the row, value or request-size limit can be split by
+rows into several files, with the command run once for each, as long as each row's own
+request fits in 4 MiB (quotes, backslashes and characters below U+0020 in a value are
+sent escaped, as two to six characters each). A file over the column limit cannot be
+split that way, since each file would create the same biosamples again. For a row too
+large on its own or a file over the column limit, ask your operator, as raising either
+limit needs a change to Qiita itself.
 
 `--owner-biosample-id-field-name` cannot be, in any letter case, one of the output
 column names (`biosample_idx`, `export_entity_id`) or one of the reserved names; nor,
@@ -784,6 +795,53 @@ cannot be re-driven end in removing the pool, which only an
 operator can do — so take the reason to yours;
 [`fastq-to-parquet-retry-recovery.md`](fastq-to-parquet-retry-recovery.md) is the
 page they will work from.
+
+## 7. Share loaded prep_samples with another study
+
+Prep_samples already loaded under one study can be shared with a group through a study
+of their own, without loading them again. The group reads the prep_samples linked to
+their study, and what is processed from them, and no other prep_sample of the first
+study.
+
+Access follows each prep_sample's study links: anyone who can read one of the studies a
+prep_sample is linked to can read it and everything processed from it, such as its
+assemblies' LCGs and MAGs. A prep_sample linked to a public study is readable by every
+signed-in user, whatever other studies it is in. A biosample's link to a study does not
+open its prep_samples.
+
+Linking a prep_sample needs `admin` on the study it goes into and on every study it is
+already in. Linking its biosample needs `admin` on the study it goes into and owning the
+biosample. A `wet_lab_admin` needs none of these, so a `wet_lab_admin` usually does the
+linking.
+
+```bash
+# The group's study, and its people (each logs in to Qiita once first)
+GROUP=$(qiita study create --title "Group A prep_samples from the 2026 pool")
+GROUP_IDX=$(jq -r .study_idx <<<"$GROUP")
+qiita study access grant --study-idx "$GROUP_IDX" --email lead@example.org --tier admin
+
+# The group's biosamples first: a prep_sample is linked only to a study its biosample is in.
+# A TSV with an export_entity_id column of QB… ids (or --key for another identifier).
+qiita biosample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-biosamples.tsv
+
+# Then their prep_samples: every prep_sample on the pool whose biosample is now in the
+# study, with the others listed under not_in_study. Nothing is linked if the pool holds
+# a non-retired prep_sample you may not link, or one whose biosample is in the study
+# and whose link to the study is retired ...
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --sequenced-pool-idx <pool>
+# ... or a TSV with a prep_sample_idx column, all or nothing
+qiita prep-sample bulk-link --study-idx "$GROUP_IDX" --tsv-file group-a-prep-samples.tsv
+```
+
+The group then downloads what they read, for example an assembly run's genomes:
+
+```bash
+qiita assembly export --processing-idx <assembly processing> --study-idx "$GROUP_IDX" \
+    --output-dir group-a-genomes --data-plane-url grpc+tls://<host>:443
+```
+
+Masked reads are not shared this way: their export is `system_admin` only. Submitting
+new work on a shared prep_sample still needs `admin` on every study it is in.
 
 ## Not covered here
 

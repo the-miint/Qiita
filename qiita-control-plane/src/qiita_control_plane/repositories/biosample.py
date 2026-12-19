@@ -11,6 +11,7 @@ stand alone.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import asyncpg
 from qiita_common.models import (
@@ -653,16 +654,36 @@ async def import_biosample_from_owner_biosample_id(
     )
 
 
-async def fetch_biosample_handles(
+class PrepSampleBiosample(NamedTuple):
+    """A prep_sample's biosample, with what its read rule and handles need."""
+
+    biosample_idx: int
+    owner_idx: int
+    retired: bool
+    biosample_accession: str | None
+    export_entity_id: str | None
+
+
+async def fetch_biosample_of_prep_samples(
     conn: asyncpg.Pool | asyncpg.Connection, prep_sample_idxs: Sequence[int]
-) -> dict[int, tuple[str | None, str | None]]:
-    """Each prep_sample's biosample accession and the biosample's `export_entity_id`
-    (`QB<n>`), each None when there is none, keyed by prep_sample_idx."""
+) -> dict[int, PrepSampleBiosample]:
+    """Each named prep_sample's biosample, keyed by prep_sample_idx."""
     rows = await conn.fetch(
-        "SELECT ps.idx AS prep_sample_idx, bs.biosample_accession, ee.export_entity_id"
+        "SELECT ps.idx AS prep_sample_idx, bs.idx AS biosample_idx, bs.owner_idx,"
+        "  bs.retired, bs.biosample_accession, ee.export_entity_id"
         "  FROM qiita.prep_sample ps JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
         "  LEFT JOIN qiita.exported_entity ee ON ee.biosample_idx = bs.idx"
         " WHERE ps.idx = ANY($1::bigint[])",
         list(prep_sample_idxs),
     )
-    return {r["prep_sample_idx"]: (r["biosample_accession"], r["export_entity_id"]) for r in rows}
+    biosample_by_prep_sample = {
+        row["prep_sample_idx"]: PrepSampleBiosample(
+            biosample_idx=row["biosample_idx"],
+            owner_idx=row["owner_idx"],
+            retired=row["retired"],
+            biosample_accession=row["biosample_accession"],
+            export_entity_id=row["export_entity_id"],
+        )
+        for row in rows
+    }
+    return biosample_by_prep_sample

@@ -72,7 +72,7 @@ async def test_landing_returns_html(app):
     assert response.headers["content-type"].startswith("text/html")
 
 
-async def test_landing_advertises_alpha_invitation_cli(app):
+async def test_landing_advertises_alpha_open_signup_cli(app):
     """The page must surface the three state declarations that justify
     its existence — they're the reason a visitor isn't getting a working
     web app."""
@@ -80,20 +80,21 @@ async def test_landing_advertises_alpha_invitation_cli(app):
         response = await ac.get("/")
     body = response.text
     assert "alpha" in body
-    assert "invitation-only" in body
+    assert "open sign-up" in body
+    assert "invitation" not in body
     assert "CLI-only" in body
 
 
 async def test_landing_renders_contact_email_in_mailto_links(app):
-    """Both mailto surfaces (request-access + need-help) must point at
-    the configured CONTACT_EMAIL with subject-prefilled URLs so the
-    recipient can triage on the subject line."""
+    """The need-help mailto points at the configured CONTACT_EMAIL with a
+    subject-prefilled URL so the recipient can triage on the subject line.
+    Sign-up is open, so there is no access-request mailto."""
     contact = "qiita-support@ucsd.edu"
     _override_contact_email(app, contact)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get("/")
     body = response.text
-    assert f"mailto:{contact}?subject={quote('qiita-miint access request')}" in body
+    assert quote("qiita-miint access request") not in body
     assert f"mailto:{contact}?subject={quote('qiita-miint help')}" in body
 
 

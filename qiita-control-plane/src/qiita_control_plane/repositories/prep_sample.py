@@ -16,6 +16,7 @@ calls compose atomically on one connection.
 """
 
 from collections.abc import Iterable, Sequence
+from typing import NamedTuple
 
 import asyncpg
 
@@ -49,15 +50,12 @@ async def fetch_active_study_idxs_by_prep_sample_idx(
     """Batched `fetch_active_study_idxs_for_prep_sample`: one query for a whole
     cohort, keyed by prep_sample_idx.
 
-    A sample with no active link is **absent from the mapping**, not present
-    with an empty list — the caller must decide what an unlinked sample means,
-    and the two gates that ask differ. The work-ticket submit gate lets it pass;
-    the alignment read gate denies it, because failing open on a data-integrity
-    anomaly is the wrong default when the question is "may this person read
-    this".
+    A prep_sample with no active link is **absent from the mapping**, not
+    present with an empty list: the caller decides what an unlinked prep_sample
+    means.
 
     Exists so a per-study access check over a large cohort costs one query plus
-    one lookup per DISTINCT study, rather than one round trip per sample — a
+    one lookup per DISTINCT study, rather than one round trip per prep_sample — a
     pool's cohort can run to thousands. Uncapped for the same reason the
     single-sample version is: the gate must see every linked study to be
     correct. Empty input short-circuits, mirroring
@@ -70,6 +68,79 @@ async def fetch_active_study_idxs_by_prep_sample_idx(
         include_retired=False,
     )
     return links
+
+
+class StudyLinkCandidate(NamedTuple):
+    """A prep_sample a link into one study would act on."""
+
+    prep_sample_idx: int
+    retired: bool
+    biosample_linked: bool  # its biosample has an active link to the study
+
+
+async def fetch_prep_samples_for_study_link(
+    conn: asyncpg.Connection,
+    *,
+    study_idx: int,
+    prep_sample_idxs: Sequence[int] | None = None,
+    sequenced_pool_idx: int | None = None,
+) -> list[StudyLinkCandidate]:
+    """The prep_samples a link into study_idx would act on, ascending by idx.
+
+    Exactly one selector. `prep_sample_idxs` returns the named prep_samples that
+    exist, retired ones included, so the caller can say why each one cannot be
+    linked. `sequenced_pool_idx` returns the pool's non-retired prep_samples.
+
+    Both locks are held until the caller's transaction ends:
+
+    - The prep_sample rows are locked `FOR NO KEY UPDATE`, which conflicts with
+      itself and with a retirement's UPDATE but not with the `FOR KEY SHARE` a
+      foreign-key insert takes. Two links of one prep_sample therefore run one
+      after the other, and the second reads the study links the first made: under
+      `FOR SHARE` both would check "admin on every linked study" against the links
+      as they were before either, and both would pass. A retirement waits for the
+      link, rather than landing after this read and before the insert, which the
+      insert trigger would not refuse.
+    - The active biosample links that `biosample_linked` is read from are
+      share-locked: the link's insert trigger requires one, so a retirement landing
+      between this read and the insert would turn a linkable prep_sample into a
+      trigger error.
+    """
+    if (prep_sample_idxs is None) == (sequenced_pool_idx is None):
+        raise ValueError("give exactly one of prep_sample_idxs and sequenced_pool_idx")
+    if prep_sample_idxs is not None:
+        rows = await conn.fetch(
+            "SELECT ps.idx, ps.biosample_idx, ps.retired FROM qiita.prep_sample ps"
+            " WHERE ps.idx = ANY($1::bigint[])"
+            " ORDER BY ps.idx FOR NO KEY UPDATE",
+            list(prep_sample_idxs),
+        )
+    else:
+        rows = await conn.fetch(
+            "SELECT ps.idx, ps.biosample_idx, ps.retired FROM qiita.sequenced_sample ss"
+            " JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
+            " WHERE ss.sequenced_pool_idx = $1 AND NOT ps.retired"
+            " ORDER BY ps.idx FOR NO KEY UPDATE OF ps",
+            sequenced_pool_idx,
+        )
+    linked_biosample_rows = await conn.fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study"
+        " WHERE study_idx = $1 AND biosample_idx = ANY($2::bigint[]) AND NOT retired"
+        # Ordered so that concurrent lockers take these rows in one order
+        " ORDER BY biosample_idx FOR SHARE",
+        study_idx,
+        sorted({row["biosample_idx"] for row in rows}),
+    )
+    linked_biosamples = {row["biosample_idx"] for row in linked_biosample_rows}
+    candidates = [
+        StudyLinkCandidate(
+            prep_sample_idx=row["idx"],
+            retired=row["retired"],
+            biosample_linked=row["biosample_idx"] in linked_biosamples,
+        )
+        for row in rows
+    ]
+    return candidates
 
 
 async def fetch_biosample_idx_for_prep_sample(

@@ -228,14 +228,18 @@ diff, and the next pass reads what the fixes wrote.
 An `[outside-subject]` finding is taken rather than deferred; the skill's disposition
 table says when it may be deferred.
 
+The reviewer reads and never executes; the loop also runs what reading cannot settle,
+at the commit it stops at (the skill's verification pass).
+
 The loop ends by printing a `## Reviewer loop` block for the PR description: the commit
-it reviewed, each fix it made outside the PR's subject, and each finding it declined
-(with the rule it sets aside and the reason), deferred (with its issue number), or left
-unprobed.
+it reviewed, what the verification pass ran and at which commit, each fix it made
+outside the PR's subject, and each finding it declined (with the rule it sets aside and
+the reason), deferred (with its issue number), or left unprobed.
 `.github/pull_request_template.md` carries the heading. The `review-loop-check` CI job
-fails a PR whose description lacks the block, whose "Reviewed at" is not one of the
-PR's own commits, or whose "Reviewed at" line does not name, by sha, every commit the
-branch added after it. A merge of the base needs no naming; a merge that brings in
+fails a PR whose description lacks the block or one of its lines, whose "Reviewed at"
+is not one of the PR's own commits, or whose "Reviewed at" line does not name, by sha,
+every commit the branch added after it, names one there that changes more than Markdown
+files (for a merge, what it brings in and what its conflict resolution changes), or whose "Verified at" names no commit of the branch at or after the reviewed one. A merge of the base needs no naming; a merge that brings in
 other commits (a pull of work pushed from elsewhere, another PR's branch) is named
 itself. A commit that only writes the PR's number into the `(#N)` tags under
 `docs/changelog-pending/` and in `DEPLOY_CHECKLIST.md`, replacing a placeholder or adding

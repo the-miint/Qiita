@@ -6997,6 +6997,33 @@ async def test_bulk_import_over_a_size_cap_is_a_small_422(ctx, too_many):
     assert "send the file in several requests" in resp.text
 
 
+async def test_bulk_import_at_the_column_cap_creates_every_field(ctx):
+    """Tests the case where a file has exactly the column cap of new columns,
+    then one more: the first is reported, approved and creates a study field per
+    column; the second is refused and creates nothing."""
+    from qiita_common.models.biosample import BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS
+
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-cap-columns")
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B"])
+    for row in rows:
+        row["metadata"] = {f"c{c}": "x" for c in range(BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS)}
+    over_cap = {"rows": rows, "columns": [*_bulk_columns(rows), "one-more"]}
+
+    refused = await _post_bulk_payload(ctx["wet"], ctx, study_idx, over_cap)
+    assert refused.status_code == 422, refused.text[:300]
+    assert len(refused.content) < 2048
+    assert f"at most {BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS} items" in refused.text
+
+    resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
+    assert resp.status_code == 201, resp.text[:300]
+    fields = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_study_field WHERE study_idx = $1", study_idx
+    )
+    # One field per column, and the owner biosample id field.
+    assert (len(resp.json()["results"]), fields) == (2, BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS + 1)
+
+
 async def test_bulk_import_transient_failure_keeps_retry_after(ctx, monkeypatch):
     """A deadlock on any row is the batch's, not the row's: 503 with the
     Retry-After the single route sends, and no row prefix."""
@@ -7024,9 +7051,10 @@ async def test_bulk_import_transient_failure_keeps_retry_after(ctx, monkeypatch)
 
 
 async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, postgres_url):
-    """Each biosample INSERT takes pg_advisory_xact_lock(owner_idx) until commit.
-    With that lock held elsewhere, both import routes wait past the pool's
-    command timeout and must answer the retryable 503, not a 500."""
+    """Each biosample INSERT takes the owner's advisory lock until commit, shared.
+    With that lock held exclusive elsewhere, as a delete of the user holds it,
+    both import routes wait past the pool's command timeout and must answer the
+    retryable 503, not a 500."""
     from qiita_control_plane.db import get_pool
     from qiita_control_plane.main import app
 
@@ -7058,21 +7086,28 @@ async def test_import_waiting_on_the_owner_lock_past_the_timeout_is_a_503(ctx, p
 
     assert single.status_code == 503, single.text
     assert single.headers.get("Retry-After")
-    assert "another import for this biosample owner" in single.json()["detail"]
+    assert single.json()["detail"] == routes_biosample._MSG_IMPORT_LOCK_WAIT
     assert bulk.status_code == 503, bulk.text
     assert bulk.headers.get("Retry-After")
+    assert bulk.json()["detail"] == routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
 
 
 @pytest.mark.parametrize(
     "exc",
-    [asyncpg.DeadlockDetectedError("probe"), asyncpg.QueryCanceledError("probe")],
+    [
+        asyncpg.DeadlockDetectedError("probe"),
+        asyncpg.QueryCanceledError("probe"),
+        sample_helpers.TransientWriteRaceError(row_label="probe", slot_summary="probe"),
+    ],
+    ids=["deadlock", "query-canceled", "write-race"],
 )
 async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
-    """A transient DB error raised from the phase-2 batched metadata write (a
-    deadlock, or a lock wait that timed out on the batched statement) is the
-    batch's, not the row's: a retryable 503 with a Retry-After, not a 500. Phase 2
-    is the slow statement most likely to hit the pool's command timeout, so it must
-    map transients like the single import and phase 1 do."""
+    """A transient failure raised from the phase-2 batched metadata write (a
+    deadlock, a lock wait that timed out on the batched statement, or a write that
+    lost a race with a concurrent delete) is the batch's, not the row's: the bulk
+    import's retryable 503 with a Retry-After, not a 500. Phase 2 is the slow
+    statement most likely to hit the pool's command timeout, so it must map
+    transients as phase 1 does."""
 
     async def boom(*args, **kwargs):
         raise exc
@@ -7087,6 +7122,7 @@ async def test_bulk_import_phase2_transient_is_a_503(ctx, monkeypatch, exc):
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 503, resp.text
     assert resp.headers.get("Retry-After")
+    assert resp.json()["detail"] == routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
 
 
 async def test_bulk_import_unexpected_error_names_the_row(ctx, monkeypatch):
@@ -7221,28 +7257,82 @@ async def test_bulk_import_writes_every_rows_metadata_in_one_batch(ctx, monkeypa
     assert host == 3
 
 
-async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(ctx, monkeypatch):
-    """Rows 0 and 2 give the same value to a unique_in_study field. Validation
-    cannot see that; the batched INSERT can, and only as an anonymous unique
-    violation. The batch rolls back and replays row by row, so the caller gets
-    the per-value diagnosis for row 2 and nothing is stored."""
+@pytest.mark.parametrize(
+    ("values", "failing_row"),
+    [
+        (["SAME", "OTHER", "SAME"], 2),
+        (["SAME", "SAME", "B", "C", "D"], 1),
+        (["A", "B", "C", "D", "E", "F", "A"], 6),
+    ],
+)
+async def test_bulk_import_conflict_found_at_write_falls_back_and_names_the_row(
+    ctx, monkeypatch, values, failing_row
+):
+    """Two rows give the same value to a unique_in_study field. Validation cannot
+    see that; the batched INSERT can, and only as an anonymous unique violation.
+    The batch rolls back, the rows before the second of the two are found by
+    halving and written in batches, and the rows from it on are replayed row by
+    row, so the caller gets the per-value diagnosis for that row after one
+    per-value write, and nothing is stored."""
     per_value = _spy_per_value_writes(monkeypatch)
-    study_idx, field_name, _ = await _seed_study_with_unique_field(ctx, suffix="bulk-uniqfall")
+    study_idx, field_name, _ = await _seed_study_with_unique_field(
+        ctx, suffix=f"bulk-uniqfall-{len(values)}"
+    )
     wet_idx = ctx["wet_session"]["principal_idx"]
-    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), ["A", "B", "C"])
-    for row, value in zip(rows, ["SAME", "OTHER", "SAME"], strict=True):
+    names = [f"R{i}" for i in range(len(values))]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), names)
+    for row, value in zip(rows, values, strict=True):
         row["metadata"] = {field_name: value}
 
     resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"].startswith(
-        "row 2 (counting from 0; owner_biosample_id_value='C'): "
+        f"row {failing_row} (counting from 0; owner_biosample_id_value='R{failing_row}'): "
     )
-    assert len(per_value) == 3  # replayed rows 0, 1, 2; row 2 raised
+    assert len(per_value) == 1
     links = await ctx["pool"].fetchval(
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert links == 0
+
+
+@pytest.mark.parametrize("disputed", [0, 2, 5])
+async def test_bulk_import_row_refused_only_by_the_batch_is_written_and_the_rest_batched(
+    ctx, monkeypatch, disputed
+):
+    """The batch refuses any entries that include one row, the first, a middle or
+    the last, while the per-value path accepts it. That row is found by halving
+    and written value by value, the rows after it go back to the batch, and every
+    row's value is stored."""
+    per_value = _spy_per_value_writes(monkeypatch)
+    real_batch = routes_biosample.insert_new_entities_metadata_batch
+
+    async def refuse_disputed_row(*args, entries, **kwargs):
+        if any(value == f"depth {disputed}" for _, resolved in entries for _, value in resolved):
+            return False
+        return await real_batch(*args, entries=entries, **kwargs)
+
+    monkeypatch.setattr(routes_biosample, "insert_new_entities_metadata_batch", refuse_disputed_row)
+    study_idx, field_name, field_idx = await _seed_study_with_unique_field(
+        ctx, suffix=f"bulk-disagree-{disputed}", unique_in_study=False
+    )
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    rows = _bulk_rows(wet_idx, unique_field_name("BulkId"), [f"R{i}" for i in range(6)])
+    for i, row in enumerate(rows):
+        row["metadata"] = {field_name: f"depth {i}"}
+
+    resp = await _post_biosamples_bulk(ctx["wet"], ctx, study_idx, rows)
+    assert resp.status_code == 201, resp.text
+    biosample_idxs = [r["biosample_idx"] for r in resp.json()["results"]]
+    stored = await ctx["pool"].fetch(
+        "SELECT biosample_idx, value_text FROM qiita.biosample_metadata"
+        " WHERE biosample_study_field_idx = $1 ORDER BY biosample_idx",
+        field_idx,
+    )
+    assert (per_value, [(r["biosample_idx"], r["value_text"]) for r in stored]) == (
+        [biosample_idxs[disputed]],
+        [(idx, f"depth {i}") for i, idx in enumerate(biosample_idxs)],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -7412,13 +7502,19 @@ async def test_import_biosamples_bulk_approval_code_matches(ctx):
 
 @pytest.mark.parametrize(
     "transient_error",
-    [asyncpg.DeadlockDetectedError("probe"), TimeoutError(), asyncpg.QueryCanceledError("probe")],
-    ids=["deadlock", "timeout", "query-canceled"],
+    [
+        asyncpg.DeadlockDetectedError("probe"),
+        TimeoutError(),
+        asyncpg.QueryCanceledError("probe"),
+        sample_helpers.TransientWriteRaceError(row_label="probe", slot_summary="probe"),
+    ],
+    ids=["deadlock", "timeout", "query-canceled", "write-race"],
 )
 async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch, transient_error):
     """Tests the case where creating an approved file's new fields is interrupted
-    by a deadlock or a lock wait past the timeout: the route answers the batch's
-    retryable 503 with Retry-After, and nothing is created."""
+    by a deadlock, a lock wait past the timeout, or a write race (which the field
+    helper maps to its own 503): the route answers the batch's retryable 503 with
+    Retry-After, and nothing is created."""
     study_idx, _, _ = await _seed_bulk_report_study(ctx, suffix="bulk-new-field-transient")
     new_column = unique_field_name("New")
     rows = _bulk_rows(ctx["wet_session"]["principal_idx"], unique_field_name("BulkId"), ["A"])
@@ -7431,14 +7527,12 @@ async def test_import_biosamples_bulk_new_field_transient_error(ctx, monkeypatch
     async def _interrupted(*args, **kwargs):
         raise transient_error
 
-    monkeypatch.setattr(routes_biosample, "create_and_map_study_field", _interrupted)
+    # The field's INSERT fails, so `create_and_map_study_field`'s own mapping runs.
+    monkeypatch.setattr(route_helpers, "create_study_field_and_read_back", _interrupted)
 
     resp = await _post_bulk_payload(ctx["wet"], ctx, study_idx, approved_payload)
 
-    expected_detail = (
-        "the batch waited on another import or edit on this study or for this owner"
-        " and was interrupted; nothing was stored — resubmit the identical request"
-    )
+    expected_detail = routes_biosample._MSG_BULK_IMPORT_INTERRUPTED
     outcome = (resp.status_code, resp.json(), resp.headers.get("Retry-After"))
     assert outcome == (503, {"detail": expected_detail}, "1")
     assert await _bulk_study_counts(ctx, study_idx) == (0, 1)

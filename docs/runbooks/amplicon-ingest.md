@@ -82,6 +82,12 @@ see [`getting-started.md`](getting-started.md).
 
 ## Submit amplicon (denoise)
 
+- Who may submit: a wet_lab_admin or system_admin on any pool; a `user` on a pool that
+  they created, or on one where they have `admin` on every study that its prep_samples
+  in use (not retired, not flagged unavailable at ENA) are linked to. A pool with no
+  prep_sample in use, or with one that is linked to no study, admits only its creator
+  (and a wet_lab_admin or system_admin). An unknown pool is a `404`; every other refusal
+  is a `403` that says who may submit.
 - _(TODO)_ context: `sortmerna_reference` (named as above; the action receives it as
   `sortmerna_reference_idx`), `trim`. The pool's reads stream
   from the data plane at runtime (the runner

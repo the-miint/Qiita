@@ -121,10 +121,12 @@ from .biosample import (
     _RETURN_KEY_FLAG,
     _TSV_FILE_FLAG,
     _UNIQUE_FIELD_NAME_FLAG,
+    PREP_SAMPLE_LINK_COLUMN,
     _handle_biosample_bulk_create,
     _handle_biosample_bulk_link,
     _handle_biosample_create,
     _handle_biosample_lookup,
+    _handle_prep_sample_bulk_link,
 )
 from .ena_import import (
     _handle_ena_import_list,
@@ -1387,6 +1389,37 @@ def _build_parser() -> argparse.ArgumentParser:
         entity_noun="prep_sample",
         read_path=f"{PATH_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_STUDY_LIST}",
     )
+
+    p_prepsample_bulk_link = p_prepsample_sub.add_parser(
+        "bulk-link",
+        help=(
+            "Link existing prep_samples into a study, named by a TSV file or as a"
+            " sequenced pool's, in one all-or-nothing request"
+            " (POST /study/{S}/prep-sample/bulk-link)"
+        ),
+    )
+    _add_study_arg(p_prepsample_bulk_link)
+    prep_sample_link_selector = p_prepsample_bulk_link.add_mutually_exclusive_group(required=True)
+    prep_sample_link_selector.add_argument(
+        _TSV_FILE_FLAG,
+        type=Path,
+        help=(
+            f"tab-separated file with a header row; the column headed {PREP_SAMPLE_LINK_COLUMN!r}"
+            " holds one prep_sample idx per row, none repeated, and every other column is"
+            " ignored. Every one is linked, or none is."
+        ),
+    )
+    prep_sample_link_selector.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        help=(
+            "link the pool's non-retired prep_samples whose biosample is linked to the"
+            " study; the others are listed under not_in_study. Nothing is linked if the"
+            " pool holds a non-retired prep_sample you may not link, or one whose"
+            " biosample is linked to the study and whose link to the study is retired"
+        ),
+    )
+    p_prepsample_bulk_link.set_defaults(handler=_handle_prep_sample_bulk_link)
 
     prep_sample_study_field_path = f"{PATH_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY}"
 
