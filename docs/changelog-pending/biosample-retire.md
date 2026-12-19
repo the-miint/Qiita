@@ -1,6 +1,6 @@
 ### Added
 
-- **A system_admin can retire a biosample made by mistake, and un-retire it (#TBD).**
+- **A system_admin can retire a biosample made by mistake, and un-retire it (#1113).**
   `PATCH /api/v1/admin/biosample/{biosample_idx}/retired` with
   `{"retired": true, "reason": "..."}`, or `qiita biosample retire --biosample-idx B
   --reason "..."`, retires the biosample, recording who retired it, when and why;
@@ -14,7 +14,7 @@
 ### Changed
 
 - **A biosample import names the retired biosample that holds its owner biosample id
-  (#TBD).** A retired biosample keeps its owner biosample id in the study, and a bulk
+  (#1113).** A retired biosample keeps its owner biosample id in the study, and a bulk
   row or a single import reusing that id was already refused, with the same message as
   for a live biosample. The 409 now names the retired biosample's `QB` handle and says
   to ask a system_admin to un-retire it, or to change the owner biosample id.
