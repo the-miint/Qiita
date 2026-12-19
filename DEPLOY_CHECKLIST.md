@@ -54,10 +54,26 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- `[admin]` (#1073) **List the prep_samples stored with both paired and unpaired reads.**
+  An earlier build stored a run's unpaired spots beside its pairs (`sequence2` NULL), and
+  a sharded alignment refuses such a prep_sample. Run the query in
+  `docs/runbooks/ena-import.md` ("A run is stored all paired or all single-end") in
+  `make lake-shell`, and hand the list to the operator.
+- `[operator]` (#1073) **Re-import the pools of the prep_samples the admin listed.** Remove
+  each one's pool with `qiita delete-sequenced-pool --force`, which takes every
+  prep_sample in the pool, and import it again. Do the same for the pool of a download
+  ticket that numbered a run before the deploy and, re-driven after it, fails with
+  "already has read numbering for N reads … but the input now has M" (the run's stored
+  read count changed with this deploy).
 
 ### Notes (no host action)
 
+- (#1073) The ENA import stores each run all paired or all single-end
+  (`docs/runbooks/ena-import.md`, "A run is stored all paired or all single-end"), so a
+  run with unpaired spots stored paired holds fewer reads than its Portal `read_count`,
+  and a run the Portal calls `PAIRED` with no pairs at any source is refused. A FASTQ URL
+  serving something other than gzip fails the run `permanent` once the staged miint is
+  mirror build `e05509280f` or later.
 - (#1106) Reads of a prep_sample (alignment, assembly, feature-table, QC-check, sequence-range, SynDNA-count, definition-group, the `QM`/`QP` mints and the pool alignment listings) admit a caller who can read any one study it is linked to; before, every linked study had to admit them. A cohort that used to `403` because one sample was also linked to an unreadable study now succeeds. New route `POST /api/v1/study/{idx}/prep-sample/bulk-link` (`qiita prep-sample bulk-link`) links already-loaded prep_samples into another study.
 - (#1109) `POST /api/v1/work-ticket` on a `sequenced_pool` scope target now answers `403` to a caller below wet_lab_admin who neither created the pool nor is `admin` on every study that its prep_samples in use (not retired, not flagged unavailable at ENA) are linked to (a pool with no prep_sample in use, or with one that is linked to no study: everyone but its creator), and `404` for an unknown pool. `amplicon` is the one pool-scoped action a `user` may submit. A redrive re-runs the same gate, so a pool ticket such a caller submitted before the deploy is refused when that caller redrives it.
 - (#1102) The `golay_demux` job's default `golay_error_threshold` goes from 1.5 to 3.5, and the `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 schema defaults follow it in place at the deploy's action sync, with a one-word wording change to `golay-demux`'s description; no version bump. The job applies its default when it runs, so in every ticket without its own threshold that runs after the deploy, a read whose index read carries a barcode up to 3 bit-errors from a prep_sample's barcode is assigned to that prep_sample (before: up to 1). The changelog entry says what that means per substituted base.
