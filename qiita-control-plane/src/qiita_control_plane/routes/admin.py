@@ -80,6 +80,7 @@ from ..deps import (
 )
 from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
+from ..repositories.biosample import fetch_biosample
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -687,37 +688,31 @@ async def retire_biosample(
 ) -> None:
     """Withdraw a biosample made by mistake, recording who, when and why.
 
-    Terminal: there is no un-retire. Its active links to studies are retired with
-    it, so the prep_sample_to_study trigger refuses a prep_sample linked to it
-    afterwards. 409 when it has any prep_sample (retired ones included: they still
+    Terminal: there is no un-retire. Its active study links are retired with it,
+    so the prep_sample_to_study trigger refuses a prep_sample linked to it in
+    those studies. 409 when it has any prep_sample (retired ones included: they still
     carry its reads and lineage), a BioSample or ENA sample accession, or a
     recorded submission attempt. 404 on an unknown biosample. Re-retiring one is a
     no-op success that keeps the first reason.
     """
     async with tx() as conn:
-        # A prep_sample insert's FK check holds a key-share lock on this row until
-        # it commits, so the lock waits for it. The dependency check is a separate
-        # statement, so it reads after the wait; in the locking statement it would
-        # read the snapshot from before it.
-        retired = await conn.fetchval(
-            "SELECT retired FROM qiita.biosample WHERE idx = $1 FOR UPDATE", biosample_idx
-        )
-        if retired is None:
+        biosample = await fetch_biosample(conn, biosample_idx, lock="update")
+        if biosample is None:
             raise HTTPException(
                 status_code=404,
                 detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
-        if retired:
+        if biosample["retired"]:
             return
-        row = await conn.fetchrow(
-            "SELECT biosample_accession, ena_sample_accession,"
-            "       last_submission_at IS NOT NULL AS submitted,"
-            "       EXISTS (SELECT 1 FROM qiita.prep_sample ps"
-            "                WHERE ps.biosample_idx = b.idx) AS has_prep_sample"
-            "  FROM qiita.biosample b WHERE idx = $1",
+        # A prep_sample insert's FK check holds a key-share lock on the biosample
+        # until it commits, so the lock above waits for it. This check is a
+        # separate statement, so it reads after the wait; in the locking
+        # statement it would read the snapshot from before it.
+        has_prep_sample = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM qiita.prep_sample WHERE biosample_idx = $1)",
             biosample_idx,
         )
-        refusal = _biosample_retire_refusal(row)
+        refusal = _biosample_retire_refusal(biosample, has_prep_sample=has_prep_sample)
         if refusal is not None:
             raise HTTPException(
                 status_code=409,
@@ -741,14 +736,16 @@ async def retire_biosample(
         )
 
 
-def _biosample_retire_refusal(row: asyncpg.Record) -> str | None:
+def _biosample_retire_refusal(biosample: asyncpg.Record, *, has_prep_sample: bool) -> str | None:
     """Why a live biosample cannot be retired, or None when it can."""
-    if row["has_prep_sample"]:
+    if has_prep_sample:
         return "it has a prep_sample"
-    accessions = [a for a in (row["biosample_accession"], row["ena_sample_accession"]) if a]
+    accessions = [
+        a for a in (biosample["biosample_accession"], biosample["ena_sample_accession"]) if a
+    ]
     if accessions:
         return f"it carries accession {', '.join(accessions)}"
-    if row["submitted"]:
+    if biosample["last_submission_at"] is not None:
         return "it has a recorded submission attempt"
     return None
 

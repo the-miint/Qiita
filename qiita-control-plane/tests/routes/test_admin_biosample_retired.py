@@ -131,8 +131,7 @@ async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
                 conn, biosample_idx=seeded["target"], owner_idx=owner
             )
             retire = asyncio.create_task(_retire(seeded["admin"], seeded["target"]))
-            await asyncio.sleep(0.5)
-            assert not retire.done(), "the retire did not wait on the row lock"
+            await _await_blocked_by(pool, conn.get_server_pid(), retire)
         finally:
             await tx.commit()
     seeded["prep_sample_idxs"].append(ps_idx)
@@ -140,6 +139,19 @@ async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
     resp = await retire
     assert resp.status_code == 409, resp.text
     assert "prep_sample" in resp.json()["detail"]
+
+
+async def _await_blocked_by(pool, blocker_pid: int, task: asyncio.Task) -> None:
+    """Return once some backend waits on a lock held by `blocker_pid`."""
+    for _ in range(200):
+        assert not task.done(), "the retire finished without waiting on the row lock"
+        if await pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            blocker_pid,
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the retire never waited on the row lock")
 
 
 async def test_retire_refused_when_biosample_has_prep_sample(seeded):
@@ -170,7 +182,7 @@ async def test_retire_refused_when_biosample_has_prep_sample(seeded):
         ("last_submission_at = now()", "submission attempt"),
     ],
 )
-async def test_retire_refused_when_biosample_left_qiita(seeded, assignment, detail_fragment):
+async def test_retire_refused_on_accession_or_submission(seeded, assignment, detail_fragment):
     pool = seeded["pool"]
     token = secrets.token_hex(4)
     args = (seeded["target"], token) if "$2" in assignment else (seeded["target"],)

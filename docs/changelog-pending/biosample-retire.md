@@ -7,4 +7,5 @@
   terminal, and retiring one that is already retired changes nothing. It is refused with
   a 409 when the biosample has any prep_sample, carries a BioSample or ENA sample
   accession, or has a recorded submission attempt. A retired biosample is left out of
-  its studies' biosample lists, and no prep_sample can be linked to it.
+  its studies' biosample lists, and no prep_sample can be linked to it in those
+  studies.
