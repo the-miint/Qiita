@@ -10,13 +10,14 @@
   SRR and DRR runs, and a run that drops unpaired spots stores fewer reads than its Portal
   `read_count`. A run the Portal calls `PAIRED` that has no pairs at any source is now
   refused ("zero read pairs"), where it used to be stored single-end. A run whose Portal
-  rows disagree on `library_layout`, FASTQ count or `fastq_md5` count, not only on
+  rows disagree on `library_layout`, FASTQ count or which files miint reads unchecked, not only on
   counts, or whose layout is neither `PAIRED` nor `SINGLE` exactly (`paired` included,
   as miint matches the layout case-sensitively:
   [duckdb-miint#595](https://github.com/the-miint/duckdb-miint/pull/595)), is now refused. ENA's pairs of a `PAIRED` run whose Portal record lists a third FASTQ are not
   compared with the Portal's counts, which include that file's unpaired spots; such a copy
-  is refused when its md5s go unchecked, before any file is fetched when the Portal does not
-  list one non-empty `fastq_md5` per FASTQ, and the run falls back to the next source.
+  is refused when its md5s go unchecked, before any file is fetched when the Portal's
+  `fastq_md5` gives no digest for its `_1` or `_2` FASTQ (the two files miint reads), and
+  the run falls back to the next source.
 - **A FASTQ URL that serves something other than gzip fails the run at once (#1073).**
   miint now tells a page or an empty body apart from a cut transfer
   ([duckdb-miint#460](https://github.com/the-miint/duckdb-miint/issues/460), fixed by

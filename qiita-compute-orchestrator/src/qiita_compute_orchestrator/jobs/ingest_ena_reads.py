@@ -380,13 +380,14 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
 
 class _PortalRun(NamedTuple):
     """The ENA Portal's record of a run: its counts, its `library_layout`, how many
-    FASTQs its `fastq_ftp` lists, and how many non-empty digests its `fastq_md5` lists."""
+    FASTQs its `fastq_ftp` lists, and how many of the FASTQs miint reads it reads
+    without an md5 check (`_unchecked_fastqs`)."""
 
     read_count: int | None
     base_count: int | None
     library_layout: str | None
     fastq_files: int
-    fastq_md5s: int
+    unchecked_fastqs: int
 
 
 _PAIRED = "PAIRED"
@@ -433,11 +434,10 @@ def _unchecked_uncompared_copy(
     unchecked; `unchecked` says how. That copy's only check is miint's md5 of each
     file, which shows the files are the ones ENA published, not that they hold every
     pair: read without it, the copy would have no check at all. `execute` refuses the
-    copy before any file is fetched when the Portal does not list one non-empty
-    `fastq_md5` per FASTQ (miint then reads at least one file unchecked: `verify_md5`,
-    https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences), and after the
-    read when miint reports any other skip (`_md5_skipped`). `suggest_sra` adds the
-    next step of naming SRA in the ticket."""
+    copy before any file is fetched when the Portal's record leaves a file miint reads
+    without a digest to check (`_unchecked_fastqs`), and after the read when miint
+    reports any other skip (`_md5_skipped`). `suggest_sra` adds the next step of naming
+    SRA in the ticket."""
     next_step = (
         f" Adding {DownloadSource.SRA} to the ticket's download_source lets SRA's copy be "
         "tried; SRA's copy is compared with the Portal's counts."
@@ -445,8 +445,9 @@ def _unchecked_uncompared_copy(
         else ""
     )
     return _SourceRefused(
-        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs and "
-        f"{portal.fastq_md5s} fastq_md5 digests for this run. ENA's copy of the run's pairs "
+        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs for this "
+        f"run, {portal.unchecked_fastqs} of the files miint reads with no fastq_md5 digest "
+        f"to check. ENA's copy of the run's pairs "
         f"cannot be compared with the Portal's read and base counts, and {unchecked}. "
         f"ENA's copy was not stored.{next_step}"
     )
@@ -461,7 +462,7 @@ def _portal_rows_disagree(
     stated = "; ".join(
         f"read_count {a.read_count} and base_count {a.base_count}, "
         f"library_layout {a.library_layout}, {a.fastq_files} FASTQs, "
-        f"{a.fastq_md5s} fastq_md5 digests"
+        f"{a.unchecked_fastqs} of the files miint reads with no fastq_md5 digest"
         for a in answers
     )
     return _SourceRefused(
@@ -475,23 +476,49 @@ def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
     by run accession, in one `read_ena` call, which miint searches in batches of runs
     (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its own.
     Identical rows for a run are one answer; more than one answer is
-    `_portal_rows_disagree`. An empty `fastq_md5` digest is not counted (miint checks no
-    file against one: `verify_md5`, linked above). Raises `duckdb.Error` when the Portal
-    cannot be read."""
+    `_portal_rows_disagree`. Raises `duckdb.Error` when the Portal cannot be read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
-            "SELECT run_accession, read_count, base_count, library_layout, "
-            "coalesce(len(fastq_ftp), 0), "
-            "coalesce(len(list_filter(fastq_md5, lambda d: d <> '')), 0) FROM read_ena(?, "
+            "SELECT run_accession, read_count, base_count, library_layout, fastq_ftp, "
+            "fastq_md5 FROM read_ena(?, "
             "fields => 'run_accession,read_count,base_count,library_layout,fastq_ftp,fastq_md5')",
             [run_accessions],
         ).fetchall()
     answers: dict[str, list[_PortalRun]] = {}
-    for run, *record in rows:
+    for run, read_count, base_count, layout, fastq_ftp, fastq_md5 in rows:
+        answer = _PortalRun(
+            read_count,
+            base_count,
+            layout,
+            len(fastq_ftp or []),
+            _unchecked_fastqs(layout, fastq_ftp or [], fastq_md5 or []),
+        )
         run_answers = answers.setdefault(run, [])
-        if (answer := _PortalRun(*record)) not in run_answers:
+        if answer not in run_answers:
             run_answers.append(answer)
     return answers
+
+
+def _unchecked_fastqs(layout: str | None, fastq_ftp: list[str], fastq_md5: list[str]) -> int:
+    """How many of the FASTQs `read_ena_sequences` reads of a run it reads without an md5
+    check, given the run's Portal `fastq_ftp` and `fastq_md5`, which the Portal aligns by
+    position. This is miint's rule (duckdb-miint `src/ena_run_info_extractor.cpp`; its
+    docs gain it in duckdb-miint#595): it drops empty `fastq_ftp` entries; of a PAIRED
+    run listing more than two FASTQs it reads only the `_1.fast`/`_2.fast` files, with
+    the digests at their positions, when exactly two match; it checks none of the
+    files read when the digests left are not one per file, and otherwise skips each
+    file whose digest is empty. So an empty digest on the third FASTQ of a PAIRED run,
+    which miint does not read, leaves both files it reads checked."""
+    urls = [u for u in fastq_ftp if u]
+    digests = list(fastq_md5)
+    if layout == _PAIRED and len(urls) > 2:
+        mates = [i for i, u in enumerate(urls) if "_1.fast" in u or "_2.fast" in u]
+        if len(mates) == 2:
+            urls = [urls[i] for i in mates]
+            digests = [digests[i] for i in mates if i < len(digests)]
+    if len(digests) != len(urls):
+        return len(urls)
+    return sum(1 for d in digests if not d)
 
 
 def _stores_pairs_only(library_layout: str, spots: int, paired: int) -> bool:
@@ -901,12 +928,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             try:
                 layout = _checked_layout(source, run_accession, portal.library_layout)
                 uncompared = _is_uncompared_ena_copy(source, layout, portal)
-                if uncompared and portal.fastq_md5s != portal.fastq_files:
+                if uncompared and portal.unchecked_fastqs:
                     raise _unchecked_uncompared_copy(
                         run_accession,
                         portal,
-                        "the Portal does not list one non-empty fastq_md5 digest per FASTQ, "
-                        "and miint reads at least one file of such a run without an md5 check",
+                        "miint would read at least one of its files without an md5 check",
                         suggest_sra=suggest_sra,
                     )
             except _SourceRefused as refusal:
