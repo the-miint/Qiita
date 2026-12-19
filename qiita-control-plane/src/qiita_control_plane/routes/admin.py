@@ -1,7 +1,8 @@
 """Admin endpoints — service accounts, principal status / role mutations,
-audit log read, bulk token revocation. All routes require system_admin role
-PLUS the appropriate admin:* scope, so a token-scoped-narrow system_admin
-can't exfiltrate audit data without the right scope.
+audit log read, bulk token revocation, biosample retire. All routes require
+system_admin role PLUS the appropriate scope (an admin:* scope, or biosample:write
+for the biosample retire), so a token-scoped-narrow system_admin can't exfiltrate
+audit data without the right scope.
 """
 
 import base64
@@ -686,31 +687,36 @@ async def retire_biosample(
 ) -> None:
     """Withdraw a biosample made by mistake, recording who, when and why.
 
-    Terminal, like the principal retire: there is no un-retire. Allowed only
-    while nothing depends on the biosample, so 409 when it has any prep_sample
-    (retired ones included: they still carry its reads and lineage), or when it
-    has left Qiita: an INSDC accession, or a recorded submission attempt. 404 on
-    an unknown biosample. Re-retiring one is a no-op success that keeps the
-    first reason.
+    Terminal: there is no un-retire. Its active links to studies are retired with
+    it, so the prep_sample_to_study trigger refuses a prep_sample linked to it
+    afterwards. 409 when it has any prep_sample (retired ones included: they still
+    carry its reads and lineage), a BioSample or ENA sample accession, or a
+    recorded submission attempt. 404 on an unknown biosample. Re-retiring one is a
+    no-op success that keeps the first reason.
     """
     async with tx() as conn:
-        # The row lock makes a prep_sample insert (whose FK check takes a key-share
-        # lock on this row) wait for the retire, or commit before the check reads.
-        row = await conn.fetchrow(
-            "SELECT retired, biosample_accession, ena_sample_accession,"
-            "       last_submission_at IS NOT NULL AS submitted,"
-            "       EXISTS (SELECT 1 FROM qiita.prep_sample ps"
-            "                WHERE ps.biosample_idx = b.idx) AS has_prep_sample"
-            "  FROM qiita.biosample b WHERE idx = $1 FOR UPDATE",
-            biosample_idx,
+        # A prep_sample insert's FK check holds a key-share lock on this row until
+        # it commits, so the lock waits for it. The dependency check is a separate
+        # statement, so it reads after the wait; in the locking statement it would
+        # read the snapshot from before it.
+        retired = await conn.fetchval(
+            "SELECT retired FROM qiita.biosample WHERE idx = $1 FOR UPDATE", biosample_idx
         )
-        if row is None:
+        if retired is None:
             raise HTTPException(
                 status_code=404,
                 detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
-        if row["retired"]:
+        if retired:
             return
+        row = await conn.fetchrow(
+            "SELECT biosample_accession, ena_sample_accession,"
+            "       last_submission_at IS NOT NULL AS submitted,"
+            "       EXISTS (SELECT 1 FROM qiita.prep_sample ps"
+            "                WHERE ps.biosample_idx = b.idx) AS has_prep_sample"
+            "  FROM qiita.biosample b WHERE idx = $1",
+            biosample_idx,
+        )
         refusal = _biosample_retire_refusal(row)
         if refusal is not None:
             raise HTTPException(
@@ -718,10 +724,17 @@ async def retire_biosample(
                 detail=f"biosample {biosample_idx} cannot be retired: {refusal}",
             )
         await conn.execute(
-            "UPDATE qiita.biosample SET"
-            "  retired = true, retired_at = now(),"
+            "UPDATE qiita.biosample SET retired = true, retired_at = now(),"
             "  retired_by_idx = $2, retire_reason = $3"
             " WHERE idx = $1",
+            biosample_idx,
+            actor.principal_idx,
+            body.reason,
+        )
+        await conn.execute(
+            "UPDATE qiita.biosample_to_study SET retired = true, retired_at = now(),"
+            "  retired_by_idx = $2, retire_reason = $3"
+            " WHERE biosample_idx = $1 AND NOT retired",
             biosample_idx,
             actor.principal_idx,
             body.reason,
@@ -734,9 +747,9 @@ def _biosample_retire_refusal(row: asyncpg.Record) -> str | None:
         return "it has a prep_sample"
     accessions = [a for a in (row["biosample_accession"], row["ena_sample_accession"]) if a]
     if accessions:
-        return f"it carries INSDC accession {', '.join(accessions)}"
+        return f"it carries accession {', '.join(accessions)}"
     if row["submitted"]:
-        return "it has a recorded INSDC submission attempt"
+        return "it has a recorded submission attempt"
     return None
 
 

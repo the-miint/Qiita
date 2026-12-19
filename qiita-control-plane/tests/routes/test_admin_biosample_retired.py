@@ -1,7 +1,9 @@
 """Route tests for PATCH /admin/biosample/{biosample_idx}/retired."""
 
+import asyncio
 import secrets
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_ADMIN_BIOSAMPLE_RETIRED, URL_BIOSAMPLE_LIST_BY_STUDY
@@ -9,6 +11,7 @@ from qiita_common.api_paths import URL_ADMIN_BIOSAMPLE_RETIRED, URL_BIOSAMPLE_LI
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample,
     seed_biosample_to_study_link,
+    seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
     seed_study,
 )
@@ -69,11 +72,21 @@ async def test_retire_records_audit_and_drops_from_study_list(seeded):
     resp = await _retire(seeded["admin"], seeded["target"], {"reason": f"  {REASON} "})
     assert resp.status_code == 204, resp.text
 
+    admin_idx = seeded["admin_session"]["principal_idx"]
     row = await _retirement(seeded["pool"], seeded["target"])
-    assert row["retired"] is True
-    assert row["retired_by_idx"] == seeded["admin_session"]["principal_idx"]
+    assert (row["retired"], row["retired_by_idx"], row["retire_reason"]) == (
+        True,
+        admin_idx,
+        REASON,
+    )
     assert row["retired_at"] is not None
-    assert row["retire_reason"] == REASON
+    link = await seeded["pool"].fetchrow(
+        "SELECT retired, retired_by_idx, retire_reason FROM qiita.biosample_to_study"
+        " WHERE biosample_idx = $1 AND study_idx = $2",
+        seeded["target"],
+        seeded["study_idx"],
+    )
+    assert tuple(link) == (True, admin_idx, REASON)
 
     listed = await seeded["admin"].get(
         URL_BIOSAMPLE_LIST_BY_STUDY.format(study_idx=seeded["study_idx"])
@@ -89,6 +102,44 @@ async def test_retire_again_is_noop_keeping_first_reason(seeded):
     resp = await _retire(seeded["admin"], seeded["target"], {"reason": "second"})
     assert resp.status_code == 204, resp.text
     assert await _retirement(seeded["pool"], seeded["target"]) == first
+
+
+async def test_retired_biosample_takes_no_prep_sample_in_its_study(seeded):
+    """The retired study link is what refuses a prep_sample on a retired biosample."""
+    pool = seeded["pool"]
+    owner = seeded["admin_session"]["principal_idx"]
+    assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
+    ps_idx = await seed_sequenced_prep_sample(pool, biosample_idx=seeded["target"], owner_idx=owner)
+    seeded["prep_sample_idxs"].append(ps_idx)
+
+    with pytest.raises(asyncpg.RaiseError, match="non-retired biosample_to_study"):
+        await seed_prep_sample_to_study_link(
+            pool, prep_sample_idx=ps_idx, study_idx=seeded["study_idx"], created_by_idx=owner
+        )
+
+
+async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
+    """A prep_sample inserted but not yet committed when the retire starts is seen
+    by the dependency check once the retire's row lock is granted."""
+    pool = seeded["pool"]
+    owner = seeded["admin_session"]["principal_idx"]
+    async with pool.acquire() as conn:
+        tx = conn.transaction()
+        await tx.start()
+        try:
+            ps_idx = await seed_sequenced_prep_sample(
+                conn, biosample_idx=seeded["target"], owner_idx=owner
+            )
+            retire = asyncio.create_task(_retire(seeded["admin"], seeded["target"]))
+            await asyncio.sleep(0.5)
+            assert not retire.done(), "the retire did not wait on the row lock"
+        finally:
+            await tx.commit()
+    seeded["prep_sample_idxs"].append(ps_idx)
+
+    resp = await retire
+    assert resp.status_code == 409, resp.text
+    assert "prep_sample" in resp.json()["detail"]
 
 
 async def test_retire_refused_when_biosample_has_prep_sample(seeded):
@@ -114,8 +165,8 @@ async def test_retire_refused_when_biosample_has_prep_sample(seeded):
 @pytest.mark.parametrize(
     ("assignment", "detail_fragment"),
     [
-        ("biosample_accession = 'SAMN' || $2", "INSDC accession SAMN"),
-        ("ena_sample_accession = 'ERS' || $2", "INSDC accession ERS"),
+        ("biosample_accession = 'SAMN' || $2", "accession SAMN"),
+        ("ena_sample_accession = 'ERS' || $2", "accession ERS"),
         ("last_submission_at = now()", "submission attempt"),
     ],
 )
@@ -135,12 +186,13 @@ async def test_retire_refused_when_biosample_left_qiita(seeded, assignment, deta
 async def test_retire_requires_system_admin(seeded, client_key):
     resp = await _retire(seeded[client_key], seeded["target"])
     assert resp.status_code == 403, resp.text
+    assert (await _retire(seeded[client_key], 2_000_000_000)).status_code == 403
     assert (await _retirement(seeded["pool"], seeded["target"]))["retired"] is False
 
 
 async def test_retire_unknown_biosample_404(seeded):
     resp = await _retire(seeded["admin"], 2_000_000_000)
-    assert resp.status_code == 404, resp.text
+    assert (resp.status_code, resp.json()["detail"]) == (404, "biosample 2000000000 not found")
 
 
 @pytest.mark.parametrize("body", [{"reason": "   "}, {"reason": ""}, {}])
