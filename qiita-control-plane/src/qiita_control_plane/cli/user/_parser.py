@@ -126,6 +126,7 @@ from .biosample import (
     _handle_biosample_bulk_link,
     _handle_biosample_create,
     _handle_biosample_lookup,
+    _handle_biosample_retire,
     _handle_prep_sample_bulk_link,
 )
 from .ena_import import (
@@ -1051,6 +1052,23 @@ def _build_parser() -> argparse.ArgumentParser:
         read_path=f"{PATH_STUDY_PREFIX}{PATH_BIOSAMPLE_LIST_BY_STUDY}",
         read_idx_arg="study_idx",
     )
+
+    p_biosample_retire = p_biosample_sub.add_parser(
+        "retire",
+        help="Retire a biosample made by mistake (PATCH /admin/biosample/{idx}/retired)",
+    )
+    p_biosample_retire.add_argument("--biosample-idx", type=int, required=True)
+    p_biosample_retire.add_argument(
+        "--reason", required=True, help="Why it is retired; stored as its retire_reason"
+    )
+    p_biosample_retire.set_defaults(handler=_handle_biosample_retire, retired=True)
+
+    p_biosample_unretire = p_biosample_sub.add_parser(
+        "un-retire",
+        help="Un-retire a biosample (PATCH /admin/biosample/{idx}/retired)",
+    )
+    p_biosample_unretire.add_argument("--biosample-idx", type=int, required=True)
+    p_biosample_unretire.set_defaults(handler=_handle_biosample_retire, retired=False, reason=None)
 
     p_biosample_patch = p_biosample_sub.add_parser(
         "patch",

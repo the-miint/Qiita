@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ADMIN_BIOSAMPLE_RETIRED,
     URL_BIOSAMPLE_BULK_BY_STUDY,
     URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
     URL_BIOSAMPLE_BY_IDX,
@@ -6889,6 +6890,55 @@ async def test_bulk_import_creates_all_rows(ctx):
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert count == 3
+
+
+async def test_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
+    """A retired biosample keeps its owner id in the study, so a bulk row or a single
+    import naming it is refused with that biosample's handle; a live holder keeps
+    the generic refusal."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-retired-id")
+    field_name = unique_field_name("BulkId")
+    resp = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP", "GONE"])
+    )
+    assert resp.status_code == 201, resp.text
+    retired = resp.json()["results"][1]
+    retire = await ctx["admin"].patch(
+        URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=retired["biosample_idx"]),
+        json={"retired": True, "reason": "duplicate"},
+    )
+    assert retire.status_code == 204, retire.text
+
+    expected = (
+        409,
+        f"owner_biosample_id_value 'GONE' through {field_name!r} belongs to retired"
+        f" biosample {retired['export_entity_id']}; ask a system_admin to un-retire it, or"
+        " change owner_biosample_id_value",
+    )
+    resp = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["NEW", "GONE"])
+    )
+    assert (resp.status_code, resp.json()["detail"]) == expected
+    single_body = _bulk_rows(wet_idx, field_name, ["GONE"])[0]
+    single = await _post_biosample(ctx["wet"], ctx, study_idx, **single_body)
+    assert (single.status_code, single.json()["detail"]) == expected
+    live = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP"])
+    )
+    assert live.status_code == 409, live.text
+    assert "already used by another biosample" in live.json()["detail"]
+    count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    assert count == 2
+    # The retired biosample holds the id through its own field only.
+    other_field = unique_field_name("OtherId")
+    for values in (["FIRST"], ["GONE"]):
+        resp = await _post_biosamples_bulk(
+            ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, other_field, values)
+        )
+        assert resp.status_code == 201, resp.text
 
 
 def _bulk_rows(owner_idx: int, field_name: str, values: list[str]) -> list[dict]:
