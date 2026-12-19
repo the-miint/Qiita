@@ -550,7 +550,7 @@ A run comes from ENA instead when SRA has no object for it, miint refuses it (cS
 SRA Lite, PacBio or Nanopore consensus databases, unknown encodings), the object is
 damaged, it holds no reads (no pairs, for a paired run), its counts disagree with the Portal's (below), or a dropped
 connection or 5xx outlasts DuckDB's retries. A run that the Portal has no record of, or
-for which it answers with rows that disagree (on counts, layout, FASTQ count or `fastq_md5` count) or with a
+for which it answers with rows that disagree (on counts, layout, FASTQ count or how many of the files miint reads have no `fastq_md5` digest) or with a
 layout other than `PAIRED` or `SINGLE`, is read from neither source: SRA's copy is checked against the Portal and ENA's files are found
 through it. The Portal's record of each run is read once per download attempt, in one read for all the ticket's runs still to fetch
 (`execute` in the job says why). A failure to read it is not a fallback: ENA's FASTQs

@@ -1798,16 +1798,26 @@ def test_the_portal_read_carries_each_runs_layout_and_fastq_counts(portal_search
                 "a" * 32 + ";" + "b" * 32,
             ),
             "SRR002": (2, 6, "SINGLE", "h/SRR002.fastq.gz"),
+            # miint drops the empty `fastq_ftp` entry but not its digest.
+            "SRR004": (
+                2,
+                12,
+                "PAIRED",
+                ";h/SRR004_1.fastq.gz;h/SRR004_2.fastq.gz",
+                ";".join(("a" * 32, "b" * 32, "c" * 32)),
+            ),
         }
     )
 
-    assert ingest_module._portal_runs(["SRR001", "SRR002", "SRR003"]) == {
+    assert ingest_module._portal_runs(["SRR001", "SRR002", "SRR003", "SRR004"]) == {
         "SRR001": [ingest_module._PortalRun(3, 18, "PAIRED", 3, 2)],
         "SRR002": [ingest_module._PortalRun(2, 6, "SINGLE", 1, 1)],
+        "SRR004": [ingest_module._PortalRun(2, 12, "PAIRED", 2, 2)],
     }
 
 
 _RUN_1_2 = ("h/SRR001.fastq.gz", "h/SRR001_1.fastq.gz", "h/SRR001_2.fastq.gz")
+_XYZ = ("h/x.fastq.gz", "h/y.fastq.gz", "h/z.fastq.gz")
 _MD5_A, _MD5_B, _MD5_C = "a" * 32, "b" * 32, "c" * 32
 
 
@@ -1824,14 +1834,16 @@ _MD5_A, _MD5_B, _MD5_C = "a" * 32, "b" * 32, "c" * 32
         ("PAIRED", _RUN_1_2, (_MD5_A, _MD5_B, _MD5_C, ""), 0),
         # `_2`'s position has no entry: the digests left are not one per file read.
         ("PAIRED", _RUN_1_2, (_MD5_A, _MD5_B), 2),
-        # Not exactly two `_1`/`_2` files: miint reads all three.
-        ("PAIRED", ("h/x.fastq.gz", "h/y.fastq.gz", "h/z.fastq.gz"), ("", _MD5_B, _MD5_C), 1),
-        ("PAIRED", ("h/x.fastq.gz", "h/y.fastq.gz", "h/z.fastq.gz"), (_MD5_B, _MD5_C), 3),
-        # A SINGLE run is not filtered, so all three files are read.
+        # Not exactly two `_1`/`_2` files: miint reads the first two.
+        ("PAIRED", _XYZ, (_MD5_A, _MD5_B, ""), 0),
+        ("PAIRED", _XYZ, ("", _MD5_B, _MD5_C), 1),
+        ("PAIRED", _XYZ, (_MD5_B, _MD5_C), 2),
+        # A SINGLE run is not filtered, and miint reads its first file only.
+        ("SINGLE", _RUN_1_2, (_MD5_A, "", _MD5_C), 0),
         ("SINGLE", _RUN_1_2, ("", _MD5_B, _MD5_C), 1),
         ("SINGLE", ("h/SRR001.fastq.gz",), (), 1),
-        # miint drops an empty `fastq_ftp` entry, so the digests no longer number one per file.
-        ("PAIRED", ("", *_RUN_1_2[1:]), (_MD5_A, _MD5_B, _MD5_C), 2),
+        # `_portal_runs` drops an empty `fastq_ftp` entry as miint does, not its digest.
+        ("PAIRED", _RUN_1_2[1:], (_MD5_A, _MD5_B, _MD5_C), 2),
     ],
 )
 def test_unchecked_fastqs_follows_miints_choice_of_files_and_digests(
@@ -1880,16 +1892,16 @@ def test_a_run_whose_portal_rows_disagree_is_refused(
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";" + "b" * 32),
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32),
             (
-                "2 FASTQs, 0 of the files miint reads with no fastq_md5 digest",
-                "2 FASTQs, 2 of the files miint reads with no fastq_md5 digest",
+                "2 FASTQs, no fastq_md5 digest for 0 of the files miint reads",
+                "2 FASTQs, no fastq_md5 digest for 2 of the files miint reads",
             ),
         ),
         (
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";" + "b" * 32),
             ("PAIRED", "h/SRR001_1.fastq.gz;h/SRR001_2.fastq.gz", "a" * 32 + ";"),
             (
-                "2 FASTQs, 0 of the files miint reads with no fastq_md5 digest",
-                "2 FASTQs, 1 of the files miint reads with no fastq_md5 digest",
+                "2 FASTQs, no fastq_md5 digest for 0 of the files miint reads",
+                "2 FASTQs, no fastq_md5 digest for 1 of the files miint reads",
             ),
         ),
     ],
@@ -2433,9 +2445,8 @@ def test_enas_uncompared_pairs_read_without_an_md5_are_refused(
         _run(inputs, tmp_path / "ws")
 
     assert exc.value.kind is FailureKind.BAD_INPUT
-    assert (
-        "lists 3 FASTQs for this run, 0 of the files miint reads with no fastq_md5 digest"
-        in exc.value.reason
+    assert exc.value.reason.startswith(
+        "ENA run SRR001: the ENA Portal lists 3 FASTQs for this run. "
     )
     assert "miint read at least one of the run's files without an md5 check" in exc.value.reason
     assert "Adding sra to the ticket's download_source lets SRA's copy be tried" in (
@@ -2462,8 +2473,11 @@ def test_enas_uncompared_pairs_with_a_file_read_unchecked_are_refused_unread(
     assert fakes.calls == []
     assert exc.value.kind is FailureKind.BAD_INPUT
     assert exc.value.reason.startswith(
-        f"ENA run SRR001: the ENA Portal lists 3 FASTQs for this run, {unchecked} of the files "
-        "miint reads with no fastq_md5 digest to check. "
+        "ENA run SRR001: the ENA Portal lists 3 FASTQs for this run. "
+    )
+    assert (
+        f"the Portal gives no fastq_md5 digest for {unchecked} of the files miint reads, which "
+        "it would read without an md5 check" in exc.value.reason
     )
     assert "Adding sra to the ticket's download_source lets SRA's copy be tried" in (
         exc.value.reason
@@ -2493,7 +2507,7 @@ def test_enas_uncompared_pairs_with_an_empty_md5_are_refused_unread(
 
     assert fakes.calls == []
     assert exc.value.kind is FailureKind.BAD_INPUT
-    assert "1 of the files miint reads with no fastq_md5 digest" in exc.value.reason
+    assert "no fastq_md5 digest for 1 of the files miint reads" in exc.value.reason
     assert fake_mint == []
 
 
@@ -2535,7 +2549,7 @@ def test_enas_uncompared_refusal_names_no_next_step_under_the_portal_override(
     with pytest.raises(BackendFailure) as exc:
         _run(_inputs(tmp_path, [(10, "SRR001")], sources="ena"), tmp_path / "ws")
 
-    assert "1 of the files miint reads with no fastq_md5 digest" in exc.value.reason
+    assert "no fastq_md5 digest for 1 of the files miint reads" in exc.value.reason
     assert "download_source" not in exc.value.reason
 
 
@@ -2568,7 +2582,7 @@ def test_enas_uncompared_refusal_names_no_next_step_when_sra_was_asked(
     with pytest.raises(BackendFailure) as exc:
         _run(inputs, tmp_path / "ws")
 
-    assert "1 of the files miint reads with no fastq_md5 digest" in exc.value.reason
+    assert "no fastq_md5 digest for 1 of the files miint reads" in exc.value.reason
     assert "download_source" not in exc.value.reason
 
 
@@ -3073,21 +3087,41 @@ def _three_file_paired_run() -> dict[str, bytes]:
     return {"ERR1.fastq.gz": _fastq_gz("ERR1", 1), **_run_files("PAIRED")}
 
 
+def _three_unnamed_files() -> dict[str, bytes]:
+    """Three FASTQs whose names do not single out a `_1` and a `_2`."""
+    return {f"ERR1{x}.fastq.gz": _fastq_gz("ERR1", 3) for x in "xyz"}
+
+
 @pytest.mark.parametrize(
-    ("md5s", "unchecked"),
+    ("layout", "run_files", "md5s", "unchecked"),
     [
-        (lambda d: ["", d[1], d[2]], 0),
-        (lambda d: [d[0], "", d[2]], 1),
-        (lambda d: [d[0], d[1]], 2),
-        (lambda d: [*d, ""], 0),
+        ("PAIRED", _three_file_paired_run, lambda d: ["", d[1], d[2]], 0),
+        ("PAIRED", _three_file_paired_run, lambda d: [d[0], "", d[2]], 1),
+        ("PAIRED", _three_file_paired_run, lambda d: [d[0], d[1]], 2),
+        ("PAIRED", _three_file_paired_run, lambda d: [*d, ""], 0),
+        ("PAIRED", _three_unnamed_files, lambda d: [d[0], d[1], ""], 0),
+        ("PAIRED", _three_unnamed_files, lambda d: ["", d[1], d[2]], 1),
+        ("SINGLE", _three_unnamed_files, lambda d: [d[0], "", ""], 0),
+        ("SINGLE", _three_unnamed_files, lambda d: ["", d[1], d[2]], 1),
     ],
-    ids=["third-file-empty", "r1-empty", "r2-missing", "trailing-empty"],
+    ids=[
+        "third-file-empty",
+        "r1-empty",
+        "r2-missing",
+        "trailing-empty",
+        "unnamed-third-empty",
+        "unnamed-first-empty",
+        "single-rest-empty",
+        "single-first-empty",
+    ],
 )
-def test_unchecked_fastqs_agrees_with_what_miint_checks(monkeypatch, tmp_path, md5s, unchecked):
+def test_unchecked_fastqs_agrees_with_what_miint_checks(
+    monkeypatch, tmp_path, layout, run_files, md5s, unchecked
+):
     """`_unchecked_fastqs`, read from the Portal record, matches what miint reports for the
-    same record when it reads a three-FASTQ PAIRED run."""
-    files = _three_file_paired_run()
-    with _portal_stand_in("PAIRED", files, md5s(_all_md5s(files))) as port:
+    same record when it reads a run listing three FASTQs."""
+    files = run_files()
+    with _portal_stand_in(layout, files, md5s(_all_md5s(files))) as port:
         monkeypatch.setenv(
             MIINT_ENA_PORTAL_URL_BASE_VAR, f"http://{LOOPBACK_HOST}:{port}/portal/api"
         )
