@@ -6892,9 +6892,10 @@ async def test_bulk_import_creates_all_rows(ctx):
     assert count == 3
 
 
-async def test_bulk_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
-    """A retired biosample keeps its owner id in the study, so a row naming it is
-    refused with that biosample's handle; a live holder keeps the generic refusal."""
+async def test_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
+    """A retired biosample keeps its owner id in the study, so a bulk row or a single
+    import naming it is refused with that biosample's handle; a live holder keeps
+    the generic refusal."""
     wet_idx = ctx["wet_session"]["principal_idx"]
     study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-retired-id")
     field_name = unique_field_name("BulkId")
@@ -6909,15 +6910,19 @@ async def test_bulk_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
     )
     assert retire.status_code == 204, retire.text
 
-    resp = await _post_biosamples_bulk(
-        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["NEW", "GONE"])
-    )
-    assert (resp.status_code, resp.json()["detail"]) == (
+    expected = (
         409,
         f"owner_biosample_id_value 'GONE' through {field_name!r} belongs to retired"
         f" biosample {retired['export_entity_id']}; ask a system_admin to un-retire it, or"
         " change the row's owner_biosample_id_value",
     )
+    resp = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["NEW", "GONE"])
+    )
+    assert (resp.status_code, resp.json()["detail"]) == expected
+    single_body = _bulk_rows(wet_idx, field_name, ["GONE"])[0]
+    single = await _post_biosample(ctx["wet"], ctx, study_idx, **single_body)
+    assert (single.status_code, single.json()["detail"]) == expected
     live = await _post_biosamples_bulk(
         ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP"])
     )

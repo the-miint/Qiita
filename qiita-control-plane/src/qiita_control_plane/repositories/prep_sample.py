@@ -22,11 +22,13 @@ import asyncpg
 
 from . import require_transaction
 from ._sample_helpers import fetch_study_idxs_by_entity_idx
+from .biosample import fetch_biosample
 from .prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 
 
 class RetiredBiosampleError(Exception):
-    """A prep_sample was asked for on a retired biosample."""
+    """A prep_sample was asked for on a retired biosample. Its text is the one
+    callers show: the HTTP detail and an ENA run's failure reason."""
 
     def __init__(self, biosample_idx: int) -> None:
         super().__init__(f"biosample {biosample_idx} is retired")
@@ -265,10 +267,8 @@ async def insert_prep_sample(
     require_transaction(conn)
     # The lock is held to commit, so a concurrent retire (which locks the row for
     # update) either waits for this insert or commits first and is seen here.
-    retired = await conn.fetchval(
-        "SELECT retired FROM qiita.biosample WHERE idx = $1 FOR KEY SHARE", biosample_idx
-    )
-    if retired:
+    biosample = await fetch_biosample(conn, biosample_idx, lock="key_share")
+    if biosample is not None and biosample["retired"]:
         raise RetiredBiosampleError(biosample_idx)
     # Single INSERT carrying every supertype caller-settable column.
     return await conn.fetchval(

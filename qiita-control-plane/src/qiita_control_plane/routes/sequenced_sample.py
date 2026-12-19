@@ -80,7 +80,6 @@ from ..auth.guards import (
     require_study_access,
     require_study_exists,
     resource_not_found_detail,
-    resource_retired_detail,
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
@@ -97,7 +96,6 @@ from ..preflight import (
     pacbio_protocol_by_sample_idx,
 )
 from ..repositories._sample_helpers import (
-    SampleEntityKind,
     fetch_global_metadata,
     fetch_visible_metadata_last_change,
 )
@@ -367,10 +365,7 @@ async def import_sequenced_sample_from_run(
                 conn, exc, spec=PREP_SAMPLE_METADATA_SPEC
             )
         except RetiredBiosampleError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=resource_retired_detail(SampleEntityKind.BIOSAMPLE, exc.biosample_idx),
-            ) from exc
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except asyncpg.UniqueViolationError as exc:
             detail = _SEQUENCED_SAMPLE_UNIQUE_MESSAGES.get(
                 exc.constraint_name, _GENERIC_SEQ_UNIQUE_VIOLATION
