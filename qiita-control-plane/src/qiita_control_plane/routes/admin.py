@@ -677,21 +677,22 @@ async def export_owner_biosample_id(
 
 
 @router.patch(PATH_ADMIN_BIOSAMPLE_RETIRED, status_code=204, responses=error_responses(404, 409))
-async def retire_biosample(
+async def set_biosample_retired(
     biosample_idx: Annotated[int, Field(gt=0)],
     body: BiosampleRetiredUpdate,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
 ) -> None:
-    """Withdraw a biosample made by mistake, recording who, when and why.
+    """Set or clear a biosample's `retired`, recording who, when and why.
 
-    Terminal: there is no un-retire. Its active study links are retired with it,
-    so the prep_sample_to_study trigger refuses a prep_sample linked to it in
-    those studies. 409 when it has any prep_sample (retired ones included: they still
-    carry its reads and lineage), a BioSample or ENA sample accession, or a
-    recorded submission attempt. 404 on an unknown biosample. Re-retiring one is a
-    no-op success that keeps the first reason.
+    Reversible, like the prep_sample retire: `retired=false` un-retires and clears
+    the retirement fields. Setting the state it already has is a no-op success, so
+    a re-retire keeps the first reason. Its study links are left as they are, since
+    a biosample's retirement and its links' are independent. 409 on retiring a
+    biosample that has any prep_sample (retired ones included: they still carry its
+    reads and lineage), a BioSample or ENA sample accession, or a recorded
+    submission attempt. 404 on an unknown biosample.
     """
     async with tx() as conn:
         biosample = await fetch_biosample(conn, biosample_idx, lock="update")
@@ -700,10 +701,18 @@ async def retire_biosample(
                 status_code=404,
                 detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
             )
-        if biosample["retired"]:
+        if biosample["retired"] == body.retired:
             return
-        # A prep_sample insert's FK check holds a key-share lock on the biosample
-        # until it commits, so the lock above waits for it. This check is a
+        if not body.retired:
+            await conn.execute(
+                "UPDATE qiita.biosample SET retired = false, retired_at = NULL,"
+                "  retired_by_idx = NULL, retire_reason = NULL"
+                " WHERE idx = $1",
+                biosample_idx,
+            )
+            return
+        # A prep_sample insert holds a lock on the biosample until it commits (see
+        # insert_prep_sample), so the lock above waits for it. This check is a
         # separate statement, so it reads after the wait; in the locking
         # statement it would read the snapshot from before it.
         has_prep_sample = await conn.fetchval(
@@ -720,14 +729,6 @@ async def retire_biosample(
             "UPDATE qiita.biosample SET retired = true, retired_at = now(),"
             "  retired_by_idx = $2, retire_reason = $3"
             " WHERE idx = $1",
-            biosample_idx,
-            actor.principal_idx,
-            body.reason,
-        )
-        await conn.execute(
-            "UPDATE qiita.biosample_to_study SET retired = true, retired_at = now(),"
-            "  retired_by_idx = $2, retire_reason = $3"
-            " WHERE biosample_idx = $1 AND NOT retired",
             biosample_idx,
             actor.principal_idx,
             body.reason,

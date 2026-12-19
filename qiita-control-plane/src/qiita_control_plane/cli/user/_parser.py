@@ -1061,7 +1061,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_biosample_retire.add_argument(
         "--reason", required=True, help="Why it is retired; stored as its retire_reason"
     )
-    p_biosample_retire.set_defaults(handler=_handle_biosample_retire)
+    p_biosample_retire.set_defaults(handler=_handle_biosample_retire, retired=True)
+
+    p_biosample_unretire = p_biosample_sub.add_parser(
+        "un-retire",
+        help="Un-retire a biosample (PATCH /admin/biosample/{idx}/retired)",
+    )
+    p_biosample_unretire.add_argument("--biosample-idx", type=int, required=True)
+    p_biosample_unretire.set_defaults(handler=_handle_biosample_retire, retired=False, reason=None)
 
     p_biosample_patch = p_biosample_sub.add_parser(
         "patch",

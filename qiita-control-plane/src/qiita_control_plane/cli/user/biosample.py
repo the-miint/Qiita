@@ -606,15 +606,15 @@ def _handle_biosample_bulk_link(args: argparse.Namespace, parser: argparse.Argum
 
 
 def _handle_biosample_retire(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Retire a biosample (PATCH /admin/biosample/{idx}/retired). The route answers
-    204, so on success this prints a short confirmation."""
+    """Retire or un-retire a biosample (PATCH /admin/biosample/{idx}/retired). The
+    route answers 204, so on success this prints a short confirmation."""
 
     def _do(token: str) -> dict:
-        body = BiosampleRetiredUpdate(reason=args.reason).model_dump()
+        body = BiosampleRetiredUpdate(retired=args.retired, reason=args.reason).model_dump()
         path = PATH_ADMIN_PREFIX + PATH_ADMIN_BIOSAMPLE_RETIRED.format(
             biosample_idx=args.biosample_idx
         )
         _common._request("PATCH", args.base_url, token, path, json=body)
-        return {"biosample_idx": args.biosample_idx, "retired": True}
+        return {"biosample_idx": args.biosample_idx, "retired": args.retired}
 
     return _common.run_http_subcommand(_do)

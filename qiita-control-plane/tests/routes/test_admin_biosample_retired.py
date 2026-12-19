@@ -3,7 +3,6 @@
 import asyncio
 import secrets
 
-import asyncpg
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -13,19 +12,22 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.main import app
+from qiita_control_plane.repositories.prep_sample import RetiredBiosampleError, insert_prep_sample
 from qiita_control_plane.testing.db_seeds import (
-    retire_biosample_to_study_link,
     seed_biosample,
     seed_biosample_to_study_link,
-    seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
     seed_study,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
 
 REASON = "duplicate control blank from a metadata upload"
+RETIRE = {"retired": True, "reason": REASON}
+UNRETIRE = {"retired": False}
+_LOCK_WAIT_TIMEOUT_S = 10
 
 
 @pytest_asyncio.fixture
@@ -45,26 +47,44 @@ async def seeded(role_keyed_clients):
         )
         biosample_idxs.append(idx)
     prep_sample_idxs: list[int] = []
-    extra_study_idxs: list[int] = []
     yield ctx | {
         "study_idx": study_idx,
         "target": biosample_idxs[0],
         "sibling": biosample_idxs[1],
         "prep_sample_idxs": prep_sample_idxs,
-        "extra_study_idxs": extra_study_idxs,
     }
     await teardown_entity_graph(
         pool,
-        study_idxs=[study_idx, *extra_study_idxs],
+        study_idxs=[study_idx],
         biosample_idxs=biosample_idxs,
         prep_sample_idxs=prep_sample_idxs,
     )
 
 
-async def _retire(client, biosample_idx: int, body: dict | None = None):
+async def _retire(client, biosample_idx: int, body: dict = RETIRE):
     return await client.patch(
-        URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=biosample_idx),
-        json={"reason": REASON} if body is None else body,
+        URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=biosample_idx), json=body
+    )
+
+
+async def _listed(seeded) -> list[int]:
+    url = URL_BIOSAMPLE_LIST_BY_STUDY.format(study_idx=seeded["study_idx"])
+    resp = await seeded["admin"].get(url)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["idxs"]
+
+
+async def _insert_prep_sample(conn, biosample_idx: int, owner_idx: int) -> int:
+    protocol_idx = await conn.fetchval(
+        "SELECT idx FROM qiita.prep_protocol WHERE name = 'short_read_metagenomics'"
+    )
+    return await insert_prep_sample(
+        conn,
+        biosample_idx=biosample_idx,
+        owner_idx=owner_idx,
+        prep_protocol_idx=protocol_idx,
+        processing_kind="sequenced",
+        created_by_idx=owner_idx,
     )
 
 
@@ -86,7 +106,8 @@ async def _link(pool, biosample_idx: int, study_idx: int):
 
 
 async def test_retire_records_audit_and_drops_from_study_list(seeded):
-    resp = await _retire(seeded["admin"], seeded["target"], {"reason": f"  {REASON} "})
+    body = {"retired": True, "reason": f"  {REASON} "}
+    resp = await _retire(seeded["admin"], seeded["target"], body)
     assert resp.status_code == 204, resp.text
 
     admin_idx = seeded["admin_session"]["principal_idx"]
@@ -97,37 +118,25 @@ async def test_retire_records_audit_and_drops_from_study_list(seeded):
         REASON,
     )
     assert row["retired_at"] is not None
+    # The biosample's retirement and its study link's are independent.
     link = await _link(seeded["pool"], seeded["target"], seeded["study_idx"])
-    assert (link["retired"], link["retired_by_idx"], link["retire_reason"]) == (
-        True,
-        admin_idx,
-        REASON,
-    )
-    assert link["retired_at"] is not None
-
-    listed = await seeded["admin"].get(
-        URL_BIOSAMPLE_LIST_BY_STUDY.format(study_idx=seeded["study_idx"])
-    )
-    assert listed.status_code == 200, listed.text
-    assert listed.json()["idxs"] == [seeded["sibling"]]
+    assert tuple(link) == (False, None, None, None)
+    assert await _listed(seeded) == [seeded["sibling"]]
 
 
-async def test_retire_leaves_an_already_retired_link_as_it_was(seeded):
-    pool = seeded["pool"]
-    owner = seeded["admin_session"]["principal_idx"]
-    other_study = await seed_study(pool, owner_idx=owner, title=f"other-{secrets.token_hex(4)}")
-    seeded["extra_study_idxs"].append(other_study)
-    await seed_biosample_to_study_link(
-        pool, biosample_idx=seeded["target"], study_idx=other_study, created_by_idx=owner
-    )
-    await retire_biosample_to_study_link(
-        pool, biosample_idx=seeded["target"], study_idx=other_study, retired_by_idx=owner
-    )
-    before = await _link(pool, seeded["target"], other_study)
-
+async def test_unretire_clears_retirement_and_returns_to_study_list(seeded):
     assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
-    after = await _link(pool, seeded["target"], other_study)
-    assert (after, after["retire_reason"]) == (before, None)
+
+    resp = await _retire(seeded["admin"], seeded["target"], UNRETIRE)
+    assert resp.status_code == 204, resp.text
+    assert tuple(await _retirement(seeded["pool"], seeded["target"])) == (False, None, None, None)
+    assert sorted(await _listed(seeded)) == sorted([seeded["target"], seeded["sibling"]])
+
+
+async def test_unretire_of_a_live_biosample_is_a_noop(seeded):
+    resp = await _retire(seeded["admin"], seeded["target"], {"retired": False, "reason": "x"})
+    assert resp.status_code == 204, resp.text
+    assert tuple(await _retirement(seeded["pool"], seeded["target"])) == (False, None, None, None)
 
 
 async def test_retire_requires_biosample_write_scope(seeded):
@@ -152,23 +161,17 @@ async def test_retire_again_is_noop_keeping_first_reason(seeded):
     assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
     first = await _retirement(seeded["pool"], seeded["target"])
 
-    resp = await _retire(seeded["admin"], seeded["target"], {"reason": "second"})
+    resp = await _retire(seeded["admin"], seeded["target"], {"retired": True, "reason": "second"})
     assert resp.status_code == 204, resp.text
     assert await _retirement(seeded["pool"], seeded["target"]) == first
 
 
-async def test_retired_biosample_takes_no_prep_sample_in_its_study(seeded):
-    """The retired study link is what refuses a prep_sample on a retired biosample."""
-    pool = seeded["pool"]
-    owner = seeded["admin_session"]["principal_idx"]
+async def test_retired_biosample_takes_no_new_prep_sample(seeded):
     assert (await _retire(seeded["admin"], seeded["target"])).status_code == 204
-    ps_idx = await seed_sequenced_prep_sample(pool, biosample_idx=seeded["target"], owner_idx=owner)
-    seeded["prep_sample_idxs"].append(ps_idx)
-
-    with pytest.raises(asyncpg.RaiseError, match="non-retired biosample_to_study"):
-        await seed_prep_sample_to_study_link(
-            pool, prep_sample_idx=ps_idx, study_idx=seeded["study_idx"], created_by_idx=owner
-        )
+    owner = seeded["admin_session"]["principal_idx"]
+    async with seeded["pool"].acquire() as conn, conn.transaction():
+        with pytest.raises(RetiredBiosampleError):
+            await _insert_prep_sample(conn, seeded["target"], owner)
 
 
 async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
@@ -176,35 +179,52 @@ async def test_retire_waits_for_an_uncommitted_prep_sample_and_refuses(seeded):
     by the dependency check once the retire's row lock is granted."""
     pool = seeded["pool"]
     owner = seeded["admin_session"]["principal_idx"]
-    async with pool.acquire() as conn:
-        tx = conn.transaction()
-        await tx.start()
-        try:
-            ps_idx = await seed_sequenced_prep_sample(
-                conn, biosample_idx=seeded["target"], owner_idx=owner
-            )
-            retire = asyncio.create_task(_retire(seeded["admin"], seeded["target"]))
-            await _await_blocked_by(pool, conn.get_server_pid(), retire)
-        finally:
-            await tx.commit()
-    seeded["prep_sample_idxs"].append(ps_idx)
-
-    resp = await retire
+    retire = None
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                ps_idx = await _insert_prep_sample(conn, seeded["target"], owner)
+                seeded["prep_sample_idxs"].append(ps_idx)
+                retire = asyncio.create_task(_retire(seeded["admin"], seeded["target"]))
+                await asyncio.wait_for(until_blocked_by(pool, conn, retire), _LOCK_WAIT_TIMEOUT_S)
+                assert not retire.done(), "the retire did not wait on the row lock"
+        resp = await retire
+    finally:
+        await cancel_unfinished(retire)
     assert resp.status_code == 409, resp.text
     assert "prep_sample" in resp.json()["detail"]
 
 
-async def _await_blocked_by(pool, blocker_pid: int, task: asyncio.Task) -> None:
-    """Return once some backend waits on a lock held by `blocker_pid`."""
-    for _ in range(200):
-        assert not task.done(), "the retire finished without waiting on the row lock"
-        if await pool.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
-            blocker_pid,
-        ):
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError("the retire never waited on the row lock")
+async def test_prep_sample_insert_waits_for_an_uncommitted_retire_and_refuses(seeded):
+    """A prep_sample insert that starts while a retire holds the row sees the
+    retirement once the retire commits."""
+    pool = seeded["pool"]
+    owner = seeded["admin_session"]["principal_idx"]
+
+    async def _insert() -> int:
+        async with pool.acquire() as conn, conn.transaction():
+            return await _insert_prep_sample(conn, seeded["target"], owner)
+
+    insert = None
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE", seeded["target"]
+                )
+                await conn.execute(
+                    "UPDATE qiita.biosample SET retired = true, retired_at = now(),"
+                    " retired_by_idx = $2 WHERE idx = $1",
+                    seeded["target"],
+                    owner,
+                )
+                insert = asyncio.create_task(_insert())
+                await asyncio.wait_for(until_blocked_by(pool, conn, insert), _LOCK_WAIT_TIMEOUT_S)
+                assert not insert.done(), "the insert did not wait on the row lock"
+        with pytest.raises(RetiredBiosampleError):
+            seeded["prep_sample_idxs"].append(await insert)
+    finally:
+        await cancel_unfinished(insert)
 
 
 async def test_retire_refused_when_biosample_has_prep_sample(seeded):
@@ -260,8 +280,16 @@ async def test_retire_unknown_biosample_404(seeded):
     assert (resp.status_code, resp.json()["detail"]) == (404, "biosample 2000000000 not found")
 
 
-@pytest.mark.parametrize("body", [{"reason": "   "}, {"reason": ""}, {}])
-async def test_retire_without_reason_422(seeded, body):
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"retired": True, "reason": "   "},
+        {"retired": True, "reason": ""},
+        {"retired": True},
+        {"reason": REASON},
+    ],
+)
+async def test_retire_without_reason_or_state_422(seeded, body):
     resp = await _retire(seeded["admin"], seeded["target"], body)
     assert resp.status_code == 422, resp.text
     assert (await _retirement(seeded["pool"], seeded["target"]))["retired"] is False

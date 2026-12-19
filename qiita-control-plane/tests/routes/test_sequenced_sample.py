@@ -81,6 +81,7 @@ from qiita_control_plane.testing.db_seeds import (
     fetch_missing_value_reason_idx,
     fetch_ncbi_taxonomy_term,
     fetch_seeded_metagenome_term,
+    retire_biosample,
     retire_prep_sample_to_study_link,
     seed_action_if_absent,
     seed_biosample,
@@ -1229,6 +1230,32 @@ async def test_import_sequenced_sample_from_run_duplicate_pool_item_id_409(ctx):
     assert r1.status_code == 201, r1.text
     assert r2.status_code == 409
     assert r2.json()["detail"] == "sequenced_pool_item_id already in use for this pool"
+
+
+async def test_import_sequenced_sample_from_run_retired_biosample_409(ctx):
+    """A retired biosample takes no new prep_sample, though its study link is live."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    run_idx, pool_idx = await _seed_run_and_pool(ctx, "retired-bs")
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="retired-bs")
+    bs_idx = await _seed_biosample_linked_to_study(ctx, owner_idx=wet_idx, study_idx=study_idx)
+    await retire_biosample(ctx["pool"], biosample_idx=bs_idx, retired_by_idx=wet_idx)
+
+    resp = await _post_sequenced_sample(
+        ctx["wet"],
+        ctx,
+        run_idx,
+        pool_idx,
+        biosample_idx=bs_idx,
+        prep_protocol_idx=await _fetch_prep_protocol_idx(ctx),
+        owner_idx=wet_idx,
+        sequenced_pool_item_id=_unique_item_id("RETIRED-BS"),
+        primary_study_idx=study_idx,
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (409, f"biosample {bs_idx} is retired")
+    count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.prep_sample WHERE biosample_idx = $1", bs_idx
+    )
+    assert count == 0
 
 
 async def test_import_sequenced_sample_from_run_unknown_biosample_idx_422(ctx):

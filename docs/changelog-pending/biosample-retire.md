@@ -1,11 +1,20 @@
 ### Added
 
-- **A system_admin can retire a biosample made by mistake (#TBD).**
-  `PATCH /api/v1/admin/biosample/{biosample_idx}/retired` with `{"reason": "..."}`, or
-  `qiita biosample retire --biosample-idx B --reason "..."`, retires the biosample and
-  its active study links, recording who retired them, when and why. Retirement is
-  terminal, and retiring one that is already retired changes nothing. It is refused with
-  a 409 when the biosample has any prep_sample, carries a BioSample or ENA sample
-  accession, or has a recorded submission attempt. A retired biosample is left out of
-  its studies' biosample lists, and no prep_sample can be linked to it in those
-  studies.
+- **A system_admin can retire a biosample made by mistake, and un-retire it (#TBD).**
+  `PATCH /api/v1/admin/biosample/{biosample_idx}/retired` with
+  `{"retired": true, "reason": "..."}`, or `qiita biosample retire --biosample-idx B
+  --reason "..."`, retires the biosample, recording who retired it, when and why;
+  `{"retired": false}`, or `qiita biosample un-retire --biosample-idx B`, clears that.
+  Setting the state a biosample already has changes nothing. Retiring is refused with a
+  409 when the biosample has any prep_sample, carries a BioSample or ENA sample
+  accession, or has a recorded submission attempt. Its study links are left as they are.
+  A retired biosample is left out of its studies' biosample lists, and creating a
+  sequenced sample on it is refused with a 409.
+
+### Changed
+
+- **A biosample bulk import names the retired biosample that holds a row's owner
+  biosample id (#TBD).** A retired biosample keeps its owner biosample id in the study,
+  and a row reusing that id was already refused, with the same message as for a live
+  biosample. The 409 now names the retired biosample's `QB` handle and says to
+  un-retire it or rename the row.

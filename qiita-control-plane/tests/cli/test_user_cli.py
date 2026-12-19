@@ -1122,6 +1122,7 @@ def test_biosample_link_by_study_export_id(monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 _RETIRE_ARGV = ["--base-url", _BASE, "biosample", "retire", "--biosample-idx", "9"]
+_RETIRE_URL = f"{_BASE}{URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=9)}"
 
 
 def test_biosample_retire_patches_reason_and_confirms(monkeypatch, capsys):
@@ -1131,9 +1132,20 @@ def test_biosample_retire_patches_reason_and_confirms(monkeypatch, capsys):
     rc = main([*_RETIRE_ARGV, "--reason", "duplicate blank"])
 
     sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
-    expected_url = f"{_BASE}{URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=9)}"
-    assert (rc, sent) == (0, [("PATCH", expected_url, {"reason": "duplicate blank"})])
+    body = {"retired": True, "reason": "duplicate blank"}
+    assert (rc, sent) == (0, [("PATCH", _RETIRE_URL, body)])
     assert json.loads(capsys.readouterr().out) == {"biosample_idx": 9, "retired": True}
+
+
+def test_biosample_unretire_patches_retired_false(monkeypatch, capsys):
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=204)
+
+    rc = main(["--base-url", _BASE, "biosample", "un-retire", "--biosample-idx", "9"])
+
+    sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
+    assert (rc, sent) == (0, [("PATCH", _RETIRE_URL, {"retired": False, "reason": None})])
+    assert json.loads(capsys.readouterr().out) == {"biosample_idx": 9, "retired": False}
 
 
 def test_biosample_retire_prints_refusal(monkeypatch, capsys):
