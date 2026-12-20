@@ -11,7 +11,7 @@
   a grant or a public default admits the caller, a prep_sample is kept when a study
   that it links to admits them, and a name that is unknown, or that the caller may
   not read, is reported as not found, the two alike, as is a run with no prep_sample
-  that the caller may export. Two routes serve
+  that the caller may read other than retired or ENA-flagged ones. Two routes serve
   it, both under the `read_masked:export` scope: `GET /read-masked/export` returns the
   roster, naming each prep_sample by its `QL` and its biosample's `QB` and accession, and
   each one that it lists for export also by its `QM` and its mask's `QP`, which it mints on

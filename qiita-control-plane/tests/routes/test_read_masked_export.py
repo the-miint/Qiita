@@ -240,6 +240,27 @@ async def _sample(
     }
 
 
+async def _drop_from_selection(ctx, prep_sample_idx: int, *, by: str) -> None:
+    """Take a prep_sample out of every selection the export makes: retire it
+    (`by="retired"`), or give its sequenced_sample an ENA status (`by="ena_status"`)."""
+    if by == "retired":
+        await ctx["pool"].execute(
+            "UPDATE qiita.prep_sample"
+            " SET retired = true, retired_at = now(), retired_by_idx = $2 WHERE idx = $1",
+            prep_sample_idx,
+            ctx["admin_session"]["principal_idx"],
+        )
+    elif by == "ena_status":
+        await ctx["pool"].execute(
+            "UPDATE qiita.sequenced_sample"
+            " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
+            " WHERE prep_sample_idx = $1",
+            prep_sample_idx,
+        )
+    else:
+        raise ValueError(f"unknown way to leave the selection: {by!r}")
+
+
 @pytest_asyncio.fixture
 async def world(ctx):
     """One mask, three studies, and prep_samples placed to exercise every rule.
@@ -302,18 +323,8 @@ async def world(ctx):
                 prep_sample_idx=sample["prep_sample_idx"],
                 state=MASK_SAMPLE_COMPLETED,
             )
-    await pool.execute(
-        "UPDATE qiita.prep_sample"
-        " SET retired = true, retired_at = now(), retired_by_idx = $2 WHERE idx = $1",
-        samples["retired"]["prep_sample_idx"],
-        admin,
-    )
-    await pool.execute(
-        "UPDATE qiita.sequenced_sample"
-        " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
-        " WHERE prep_sample_idx = $1",
-        samples["flagged"]["prep_sample_idx"],
-    )
+    await _drop_from_selection(ctx, samples["retired"]["prep_sample_idx"], by="retired")
+    await _drop_from_selection(ctx, samples["flagged"]["prep_sample_idx"], by="ena_status")
 
     yield {
         "mask": mask,
@@ -460,24 +471,24 @@ async def test_retired_and_ena_flagged_prep_samples_are_never_listed(ctx, world,
     assert _qbs(world, "done", "second") <= set(_by_qb(body["samples"]))
 
 
+@pytest.mark.parametrize("by", ["retired", "ena_status"])
 @pytest.mark.parametrize("role", ["user", "wet", "admin"])
-async def test_a_run_holding_only_an_ena_flagged_prep_sample_is_missing_for_every_caller(
-    ctx, world, role
+async def test_a_run_holding_only_prep_samples_out_of_the_selection_is_missing_for_every_caller(
+    ctx, world, role, by
 ):
     """A run has no read rule of its own, so it is `missing` when it selects no
-    prep_sample the caller may read. An ENA-flagged prep_sample is never selected, so
-    a run holding only one is not found even by a role that reads every prep_sample."""
+    prep_sample that the caller may read. A retired or ENA-flagged prep_sample is never
+    selected, so a run holding only one is not found even by a role that reads every
+    prep_sample; the same run is listed before the change."""
     run_id, run_idx, (pool_idx,) = await _new_run(ctx, pools=1)
-    flagged = await _sample(
+    sample = await _sample(
         ctx, run_idx=run_idx, pool_idx=pool_idx, studies=[world["granted_study_idx"]]
     )
-    await ctx["pool"].execute(
-        "UPDATE qiita.sequenced_sample"
-        " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
-        " WHERE prep_sample_idx = $1",
-        flagged["prep_sample_idx"],
-    )
+    before = (await _roster(ctx[role], world["mask"], instrument_run_id=run_id)).json()
+    assert before["missing"] == []
+    assert sample["qb"] in _by_qb(before["samples"]) | _by_qb(before["left_out"])
 
+    await _drop_from_selection(ctx, sample["prep_sample_idx"], by=by)
     resp = await _roster(ctx[role], world["mask"], instrument_run_id=run_id)
 
     assert resp.status_code == 200, resp.text
@@ -788,10 +799,9 @@ async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, 
 
 
 async def test_a_readable_biosample_with_no_readable_prep_sample_selects_nothing(ctx, world):
-    """`missing` is for a name that is unknown or that the user cannot read. A
-    biosample that they may read is neither, so when none of its prep_samples is
-    readable it selects nothing and is answered like a biosample with no prep_sample,
-    with nothing minted."""
+    """A biosample that the user may read is not `missing`, so when none of its
+    prep_samples is readable it selects nothing and is answered like a biosample with
+    no prep_sample, with nothing minted."""
     other = await _readable_biosample_with_an_unreadable_prep_sample(ctx, world)
 
     resp = await _roster(ctx["user"], world["mask"], biosample=[other["qb"]])
@@ -1004,20 +1014,7 @@ async def test_a_qm_whose_prep_sample_left_the_selection_is_404_like_an_unknown_
     qm = await _mint_qm(
         ctx, mask_idx=world["mask"], prep_sample_idx=world["done"]["prep_sample_idx"]
     )
-    if change == "retired":
-        await ctx["pool"].execute(
-            "UPDATE qiita.prep_sample"
-            " SET retired = true, retired_at = now(), retired_by_idx = $2 WHERE idx = $1",
-            world["done"]["prep_sample_idx"],
-            ctx["admin_session"]["principal_idx"],
-        )
-    else:
-        await ctx["pool"].execute(
-            "UPDATE qiita.sequenced_sample"
-            " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
-            " WHERE prep_sample_idx = $1",
-            world["done"]["prep_sample_idx"],
-        )
+    await _drop_from_selection(ctx, world["done"]["prep_sample_idx"], by=change)
     unknown = "QM999999999"
     unknown_resp = await _ticket(ctx[role], unknown)
 

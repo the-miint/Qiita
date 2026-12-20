@@ -245,9 +245,10 @@ async def get_masked_read_export_roster(
     told apart, so the roster answers no question about what exists: a study the
     caller cannot read, a biosample they have no read path to (as
     `GET /biosample/{idx}`). A run has no read rule of its own, so it is in `missing`
-    when it selects no prep_sample they may read; a retired or ENA-flagged
-    prep_sample is never selected, so a run holding only those is in `missing` for
-    every caller. A biosample that they may read is not in `missing` even
+    when it selects no prep_sample that they may read; a retired or ENA-flagged
+    prep_sample is never selected (`ACTIVE_POOL_SAMPLE`, in `fetch_named_prep_samples`),
+    so a run holding only those is in `missing` for every caller. A biosample that
+    they may read is not in `missing` even
     when none of its prep_samples is readable: like a biosample with no prep_sample,
     it selects nothing, and saying so reveals nothing they could not read. Inside a
     selection, a prep_sample is kept only when the caller may read it
