@@ -8,6 +8,7 @@ ceiling bounded by detected host RAM, the same contract as
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -162,6 +163,32 @@ def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
     assert all(r["prep_sample_idx"] == 7 for r in rows)
 
 
+@pytest.mark.parametrize(
+    ("mates", "expected"),
+    [
+        (read_staging.Mates.PAIRS_ONLY, [(100, "rA", "TTTT"), (101, "rC", "CCCC")]),
+        (read_staging.Mates.DROP, [(100, "rA", None), (101, "rB", None), (102, "rC", None)]),
+    ],
+)
+def test_write_read_parts_mates(tmp_path, mates, expected):
+    """PAIRS_ONLY renumbers the pairs densely; DROP keeps every row's numbering."""
+    src = tmp_path / "intermediate.parquet"
+    _write_source(
+        src,
+        [
+            (1, "rA", "ACGT", "IIII", "TTTT", "JJJJ"),
+            (2, "rB", "GGCC", "IIII", None, None),
+            (3, "rC", "TTAA", "IIII", "CCCC", "JJJJ"),
+        ],
+        ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
+    )
+    out = tmp_path / "read.parquet"
+    read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1, mates=mates)
+    rows = _read_out(out)
+    assert [(r["sequence_idx"], r["read_id"], r["sequence2"]) for r in rows] == expected
+    assert all((r["qual2"] is None) == (r["sequence2"] is None) for r in rows)
+
+
 def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
     """The pooled slice is `prep_sample_idx = ?` with the writer's own argument bound,
     not caller SQL: a prep_sample absent from the pool fails loudly and publishes
@@ -178,6 +205,45 @@ def test_write_read_parts_pooled_filters_on_a_bound_prep_sample_idx(tmp_path):
     assert not out.exists()
     read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, pooled=True)
     assert [r["read_id"] for r in _read_out(out)] == ["s7"]
+
+
+def test_write_read_parts_pooled_scans_only_its_prep_samples_row_groups(tmp_path, monkeypatch):
+    """Every scan of a pooled intermediate in a part's write carries the
+    `prep_sample_idx` filter."""
+    src = tmp_path / "demuxed.parquet"
+    _write_source(
+        src,
+        [(9, 1, "s9", "AAAA", "IIII", None, None), (7, 2, "s7", "CCCC", "IIII", None, None)],
+        _SOURCE_COLS,
+    )
+    copies: list[tuple[str, list]] = []
+    real_open_conn = read_staging.open_conn
+
+    @contextlib.contextmanager
+    def recording_open_conn():
+        with real_open_conn() as conn:
+
+            class Recorder:
+                def execute(self, sql, params=None):
+                    if sql.startswith("COPY"):
+                        copies.append((sql, params))
+                    return conn.execute(sql, params)
+
+                def __getattr__(self, name):
+                    return getattr(conn, name)
+
+            yield Recorder()
+
+    monkeypatch.setattr(read_staging, "open_conn", recording_open_conn)
+    read_staging.write_read_parts(src, 7, 1, tmp_path / "read.parquet", tmp_path, 1, 1, pooled=True)
+    assert copies
+    with duckdb.connect() as conn:
+        for sql, params in copies:
+            select = sql[len("COPY (") : sql.rindex(") TO")]
+            plan = "\n".join(row[1] for row in conn.execute(f"EXPLAIN {select}", params).fetchall())
+            scans = plan.count("READ_PARQUET")
+            assert scans == 2, plan
+            assert plan.count("Filters: prep_sample_idx = 7") == scans, plan
 
 
 def _many_reads(path: Path, n: int, *, gap_at: int | None = None) -> None:
@@ -219,6 +285,29 @@ def test_write_read_parts_writes_ordered_parts_with_disjoint_ranges(tmp_path, mo
     assert all(a[1] < b[0] for a, b in zip(ranges, ranges[1:]))
     assert sum(r[2] for r in ranges) == 20_000
     assert steps == 0, "rows at rest are not in sequence_idx order"
+    assert not (tmp_path / "read.parquet.partial").exists()
+
+
+def test_write_read_parts_pairs_only_numbers_the_pairs_densely_across_parts(tmp_path, monkeypatch):
+    """The filter applies to the count and to every part's slice: half the rows are
+    unpaired, and the pairs alone fill 1_000.. with no gap between parts."""
+    src = tmp_path / "intermediate.parquet"
+    with duckdb.connect() as conn:
+        conn.execute(
+            "COPY (SELECT i AS sequence_index, 'r' || i AS read_id, "
+            "repeat(md5(i::VARCHAR), 4) AS sequence1, NULL::UTINYINT[] AS qual1, "
+            "CASE WHEN i % 2 = 0 THEN 'ACGT' END AS sequence2, NULL::UTINYINT[] AS qual2 "
+            f"FROM range(1, 20_001) t(i) ORDER BY hash(i)) TO '{src}' (FORMAT PARQUET)"
+        )
+    monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 500_000)
+    out = tmp_path / "read.parquet"
+    parts = read_staging.write_read_parts(
+        src, 42, 1_000, out, tmp_path, 1, 2, mates=read_staging.Mates.PAIRS_ONLY
+    )
+    assert parts > 2
+    rows = _read_out(out)
+    assert [r["sequence_idx"] for r in rows] == list(range(1_000, 11_000))
+    assert [r["read_id"] for r in rows] == [f"r{i}" for i in range(2, 20_001, 2)]
     assert not (tmp_path / "read.parquet.partial").exists()
 
 

@@ -605,10 +605,11 @@ def _dry_run_summary(
     """Print what the submission WOULD do, per sample, and return the summary dict.
 
     Grouped by the decision rather than listed per sample: a 384-sample pool that
-    resolves to two groups is comprehensible; 384 lines is not. Blanks are counted
-    separately from the samples that gave them their host, because "131 blanks are
-    being filtered against human" is the fact an operator most wants to sanity-check
-    — it is the one decision no sample made for itself.
+    resolves to two groups is comprehensible; 384 lines is not. Controls (negative and
+    positive controls) are counted separately from the samples that gave them their
+    host, because "131 controls are being filtered against human" is the fact an
+    operator most wants to sanity-check — it is the one decision no sample made for
+    itself.
     """
     is_control = {
         s["sequenced_pool_item_id"]: (s.get("host_filter") or {}).get("outcome") == "control"
@@ -620,15 +621,17 @@ def _dry_run_summary(
 
     print(f"sequenced_pool {sequenced_pool_idx}: {len(samples)} sample(s)", file=sys.stderr)
     for decision, item_ids in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        blanks = sum(1 for i in item_ids if is_control.get(i))
+        controls = sum(1 for i in item_ids if is_control.get(i))
         if decision.enabled:
             what = f"host_filter -> rype {handles.label(decision.rype_reference_idx)}"
             if decision.minimap2_reference_idx is not None:
                 what += f" + minimap2 {handles.label(decision.minimap2_reference_idx)}"
         else:
             what = "no host filtering (QC-only pass-through)"
-        blank_note = f" (incl. {blanks} blank(s), inheriting the pool's host)" if blanks else ""
-        print(f"  {len(item_ids):>5}  {what}{blank_note}", file=sys.stderr)
+        control_note = (
+            f" (incl. {controls} control(s), inheriting the pool's host)" if controls else ""
+        )
+        print(f"  {len(item_ids):>5}  {what}{control_note}", file=sys.stderr)
     print("\nDRY RUN — nothing submitted.", file=sys.stderr)
 
     return {

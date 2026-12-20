@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NoReturn
 
 import asyncpg
 from fastapi import FastAPI, HTTPException, Request, status
@@ -31,6 +31,7 @@ from qiita_common.models import (
     ReferenceStatus,
     ResourceOverride,
     ScopeTargetKind,
+    Tier,
     WorkTicket,
     WorkTicketCreateRequest,
     WorkTicketFollowOn,
@@ -45,16 +46,28 @@ from .actions.reference import (
     ReferenceNotFound,
     transition_reference_status,
 )
-from .auth.guards import require_caller_has_admin_on_all_studies, resource_not_found_detail
+from .auth.guards import (
+    OwnedResourceRefusal,
+    classify_owned_resource_refusal,
+    filter_studies_caller_can_read,
+    raise_for_owned_resource_refusal,
+    require_caller_has_admin_on_all_studies,
+    resource_not_found_detail,
+)
 from .auth.principal import HumanUser, Principal, ServiceAccount
 from .config import Settings
 from .dispatch import schedule_dispatch
 from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
-from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.alignment_definition import list_pool_prep_sample_idxs
+from .repositories.prep_sample import (
+    fetch_active_study_idxs_by_prep_sample_idx,
+    fetch_active_study_idxs_for_prep_sample,
+)
 from .repositories.reference_handle import reference_label
 from .repositories.reference_index import active_krepp_build
+from .repositories.sequencing_run import fetch_sequenced_pool_created_by
 
 _log = logging.getLogger(__name__)
 
@@ -360,6 +373,79 @@ def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[
     return "action_id = $1 AND action_version = $2", [action_id, action_version]
 
 
+# The prep_samples that a pool job reads, named as a user reads them in a refusal.
+_POOL_PREP_SAMPLES_IN_USE = "prep_samples in use (not retired, not flagged unavailable at ENA)"
+
+
+def _refuse_pool_job(sequenced_pool_idx: int, *, no_study_answers: bool) -> NoReturn:
+    """Refuse a job on a sequenced pool, with a 403 that says who may submit on it.
+    The detail names only the pool that the caller sent: naming the study that they
+    lack would tell them which study the pool belongs to. `no_study_answers` is for a
+    pool with no prep_sample in use, or with one that is linked to no study."""
+    pool_label = f"{ScopeTargetKind.SEQUENCED_POOL.value} {sequenced_pool_idx}"
+    roles = f"a {SystemRole.WET_LAB_ADMIN.value} or a {SystemRole.SYSTEM_ADMIN.value}"
+    if no_study_answers:
+        detail = (
+            f"{pool_label} has no {_POOL_PREP_SAMPLES_IN_USE}, or has one that is linked to"
+            f" no study: only its creator, {roles} may submit on it"
+        )
+    else:
+        detail = (
+            f"{pool_label}: only its creator, {roles}, or a caller with"
+            f" {Tier.ADMIN.value} on every study that its {_POOL_PREP_SAMPLES_IN_USE} are"
+            " linked to may submit on it"
+        )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def _check_sequenced_pool_access(
+    pool: asyncpg.Pool, *, sequenced_pool_idx: int, caller: Principal
+) -> None:
+    """Admit wet_lab_admin+, the pool's creator, or a caller with Tier.ADMIN (or
+    owner) on every study that the pool's active members (`list_pool_prep_sample_idxs`,
+    the prep_samples that a pool job reads) are linked to. 404 for an unknown pool,
+    whoever asks.
+
+    Every other refusal is `_refuse_pool_job`'s 403. A pool with no active member, or
+    with one that is linked to no study, admits only its creator (and wet_lab_admin+),
+    as no study's admin answers for the pool or for that member. No code path leaves an
+    active member without a link (links are inserted with the prep_sample and never
+    retired), so the unlinked-member refusal covers a link edited by hand. A study's
+    `public` default does not count: it admits reads of the study's data, not jobs that
+    write results over it.
+
+    Policy is "caller had access at submit time", as for
+    `_check_prep_sample_study_access`.
+    """
+    refusal = classify_owned_resource_refusal(
+        await fetch_sequenced_pool_created_by(pool, sequenced_pool_idx),
+        retired=False,
+        caller_idx=caller.principal_idx,
+        bypasses_ownership=caller.has_role_at_least(SystemRole.WET_LAB_ADMIN),
+    )
+    if refusal is None:
+        return
+    if refusal is not OwnedResourceRefusal.NOT_OWNED:
+        raise_for_owned_resource_refusal(
+            refusal,
+            resource_label=ScopeTargetKind.SEQUENCED_POOL.value,
+            resource_idx=sequenced_pool_idx,
+        )
+    members = await list_pool_prep_sample_idxs(pool, sequenced_pool_idx)
+    links = await fetch_active_study_idxs_by_prep_sample_idx(pool, members)
+    if not members or any(idx not in links for idx in members):
+        _refuse_pool_job(sequenced_pool_idx, no_study_answers=True)
+    study_idxs = {study_idx for studies in links.values() for study_idx in studies}
+    admin_studies = await filter_studies_caller_can_read(
+        pool,
+        caller=caller,
+        study_idxs=study_idxs,
+        min_tier=Tier.ADMIN,
+    )
+    if admin_studies != study_idxs:
+        _refuse_pool_job(sequenced_pool_idx, no_study_answers=False)
+
+
 async def _check_prep_sample_study_access(
     pool: asyncpg.Pool, *, prep_sample_idx: int, caller: Principal
 ) -> None:
@@ -378,8 +464,7 @@ async def _check_prep_sample_study_access(
 
     Policy is "caller had access at submit time"; this read runs on the
     pool, not the work_ticket INSERT transaction, so a study_access row
-    racing with the gate decides arbitrarily. Future per-resource gates
-    on other scope kinds are expected to follow the same shape.
+    racing with the gate decides arbitrarily.
     """
     if caller.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         return
@@ -448,7 +533,8 @@ def _check_ingest_paths(
         )
         detail: dict[str, Any] = {
             "reason": (
-                "naming a host path in action_context requires wet_lab_admin or system_admin"
+                "naming a host path in action_context requires"
+                f" {SystemRole.WET_LAB_ADMIN.value} or {SystemRole.SYSTEM_ADMIN.value}"
             ),
             "context_keys": sorted(named),
         }
@@ -713,8 +799,8 @@ async def _gate_submission(
 ) -> dict[str, Any]:
     """Every submission gate that reads only the request and stored state, not
     the scope's in-flight tickets: action, audience, scopes, privileged knobs,
-    target kind, prep_sample access, context schema, host paths. Returns the
-    scope target as a JSON dict.
+    target kind, prep_sample access, sequenced_pool access, context schema, host
+    paths. Returns the scope target as a JSON dict.
 
     The in-flight / completed dedupe is left to the caller because a follow-on
     is gated here at its parent's submission, when that dedupe would be asking
@@ -747,7 +833,12 @@ async def _gate_submission(
     if body.force and not principal.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail={"reason": "force requires wet_lab_admin or system_admin"},
+            detail={
+                "reason": (
+                    f"force requires {SystemRole.WET_LAB_ADMIN.value}"
+                    f" or {SystemRole.SYSTEM_ADMIN.value}"
+                )
+            },
         )
 
     # resource_override is a privileged, ceiling-bounded per-run resource bump.
@@ -760,7 +851,12 @@ async def _gate_submission(
         if not principal.has_role_at_least(SystemRole.WET_LAB_ADMIN):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail={"reason": "resource_override requires wet_lab_admin or system_admin"},
+                detail={
+                    "reason": (
+                        f"resource_override requires {SystemRole.WET_LAB_ADMIN.value}"
+                        f" or {SystemRole.SYSTEM_ADMIN.value}"
+                    )
+                },
             )
         override_mem_gb = body.resource_override.mem_gb
         if override_mem_gb is not None and override_mem_gb > action["mem_ceiling_gb"]:
@@ -820,6 +916,12 @@ async def _gate_submission(
         await _check_prep_sample_study_access(
             pool,
             prep_sample_idx=scope_target["prep_sample_idx"],
+            caller=principal,
+        )
+    elif scope_target["kind"] == ScopeTargetKind.SEQUENCED_POOL.value:
+        await _check_sequenced_pool_access(
+            pool,
+            sequenced_pool_idx=scope_target["sequenced_pool_idx"],
             caller=principal,
         )
 

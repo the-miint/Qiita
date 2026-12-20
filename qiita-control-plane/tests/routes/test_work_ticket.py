@@ -43,7 +43,15 @@ from qiita_common.models import (
 
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
-from qiita_control_plane.testing.db_seeds import seed_study_access
+from qiita_control_plane.testing.db_seeds import (
+    retire_prep_sample_to_study_link,
+    seed_biosample_to_study_link,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_prep_sample_to_study_link,
+    seed_sequenced_sample_subtype,
+    seed_study,
+    seed_study_access,
+)
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.dispatch import (
     closed_data_plane_gate,
@@ -628,6 +636,88 @@ async def prep_sample_with_study_link(postgres_pool, prep_sample_idx, admin_toke
 
 
 @pytest.fixture
+async def user_audience_pool_action(postgres_pool):
+    """An enabled, sequenced_pool-targeting action whose audience admits USER, as
+    amplicon's does. Drives the pool submit gate; scopes left empty."""
+    action_id, version = await _seed_action(
+        postgres_pool,
+        context_schema={},
+        target_kind="sequenced_pool",
+        action_id="wt-test-pool-action",
+        scopes=[],
+        human_roles=[
+            SystemRole.USER.value,
+            SystemRole.WET_LAB_ADMIN.value,
+            SystemRole.SYSTEM_ADMIN.value,
+        ],
+    )
+    yield action_id, version
+    await _drop_action(postgres_pool, action_id, version)
+
+
+@pytest.fixture
+async def pool_with_study_link(postgres_pool, prep_sample_with_study_link, admin_token):
+    """A pool, created by the admin principal, holding the shared prep_sample,
+    which is linked to a study the admin owns. Returns `(sequenced_pool_idx,
+    sequencing_run_idx, study_idx, study_owner_idx)`; no study_access row is
+    seeded."""
+    prep_sample_idx, study_idx, admin_idx = prep_sample_with_study_link
+    run_idx, pool_idx, ss_idx = await seed_sequenced_sample_subtype(
+        postgres_pool,
+        prep_sample_idx=prep_sample_idx,
+        owner_idx=admin_idx,
+        sequenced_pool_item_id=f"wt-pool-item-{uuid.uuid4()}",
+    )
+    yield pool_idx, run_idx, study_idx, admin_idx
+    # This fixture deletes its own sequenced_sample here, before the pool it
+    # references under RESTRICT, rather than leaving it to the sweep that the shared
+    # prep_sample fixture runs afterwards.
+    await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
+    )
+    await postgres_pool.execute("DELETE FROM qiita.sequenced_sample WHERE idx = $1", ss_idx)
+    await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+    await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
+@pytest.fixture
+async def second_pool_member(postgres_pool, pool_with_study_link, admin_token):
+    """A second prep_sample on `pool_with_study_link`'s pool, linked to a second
+    study the admin owns. Returns `(prep_sample_idx, study_idx)`."""
+    pool_idx, run_idx, _, admin_idx = pool_with_study_link
+    study_idx = await seed_study(
+        postgres_pool, owner_idx=admin_idx, title=f"wt-pool-second-{uuid.uuid4()}"
+    )
+    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=admin_idx
+    )
+    await seed_sequenced_sample_subtype(
+        postgres_pool,
+        prep_sample_idx=prep_sample_idx,
+        owner_idx=admin_idx,
+        sequenced_pool_item_id=f"wt-pool-item-{uuid.uuid4()}",
+        sequencing_run_idx=run_idx,
+        sequenced_pool_idx=pool_idx,
+    )
+    await seed_biosample_to_study_link(
+        postgres_pool, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=admin_idx
+    )
+    await seed_prep_sample_to_study_link(
+        postgres_pool,
+        prep_sample_idx=prep_sample_idx,
+        study_idx=study_idx,
+        created_by_idx=admin_idx,
+    )
+    yield prep_sample_idx, study_idx
+    await teardown_entity_graph(
+        postgres_pool,
+        study_idxs=[study_idx],
+        biosample_idxs=[biosample_idx],
+        prep_sample_idxs=[prep_sample_idx],
+    )
+
+
+@pytest.fixture
 async def reference_action_with_schema(postgres_pool):
     """Same shape as `reference_action` but the context_schema requires a
     `sample_count: integer` — drives the 422-on-invalid-context tests."""
@@ -1125,6 +1215,282 @@ async def test_submit_prep_sample_admin_bypasses_study_access(
     )
     assert resp.status_code == 202, resp.text
     wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
+
+
+async def _submit_pool(
+    wt_client, token: str, action, sequenced_pool_idx: int, sequencing_run_idx: int
+):
+    action_id, version = action
+    resp = await wt_client.post(
+        URL_WORK_TICKET_PREFIX,
+        json={
+            "action_id": action_id,
+            "action_version": version,
+            "scope_target": {
+                "kind": "sequenced_pool",
+                "sequenced_pool_idx": sequenced_pool_idx,
+                "sequencing_run_idx": sequencing_run_idx,
+            },
+            "action_context": {},
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    if resp.status_code == 202:
+        wt_client._created_tickets.append(resp.json()["work_ticket_idx"])
+    return resp
+
+
+def _pool_refusal(pool_idx: int, *, no_study_answers: bool) -> str:
+    """The pool gate's 403 detail, written out here so a test pins its text."""
+    pool_label = f"{ScopeTargetKind.SEQUENCED_POOL.value} {pool_idx}"
+    in_use = "prep_samples in use (not retired, not flagged unavailable at ENA)"
+    roles = "a wet_lab_admin or a system_admin"
+    if no_study_answers:
+        return (
+            f"{pool_label} has no {in_use}, or has one that is linked to no study: only"
+            f" its creator, {roles} may submit on it"
+        )
+    return (
+        f"{pool_label}: only its creator, {roles}, or a caller with admin on every study"
+        f" that its {in_use} are linked to may submit on it"
+    )
+
+
+async def test_submit_pool_user_without_admin_on_its_study_is_403(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    """A USER who did not create the pool and is not `admin` on its prep_sample's
+    study is refused with a 403 that names only the pool: with no grant, when the
+    study is public, and as a `member` of it."""
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    refusal = _pool_refusal(pool_idx, no_study_answers=False)
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
+
+    await postgres_pool.execute(
+        "UPDATE qiita.study SET default_tier = $2 WHERE idx = $1", study_idx, Tier.PUBLIC
+    )
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
+
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.MEMBER,
+        granted_by_idx=owner_idx,
+    )
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert (resp.status_code, resp.json()["detail"]) == (403, refusal)
+
+
+async def _retire(postgres_pool, prep_sample_idx: int, by_idx: int) -> None:
+    await postgres_pool.execute(
+        "UPDATE qiita.prep_sample SET retired = true, retired_at = now(), retired_by_idx = $2"
+        " WHERE idx = $1",
+        prep_sample_idx,
+        by_idx,
+    )
+
+
+async def _flag_unavailable_at_ena(postgres_pool, prep_sample_idx: int, by_idx: int) -> None:
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed',"
+        " ena_availability_checked_at = now() WHERE prep_sample_idx = $1",
+        prep_sample_idx,
+    )
+
+
+# Each condition of ACTIVE_POOL_SAMPLE that takes a prep_sample out of a pool's
+# members in use.
+_TAKE_OUT_OF_USE = {"retired": _retire, "flagged_unavailable_at_ena": _flag_unavailable_at_ena}
+
+
+@pytest.mark.parametrize("take_out_of_use", sorted(_TAKE_OUT_OF_USE))
+async def test_submit_pool_needs_admin_on_every_study_of_its_active_members(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    second_pool_member,
+    take_out_of_use,
+):
+    """The pool's two prep_samples are in two studies: ADMIN on one is refused.
+    Take the second prep_sample out of use (retired, or flagged unavailable at ENA)
+    and ADMIN on the first study alone passes, as a pool job does not read it."""
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    second_idx, _second_study = second_pool_member
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+
+    refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    await _TAKE_OUT_OF_USE[take_out_of_use](postgres_pool, second_idx, owner_idx)
+    passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert refused.status_code == 403, refused.text
+    assert passed.status_code == 202, passed.text
+
+
+async def test_submit_pool_user_with_admin_on_its_study_passes(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_its_creator_passes_without_study_access(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, pool_with_study_link
+):
+    token, user_idx = regular_token
+    pool_idx, run_idx, _, _ = pool_with_study_link
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_with_no_linked_study_is_403_to_all_but_its_creator(
+    wt_client, postgres_pool, regular_token, user_audience_pool_action, sequenced_pool_for_wt
+):
+    """An empty pool has no study whose admin could answer for it: only its
+    creator, or a wet_lab_admin+, submits on it."""
+    token, user_idx = regular_token
+    run_idx, pool_idx = sequenced_pool_for_wt
+
+    refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+    passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        403,
+        _pool_refusal(pool_idx, no_study_answers=True),
+    )
+    assert passed.status_code == 202, passed.text
+
+
+async def test_submit_pool_with_an_unlinked_active_member_is_403_to_all_but_its_creator(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    second_pool_member,
+):
+    """`admin` on the study of every linked member does not admit a pool that also
+    holds an active prep_sample linked to no study: only its creator submits on it."""
+    token, user_idx = regular_token
+    pool_idx, run_idx, study_idx, owner_idx = pool_with_study_link
+    second_idx, second_study = second_pool_member
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+    await retire_prep_sample_to_study_link(
+        postgres_pool, prep_sample_idx=second_idx, study_idx=second_study, retired_by_idx=owner_idx
+    )
+
+    refused = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == _pool_refusal(pool_idx, no_study_answers=True)
+
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+    passed = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+    assert passed.status_code == 202, passed.text
+
+
+async def test_submit_pool_wet_lab_admin_bypasses(
+    wt_client, postgres_pool, user_audience_pool_action, sequenced_pool_for_wt
+):
+    """A wet_lab_admin submits on a pool they did not create and that no study
+    answers for, which only the role admits."""
+    token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
+    run_idx, pool_idx = sequenced_pool_for_wt
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_system_admin_bypasses(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    regular_token,
+    user_audience_pool_action,
+    sequenced_pool_for_wt,
+):
+    """A system_admin submits on a pool another user created and that no study
+    answers for, which only the role admits."""
+    token, _ = admin_token
+    _, user_idx = regular_token
+    run_idx, pool_idx = sequenced_pool_for_wt
+    await postgres_pool.execute(
+        "UPDATE qiita.sequenced_pool SET created_by_idx = $2 WHERE idx = $1", pool_idx, user_idx
+    )
+
+    resp = await _submit_pool(wt_client, token, user_audience_pool_action, pool_idx, run_idx)
+
+    assert resp.status_code == 202, resp.text
+
+
+async def test_submit_pool_unknown_pool_is_404(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    admin_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+):
+    """An unknown pool is a 404 to every caller kind, the roles that bypass the
+    study check included."""
+    _, run_idx, _, _ = pool_with_study_link
+    wet_lab_token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
+    unknown = 2**62
+
+    answers = {
+        role: await _submit_pool(wt_client, token, user_audience_pool_action, unknown, run_idx)
+        for role, token in (
+            (SystemRole.USER, regular_token[0]),
+            (SystemRole.WET_LAB_ADMIN, wet_lab_token),
+            (SystemRole.SYSTEM_ADMIN, admin_token[0]),
+        )
+    }
+
+    assert {role: resp.status_code for role, resp in answers.items()} == {
+        SystemRole.USER: 404,
+        SystemRole.WET_LAB_ADMIN: 404,
+        SystemRole.SYSTEM_ADMIN: 404,
+    }
 
 
 async def test_submit_unknown_action_returns_404(wt_client, admin_token, reference_idx):
@@ -2387,9 +2753,7 @@ async def test_get_work_ticket_non_originator_404(
 
 async def _seed_wet_lab_admin_token(postgres_pool, wt_client) -> tuple[str, int]:
     """Build a throwaway wet_lab_admin and an authenticated PAT. Mirrors
-    the `admin_token` / `regular_token` fixtures inline — only the GET
-    tests need a wet_lab_admin caller, so a per-test seed avoids a
-    file-wide fixture."""
+    the `admin_token` / `regular_token` fixtures inline."""
     from qiita_control_plane.auth.token import mint_api_token
 
     email = f"wt-wla-{uuid.uuid4()}@example.com"
@@ -3623,6 +3987,76 @@ async def test_run_applies_the_study_access_gate(
         granted_by_idx=granted_by_idx,
     )
     resp = await _run(wt_client, token, idx)
+    assert resp.status_code == 202, resp.text
+    assert dispatched == [idx]
+
+
+async def test_run_applies_the_pool_access_gate(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    dispatched,
+):
+    """A redrive runs the pool gate against the caller who redrives: the pool
+    ticket they submitted is refused with the submit's 403 while they are not
+    `admin` on its prep_sample's study, and redriven once they are."""
+    token, user_idx = regular_token
+    pool_idx, _, study_idx, owner_idx = pool_with_study_link
+    idx = await _seed_scoped_ticket(
+        wt_client,
+        postgres_pool,
+        action=user_audience_pool_action,
+        originator_idx=user_idx,
+        kind=ScopeTargetKind.SEQUENCED_POOL,
+        idx=pool_idx,
+        state=WorkTicketState.FAILED,
+    )
+    resp = await _run(wt_client, token, idx)
+    assert (resp.status_code, resp.json()["detail"]) == (
+        403,
+        _pool_refusal(pool_idx, no_study_answers=False),
+    )
+    assert dispatched == []
+
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=user_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
+    )
+    resp = await _run(wt_client, token, idx)
+    assert resp.status_code == 202, resp.text
+    assert dispatched == [idx]
+
+
+async def test_run_gates_the_redriving_caller_not_the_originator(
+    wt_client,
+    postgres_pool,
+    regular_token,
+    user_audience_pool_action,
+    pool_with_study_link,
+    dispatched,
+):
+    """A wet_lab_admin redrives a failed pool ticket that a `user` with no access to
+    its study originated: the gate asks about the wet_lab_admin, so it is redriven."""
+    _, user_idx = regular_token
+    pool_idx, _, _, _ = pool_with_study_link
+    wet_lab_token, _ = await _seed_wet_lab_admin_token(postgres_pool, wt_client)
+    idx = await _seed_scoped_ticket(
+        wt_client,
+        postgres_pool,
+        action=user_audience_pool_action,
+        originator_idx=user_idx,
+        kind=ScopeTargetKind.SEQUENCED_POOL,
+        idx=pool_idx,
+        state=WorkTicketState.FAILED,
+    )
+
+    resp = await _run(wt_client, wet_lab_token, idx)
+
     assert resp.status_code == 202, resp.text
     assert dispatched == [idx]
 

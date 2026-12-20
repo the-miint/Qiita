@@ -24,12 +24,15 @@ then its biosamples, then a preflight file, and then the submit is run.
 The preflight file comes from whoever prepped the run; for a legacy run, you
 build it from the legacy samplesheet with `qiita run-preflight convert-legacy`.
 Either way, Qiita can then automatically create and link the biosamples for its
-extraction blanks (step 4).
+extraction blanks and KatharoSeq positive controls (step 4).
 
 Examples use `https://qiita-miint.ucsd.edu/` — substitute your own site, its
-paths, and its protocol numbers. You need an account: sign-up is by invitation,
-and logging in goes through your site's identity provider, which has to give
-Qiita your email address.
+paths, and its protocol numbers. You need an account: on qiita-miint anyone can
+create one from the sign-in page that `qiita login` opens (step 0), and verify
+its email; if `qiita login` does not finish, run it again once the email is
+verified. Logging in
+goes through your site's identity provider, which has to give Qiita your email
+address.
 
 ## 0. Get the CLI and log in
 
@@ -249,11 +252,11 @@ terms, such as `feces`, `plasma`, `sea_water` or `control_blank`; `qiita biosamp
 list-terms` prints every one. A blank or other control is marked by a `control_*` term
 in it, which makes the biosample a control whatever its `host taxon id`.
 
-Extraction blanks need no biosample from this step if you prepare the preflight with
-`qiita run-preflight presubmit` in step 4 and the file has no other control type,
-because the command creates one for each blank that has none. Every other control
-type, and every row of the standard sample type, still needs a biosample: one
-created here, or an existing one linked to this study (step 4).
+Extraction blanks and KatharoSeq positive controls need no biosample from this step
+if you prepare the preflight with `qiita run-preflight presubmit` in step 4, because
+the command creates one for each such control that has none. Every row of the
+standard sample type still needs a biosample: one created here, or an existing one
+linked to this study (step 4).
 
 
 ### The report and the approval code
@@ -447,7 +450,8 @@ How you get the preflight file depends on the run:
 
 Either way, a `wet_lab_admin` then usually runs `qiita run-preflight presubmit` on
 the preflight file before the run is submitted. That command checks the file
-against Qiita, links or creates the biosamples for its extraction blanks, and
+against Qiita, links or creates the biosamples for its extraction blanks and
+KatharoSeq positive controls, and
 writes the identifiers it finds or creates into a copy of the file, which is the
 copy you submit (see "Prepare the preflight for submission" below, which also
 says when the command cannot be used).
@@ -456,7 +460,7 @@ says when the command cannot be used).
 
 | From the preflight file | Has to match |
 |---|---|
-| each row's `biosample_accession`, `biosample_export_entity_id` and `matrix_tube_id` | a biosample you created in step 3, or one that `qiita run-preflight presubmit` created for an extraction blank |
+| each row's `biosample_accession`, `biosample_export_entity_id` and `matrix_tube_id` | a biosample you created in step 3, or one that `qiita run-preflight presubmit` created for a control |
 | each row's project `bioproject_accession` and `study_export_entity_id` | a study you created in step 2 |
 | any extra projects on the plate (controls only) | further studies that row's biosample is already linked to, or that `qiita run-preflight presubmit` links it to |
 
@@ -480,8 +484,7 @@ Every project a row names must already be among its biosample's studies. A
 biosample starts out linked only to the study it was created in, so a biosample
 created for one project but named by a row under another, or a control that names
 several projects, needs a link to each of the others first. `qiita run-preflight
-presubmit` (below) makes the links an extraction blank needs to its plate's
-projects; you make every other link by hand:
+presubmit` (below) makes the links a control needs to its plate's projects; you make every other link by hand:
 
 ```bash
 qiita biosample link --study-export-id "$OTHER_STUDY_EXPORT_ID" --biosample-idx "$BIOSAMPLE_IDX"
@@ -573,20 +576,17 @@ or a `--project-study-export-id` names a project that is not in the CSV (for
 example, because of a typo in the name), the command lists every such project
 and writes no file. Correct the flags and run it again.
 
-The command does not set any biosample identifiers. If the file's only controls
-are extraction blanks, you do not need to set them yourself: running `qiita
-run-preflight presubmit` with `--check-legacy-sample-name` on the file fills them
-in for you, as long as the biosamples for its standard rows have been added to
-the Qiita database first (step 3), and each row's study has a field named
-`sample_name` whose values are unique within the study (see "Prepare the
-preflight for submission" below). A legacy run whose file has any other control
-type, such as a KatharoSeq positive control, is not yet supported for Qiita CLI
-users.
+The command does not set any biosample identifiers. You do not need to set them
+yourself: running `qiita run-preflight presubmit` with `--check-legacy-sample-name`
+on the file fills them in for you, as long as the biosamples for its standard rows
+have been added to the Qiita database first (step 3), and each row's study has a
+field named `sample_name` whose values are unique within the study (see "Prepare the
+preflight for submission" below).
 
 ### Prepare the preflight for submission
 
 Once the preflight file has its identifiers set, a `wet_lab_admin` (or above) can
-have Qiita check the file and fill in its extraction blanks, as shown below.
+have Qiita check the file and fill in its controls, as shown below.
 Note that for a file built from a legacy run with `qiita run-preflight
 convert-legacy`, only the project identifiers are set, so add
 `--check-legacy-sample-name` to the command below; it fills in the rows'
@@ -598,12 +598,14 @@ qiita run-preflight presubmit ./preflight.db --output ./preflight-with-export-id
 
 The command sends the file to Qiita, which, in one all-or-nothing step:
 
-- links each extraction blank whose identifiers name an existing, unretired
+- links each control whose identifiers name an existing, unretired
   biosample to the studies of all the projects on its plate, where that link is
   missing;
-- creates a biosample for each extraction blank that has no identifier, or only a
-  `matrix_tube_id` that no biosample has, linked to those studies and marked as a
-  blank, with the tube id if it had one;
+- creates a biosample for each extraction blank or KatharoSeq positive control that
+  has no identifier, or only a `matrix_tube_id` that no biosample has, linked to those
+  studies and marked as that control, with the tube id if it had one. A KatharoSeq
+  control's cell count and rack id stay in the preflight file, which Qiita keeps
+  with the pool;
 - checks that each row of the standard sample type names an existing biosample, and
   changes nothing in Qiita for it.
 
@@ -631,12 +633,8 @@ retired. None of these stops the command. `--output` must name a new file; the
 command does not overwrite anything, including the file you sent.
 
 If anything cannot be resolved — a project or biosample identifier that names
-nothing, a control type Qiita has no template for, two blanks to be created that
-share a `matrix_tube_id` — the command lists every problem and Qiita changes
-nothing. Only extraction blanks can be created this way. A file with any other
-control type, such as a KatharoSeq positive control, lists that control as a
-problem. A legacy run with such a file is not yet
-supported for Qiita CLI users (see "Building a preflight for a legacy run").
+nothing, two controls to be created that share a `matrix_tube_id` — the command
+lists every problem and Qiita changes nothing.
 
 A preflight built from a legacy samplesheet usually has no biosample identifier on
 its rows. With `--check-legacy-sample-name`, the command finds each such row's

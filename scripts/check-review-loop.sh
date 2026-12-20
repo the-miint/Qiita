@@ -11,7 +11,8 @@
 #
 # Passes when the 'no-agent-review' label is present, or when the description has a
 # "## Reviewer loop" section whose "Reviewed at:" line names one of the PR's own
-# commits, then names every commit the branch added after it, and whose four
+# commits, then names every commit the branch added after it, whose "Verified at"
+# line names a commit on the branch at or after the reviewed one, and whose four
 # ledger headings are present. It checks that the block is there, points at this
 # branch and accounts for every commit pushed since; it cannot check that the loop
 # was run.
@@ -121,6 +122,7 @@ tags_pr_number() {
 later=$(git rev-list --first-parent "${sha}..${head}" --not "$base")
 named=$(grep -oE "$sha_re" <<<"$line" || true)
 unnamed=()
+not_prose=()
 for commit in $later; do
     if git rev-parse --verify --quiet "${commit}^2" >/dev/null; then
         # Every parent but the first, so an octopus merge's third parent counts too.
@@ -133,15 +135,52 @@ for commit in $later; do
     for prefix in $named; do
         case "$commit" in "$prefix"*) found=1; break ;; esac
     done
-    [ "$found" -eq 1 ] || unnamed+=("${commit:0:8}")
+    if [ "$found" -eq 0 ]; then
+        unnamed+=("${commit:0:8}")
+        continue
+    fi
+    # A commit named instead of reviewed changes only Markdown. For a merge that means
+    # the commits it brings in and its own conflict resolution: `--cc` lists the files
+    # a merge's result changes beyond its parents, which a plain listing leaves out,
+    # for this merge and for any merge among the commits it brings in.
+    # NUL-delimited, so git does not quote a non-ASCII path.
+    if git rev-parse --verify --quiet "${commit}^2" >/dev/null; then
+        # shellcheck disable=SC2086 # $brought is a list of shas
+        files=$(git log --no-walk=unsorted --cc --format= --name-only -z $brought "$commit" \
+            | tr '\0' '\n') || exit 2
+    else
+        files=$(git diff-tree --no-commit-id --name-only -r -z "$commit" | tr '\0' '\n') \
+            || exit 2
+    fi
+    while IFS= read -r file; do
+        case "$file" in
+            '' | *.md) ;;
+            *) not_prose+=("${commit:0:8} (${file})"); break ;;
+        esac
+    done <<<"$files"
 done
+if [ "${#not_prose[@]}" -gt 0 ]; then
+    fail "commits named on the 'Reviewed at' line change more than Markdown: ${not_prose[*]}. Such a commit gets a round, and the sha moves."
+fi
 if [ "${#unnamed[@]}" -gt 0 ]; then
-    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. Run another round and move the sha, or name each one there (\"plus 1 later commit: <sha> <what it does>\")."
+    fail "commits after 'Reviewed at: ${sha}' are not named on that line: ${unnamed[*]}. A commit that changes more than Markdown gets another round, and the sha moves; name one that changes only Markdown there (\"plus 1 later commit: <sha> <what it does>\")."
 fi
 
-for heading in "Fixed:" "Declined:" "Deferred:" "Not probed:"; do
+for heading in "Verified at:" "Fixed:" "Declined:" "Deferred:" "Not probed:"; do
     grep -q "^- ${heading}" <<<"$section" \
         || fail "the Reviewer loop section has no '- ${heading}' line."
 done
+
+# "Verified at" names the commit the verification pass ran at. It is on this branch and
+# at or after the reviewed commit, since a later code commit moves both; a line that
+# names no commit fails the check.
+verified=$(sed -nE "s/^- Verified at:[[:space:]]*\`?(${sha_re}).*/\1/p" <<<"$section" | head -n1)
+[ -n "$verified" ] || fail "'- Verified at:' does not name a commit sha."
+git cat-file -e "${verified}^{commit}" 2>/dev/null \
+    || fail "'Verified at: ${verified}' is not a commit in this repository."
+git merge-base --is-ancestor "$verified" "$head" \
+    || fail "'Verified at: ${verified}' is not on this branch."
+git merge-base --is-ancestor "$sha" "$verified" \
+    || fail "'Verified at: ${verified}' is before 'Reviewed at: ${sha}'; run the verification pass at the reviewed commit or later."
 
 echo "Reviewer loop block present; reviewed at ${sha}, later commits named."

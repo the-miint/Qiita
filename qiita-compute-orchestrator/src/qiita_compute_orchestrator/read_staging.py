@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from enum import StrEnum
 from pathlib import Path
 
 import duckdb
@@ -65,6 +66,16 @@ def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) ->
     return max(1, usable // concurrency), threads
 
 
+class Mates(StrEnum):
+    """Which mates `write_read_parts` keeps. `KEEP`: every row as staged.
+    `PAIRS_ONLY`: only rows with a `sequence2`, renumbered densely in
+    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL."""
+
+    KEEP = "keep"
+    PAIRS_ONLY = "pairs_only"
+    DROP = "drop"
+
+
 def write_read_parts(
     intermediate_path: Path,
     prep_sample_idx: int,
@@ -75,6 +86,7 @@ def write_read_parts(
     threads: int,
     *,
     pooled: bool = False,
+    mates: Mates = Mates.KEEP,
 ) -> int:
     """Second pass: read the staged intermediate, assign the minted `sequence_idx`,
     and write the durable reads as `out_dir/part_*.parquet`, each part sorted by
@@ -82,12 +94,13 @@ def write_read_parts(
     parts.
 
     `sequence_idx_start` is the inclusive mint start. The prep_sample's 1-based row
-    index is the intermediate's own per-file `sequence_index`. A `pooled` intermediate
-    (golay_demux's) holds every prep_sample of a pool, numbered across all of them: it
-    is filtered to rows whose `prep_sample_idx` column is this one and renumbered with
-    `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The window is computed again for
-    each part, over the whole slice; a golay slice is one amplicon prep_sample's reads,
-    far under one part.
+    index is the intermediate's own per-file `sequence_index`, unless rows are
+    filtered out: a `pooled` intermediate (golay_demux's) holds every prep_sample of a
+    pool, numbered across all of them, and is filtered to rows whose `prep_sample_idx`
+    column is this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
+    counted and renumbered with `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The
+    window is computed again for each part, over `sequence_index` alone, and joined
+    back to the rows, so it never carries the reads' payload.
 
     Why parts rather than one sorted COPY: `COPY (... ORDER BY sequence_idx)` over the
     whole read set is a blocking sort of the full sequence+quality payload, tens of GB
@@ -108,18 +121,41 @@ def write_read_parts(
     is also the caller's retry sentinel (a prep_sample whose durable copy exists is
     skipped), so it must only ever appear whole."""
     source = str(intermediate_path)
+    conditions: list[str] = []
+    filter_params: list[object] = []
     if pooled:
-        relation = "(SELECT * FROM read_parquet(?) WHERE prep_sample_idx = ?)"
-        relation_params: list[object] = [source, prep_sample_idx]
-        local_index = "ROW_NUMBER() OVER (ORDER BY sequence_index)"
+        conditions.append("prep_sample_idx = ?")
+        filter_params.append(prep_sample_idx)
+    mate_columns = "sequence2, qual2"
+    match mates:
+        case Mates.KEEP:
+            pass
+        case Mates.PAIRS_ONLY:
+            conditions.append("sequence2 IS NOT NULL")
+        case Mates.DROP:
+            mate_columns = "NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2"
+        case _:
+            raise ValueError(f"unknown mates {mates!r}")
+    if conditions:
+        where = " AND ".join(conditions)
+        counted = f"(SELECT * FROM read_parquet(?) WHERE {where})"
+        counted_params = [source, *filter_params]
+        # Both sides of the join filter on `prep_sample_idx`, so each scan of a pooled
+        # intermediate prunes row groups on it.
+        relation = (
+            f"(SELECT r.*, k.local_index FROM {counted} r JOIN (SELECT sequence_index, "
+            "ROW_NUMBER() OVER (ORDER BY sequence_index) AS local_index "
+            f"FROM {counted}) k USING (sequence_index))"
+        )
+        relation_params = [*counted_params, *counted_params]
     else:
-        relation = "read_parquet(?)"
+        counted, counted_params = "read_parquet(?)", [source]
+        relation = "(SELECT *, sequence_index AS local_index FROM read_parquet(?))"
         relation_params = [source]
-        local_index = "sequence_index"
     with published(out_dir) as (partial_dir,):
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-            (count,) = conn.execute(f"SELECT count(*) FROM {relation}", relation_params).fetchone()
+            (count,) = conn.execute(f"SELECT count(*) FROM {counted}", counted_params).fetchone()
             if count == 0:
                 raise ValueError(f"no reads to write for prep_sample {prep_sample_idx}: {source}")
             rows_per_part = max(1, READ_PART_TARGET_BYTES // parquet_bytes_per_row(conn, source))
@@ -131,8 +167,8 @@ def write_read_parts(
                     "COPY ( SELECT "
                     "  ?::BIGINT AS prep_sample_idx,"
                     "  local_index + ? - 1 AS sequence_idx,"
-                    "  read_id, sequence1, qual1, sequence2, qual2 "
-                    f"FROM (SELECT *, {local_index} AS local_index FROM {relation}) "
+                    f"  read_id, sequence1, qual1, {mate_columns} "
+                    f"FROM {relation} "
                     "WHERE local_index BETWEEN ? AND ? "
                     "ORDER BY sequence_idx ) "
                     f"TO '{part}' ({PARQUET_OPTS_AT_REST})",

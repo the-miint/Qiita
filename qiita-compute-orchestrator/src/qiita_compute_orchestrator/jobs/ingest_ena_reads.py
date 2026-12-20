@@ -4,21 +4,23 @@ once. The archive-fetch analog of `ingest_reads`.
 
 Each run is fetched from the first source in `download_source` that has it (default SRA,
 then ENA): from SRA, miint's `read_ncbi_sra_sequences` by run accession; from ENA,
-`read_ena_sequences` over its FASTQs, plus a paired run's unpaired FASTQ, which it
-skips (`_stage_run_reads`). Either way every spot is stored, an unpaired one with
-`sequence2` NULL, in spot order, and the staged reads are checked against the ENA
-Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A run SRA cannot
-supply falls back to the next source: no object, a kind `read_ncbi_sra_sequences`
-refuses (cSRA, SRA Lite, consensus databases, unknown encodings), damage, a transient
-error that outlasted httpfs's retries (`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot
-and base counts that disagree with the ENA Portal's (`_check_portal_counts`);
-`_is_sra_supply_error` says which raised errors those are, and a run the Portal has no
-record of is refused by both sources before either is read (`_no_portal_record`). Each
-stored run is listed in `run_outcomes` with its source and the check that its reads
-passed or skipped (`IntegrityCheck`), kept beside its durable copy (`compute_read_source_path`) so a
-ticket retry that skips the run still reports it. Recorded before the run's read
-numbering is minted, it also keeps a retry of the ticket on the source the run's reads
-were numbered from (`_ReadSource`). A failed run's reason gives each source's answer.
+`read_ena_sequences` over its FASTQs. A run is stored all paired or all single-end,
+from either source (`_stores_pairs_only`), and the staged reads are checked against the
+ENA Portal's counts (`_check_portal_counts`). Run metadata stays on ENA. A run SRA
+cannot supply falls back to the next source: no object, a kind
+`read_ncbi_sra_sequences` refuses (cSRA, SRA Lite, consensus databases, unknown
+encodings), damage, a transient error that outlasted httpfs's retries
+(`MIINT_HTTP_RETRY_SETTINGS`), no reads, or spot and base counts that disagree with the
+ENA Portal's (`_check_portal_counts`); `_is_sra_supply_error` says which raised errors
+those are, and a run the Portal has no record of, answers for with rows that
+disagree, or gives a layout other than PAIRED or SINGLE, is refused by both sources
+before either is read (`_no_portal_record`, `_portal_rows_disagree`,
+`_checked_layout`). Each stored run is listed in `run_outcomes` with its source and
+the check that its reads passed or skipped (`IntegrityCheck`), kept beside its durable
+copy (`compute_read_source_path`) so a ticket retry that skips the run still reports
+it. Recorded before the run's read numbering is minted, it also keeps a retry of the
+ticket on the source the run's reads were numbered from (`_ReadSource`).
+A failed run's reason gives each source's answer.
 
 For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 `ena_run_map.parquet` roster, fetch that run's reads, mint a contiguous
@@ -26,9 +28,10 @@ For every `(prep_sample_idx, ena_run_accession)` in the runner-staged
 the same mint-then-sort-and-assign pipeline as `ingest_reads` (`..read_staging`).
 Two-write-target and idempotent/re-runnable semantics are identical too.
 
-A run whose fetch fails permanently (a 404, a format error, no sequence data, zero
-reads) does not fail the pool when another run was stored: it is listed in the
-`run_outcomes` JSON for `persist-ena-run-outcomes` and the rest land. Any
+A run whose fetch fails permanently (a 404, a format error, a FASTQ URL that does not
+serve gzip, no sequence data, zero reads, zero read pairs) does not fail the pool when
+another run was stored: it is listed in the `run_outcomes` JSON for
+`persist-ena-run-outcomes` and the rest land. Any
 transient failure fails the step so the ticket retries; on its last attempt
 (`final_attempt`) the stored runs land and the transient failures are listed too. Any
 unrecognized error (OOM, local staging), or no run stored, fails the step.
@@ -41,21 +44,19 @@ Gotchas specific to the SRA source:
   the job's own environment, where miint reads it, so it fires exactly where miint's
   ENA reads go to the stand-in.
 
-The Portal's counts are read once per attempt, in one read for every run still to fetch,
-before any run is fetched (`_runs_portal_counts`). A failure to read them fails each run still to
-fetch as an ENA failure would, without falling back: ENA's FASTQs are found through the
+The Portal's record of each run is read once per attempt, in one read for every run still
+to fetch, before any run is fetched (`_portal_runs`). A failure to read it fails each run
+still to fetch as an ENA failure would, without falling back: ENA's FASTQs are found through the
 same Portal.
 
 Gotchas specific to the ENA source:
-- md5 verification is miint's for the FASTQs it reads, and this job's for the unpaired
-  FASTQ it adds (`_download_verified`): `read_ena_sequences`'s
-  `verify_md5` defaults to true
+- md5 verification is miint's: `read_ena_sequences`'s `verify_md5` defaults to true
   (https://the-miint.github.io/duckdb-miint/insdc_ena/) and a single-run scan
   raises `duckdb.IOException` naming the md5 mismatch, which
   `_classify_ena_fetch_error` classifies retriable (a truncated transfer and a
   bad digest are indistinguishable; `max_retries` bounds it per ticket). A file miint
   reads without the check is stored, and the run recorded `fastq_md5_skipped`
-  (`_md5_skipped`).
+  (`_md5_skipped`), except in the copy that `_is_uncompared_ena_copy` names.
 - One DuckDB connection per run, each its own in-memory database, so
   `apply_duckdb_settings` gives every concurrent run its own per-slot memory limit
   and threads, and each run gets its own DuckDB HTTP retry quota (see
@@ -74,16 +75,13 @@ Gotchas specific to the ENA source:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
-import re
 import sys
-import time
 from pathlib import Path
+from typing import NamedTuple
 
 import duckdb
-import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from qiita_common.api_paths import compute_read_source_path, compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind
@@ -107,7 +105,6 @@ from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
 from ..miint import (
-    MIINT_HTTP_RETRY_SETTINGS,
     PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
@@ -115,7 +112,13 @@ from ..miint import (
     open_miint_conn,
 )
 from ..publish import published
-from ..read_staging import link_read_parts, per_slot_caps, read_roster_parquet, write_read_parts
+from ..read_staging import (
+    Mates,
+    link_read_parts,
+    per_slot_caps,
+    read_roster_parquet,
+    write_read_parts,
+)
 from ..sequence_range_retry import (
     mint_or_reuse_sequence_range,
     range_refusal,
@@ -157,7 +160,10 @@ _REASON_LISTED_ITEMS = 20
 # Prefix of the transient-fetch reason; the live e2e test keys its skip on it.
 TRANSIENT_FETCH_ERROR_TEXT = "transient fetch error"
 
-_PERMANENT_ERROR_MARKERS = ("malformed", "invalid fastq", "no sequence data")
+# "is not gzip data": miint's stable marker for a FASTQ URL answered with a page or an
+# empty body, which needs ENA's side to change
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
+_PERMANENT_ERROR_MARKERS = ("malformed", "invalid fastq", "no sequence data", "is not gzip data")
 # ENA's own words when it answers a search with HTTP 200 but stops writing the
 # results; miint quotes them when the answer survives its retries
 # (duckdb-miint#310).
@@ -171,8 +177,7 @@ _ENA_INCOMPLETE_ANSWER_MARKER = "not all results may have been written"
 _ENA_UNREQUESTED_RUN_MARKER = "matches no requested run"
 # miint's error for a scan of one run that failed mid-stream.
 _EVERY_RUN_FAILED_MARKER = "every run failed"
-# miint's wording for a gzip that ends early, whichever transport read it; it also covers a
-# response that isn't gzip at all (duckdb-miint#460).
+# miint's wording for a gzip that ends early, whichever transport read it.
 _GZIP_TRUNCATED_MARKER = "gzip stream truncated before end marker"
 # The reason for a run whose data is partial (`_classify_ena_fetch_error`).
 _PARTIAL_RUN_TEXT = "its data is partial; refusing to register an incomplete read set"
@@ -223,11 +228,11 @@ class _ReadSource(BaseModel):
     Written before the run's read numbering is minted, so that once it is, a retry of
     the same ticket asks only `outcome.reads_source` (`_pinned_source`): the numbering
     covers that source's count, and another source's copy of the run can hold a
-    different number of reads (docs/runbooks/ena-import.md, "Which reads a run
-    stores"), which `mint_or_reuse_sequence_range` refuses. A record another ticket
-    wrote does not limit which sources this ticket asks: whether this ticket may number
-    the run is the control plane's call. Written whole (`_write_read_source`), like the
-    durable copy."""
+    different number of reads (docs/runbooks/ena-import.md, "A retry keeps the source
+    a run's reads were numbered from"), which `mint_or_reuse_sequence_range` refuses. A
+    record another ticket wrote does not limit which sources this ticket asks: whether
+    this ticket may number the run is the control plane's call. Written whole
+    (`_write_read_source`), like the durable copy."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -310,9 +315,16 @@ class _RunFetchFailure(Exception):
 
 class _SourceRefused(Exception):
     """A source answered, but with reads this step will not store from it: counts that
-    disagree with the Portal, a Portal with no record of the run or with rows for it that
-    disagree, or an unpaired FASTQ that cannot be verified or put in spot order. The
-    message names the run and says why."""
+    disagree with the Portal, or a Portal with no record of the run or with rows
+    for it that disagree. The message names the run and says why."""
+
+
+def _portal_read_counts(spots: int, paired: int) -> set[int]:
+    """The Portal `read_count` values that agree with a run of `spots` spots, of which
+    `paired` have a mate: the spot count or, for a run with pairs, the read count, since
+    ENA counts reads for some paired runs submitted to it (ERR13302205: `read_count`
+    216,058, NCBI's 108,029 spots, equal bases)."""
+    return {spots, spots + paired}
 
 
 def _check_portal_counts(
@@ -327,16 +339,14 @@ def _check_portal_counts(
     `(read_count, base_count)`. False when there is nothing to compare: the Portal
     reports no reads for the run (an NCBI run ENA lacks, such as SRR32306058).
     Otherwise True when both comparisons agree, and `_SourceRefused` when either does
-    not. `read_count` must be the spot count or, for a run with pairs, the read count,
-    since ENA counts reads for some paired runs submitted to it (ERR13302205:
-    `read_count` 216,058, NCBI's 108,029 spots, equal bases). `base_count` must equal
+    not. `read_count` must be one of `_portal_read_counts`. `base_count` must equal
     the bases, unless the Portal reports none (0 or missing, as for SRR18371024, whose
     `read_count` is 907,765); then only the read count is compared. A Portal with no
     record of the run refuses both sources before either is read (`_no_portal_record`)."""
     read_count, base_count = portal
     if not read_count:
         return False
-    if (not base_count or base_count == bases) and read_count in {spots, spots + paired}:
+    if (not base_count or base_count == bases) and read_count in _portal_read_counts(spots, paired):
         return True
     raise _SourceRefused(
         f"{source.name} run {run_accession}: {spots} spots ({paired} paired) and {bases} "
@@ -368,40 +378,165 @@ def _no_portal_record(source: DownloadSource, run_accession: str) -> _SourceRefu
     )
 
 
-def _portal_rows_disagree(
-    source: DownloadSource, run_accession: str, answers: list[tuple[int | None, int | None]]
+class _PortalRun(NamedTuple):
+    """The ENA Portal's record of a run: its counts, its `library_layout`, how many
+    FASTQs its `fastq_ftp` lists, and how many of the files miint reads have no
+    `fastq_md5` digest (`_unchecked_fastqs`)."""
+
+    read_count: int | None
+    base_count: int | None
+    library_layout: str | None
+    fastq_files: int
+    unchecked_fastqs: int
+
+
+_PAIRED = "PAIRED"
+_LAYOUTS = (_PAIRED, "SINGLE")
+
+
+def _checked_layout(source: DownloadSource, run_accession: str, layout: str | None) -> str:
+    """The run's Portal `library_layout`, one of `_LAYOUTS` exactly. Raises
+    `_SourceRefused` for any other value, a different case included: the layout decides
+    which reads are stored (`_stores_pairs_only`) and which files miint reads
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences), so a value
+    other than the two that the Portal gives is named rather than guessed at. miint
+    compares the layout case-sensitively (probed 2026-12-18: a run whose layout is
+    `paired` had only the first of its three files read), which its docs gain in
+    duckdb-miint#595."""
+    if layout in _LAYOUTS:
+        return layout
+    raise _SourceRefused(
+        f"{source.name} run {run_accession}: the ENA Portal gives library_layout "
+        f"{layout!r}, neither {' nor '.join(_LAYOUTS)}, so its {source.name} copy was not read"
+    )
+
+
+def _is_uncompared_ena_copy(source: DownloadSource, layout: str, portal: _PortalRun) -> bool:
+    """Whether `source`'s copy of the run is stored without comparing it with the
+    Portal's counts: ENA's copy of a PAIRED run whose Portal record lists more than two
+    FASTQs. Such a copy is never compared.
+
+    ENA's third file, `<run>.fastq.gz`, holds the run's unpaired spots. The Portal's
+    `read_count` and `base_count` include them, but a PAIRED run stores only its pairs
+    (`_stores_pairs_only`), and `read_ena_sequences` does not read that file (which
+    files it reads: https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences).
+    Reading it would download spots the run never keeps only to count them, so ENA's
+    pairs have no count to be compared with. SRA's copy, which holds every spot, is
+    compared, and is tried first by default. Such a copy whose md5s go unchecked is
+    refused (`_unchecked_uncompared_copy`)."""
+    return source is DownloadSource.ENA and layout == _PAIRED and portal.fastq_files > 2
+
+
+def _unchecked_uncompared_copy(
+    run_accession: str, portal: _PortalRun, unchecked: str, *, suggest_sra: bool
 ) -> _SourceRefused:
-    """A source's refusal of a run for which the Portal answers with differing counts: either
+    """ENA's refusal of the copy that `_is_uncompared_ena_copy` names when its md5s go
+    unchecked; `unchecked` says how. That copy's only check is miint's md5 of each
+    file, which shows the files are the ones ENA published, not that they hold every
+    pair: read without it, the copy would have no check at all. `execute` refuses the
+    copy before any file is fetched when the Portal's record leaves a file miint reads
+    without a digest to check (`_unchecked_fastqs`), and after the read when miint
+    reports any other skip (`_md5_skipped`). `suggest_sra` adds the next step of naming
+    SRA in the ticket."""
+    next_step = (
+        f" Adding {DownloadSource.SRA} to the ticket's download_source lets SRA's copy be "
+        "tried; SRA's copy is compared with the Portal's counts."
+        if suggest_sra
+        else ""
+    )
+    return _SourceRefused(
+        f"ENA run {run_accession}: the ENA Portal lists {portal.fastq_files} FASTQs for "
+        f"this run. ENA's copy of the run's pairs "
+        f"cannot be compared with the Portal's read and base counts, and {unchecked}. "
+        f"ENA's copy was not stored.{next_step}"
+    )
+
+
+def _portal_rows_disagree(
+    source: DownloadSource, run_accession: str, answers: list[_PortalRun]
+) -> _SourceRefused:
+    """A source's refusal of a run for which the Portal answers with differing rows: either
     could be the one its reads are checked against, and taking one would let the
     answer's row order decide, so neither is."""
-    stated = "; ".join(f"read_count {r} and base_count {b}" for r, b in answers)
+    stated = "; ".join(
+        f"read_count {a.read_count} and base_count {a.base_count}, "
+        f"library_layout {a.library_layout}, {a.fastq_files} FASTQs, "
+        f"no fastq_md5 digest for {a.unchecked_fastqs} of the files miint reads"
+        for a in answers
+    )
     return _SourceRefused(
         f"{source.name} run {run_accession}: the ENA Portal answers with rows that "
         f"disagree ({stated}), so its {source.name} copy was not read"
     )
 
 
-def _runs_portal_counts(
-    run_accessions: list[str],
-) -> dict[str, list[tuple[int | None, int | None]]]:
-    """The ENA Portal's distinct `(read_count, base_count)` answers for each of
-    `run_accessions` it has a record of, by run accession, in one `read_ena` call, which
-    miint searches in batches of runs (https://the-miint.github.io/duckdb-miint/insdc_ena/),
-    on a connection of its own. Identical rows for a run are one answer; more than one
-    answer is `_portal_rows_disagree`. Raises `duckdb.Error` when the Portal cannot be
-    read."""
+def _portal_runs(run_accessions: list[str]) -> dict[str, list[_PortalRun]]:
+    """The ENA Portal's distinct records of each of `run_accessions` it has a record of,
+    by run accession, in one `read_ena` call, which miint searches in batches of runs
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/), on a connection of its own.
+    Identical rows for a run are one answer; more than one answer is
+    `_portal_rows_disagree`. Raises `duckdb.Error` when the Portal cannot be read."""
     with open_miint_conn() as conn:
         rows = conn.execute(
-            "SELECT run_accession, read_count, base_count "
-            "FROM read_ena(?, fields => 'run_accession,read_count,base_count')",
+            "SELECT run_accession, read_count, base_count, library_layout, fastq_ftp, "
+            "fastq_md5 FROM read_ena(?, "
+            "fields => 'run_accession,read_count,base_count,library_layout,fastq_ftp,fastq_md5')",
             [run_accessions],
         ).fetchall()
-    answers: dict[str, list[tuple[int | None, int | None]]] = {}
-    for run, read_count, base_count in rows:
+    answers: dict[str, list[_PortalRun]] = {}
+    for run, read_count, base_count, layout, fastq_ftp, fastq_md5 in rows:
+        urls = fastq_ftp or []
+        answer = _PortalRun(
+            read_count,
+            base_count,
+            layout,
+            len(urls),
+            _unchecked_fastqs(layout, urls, fastq_md5 or []),
+        )
         run_answers = answers.setdefault(run, [])
-        if (read_count, base_count) not in run_answers:
-            run_answers.append((read_count, base_count))
+        if answer not in run_answers:
+            run_answers.append(answer)
     return answers
+
+
+def _unchecked_fastqs(layout: str | None, urls: list[str], fastq_md5: list[str]) -> int:
+    """Counts the files `read_ena_sequences` reads of a run that have no digest to check.
+    `urls` is the run's Portal `fastq_ftp`, and `fastq_md5` pairs with it by position.
+    miint reads the first file, or the first two of a PAIRED run, after picking the
+    `_1.fast`/`_2.fast` files of a PAIRED run listing more than two when exactly two
+    match (https://the-miint.github.io/duckdb-miint/insdc_ena/#read-ena-sequences). It
+    keeps the digests at the picked files' positions, checks no file when the digests
+    kept do not number one per file kept, and otherwise skips each file whose digest is
+    empty; duckdb-miint#595 adds this to its docs. So an empty digest on the third
+    FASTQ of a PAIRED run leaves both files it reads checked."""
+    digests = list(fastq_md5)
+    if layout == _PAIRED and len(urls) > 2:
+        mates = [i for i, u in enumerate(urls) if "_1.fast" in u or "_2.fast" in u]
+        if len(mates) == 2:
+            urls = [urls[i] for i in mates]
+            digests = [digests[i] for i in mates if i < len(digests)]
+    read = urls[: 2 if layout == _PAIRED else 1]
+    if len(digests) != len(urls):
+        return len(read)
+    return sum(1 for d in digests[: len(read)] if not d)
+
+
+def _stores_pairs_only(library_layout: str, spots: int, paired: int) -> bool:
+    """Whether a run stores only its pairs, of the `spots` its source returned, `paired`
+    of them with a mate. Otherwise it stores every spot single-end, mates dropped.
+
+    The rest of the system assumes a prep_sample is all single-end or all paired (a
+    sharded alignment refuses a mixed batch), and SRA's `split_3` returns a run's
+    unpaired spots beside its pairs, with `sequence2` NULL. A run the Portal calls
+    PAIRED stores its pairs. A SINGLE run, the only other layout read
+    (`_checked_layout`), stores them only when they outnumber its unpaired spots: the
+    Portal calls some runs SINGLE whose FASTQs hold mostly pairs (SRR30783722; 85 of
+    20,000 Illumina SINGLE runs made public since 2025-06-01 list three FASTQs, probed
+    2026-12-16), and others SINGLE whose few pairs would leave most spots behind.
+    Storing such a run single-end keeps every spot and the source's numbering."""
+    if library_layout == _PAIRED:
+        return True
+    return paired > spots - paired
 
 
 def _stage_run_reads_sra(
@@ -436,60 +571,21 @@ def _stage_run_reads(
     threads: int,
 ) -> bool:
     """Fetch one ENA run's reads into a transient intermediate Parquet at
-    `intermediate_path`, on connections of its own (see module docstring). Returns
-    whether miint skipped the md5 check of any file it read (`_md5_skipped`).
-
-    `read_ena_sequences` reads the run's FASTQs, except that for a paired run it was
-    observed to read only `_1`/`_2` and skip any other file the Portal lists, which
-    holds the run's unpaired spots; upstream does not document it (duckdb-miint#529).
-    Those files are
-    downloaded and checked against their `fastq_md5` here (`_skipped_fastqs`,
-    `_download_verified`) and merged in (`_merge_unpaired`), so ENA stores every spot,
-    as SRA's `split_3` does.
-
-    The explicit 6-column projection drops the `comment`/`*_accession` columns
-    the caller already knows from the roster/scope.
-
-    Raises `duckdb.Error` on a transport/format failure (caller classifies via
-    `_classify_ena_fetch_error`), and `_SourceRefused` when a skipped file cannot be
-    verified or merged."""
+    `intermediate_path`, on a connection of its own (see module docstring). Returns
+    whether miint skipped the md5 check of any file it read (`_md5_skipped`). The
+    explicit 6-column projection drops the `comment`/`*_accession` columns the caller
+    already knows from the roster/scope. Raises `duckdb.Error` on a transport/format
+    failure (caller classifies via `_classify_ena_fetch_error`)."""
     intermediate = validate_parquet_path(intermediate_path)
     with open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        # First, so a skipped file that cannot be verified refuses ENA before the pairs
-        # are downloaded.
-        files = conn.execute(
-            "SELECT library_layout, fastq_ftp, fastq_md5 FROM read_ena(?, "
-            "fields => 'run_accession,library_layout,fastq_ftp,fastq_md5')",
-            [run_accession],
-        ).fetchone()
-        if files is None:
-            raise _no_portal_record(DownloadSource.ENA, run_accession)
-        skipped = _skipped_fastqs(run_accession, *files)
         conn.execute(
             "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
             "FROM read_ena_sequences(?, download_method => ?) ) "
             f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
             [run_accession, download_method],
         )
-        md5_skipped = _md5_skipped(conn, run_accession)
-    if not skipped:
-        return md5_skipped
-    pairs = intermediate_path.with_name(f"_pairs_{intermediate_path.name}")
-    os.replace(intermediate_path, pairs)
-    duckdb_tmp.mkdir(parents=True, exist_ok=True)
-    downloaded = [duckdb_tmp / f"_unpaired_{i}.fastq.gz" for i in range(len(skipped))]
-    try:
-        for (url, md5), dest in zip(skipped, downloaded, strict=True):
-            _download_verified(url, md5, dest)
-        _merge_unpaired(
-            run_accession, pairs, downloaded, intermediate_path, duckdb_tmp, memory_gb, threads
-        )
-        return md5_skipped
-    finally:
-        pairs.unlink(missing_ok=True)
-        for dest in downloaded:
-            dest.unlink(missing_ok=True)
+        return _md5_skipped(conn, run_accession)
 
 
 # The text miint writes to `miint_warnings()` for each file of a run that
@@ -509,166 +605,6 @@ def _md5_skipped(conn: duckdb.DuckDBPyConnection, run_accession: str) -> bool:
         [_MD5_SKIPPED_WARNING.format(run=run_accession)],
     ).fetchone()
     return bool(found)
-
-
-def _skipped_fastqs(
-    run_accession: str, layout: str | None, urls: list[str] | None, md5s: list[str] | None
-) -> list[tuple[str, str]]:
-    """`(URL, fastq_md5)` of each FASTQ the Portal lists for the run that
-    `read_ena_sequences` does not read: for a PAIRED run listing more than two files of
-    which exactly two are `_1`/`_2`, the others. The rule and the URL form (`https://`
-    before a bare host path, `ftp://` replaced, an http(s) URL kept) follow miint's
-    observed behavior (duckdb-miint#529). Two differences from it, both because these
-    reads would
-    otherwise go unchecked: where miint reads a run whose `fastq_md5` list does not
-    match its files without md5 checks, this refuses ENA's copy (`_SourceRefused`), as
-    it does for a skipped file with no `fastq_md5`; and the file is downloaded over
-    http whatever `download_method` says, the only transport this environment
-    supports."""
-    urls, md5s = list(urls or []), list(md5s or [])
-    if layout != "PAIRED" or len(urls) <= 2:
-        return []
-    mates = [u for u in urls if "_1.fast" in u or "_2.fast" in u]
-    if len(mates) != 2:
-        return []
-    if len(md5s) != len(urls):
-        raise _SourceRefused(
-            f"ENA run {run_accession}: the Portal lists {len(urls)} FASTQs and "
-            f"{len(md5s)} fastq_md5 values, so its unpaired FASTQ cannot be verified"
-        )
-    skipped = []
-    for url, md5 in zip(urls, md5s, strict=True):
-        if url in mates:
-            continue
-        if not md5:
-            raise _SourceRefused(
-                f"ENA run {run_accession}: the Portal lists no fastq_md5 for {url}, so its "
-                "unpaired spots cannot be verified"
-            )
-        if not url.startswith(("http://", "https://")):
-            url = "https://" + url.removeprefix("ftp://")
-        skipped.append((url, md5))
-    return skipped
-
-
-# A skipped FASTQ's download retries as miint's own FASTQ reads do (`MIINT_HTTP_RETRY_SETTINGS`,
-# whose comment has the measurements), with a deterministic wait: the setting's base,
-# doubled per retry, capped at DuckDB's 20 s.
-_DOWNLOAD_RETRIES = int(MIINT_HTTP_RETRY_SETTINGS["http_retries"])
-_DOWNLOAD_WAIT_CAP_S = 20.0
-
-
-def _download_wait_s(retry: int) -> float:
-    """Seconds to wait before retry number `retry` (1-based) of a skipped FASTQ."""
-    base = int(MIINT_HTTP_RETRY_SETTINGS["http_retry_wait_ms"]) / 1000
-    backoff = float(MIINT_HTTP_RETRY_SETTINGS["http_retry_backoff"])
-    return min(base * backoff ** (retry - 1), _DOWNLOAD_WAIT_CAP_S)
-
-
-def _download_verified(url: str, md5: str, dest: Path) -> None:
-    """Download `url` to `dest`, checking the bytes as stored (not decoded) against
-    `md5` as they arrive. `dest` appears only once they matched: the bytes go to a
-    partial file, renamed on success and removed otherwise.
-
-    Raises `duckdb.HTTPException` with `status_code` set (0 when no response came), as
-    httpfs and miint's ENA client do, so `_classify_ena_fetch_error` classifies it like
-    any ENA fetch; and `duckdb.IOException` naming the md5 mismatch, as miint raises
-    for one."""
-    with published(dest) as (partial,):
-        for attempt in range(1, _DOWNLOAD_RETRIES + 2):
-            digest = hashlib.md5(usedforsecurity=False)
-            status = 200
-            try:
-                with (
-                    httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as resp,
-                    partial.open("wb") as out,
-                ):
-                    status = resp.status_code
-                    if status == 200:
-                        for chunk in resp.iter_raw():
-                            digest.update(chunk)
-                            out.write(chunk)
-            except httpx.RequestError as exc:
-                status = 0
-                reason = f"request failed ({type(exc).__name__}: {exc})"
-            else:
-                reason = f"HTTP {status}"
-            if status == 200:
-                if digest.hexdigest() != md5:
-                    raise duckdb.IOException(
-                        f"{url}: md5 mismatch: ENA's fastq_md5 is {md5}, the downloaded "
-                        f"bytes' is {digest.hexdigest()}"
-                    )
-                return
-            error = duckdb.HTTPException(f"GET {url} failed: {reason}")
-            error.status_code = status
-            if attempt > _DOWNLOAD_RETRIES or not (status == 0 or is_transient_http_status(status)):
-                raise error
-            time.sleep(_download_wait_s(attempt))
-
-
-def _merge_unpaired(
-    run_accession: str,
-    pairs_path: Path,
-    unpaired: list[Path],
-    intermediate_path: Path,
-    duckdb_tmp: Path,
-    memory_gb: int,
-    threads: int,
-) -> None:
-    """Write the pairs staged at `pairs_path` and the unpaired spots in the `unpaired`
-    FASTQs (with `sequence2` NULL) to `intermediate_path` in one COPY, numbering
-    `sequence_index` in spot order. The unpaired FASTQs are the
-    ones `read_ena_sequences` skips (duckdb-miint#529).
-
-    `read_ncbi_sra_sequences` returns spots in order
-    (https://the-miint.github.io/duckdb-miint/insdc_ncbi/#read-sra-runs), so numbering by
-    the spot number in `<run>.<spot>` gives SRA's rows SRA's `sequence_index`. The
-    check reads only the read ids (the pairs' `read_id` column and the unpaired
-    FASTQs). When the spots are exactly 1..N, each spot is its own `sequence_index`
-    and the COPY does not order the rows: an intermediate's row order is not part of
-    its shape, only its `sequence_index`. Other spot numbers are numbered densely in
-    spot order, which sorts the run.
-    Raises `_SourceRefused` when a read is not named `<run>.<spot>` or a spot comes
-    twice: the order could not then be rebuilt."""
-    pairs = validate_parquet_path(pairs_path)
-    intermediate = validate_parquet_path(intermediate_path)
-    spot = "TRY_CAST(NULLIF(regexp_extract(read_id, ?, 1), '') AS BIGINT)"
-    params = [[str(p) for p in unpaired], f"^{re.escape(run_accession)}\\.([0-9]+)$"]
-    with open_miint_conn() as conn:
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        unnamed, repeated, example, from_one_to_n = conn.execute(
-            f"WITH ids AS (SELECT read_id FROM read_parquet('{pairs}')"
-            " UNION ALL SELECT read_id FROM read_fastx(?)"
-            f"), spotted AS (SELECT read_id, {spot} AS spot FROM ids) "
-            "SELECT count(*) - count(spot), count(spot) - count(DISTINCT spot), "
-            "min(read_id) FILTER (WHERE spot IS NULL), "
-            "min(spot) = 1 AND max(spot) = count(spot) FROM spotted",
-            params,
-        ).fetchone()
-        problems = []
-        if unnamed:
-            problems.append(
-                f"{unnamed} read(s) not named {run_accession}.<spot> (such as {example!r})"
-            )
-        if repeated:
-            problems.append(f"{repeated} spot(s) named twice")
-        if problems:
-            raise _SourceRefused(
-                f"ENA run {run_accession}: its unpaired spots cannot be put in spot order: "
-                + " and ".join(problems)
-            )
-        index = "spot" if from_one_to_n else "row_number() OVER (ORDER BY spot)"
-        conn.execute(
-            "COPY ( WITH reads AS ("
-            f" SELECT read_id, sequence1, qual1, sequence2, qual2 FROM read_parquet('{pairs}')"
-            " UNION ALL"
-            " SELECT read_id, sequence1, qual1, NULL, NULL FROM read_fastx(?)"
-            f"), spotted AS (SELECT *, {spot} AS spot FROM reads) "
-            f"SELECT {index} AS sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
-            f"FROM spotted ) TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
-            params,
-        )
 
 
 def _is_unavailable(exc: BaseException) -> bool:
@@ -694,7 +630,7 @@ def _classify_ena_fetch_error(
     run_accession: str, exc: duckdb.Error, *, step_name: str
 ) -> BackendFailure:
     """Classify a raised `duckdb.Error` from ENA: `_stage_run_reads`, or the Portal
-    read `_runs_portal_counts` makes. Retriable: a network-shaped error, a transient or
+    read `_portal_runs` makes. Retriable: a network-shaped error, a transient or
     zero HTTP status, ENA's incomplete answer, a Portal answer naming a run not searched
     for, a mid-stream failure, an md5 mismatch, a truncated gzip. Anything else is
     BAD_INPUT, which `_is_permanent_fetch_error` then narrows to the recognized bad
@@ -750,9 +686,8 @@ def _classify_ena_fetch_error(
             stage=WorkTicketFailureStage.STEP_RUN,
             step_name=step_name,
             reason=(
-                f"ENA run {run_accession}: gzip ended before its end marker (download "
-                f"incomplete, or ENA serves no file at that URL). If it keeps failing, "
-                f"check the run's file on ENA ({type(exc).__name__}): {exc}"
+                f"ENA run {run_accession}: gzip ended before its end marker "
+                f"({type(exc).__name__}): {exc}"
             ),
         )
     return BackendFailure(
@@ -814,16 +749,19 @@ def _refusal_failure(exc: _SourceRefused) -> BackendFailure:
     )
 
 
-def _zero_reads_failure(source: DownloadSource, run_accession: str, prep_sample_idx: int):
-    """A run that came back with no reads: anomalous for an archived run (unlike a
+def _zero_reads_failure(
+    source: DownloadSource, run_accession: str, prep_sample_idx: int, pairs_only: bool
+):
+    """A run that came back with nothing to store: anomalous for an archived run (unlike a
     legitimately empty demux well), so it is that source's failure, never stored."""
+    reads = "read pairs" if pairs_only else "reads"
     return BackendFailure(
         kind=FailureKind.BAD_INPUT,
         stage=WorkTicketFailureStage.STEP_RUN,
         step_name=YAML_STEP_NAME,
         reason=(
             f"{source.name} run {run_accession} (prep_sample {prep_sample_idx}) "
-            "produced zero reads -- refusing to silently register an empty read set"
+            f"produced zero {reads} -- refusing to silently register an empty read set"
         ),
     )
 
@@ -867,7 +805,8 @@ def _is_scannable_run(accession: str) -> bool:
 
 
 def _is_permanent_fetch_error(exc: duckdb.Error) -> bool:
-    """True for a raised error naming a bad run: a 404, a format error, no data."""
+    """True for a raised error naming a bad run: a 404, a format error, no data, a
+    response that is not gzip."""
     text = str(exc).lower()
     return getattr(exc, "status_code", None) == 404 or any(
         marker in text for marker in _PERMANENT_ERROR_MARKERS
@@ -915,6 +854,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         )
 
     sources = _sources_to_try(inputs.download_source)
+    # Naming SRA helps only where `_sources_to_try` would keep it.
+    suggest_sra = DownloadSource.SRA not in inputs.download_source and (
+        DownloadSource.SRA in _sources_to_try((*inputs.download_source, DownloadSource.SRA))
+    )
 
     workspace.mkdir(parents=True, exist_ok=True)
     # register-files maps the `read/` subdir's part files -> the `read` table.
@@ -938,21 +881,20 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # each Portal search can fail transiently, and a failed one fails the runs that it
     # named and retries the ticket, so fewer searches mean fewer lost attempts. Searched one
     # run at a time from the compute nodes (December 2026), a search took 0.6 to 220 s. A
-    # run that an earlier attempt stored (`_process_run`'s fast path) needs no counts, so it
-    # is not searched and no Portal error can fail it; with every run stored there is no
-    # read. A
-    # recognized ENA failure is recorded against each run searched; any other error fails
-    # the step here.
+    # run that an earlier attempt stored (`_process_run`'s fast path) needs no Portal record,
+    # so it is not searched and no Portal error can fail it; with every run stored there is
+    # no read. A recognized ENA failure is recorded against each run searched; any other
+    # error fails the step here.
     to_fetch = [
         acc
         for psi, acc in roster
         if not compute_reads_staging_path(inputs.reads_staging_root, psi).exists()
     ]
-    portal_counts: dict[str, list[tuple[int | None, int | None]]] = {}
+    portal_runs: dict[str, list[_PortalRun]] = {}
     portal_failures: dict[str, BackendFailure] = {}
     if to_fetch:
         try:
-            portal_counts = await asyncio.to_thread(_runs_portal_counts, to_fetch)
+            portal_runs = await asyncio.to_thread(_portal_runs, to_fetch)
         except duckdb.Error as exc:
             portal_failures = {acc: _ena_failure_or_raise(acc, exc) for acc in to_fetch}
 
@@ -962,14 +904,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         intermediate: Path,
         run_tmp: Path,
         run_sources: tuple[DownloadSource, ...],
-    ) -> tuple[int, DownloadSource, IntegrityCheck]:
+    ) -> tuple[int, DownloadSource, IntegrityCheck, Mates]:
         """Stage the run's reads from the first of `run_sources` that supplies them,
-        each checked against the Portal's counts (`_check_portal_counts`). Raises
-        `_RunFetchFailure` when none does, and an unrecognized error as is."""
+        each checked against the Portal's counts (`_check_portal_counts`). Returns the
+        count to store, the source, its check, and the mates kept
+        (`_stores_pairs_only`). Raises `_RunFetchFailure` when no source supplies the run, and
+        an unrecognized error as is."""
         if run_accession in portal_failures:
             # The Portal's failure, not a source's: no fallback (module docstring).
             raise _RunFetchFailure(portal_failures[run_accession])
-        answers = portal_counts.get(run_accession, [])
+        answers = portal_runs.get(run_accession, [])
         failed: list[tuple[DownloadSource, BackendFailure]] = []
         for source in run_sources:
             if len(answers) != 1:
@@ -981,10 +925,24 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 failed.append((source, _refusal_failure(refusal)))
                 continue
             (portal,) = answers
+            try:
+                layout = _checked_layout(source, run_accession, portal.library_layout)
+                uncompared = _is_uncompared_ena_copy(source, layout, portal)
+                if uncompared and portal.unchecked_fastqs:
+                    raise _unchecked_uncompared_copy(
+                        run_accession,
+                        portal,
+                        f"the Portal gives no fastq_md5 digest for {portal.unchecked_fastqs} of "
+                        "the files miint reads, so miint would read them without an md5 check",
+                        suggest_sra=suggest_sra,
+                    )
+            except _SourceRefused as refusal:
+                failed.append((source, _refusal_failure(refusal)))
+                continue
             md5_skipped = False
             try:
                 if source is DownloadSource.SRA:
-                    count, paired, bases = await asyncio.to_thread(
+                    spots, paired, bases = await asyncio.to_thread(
                         _stage_run_reads_sra,
                         run_accession,
                         intermediate,
@@ -1002,15 +960,38 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         memory_gb,
                         threads,
                     )
-                    count, paired, bases = await asyncio.to_thread(
+                    spots, paired, bases = await asyncio.to_thread(
                         _intermediate_counts, intermediate
                     )
+                # A paired run with no pairs here, such as an ERR run that NCBI holds
+                # unpaired (ERR10360961), falls back to the next source.
+                pairs_only = _stores_pairs_only(layout, spots, paired)
+                count = paired if pairs_only else spots
                 if count == 0:
                     failed.append(
-                        (source, _zero_reads_failure(source, run_accession, prep_sample_idx))
+                        (
+                            source,
+                            _zero_reads_failure(source, run_accession, prep_sample_idx, pairs_only),
+                        )
                     )
                     continue
-                compared = _check_portal_counts(source, run_accession, portal, count, paired, bases)
+                if uncompared and md5_skipped:
+                    raise _unchecked_uncompared_copy(
+                        run_accession,
+                        portal,
+                        "miint read at least one of the run's files without an md5 check",
+                        suggest_sra=suggest_sra,
+                    )
+                compared = False
+                if not uncompared:
+                    compared = _check_portal_counts(
+                        source,
+                        run_accession,
+                        (portal.read_count, portal.base_count),
+                        spots,
+                        paired,
+                        bases,
+                    )
             except (duckdb.Error, _SourceRefused) as exc:
                 if source is DownloadSource.SRA:
                     if not _is_sra_supply_error(run_accession, exc):
@@ -1024,15 +1005,41 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     failure = _ena_failure_or_raise(run_accession, exc)
                 failed.append((source, failure))
                 continue
+            mates = Mates.KEEP
+            if pairs_only and spots > paired:
+                mates = Mates.PAIRS_ONLY
+                print(
+                    f"{YAML_STEP_NAME}: {run_accession}: dropping {spots - paired} unpaired "
+                    f"spots of {spots}; storing {paired} pairs from {source.name}",
+                    file=sys.stderr,
+                )
+            elif not pairs_only and paired:
+                mates = Mates.DROP
+                print(
+                    f"{YAML_STEP_NAME}: {run_accession}: storing {spots} spots single-end "
+                    f"from {source.name}, dropping the mates of its {paired} pairs",
+                    file=sys.stderr,
+                )
             if source is DownloadSource.ENA:
+                # ENA's unpaired spots of a paired run are never read
+                # (`_is_uncompared_ena_copy`), so only the Portal shows them: a
+                # read_count above the pairs that does not agree with them.
+                read_count = portal.read_count or 0
+                if (
+                    pairs_only
+                    and read_count > paired
+                    and read_count not in _portal_read_counts(paired, paired)
+                ):
+                    print(
+                        f"{YAML_STEP_NAME}: {run_accession}: dropping ENA's unpaired spots "
+                        f"(Portal read_count {read_count}); storing {paired} pairs from ENA",
+                        file=sys.stderr,
+                    )
                 if md5_skipped:
-                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED
-                return count, source, IntegrityCheck.FASTQ_MD5
-            return (
-                count,
-                source,
-                (IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS),
-            )
+                    return count, source, IntegrityCheck.FASTQ_MD5_SKIPPED, mates
+                return count, source, IntegrityCheck.FASTQ_MD5, mates
+            check = IntegrityCheck.PORTAL_COUNTS if compared else IntegrityCheck.SRA_CHECKSUMS
+            return count, source, check, mates
         raise _RunFetchFailure(_combine_sources(run_accession, failed))
 
     async def _process_run(
@@ -1063,7 +1070,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             try:
                 try:
-                    count, source, check = await _fetch(
+                    count, source, check, mates = await _fetch(
                         prep_sample_idx,
                         run_accession,
                         intermediate,
@@ -1107,6 +1114,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     run_tmp,
                     memory_gb,
                     threads,
+                    mates=mates,
                 )
             finally:
                 intermediate.unlink(missing_ok=True)
