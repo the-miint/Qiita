@@ -460,6 +460,30 @@ async def test_retired_and_ena_flagged_prep_samples_are_never_listed(ctx, world,
     assert _qbs(world, "done", "second") <= set(_by_qb(body["samples"]))
 
 
+@pytest.mark.parametrize("role", ["user", "wet", "admin"])
+async def test_a_run_holding_only_an_ena_flagged_prep_sample_is_missing_for_every_caller(
+    ctx, world, role
+):
+    """A run has no read rule of its own, so it is `missing` when it selects no
+    prep_sample the caller may read. An ENA-flagged prep_sample is never selected, so
+    a run holding only one is not found even by a role that reads every prep_sample."""
+    run_id, run_idx, (pool_idx,) = await _new_run(ctx, pools=1)
+    flagged = await _sample(
+        ctx, run_idx=run_idx, pool_idx=pool_idx, studies=[world["granted_study_idx"]]
+    )
+    await ctx["pool"].execute(
+        "UPDATE qiita.sequenced_sample"
+        " SET ena_status = 'suppressed', ena_availability_checked_at = now()"
+        " WHERE prep_sample_idx = $1",
+        flagged["prep_sample_idx"],
+    )
+
+    resp = await _roster(ctx[role], world["mask"], instrument_run_id=run_id)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["missing"] == [run_id]
+
+
 async def test_selectors_combine_as_and(ctx, world):
     body = (
         await _roster(
