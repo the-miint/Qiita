@@ -468,8 +468,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
       - the output directory holds an export data file that its manifest does not
         record (`_unrecorded_files`), unless `--adopt-unrecorded`; checked before the
         roster is read, so nothing is minted;
-      - a name selects nothing the caller may read (the roster's `missing`; an unknown
-        name and an unreadable one are reported alike);
+      - a name is unknown or the caller cannot read it (the roster's `missing`; the
+        two are reported alike);
       - the roster lists no prep_sample for export;
       - fastq output: a target file that the manifest records already exists;
       - an existing output file is recorded in the manifest under a different mask's
@@ -552,8 +552,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         return 1
     if roster.missing:
         print(
-            f"error: not found: {', '.join(roster.missing)}. A name that selects nothing"
-            " you may read is reported the same way; nothing was exported.",
+            f"error: not found: {', '.join(roster.missing)}. A name that you may not"
+            " read is reported the same way; nothing was exported.",
             file=sys.stderr,
         )
         return 1

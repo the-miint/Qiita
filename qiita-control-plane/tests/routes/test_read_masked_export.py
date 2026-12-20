@@ -727,11 +727,9 @@ async def test_the_cap_counts_only_the_prep_samples_the_caller_may_read(ctx, wor
     assert len(body["samples"]) + len(body["left_out"]) == 5
 
 
-async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, world, monkeypatch):
-    """A biosample readable through `granted` can carry a prep_sample linked to
-    `hidden` alone. When it is named beside `done`'s biosample, the user may read one
-    of the two prep_samples: at a cap of 1 the roster answers with that one, and lists
-    nothing for the other."""
+async def _readable_biosample_with_an_unreadable_prep_sample(ctx, world) -> dict:
+    """A biosample that the user may read through `granted`, whose only prep_sample is
+    linked to `hidden` alone and masked-complete under `world["mask"]`."""
     other = await _sample(ctx, run_idx=None, pool_idx=None, studies=[world["hidden_study_idx"]])
     await seed_biosample_to_study_link(
         ctx["pool"],
@@ -745,6 +743,15 @@ async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, 
         prep_sample_idx=other["prep_sample_idx"],
         state=MASK_SAMPLE_COMPLETED,
     )
+    return other
+
+
+async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, world, monkeypatch):
+    """A biosample readable through `granted` can carry a prep_sample linked to
+    `hidden` alone. When it is named beside `done`'s biosample, the user may read one
+    of the two prep_samples: at a cap of 1 the roster answers with that one, and lists
+    nothing for the other."""
+    other = await _readable_biosample_with_an_unreadable_prep_sample(ctx, world)
     monkeypatch.setattr("qiita_control_plane.routes.read_masked_export.GATE_ROSTER_HARD_CAP", 1)
 
     resp = await _roster(ctx["user"], world["mask"], biosample=[world["done"]["qb"], other["qb"]])
@@ -754,6 +761,21 @@ async def test_a_biosample_selection_counts_only_its_readable_prep_samples(ctx, 
     assert body["missing"] == []
     assert set(_by_qb(body["samples"])) == _qbs(world, "done")
     assert body["left_out"] == []
+
+
+async def test_a_readable_biosample_with_no_readable_prep_sample_selects_nothing(ctx, world):
+    """`missing` is for a name that is unknown or that the user cannot read. A
+    biosample that they may read is neither, so when none of its prep_samples is
+    readable it selects nothing and is answered like a biosample with no prep_sample,
+    with nothing minted."""
+    other = await _readable_biosample_with_an_unreadable_prep_sample(ctx, world)
+
+    resp = await _roster(ctx["user"], world["mask"], biosample=[other["qb"]])
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["missing"], body["samples"], body["left_out"]) == ([], [], [])
+    assert await _live_qp(ctx["pool"], mask_idx=world["mask"]) is None
 
 
 @pytest.mark.parametrize(

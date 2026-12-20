@@ -1907,8 +1907,8 @@ class MaskedReadExportRoster(BaseModel):
     rest in `left_out`. Each list keeps
     one stable order, so an unchanged selection is listed, and exported, in the same
     order on every read. A name that
-    selects nothing the caller may read, because it is unknown or because the caller
-    cannot read it, is in `missing`, as given; the two are not told apart. The
+    is unknown, or that the caller cannot read, is in `missing`, as given; the two
+    are not told apart (`GET /read-masked/export` says when a name is unreadable). The
     caller then mints a DoGet ticket per `samples[].export_id`
     (POST /read-masked/export/ticket).
 

@@ -240,11 +240,14 @@ async def get_masked_read_export_roster(
     names every pool on it.
 
     **Reads at `Tier.VIEWER`**, through the read rule (data-model.md, "Who reads a
-    study's data"): a grant or a public default admits the caller. A name that
-    selects nothing the caller may read is in `missing`, whether it is unknown or
-    unreadable, so the roster answers no question about what exists: a study the
+    study's data"): a grant or a public default admits the caller. A name that is
+    unknown, or that the caller cannot read, is in `missing`, and the two are not
+    told apart, so the roster answers no question about what exists: a study the
     caller cannot read, a biosample they have no read path to (as
-    `GET /biosample/{idx}`), a run with no prep_sample they may read. Inside a
+    `GET /biosample/{idx}`), a run with no prep_sample they may read (a run has no
+    read rule of its own). A biosample that they may read is not in `missing` even
+    when none of its prep_samples is readable: like a biosample with no prep_sample,
+    it selects nothing, and saying so reveals nothing they could not read. Inside a
     selection, a prep_sample is kept only when the caller may read it
     (`filter_prep_samples_caller_can_read`); the rest are narrowed out,
     without a handle minted for them, as a discovery read narrows.
