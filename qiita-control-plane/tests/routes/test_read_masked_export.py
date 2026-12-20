@@ -241,7 +241,7 @@ async def _sample(
 
 
 async def _drop_from_selection(ctx, prep_sample_idx: int, *, by: str) -> None:
-    """Take a prep_sample out of every selection the export makes: retire it
+    """Take a prep_sample out of every selection that the export makes: retire it
     (`by="retired"`), or give its sequenced_sample an ENA status (`by="ena_status"`)."""
     if by == "retired":
         await ctx["pool"].execute(
@@ -479,7 +479,8 @@ async def test_a_run_holding_only_prep_samples_out_of_the_selection_is_missing_f
     """A run has no read rule of its own, so it is `missing` when it selects no
     prep_sample that the caller may read. A retired or ENA-flagged prep_sample is never
     selected, so a run holding only one is not found even by a role that reads every
-    prep_sample; the same run is listed before the change."""
+    prep_sample. Before the change, the run is not in `missing` and its prep_sample is
+    listed."""
     run_id, run_idx, (pool_idx,) = await _new_run(ctx, pools=1)
     sample = await _sample(
         ctx, run_idx=run_idx, pool_idx=pool_idx, studies=[world["granted_study_idx"]]
