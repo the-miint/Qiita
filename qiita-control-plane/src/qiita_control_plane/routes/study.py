@@ -7,14 +7,17 @@ through `auth.guards.study_record_view` (the full record, its summary, its
 public view, or nothing); PATCH edits the editable post-create columns and gates on caller
 scope plus per-study Tier.ADMIN (wet_lab_admin bypass). POST, GET-by-idx and
 PATCH share the row → StudyResponse mapping via a helper in this module.
-DELETE is deferred.
+DELETE purges the whole study (system_admin, `study:delete`).
 """
 
+import asyncio
 import json
 from functools import partial
+from pathlib import Path
 from typing import Annotated
 
 import asyncpg
+import pyarrow.flight as _flight
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import Field
 from qiita_common.api_paths import (
@@ -28,6 +31,7 @@ from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     NaturalKeyLookupResponse,
     StudyCreate,
+    StudyDeleteResponse,
     StudyLookupRequest,
     StudyPatchRequest,
     StudyPublicSummary,
@@ -40,6 +44,14 @@ from qiita_common.models import (
     Tier,
 )
 
+from ..actions.library import DataPlaneRefused, delete_pool_reads_data
+from ..actions.sequenced_pool import reap_staged_reads
+from ..actions.study import (
+    StudyDeleteBlocked,
+    StudyNotFound,
+    assert_study_deletable,
+    delete_study_cascade,
+)
 from ..auth.guards import (
     caller_effective_tier,
     caller_tier_reaches,
@@ -54,8 +66,17 @@ from ..auth.guards import (
     study_record_view,
 )
 from ..auth.principal import HumanUser, Principal
-from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..deps import (
+    TxConnFactory,
+    get_data_plane_url,
+    get_db_pool,
+    get_flight_signing_key,
+    get_scratch_staging,
+    get_snapshot_conn_factory,
+    get_tx_conn_factory,
+)
 from ..error_responses import error_responses
+from ..repositories.biosample import fetch_biosamples_by_idxs
 from ..repositories.exported_entity import EntityKind, require_export_entity_id
 from ..repositories.study import (
     create_study,
@@ -551,3 +572,89 @@ async def lookup_study(
             return_key=body.return_key,
         )
     return lookup_response
+
+
+@router.delete(PATH_STUDY_BY_IDX, responses=error_responses(404, 409, 502))
+async def delete_study(
+    study_idx: Annotated[int, Field(gt=0)],
+    force: bool = False,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    signing_key: bytes = Depends(get_flight_signing_key),
+    data_plane_url: str = Depends(get_data_plane_url),
+    staging_root: Path | None = Depends(get_scratch_staging),
+    _scope: Principal = Depends(require_scope(Scope.STUDY_DELETE)),
+) -> StudyDeleteResponse:
+    """Fully purge a study: every sequenced pool holding a prep_sample of its
+    biosamples (as DELETE on the pool purges one: its Postgres subtree, its
+    DuckLake `read`/`read_mask` rows, its staged read copies), every biosample
+    linked to it, and the study's own rows, QS<n> and QB<n> handles included.
+    system_admin only (`study:delete`). The parent sequencing runs stay.
+
+    What refuses it, and what force=true overrides, is
+    `actions.study.assert_study_deletable`'s; what the teardown removes, and what
+    becomes of the handles and of ENA import items naming the study, is
+    `delete_study_cascade`'s. Both 409 with every reason found.
+
+    Ordering follows the pool delete: precheck, then the DuckLake purge of every
+    pool's prep_samples (one data-plane transaction, idempotent; a failure 502s
+    with nothing removed), then the Postgres teardown in one transaction, then the
+    staged-read reap. The teardown locks the study and its biosamples, re-runs the
+    gate with force=true, and 409s if what it would delete is no longer what was
+    purged, so the reads purged are those of the prep_samples deleted. The window
+    the pool delete's docstring describes, between the purge and that re-gate,
+    applies here too: a re-issued DELETE completes the purge.
+    """
+    try:
+        plan = await assert_study_deletable(pool, study_idx, force=force)
+    except StudyNotFound:
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
+    except StudyDeleteBlocked as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+    try:
+        purge = await delete_pool_reads_data(
+            prep_sample_idxs=plan.prep_sample_idxs,
+            signing_key=signing_key,
+            data_plane_url=data_plane_url,
+        )
+    except (_flight.FlightError, DataPlaneRefused) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"data plane read purge for study {study_idx} failed; nothing removed yet: {exc}"
+            ),
+        ) from exc
+
+    async with tx() as conn:
+        if await fetch_study(conn, study_idx, lock="update") is None:
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("study", study_idx)
+            )
+        await fetch_biosamples_by_idxs(conn, plan.biosample_idxs, lock="update")
+        try:
+            current = await assert_study_deletable(conn, study_idx, force=True)
+        except StudyDeleteBlocked as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if current != plan:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"study {study_idx} changed while it was being deleted (its biosamples,"
+                    " prep_samples or pools differ from those whose reads were purged);"
+                    " re-issue the delete"
+                ),
+            )
+        counts = await delete_study_cascade(conn, study_idx, current)
+
+    staged_reads_reaped = await asyncio.to_thread(
+        reap_staged_reads, staging_root, plan.prep_sample_idxs
+    )
+
+    return StudyDeleteResponse(
+        study_idx=study_idx,
+        read_rows_deleted=purge.get("read_rows_deleted", 0),
+        read_mask_rows_deleted=purge.get("read_mask_rows_deleted", 0),
+        staged_reads_reaped=staged_reads_reaped,
+        **counts,
+    )

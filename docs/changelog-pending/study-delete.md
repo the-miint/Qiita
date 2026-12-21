@@ -1,0 +1,15 @@
+### Added
+
+- **A system_admin can delete a whole study (#TBD).** `DELETE /api/v1/study/{study_idx}` (scope
+  `study:delete`) and `qiita study delete (--study-export-id X | --study-idx S) [--force]` remove every
+  sequenced pool holding a prep_sample of the study's biosamples (as `qiita delete-sequenced-pool`
+  does, DuckLake reads and staged read copies included), every biosample linked to the study, and
+  the study's own rows. The study's `QS<n>` handle and its biosamples' `QB<n>` handles are deleted
+  with them and listed in the answer; a `QM<n>` naming one of the prep_samples is retired, as a
+  pool delete retires it. The sequencing runs stay. It is refused, `--force` or not, when a biosample
+  is also linked to another study, a pool also holds another study's samples, a prep_sample of its
+  biosamples is in no pool, a child study names it, Qiita recorded a submission attempt for the
+  study or one of its biosamples, an ENA import naming it is still pending, resolving or registered,
+  or a work ticket on it or its pools is in flight. Terminal work tickets, accessions on the study
+  or its biosamples, and a pool's own soft blocks refuse it unless `--force` is passed. An ENA import
+  item that named the deleted study is left `failed`, naming no study, with the reason.

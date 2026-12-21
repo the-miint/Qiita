@@ -72,6 +72,11 @@ _PREFLIGHT_EDIT_BLOCKING_STATES = (
 )
 
 
+# Ends a delete refusal that force=true would override. The study delete strips it
+# from a pool's refusal it quotes, and appends it once to its own.
+FORCE_DELETE_HINT = "; re-issue with force=true to delete anyway"
+
+
 class SequencedPoolNotFound(Exception):
     """Raised when the sequenced_pool_idx doesn't exist."""
 
@@ -153,7 +158,7 @@ class SequencedPoolDeleteBlocked(Exception):
                 parts.append(f"{published} prep_sample(s) are published into a study")
             if ena:
                 parts.append(f"{ena} sample(s) carry an ENA experiment/run accession")
-            reason = "; ".join(parts) + "; re-issue with force=true to delete anyway"
+            reason = "; ".join(parts) + FORCE_DELETE_HINT
         super().__init__(f"Sequenced pool {sequenced_pool_idx} cannot be deleted: {reason}")
 
 

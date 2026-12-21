@@ -190,6 +190,11 @@ class Scope(StrEnum):
     # Study data
     STUDY_READ = "study:read"
     STUDY_WRITE = "study:write"
+    # Full hard-delete of a study: its sequenced pools (as SEQUENCED_POOL_DELETE
+    # purges one), the biosamples linked only to it, and the study's own rows.
+    # Granted solely to system_admin in ROLE_IMPLIED_SCOPES, never to
+    # wet_lab_admin or service accounts.
+    STUDY_DELETE = "study:delete"
 
     # Admin operations
     ADMIN_USER = "admin:user"

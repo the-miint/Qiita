@@ -191,6 +191,7 @@ from .stored_feature_table import (
 )
 from .study import (
     _handle_study_create,
+    _handle_study_delete,
     _handle_study_list,
 )
 from .ticket import (
@@ -650,6 +651,36 @@ def _build_parser() -> argparse.ArgumentParser:
         patch_idx_arg="study_idx",
         patch_json_fields=("extra_metadata",),
     )
+
+    p_study_delete = p_study_sub.add_parser(
+        "delete",
+        help="Hard-delete a whole study and what only it holds (DELETE /study/{S}); admin only",
+        description=(
+            "Fully purge a study: every sequenced pool holding a prep_sample of its"
+            " biosamples (as delete-sequenced-pool purges one, DuckLake reads and"
+            " staged read copies included), every biosample linked to it, and the"
+            " study's own rows. Its QS handle and its biosamples' QB handles are"
+            " deleted with them. The parent sequencing runs are retained. Requires"
+            " system_admin (study:delete). Refused, --force or not, when a biosample is"
+            " also linked to another study, a pool also holds another study's samples,"
+            " a prep_sample is in no pool, a child study names it, Qiita recorded an"
+            " ENA/NCBI submission attempt for the study or a biosample, an ENA import of"
+            " it is still running, or a work ticket on it or its pools is in flight."
+            " Terminal work tickets, accessions, published prep_samples and"
+            " ENA-submitted sequenced samples block it unless --force is passed."
+        ),
+    )
+    _add_study_arg(p_study_delete)
+    p_study_delete.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Override the soft blocks: terminal work tickets, accessions on the study or"
+            " its biosamples, and each pool's own soft blocks. Overrides none of the"
+            " refusals listed above."
+        ),
+    )
+    p_study_delete.set_defaults(handler=_handle_study_delete)
 
     grantable_tiers = tuple(t.value for t in Tier if t in STORABLE_ACCESS_TIERS)
     access_path = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS}"

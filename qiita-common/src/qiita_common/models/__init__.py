@@ -480,6 +480,7 @@ from qiita_common.models.study import (
     StudyAccessTierUpdate,
     StudyAccessVia,
     StudyCreate,
+    StudyDeleteResponse,
     StudyLookupKey,
     StudyLookupRequest,
     StudyPatchRequest,
@@ -911,6 +912,7 @@ __all__ = [
     "BatchItemState",
     # Study.
     "StudyCreate",
+    "StudyDeleteResponse",
     "StudyPatchRequest",
     "StudyResponse",
     "StudyAccessVia",

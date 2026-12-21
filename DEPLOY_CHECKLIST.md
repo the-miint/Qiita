@@ -23,7 +23,9 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `[operator]` (#TBD) Run `make migrate` — adds `20261221000000_exported_entity_study_delete_comment`: a new
+  COMMENT on `qiita.exported_entity` naming the study delete as a path that deletes QS/QB handles; no
+  schema or row change.
 
 ### 4. Deploy
 
@@ -35,6 +37,14 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
+- `[operator]` (#TBD) **Delete live study 25159 (QS9800)**, the ENA-import copy of PRJEB67895 that legacy
+  study 14770 will replace, before 14770 is loaded. Needs a system_admin PAT minted after this deploy
+  (`study:delete`, see Notes). First `qiita study delete --study-idx 25159`, without `--force`: it
+  changes nothing and its 409 lists every block; the soft ones expected (not checked on live) are the study's and its
+  biosamples' accessions and pool 25208's terminal tickets and ENA-accessioned samples. Any other
+  reason (another study's samples in pool 25208, a biosample linked elsewhere, a recorded submission
+  attempt, a running import or ticket) means stop and ask. Then
+  `qiita study delete --study-idx 25159 --force`, and keep its JSON output (the deleted QS/QB handles).
 - `[operator]` (#1073) **Re-import the pools the 2026-12-19 deploy's admin query listed** (495
   prep_samples in 21 pools, ENA imports holding both paired and single-end reads; carried over
   from [the 2026-12-19 archive](docs/deploy-archive/2026-12-19-c465be72.md), bucket 6, once the
@@ -48,7 +58,10 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) New `study:delete` scope + `DELETE /api/v1/study/{study_idx}` and `qiita study delete`
+  (whole-study purge). Auto-granted to system_admin through `ROLE_IMPLIED_SCOPES`, so no grant step;
+  a PAT minted before this deploy does not carry it, so an admin who will delete a study mints a
+  fresh one (`qiita login`) after the deploy.
 
 ## Deployed history
 
