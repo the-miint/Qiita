@@ -961,12 +961,12 @@ def _fk_violation():
     [
         (
             lambda: asyncpg.DeadlockDetectedError("simulated"),
-            "it deadlocked with a concurrent write",
-            "the delete does not clear",
+            "It deadlocked with a concurrent write; re-issuing the delete completes it",
+            "does not clear",
         ),
         (
             _fk_violation,
-            "through some_table_study_idx_fkey was written concurrently",
+            "through some_table_study_idx_fkey: either one written concurrently",
             "deadlocked",
         ),
     ],
@@ -995,7 +995,6 @@ async def test_teardown_conflict_is_409_and_rolls_back(
         assert resp.status_code == 409, resp.text
         detail = resp.json()["detail"]
         assert "could not be torn down" in detail
-        assert "Re-issuing the delete completes it" in detail
         assert says in detail
         assert does_not_say not in detail
         assert "simulated" not in detail
