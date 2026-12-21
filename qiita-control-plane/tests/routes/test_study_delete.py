@@ -950,12 +950,33 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
         await graph.cleanup(postgres_pool)
 
 
-@pytest.mark.parametrize("error", [asyncpg.DeadlockDetectedError, asyncpg.ForeignKeyViolationError])
+def _fk_violation():
+    exc = asyncpg.ForeignKeyViolationError("simulated")
+    exc.constraint_name = "some_table_study_idx_fkey"
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("make_error", "says", "does_not_say"),
+    [
+        (
+            lambda: asyncpg.DeadlockDetectedError("simulated"),
+            "it deadlocked with a concurrent write",
+            "the delete does not clear",
+        ),
+        (
+            _fk_violation,
+            "through some_table_study_idx_fkey was written concurrently",
+            "deadlocked",
+        ),
+    ],
+)
 async def test_teardown_conflict_is_409_and_rolls_back(
-    admin_client, postgres_pool, human_admin_session, monkeypatch, error
+    admin_client, postgres_pool, human_admin_session, monkeypatch, make_error, says, does_not_say
 ):
     """A deadlock with a concurrent writer, or a referencing row the locks did not
-    hold off, rolls the teardown back and answers 409 rather than 500."""
+    hold off, rolls the teardown back and answers 409 naming which, without the
+    error's own text; re-issuing the delete then completes it."""
     graph = _Graph()
     try:
         seeded = await _seed_two_sample_study(
@@ -965,14 +986,24 @@ async def test_teardown_conflict_is_409_and_rolls_back(
 
         async def _cascade_then_conflict(conn, study_idx, plan):
             await real_cascade(conn, study_idx, plan)
-            raise error("simulated")
+            raise make_error()
 
         monkeypatch.setattr(_study_routes, "delete_study_cascade", _cascade_then_conflict)
-        resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
+        url = URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"])
+        resp = await admin_client.delete(url)
 
         assert resp.status_code == 409, resp.text
-        assert "re-issuing the delete completes it" in resp.json()["detail"]
-        assert "simulated" not in resp.json()["detail"]
+        detail = resp.json()["detail"]
+        assert "could not be torn down" in detail
+        assert "Re-issuing the delete completes it" in detail
+        assert says in detail
+        assert does_not_say not in detail
+        assert "simulated" not in detail
         assert await _study_exists(postgres_pool, seeded["study_idx"])
+
+        monkeypatch.setattr(_study_routes, "delete_study_cascade", real_cascade)
+        resp = await admin_client.delete(url)
+        assert resp.status_code == 200, resp.text
+        assert not await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         await graph.cleanup(postgres_pool)

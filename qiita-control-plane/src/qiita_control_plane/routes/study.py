@@ -666,15 +666,19 @@ async def delete_study(
             counts = await delete_study_cascade(conn, study_idx, current)
     except (asyncpg.DeadlockDetectedError, asyncpg.ForeignKeyViolationError) as exc:
         # The constraint name, not str(exc): its DETAIL carries other rows' keys.
-        constraint = getattr(exc, "constraint_name", None)
+        if isinstance(exc, asyncpg.ForeignKeyViolationError):
+            cause = (
+                f"a row referencing it through {exc.constraint_name} was written"
+                " concurrently. Re-issuing the delete completes it; if it fails the same"
+                " way again, that row is one the delete does not clear"
+            )
+        else:
+            cause = "it deadlocked with a concurrent write. Re-issuing the delete completes it"
         raise HTTPException(
             status_code=409,
             detail=(
-                f"study {study_idx} could not be torn down ({type(exc).__name__}"
-                f"{f' on {constraint}' if constraint else ''}), and nothing was removed"
-                " from Postgres; its reads were already purged. A concurrent write causes"
-                " this, and re-issuing the delete completes it; if it fails the same way"
-                " again, a row the delete does not clear references the study"
+                f"study {study_idx} could not be torn down, and nothing was removed from"
+                f" Postgres; its reads were already purged. Most likely {cause}"
             ),
         ) from exc
 
