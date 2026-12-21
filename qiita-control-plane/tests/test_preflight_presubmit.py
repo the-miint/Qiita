@@ -556,6 +556,27 @@ def _item[ItemT: (RequestItemProblem, RequestItemWarning)](
             id="control-retired-projects-share-a-study-warned-once",
         ),
         pytest.param(
+            [
+                _sample(
+                    32, sample_type=DB_TYPE_EXTRACTION_BLANK, accession="SAMN8", secondaries=(2,)
+                )
+            ],
+            False,
+            PreflightPresubmitPlan(
+                warnings=[
+                    _item(
+                        RequestItemWarning,
+                        32,
+                        "the biosample with biosample_accession 'SAMN8' is retired, so it is"
+                        " not linked to the study with bioproject_accession 'PRJNA1' or the"
+                        " study with export_entity_id 'QS2', and the sequenced sample for this"
+                        " well will be refused until the biosample is un-retired",
+                    )
+                ]
+            ),
+            id="control-retired-unlinked-from-two-studies",
+        ),
+        pytest.param(
             [_sample(22, name="S22", primary=3)],
             True,
             PreflightPresubmitPlan(
