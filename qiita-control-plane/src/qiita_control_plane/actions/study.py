@@ -87,8 +87,10 @@ async def assert_study_deletable(
         pool purge removes a prep_sample and its reads);
       * a child study names it as its parent;
       * the study or one of its biosamples has a recorded submission attempt
-        (`last_submission_at`), which only Qiita's own submission writes: an
-        accession without one was brought in from outside;
+        (`last_submission_at`). Qiita's submission subsystem records one; on a
+        biosample a wet_lab_admin's PATCH can write it too. An accession with no
+        recorded attempt was submitted outside Qiita (the column comment on
+        qiita.biosample);
       * an ENA import naming it, by study_idx or by accession, is still running;
       * an in-flight work ticket on the study, and each pool's unconditional
         blocks (`assert_sequenced_pool_deletable`).
@@ -260,7 +262,7 @@ async def delete_study_cascade(
       exported_entity row → study.
 
     The QS<n> and QB<n> handles are deleted with their entities, as the migration
-    that deleted the studies failed ENA imports left empty did with theirs:
+    that deleted the empty studies that failed ENA imports had left did with theirs:
     exported_entity keeps no retired rows. The handles are returned so the caller can report
     them.
 

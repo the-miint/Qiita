@@ -126,9 +126,6 @@ class _Graph:
 
     async def cleanup(self, pool) -> None:
         await teardown_ena_import_batch(pool, self.batch_idxs)
-        await pool.execute(
-            "DELETE FROM qiita.feature_genome WHERE feature_idx = ANY($1::bigint[])", self.features
-        )
         for _run_idx, pool_idx in self.pools:
             await pool.execute(
                 "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx

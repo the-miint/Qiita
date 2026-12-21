@@ -9,7 +9,7 @@
   pool delete retires it. The sequencing runs stay. It is refused, `--force` or not, when a biosample
   is also linked to another study, a pool also holds prep_samples of biosamples not linked to it, a
   prep_sample of its
-  biosamples is in no pool, a child study names it, Qiita recorded a submission attempt for the
+  biosamples is in no pool, a child study names it, a submission attempt is recorded for the
   study or one of its biosamples, an ENA import naming it is still pending, resolving or registered,
   or a work ticket on it or its pools is in flight. Terminal work tickets, accessions on the study
   or its biosamples, and a pool's own soft blocks refuse it unless `--force` is passed. An ENA import
