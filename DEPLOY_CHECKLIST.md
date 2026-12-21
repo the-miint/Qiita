@@ -31,7 +31,10 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- The sequenced-pool create and presubmit-preflight routes take a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422` from each, the control plane refusing a body that is not JSON; `413` means nginx refused it (#TBD):
+  ```
+  for p in sequencing-run/1/sequenced-pool biosample/presubmit-preflight; do head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w "$p %{http_code}\n" -X POST -H 'Content-Type: application/json' --data-binary @- "https://qiita-miint.ucsd.edu/api/v1/$p"; done
+  ```
 
 ### 6. After the deploy verifies green
 
@@ -48,7 +51,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded). No CLI update is needed.
 
 ## Deployed history
 

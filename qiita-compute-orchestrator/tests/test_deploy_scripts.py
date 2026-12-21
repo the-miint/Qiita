@@ -30,7 +30,10 @@ import pytest
 from qiita_common.api_paths import (
     URL_BIOSAMPLE_BULK_BY_STUDY,
     URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
+    URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
     URL_REFERENCE_DERIVE_GENOME_SUBSET,
+    URL_SEQUENCED_POOL_BY_IDX,
+    URL_SEQUENCING_RUN_SEQUENCED_POOL,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -908,8 +911,13 @@ def test_nginx_flight_locations_agree_on_body_cap_and_timeouts() -> None:
             URL_BIOSAMPLE_BULK_BY_STUDY.format(study_idx=7),
             URL_BIOSAMPLE_BULK_LINK_BY_STUDY.format(study_idx=7),
         ),
+        (
+            URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=7),
+            URL_SEQUENCED_POOL_BY_IDX.format(sequencing_run_idx=7, sequenced_pool_idx=8),
+        ),
+        (URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, None),
     ],
-    ids=["derive-genome-subset", "biosample-bulk"],
+    ids=["derive-genome-subset", "biosample-bulk", "sequenced-pool-create", "presubmit-preflight"],
 )
 def test_nginx_body_size_overrides_match_their_routes(url, neighbor) -> None:
     """Tests the case where a REST route has its own client_max_body_size: exactly
