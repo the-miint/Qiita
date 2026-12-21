@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- The sequenced-pool create and presubmit-preflight routes take a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422` from each, the control plane refusing a body that is not JSON; `413` means nginx refused it (#TBD):
+- `[operator]` The sequenced-pool create and presubmit-preflight routes take a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422` from each, the control plane refusing a body that is not JSON; `413` means nginx refused it (#TBD):
   ```
   for p in sequencing-run/1/sequenced-pool biosample/presubmit-preflight; do head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w "$p %{http_code}\n" -X POST -H 'Content-Type: application/json' --data-binary @- "https://qiita-miint.ucsd.edu/api/v1/$p"; done
   ```

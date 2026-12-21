@@ -31,6 +31,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_BULK_BY_STUDY,
     URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
     URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+    URL_BIOSAMPLE_RESOLVE_ROSTER,
     URL_REFERENCE_DERIVE_GENOME_SUBSET,
     URL_SEQUENCED_POOL_BY_IDX,
     URL_SEQUENCING_RUN_SEQUENCED_POOL,
@@ -915,7 +916,7 @@ def test_nginx_flight_locations_agree_on_body_cap_and_timeouts() -> None:
             URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=7),
             URL_SEQUENCED_POOL_BY_IDX.format(sequencing_run_idx=7, sequenced_pool_idx=8),
         ),
-        (URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, None),
+        (URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, URL_BIOSAMPLE_RESOLVE_ROSTER),
     ],
     ids=["derive-genome-subset", "biosample-bulk", "sequenced-pool-create", "presubmit-preflight"],
 )
