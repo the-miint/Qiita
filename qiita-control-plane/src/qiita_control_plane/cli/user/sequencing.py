@@ -23,8 +23,10 @@ from qiita_common.api_paths import (
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
     PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
+    PATH_SEQUENCED_SAMPLE_FROM_RUN,
     PATH_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_ID,
     PATH_SEQUENCING_RUN_PREFIX,
+    PATH_SEQUENCING_RUN_ROOT,
     PATH_SEQUENCING_RUN_SEQUENCED_POOL,
 )
 from qiita_common.models import (
@@ -57,7 +59,8 @@ def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:
     Instrument-level resource: not study-scoped, has no owner field. The
     creator is recorded server-side as created_by_idx.
     """
-    return _common.call("POST", base_url, token, "/sequencing-run", json=body)
+    path = f"{PATH_SEQUENCING_RUN_PREFIX}{PATH_SEQUENCING_RUN_ROOT}"
+    return _common.call("POST", base_url, token, path, json=body)
 
 
 def _post_sequenced_pool(base_url: str, token: str, run_idx: int, body: dict) -> dict:
@@ -131,13 +134,10 @@ def _post_sequenced_sample(
     composer. Atomically mints the prep_sample + sequenced_sample subtype +
     prep_sample_to_study links (primary + each secondary) + metadata rows.
     """
-    return _common.call(
-        "POST",
-        base_url,
-        token,
-        f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/sequenced-sample",
-        json=body,
+    path = PATH_SEQUENCED_SAMPLE_FROM_RUN.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
     )
+    return _common.call("POST", base_url, token, f"{PATH_SEQUENCING_RUN_PREFIX}{path}", json=body)
 
 
 def _handle_sequencing_run_create(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
