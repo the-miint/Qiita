@@ -140,4 +140,4 @@ def test_PreflightPresubmitRequest_rejects_empty_preflight() -> None:
         PreflightPresubmitRequest.model_validate({"preflight": ""})
 
     error_types = [(error["loc"], error["type"]) for error in caught.value.errors()]
-    assert error_types == [(("preflight",), "bytes_too_short")]
+    assert error_types == [(("preflight",), "too_short")]

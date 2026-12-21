@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from qiita_common.api_paths import PATH_RUN_FOLDER_INSPECT, PATH_RUN_FOLDER_PREFIX
 from qiita_common.models import (
     GLOBAL_FIELD_INTERNAL_NAME_PATTERN,
+    RUN_PREFLIGHT_MAX_BYTES,
     Platform,
     RunFolderInspectRequest,
     RunFolderInspectResponse,
@@ -102,7 +103,8 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
 
     A missing path, a path that cannot be looked at or read (the OS error is
     quoted, so a permission problem says so), a path that is not a regular file,
-    and an empty file each exit 2 via `parser.error` before any network call."""
+    an empty file, and a file over the server's preflight size limit each exit 2
+    via `parser.error` before any network call."""
     _require_local_file(path, parser, flag=flag)
 
     # The file can pass the checks and still refuse to be read
@@ -110,7 +112,20 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
         blob = path.read_bytes()
     except OSError as exc:
         parser.error(f"{flag} {path}: cannot read: {exc.strerror}")
+    _require_preflight_within_limit(blob, path, parser, flag=flag)
     return blob
+
+
+def _require_preflight_within_limit(
+    blob: bytes, path: Path, parser: argparse.ArgumentParser, *, flag: str
+) -> None:
+    """Exit 2 via `parser.error` when `blob` is larger than the server accepts
+    for a preflight, naming its size and the limit."""
+    if len(blob) > RUN_PREFLIGHT_MAX_BYTES:
+        parser.error(
+            f"{flag} {path}: {len(blob):,} bytes, over the server's limit of"
+            f" {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight"
+        )
 
 
 def _load_preflight_conn(

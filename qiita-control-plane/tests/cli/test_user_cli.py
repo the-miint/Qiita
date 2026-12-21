@@ -63,6 +63,7 @@ from qiita_common.models import (
     IDX_KEY,
     LEGACY_IDX_RESERVED_CEILING,
     PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
+    RUN_PREFLIGHT_MAX_BYTES,
     AllOrNothingFailure,
     BiosampleRef,
     RequestItemProblem,
@@ -1684,6 +1685,67 @@ def test_sequenced_pool_create_refuses_empty_blob_file(capsys, tmp_path):
     assert "is empty" in err
 
 
+def test_sequenced_pool_create_sends_blob_at_preflight_limit(tmp_path, monkeypatch):
+    """Tests the case where --run-preflight-blob is exactly RUN_PREFLIGHT_MAX_BYTES:
+    the command sends it whole."""
+    blob_path = tmp_path / "at-limit.db"
+    blob_path.write_bytes(b"x" * RUN_PREFLIGHT_MAX_BYTES)
+    requests = _fake_cli_request(monkeypatch, httpx.Response(201, json={"sequenced_pool_idx": 9}))
+
+    rc = main(
+        ["sequenced-pool", "create", "--run-idx", "4", "--run-preflight-blob", str(blob_path)]
+    )
+
+    sent = base64.b64decode(requests[0]["json"]["run_preflight_blob"])
+    path = URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=4)
+    actual = (rc, len(requests), requests[0]["url"].endswith(path), len(sent))
+    assert actual == (0, 1, True, RUN_PREFLIGHT_MAX_BYTES)
+
+
+def test_sequenced_pool_create_refuses_blob_over_preflight_limit(capsys, tmp_path, monkeypatch):
+    """Tests the case where --run-preflight-blob is one byte over
+    RUN_PREFLIGHT_MAX_BYTES: the command names the file's size and the limit,
+    exits 2, and sends nothing."""
+    from qiita_control_plane.cli.user import main
+
+    blob_path = tmp_path / "big.db"
+    blob_path.write_bytes(b"x" * (RUN_PREFLIGHT_MAX_BYTES + 1))
+    requests = _fake_cli_request(monkeypatch, httpx.Response(201, json={}))
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["sequenced-pool", "create", "--run-idx", "4", "--run-preflight-blob", str(blob_path)])
+
+    err = capsys.readouterr().err
+    expected_tail = (
+        f"--run-preflight-blob {blob_path}: {RUN_PREFLIGHT_MAX_BYTES + 1:,} bytes, over the"
+        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight\n"
+    )
+    assert (exc_info.value.code, err.endswith(expected_tail), requests) == (2, True, [])
+
+
+def test_sequenced_pool_create_reports_proxy_413(capsys, tmp_path, monkeypatch):
+    """Tests the case where the sequenced-pool POST answers 413 with the proxy's
+    page: the command says the request is larger than the server accepts and
+    exits 1."""
+    from qiita_control_plane.cli.user import main
+
+    blob_path = tmp_path / "RunPreflight.db"
+    blob_path.write_bytes(b"x")
+    _fake_cli_request(
+        monkeypatch, httpx.Response(413, text="<html>413 Request Entity Too Large</html>")
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["sequenced-pool", "create", "--run-idx", "4", "--run-preflight-blob", str(blob_path)])
+
+    expected = (
+        1,
+        "error: the request (the preflight and --extra-metadata) is larger than the server"
+        " accepts (HTTP 413)\n",
+    )
+    assert (exc_info.value.code, capsys.readouterr().err) == expected
+
+
 def test_sequenced_pool_create_requires_run_idx(capsys):
     from qiita_control_plane.cli.user import main
 
@@ -3218,6 +3280,53 @@ def test_submit_bcl_convert_reraises_a_non_roster_422(
     err = capsys.readouterr().err
     assert "http error 422" in err
     assert "roster rows did not resolve" not in err
+
+
+def test_submit_bcl_convert_reports_proxy_413_on_pool_create(
+    monkeypatch, tmp_path, capsys, preflight_stub
+):
+    """Tests the case where the sequenced-pool POST answers 413 with the proxy's
+    page: the command says the preflight is larger than the server accepts, exits
+    1, and makes no request after the pool's."""
+    from qiita_control_plane.cli.user import main
+
+    folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
+    blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
+    captured: dict = {}
+    _stub_multi_response(
+        monkeypatch,
+        captured,
+        responses=[
+            _inspect_response(folder),
+            (200, {"kind": "human", "principal_idx": 99}),
+            _roster_response(("1", 41, 7, [])),
+            (201, {"sequencing_run_idx": 12}),
+            (413, "<html>413 Request Entity Too Large</html>"),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--base-url",
+                _BASE,
+                "submit-bcl-convert",
+                "--bcl-input-dir",
+                str(folder),
+                "--preflight-blob",
+                str(blob),
+                "--prep-protocol-idx",
+                "7",
+            ]
+        )
+
+    expected = (
+        1,
+        "error: the preflight is larger than the server accepts (HTTP 413)\n",
+        f"{_BASE}{URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=12)}",
+    )
+    actual = (exc_info.value.code, capsys.readouterr().err, captured["requests"][-1]["url"])
+    assert actual == expected
 
 
 def test_submit_bcl_convert_rejects_preflight_without_illumina_samples(
@@ -5543,6 +5652,27 @@ def test__handle_run_preflight_presubmit_too_large(monkeypatch, tmp_path, capsys
     )
     actual = (exit_info.value.code, capsys.readouterr().err, output.exists())
     assert actual == expected
+
+
+def test__handle_run_preflight_presubmit_refuses_file_over_limit(monkeypatch, tmp_path, capsys):
+    """Tests the case where the preflight file is one byte over
+    RUN_PREFLIGHT_MAX_BYTES: the command names its size and the limit, exits 2,
+    and sends nothing."""
+    preflight = tmp_path / "in.db"
+    preflight.write_bytes(b"x" * (RUN_PREFLIGHT_MAX_BYTES + 1))
+    output = tmp_path / "out.db"
+    requests = _fake_cli_request(monkeypatch, httpx.Response(200, json={}))
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(_run_preflight_argv("presubmit", preflight, output))
+
+    err = capsys.readouterr().err
+    expected_tail = (
+        f"preflight file {preflight}: {RUN_PREFLIGHT_MAX_BYTES + 1:,} bytes, over the"
+        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight\n"
+    )
+    actual = (exit_info.value.code, err.endswith(expected_tail), requests, output.exists())
+    assert actual == (2, True, [], False)
 
 
 def _write_two_project_legacy_csv(tmp_path: Path) -> Path:

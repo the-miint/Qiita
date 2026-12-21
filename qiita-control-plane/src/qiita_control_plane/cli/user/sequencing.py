@@ -22,8 +22,11 @@ from qiita_common.api_paths import (
     PATH_PREP_PROTOCOL_PREFIX,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
+    PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
+    PATH_SEQUENCED_SAMPLE_FROM_RUN,
     PATH_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_ID,
     PATH_SEQUENCING_RUN_PREFIX,
+    PATH_SEQUENCING_RUN_ROOT,
     PATH_SEQUENCING_RUN_SEQUENCED_POOL,
 )
 from qiita_common.models import (
@@ -42,6 +45,7 @@ from ._helpers import (
     _read_preflight_blob,
     _require_local_file,
     _require_new_output,
+    _require_preflight_within_limit,
 )
 
 _PROJECT_STUDY_EXPORT_ID_FLAG = "--project-study-export-id"
@@ -55,7 +59,8 @@ def _post_sequencing_run(base_url: str, token: str, body: dict) -> dict:
     Instrument-level resource: not study-scoped, has no owner field. The
     creator is recorded server-side as created_by_idx.
     """
-    return _common.call("POST", base_url, token, "/sequencing-run", json=body)
+    path = f"{PATH_SEQUENCING_RUN_PREFIX}{PATH_SEQUENCING_RUN_ROOT}"
+    return _common.call("POST", base_url, token, path, json=body)
 
 
 def _post_sequenced_pool(base_url: str, token: str, run_idx: int, body: dict) -> dict:
@@ -63,11 +68,19 @@ def _post_sequenced_pool(base_url: str, token: str, run_idx: int, body: dict) ->
     (already-pruned) body. The run-preflight pair (blob + filename) is
     co-populated; the route's Pydantic validator returns 422 on a
     half-populated pair, but the CLI guards earlier so the user sees an
-    argparse-style error instead of a server round-trip.
+    argparse-style error instead of a server round-trip. A 413 prints that the
+    request (the preflight and --extra-metadata) is larger than the server
+    accepts and exits 1.
     """
-    return _common.call(
-        "POST", base_url, token, f"/sequencing-run/{run_idx}/sequenced-pool", json=body
-    )
+    with _common.exit_on_proxy_body_limit("the request (the preflight and --extra-metadata)"):
+        return _common.call(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_SEQUENCING_RUN_PREFIX}"
+            f"{PATH_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=run_idx)}",
+            json=body,
+        )
 
 
 def _list_sequenced_pools(base_url: str, token: str, sequencing_run_idx: int) -> dict:
@@ -90,13 +103,10 @@ def _post_preflight_update_lane(
     reassignment on the pool's run-preflight SQLite blob. wet_lab_admin+; the
     server runs run_preflight.update_lane and refuses (409) once the run has been
     processed."""
-    return _common.call(
-        "POST",
-        base_url,
-        token,
-        f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/preflight/update-lane",
-        json=body,
+    path = PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
     )
+    return _common.call("POST", base_url, token, f"{PATH_SEQUENCING_RUN_PREFIX}{path}", json=body)
 
 
 def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:
@@ -124,13 +134,10 @@ def _post_sequenced_sample(
     composer. Atomically mints the prep_sample + sequenced_sample subtype +
     prep_sample_to_study links (primary + each secondary) + metadata rows.
     """
-    return _common.call(
-        "POST",
-        base_url,
-        token,
-        f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/sequenced-sample",
-        json=body,
+    path = PATH_SEQUENCED_SAMPLE_FROM_RUN.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
     )
+    return _common.call("POST", base_url, token, f"{PATH_SEQUENCING_RUN_PREFIX}{path}", json=body)
 
 
 def _handle_sequencing_run_create(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -238,9 +245,10 @@ def _handle_run_preflight_presubmit(
     returned preflight to --output, and print the output path and the route's
     warnings as JSON.
 
-    When the preflight file cannot be read, or --output is the input file,
-    already exists, or is in a directory that cannot be written into, the
-    command exits with an error naming the path and sends nothing. The body is
+    When the preflight file cannot be read or is over RUN_PREFLIGHT_MAX_BYTES,
+    or --output is the input file, already exists, or is in a directory that
+    cannot be written into, the command exits with an error naming the path and
+    sends nothing. The body is
     validated locally with the shared request model. When writing --output fails
     after the route has made its changes, the returned preflight is printed to
     stderr, base64-encoded, and the command exits 1.
@@ -254,6 +262,7 @@ def _handle_run_preflight_presubmit(
         preflight_bytes = args.preflight.read_bytes()
     except OSError as exc:
         parser.error(f"{args.preflight}: {exc}")
+    _require_preflight_within_limit(preflight_bytes, args.preflight, parser, flag="preflight file")
     encoded_preflight = base64.b64encode(preflight_bytes)
     try:
         request = PreflightPresubmitRequest(
