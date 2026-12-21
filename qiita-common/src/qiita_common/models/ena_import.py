@@ -40,6 +40,17 @@ class BatchItemState(StrEnum):
     FAILED = "failed"
 
 
+# Stored states of an item whose import may still write into the study it names:
+# the startup reconcile re-drives these, and a study delete refuses while one
+# names the study. `downloading` is not among them: its writes into the study are
+# done, and the download tickets it waits on are work tickets.
+RUNNING_BATCH_ITEM_STATES: tuple[str, ...] = (
+    BatchItemState.PENDING.value,
+    BatchItemState.RESOLVING.value,
+    BatchItemState.REGISTERED.value,
+)
+
+
 # Named beside BatchItemState, mirroring TERMINAL_WORK_TICKET_STATES, so a
 # watch loop imports a shared tuple instead of a private per-caller copy.
 TERMINAL_BATCH_ITEM_STATES: tuple[str, ...] = (

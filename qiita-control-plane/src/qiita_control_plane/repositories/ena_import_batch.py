@@ -15,7 +15,12 @@ from typing import Any
 import asyncpg
 from pydantic import BaseModel
 from qiita_common.models import FailureType, WorkTicketState
-from qiita_common.models.ena_import import BatchItemState, DownloadSource, IntegrityCheck
+from qiita_common.models.ena_import import (
+    RUNNING_BATCH_ITEM_STATES,
+    BatchItemState,
+    DownloadSource,
+    IntegrityCheck,
+)
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from . import require_transaction
@@ -419,11 +424,7 @@ async def fetch_inflight_ena_import_batch_items(
         " JOIN qiita.ena_import_batch b ON b.idx = bi.batch_idx"
         " WHERE bi.state = ANY($1::text[])"
         " ORDER BY bi.batch_idx, bi.idx",
-        [
-            BatchItemState.PENDING.value,
-            BatchItemState.RESOLVING.value,
-            BatchItemState.REGISTERED.value,
-        ],
+        list(RUNNING_BATCH_ITEM_STATES),
     )
 
 

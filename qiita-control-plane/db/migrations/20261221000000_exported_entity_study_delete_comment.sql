@@ -1,6 +1,6 @@
 -- migrate:up
 
--- DELETE /study/{study_idx} deletes a study, the biosamples linked only to it,
+-- DELETE /study/{study_idx} deletes a study, every biosample linked to it,
 -- and the QS and QB handles of both (actions/study.py). The table comment said
 -- no path hard-deletes a handle; it is restated to name this path too. No row
 -- or constraint changes.

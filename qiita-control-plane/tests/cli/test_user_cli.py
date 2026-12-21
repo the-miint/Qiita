@@ -1196,7 +1196,7 @@ def test_study_delete_by_export_id_resolves_it_first(monkeypatch):
 
 
 def test_study_delete_prints_refusal(monkeypatch, capsys):
-    detail = "Study 7 cannot be deleted: it has a recorded ENA submission attempt"
+    detail = "Study 7 cannot be deleted: it has a recorded submission attempt"
     _stub_post(monkeypatch, {}, response_json={"detail": detail}, status=409)
 
     rc = main(["--base-url", _BASE, "study", "delete", "--study-idx", "7", "--force"])

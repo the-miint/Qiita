@@ -187,7 +187,7 @@ failing its item with `another import holds <accession>; gave up waiting 90s for
 A native `POST /study` or `PATCH /study/{idx}` naming the accession meanwhile waits 3 s, then
 answers 409. If the import then rolls back, the same request succeeds.
 
-An item whose reason ends `study <idx> it named was deleted` is `failed` with no
+An item whose reason ends `the study it named was deleted` is `failed` with no
 `study_idx`: a system_admin deleted that study (`qiita study delete`), with its pools,
 biosamples and `QS`/`QB` handles. Re-importing the accession creates the study afresh,
 under a new idx and `QS` handle.

@@ -10,6 +10,7 @@ import asyncio
 import secrets
 import uuid
 
+import asyncpg
 import pyarrow.flight as _flight
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -17,6 +18,7 @@ from qiita_common.api_paths import URL_STUDY_BY_IDX
 from qiita_common.models import GenomeSource, Tier, WorkTicketState
 from qiita_common.models.ena_import import BatchItemState
 
+from qiita_control_plane.actions.sequenced_pool import FORCE_DELETE_HINT
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.ena_import_batch import (
     insert_ena_import_batch,
@@ -32,6 +34,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_feature_genome,
+    seed_field_exception,
     seed_genome,
     seed_local_metadata_value,
     seed_sequenced_prep_sample,
@@ -123,6 +126,7 @@ class _Graph:
         self.pools: list[tuple[int, int]] = []
         self.batch_idxs: list[int] = []
         self.features: list[int] = []
+        self.tags: list[int] = []
 
     async def cleanup(self, pool) -> None:
         await teardown_ena_import_batch(pool, self.batch_idxs)
@@ -153,6 +157,7 @@ class _Graph:
         await pool.execute(
             "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", self.features
         )
+        await pool.execute("DELETE FROM qiita.study_tag WHERE idx = ANY($1::bigint[])", self.tags)
 
 
 async def _new_study(pool, graph: _Graph, owner: int, **kwargs) -> int:
@@ -225,14 +230,24 @@ async def _seed_ena_item(pool, graph: _Graph, owner: int, study_idx: int, state:
 
 
 async def _seed_ticket(
-    pool, *, state: str, pool_idx: int | None = None, study_idx: int | None = None
+    db,
+    *,
+    state: str,
+    pool_idx: int | None = None,
+    study_idx: int | None = None,
+    prep_sample_idx: int | None = None,
 ):
-    """A work ticket in `state` on a sequenced pool, or a study_prep ticket on a
-    study (prep_idx 1, which no FK constrains)."""
-    kind = "sequenced_pool" if pool_idx is not None else "study_prep"
+    """A work ticket in `state` on a sequenced pool, a prep_sample, or a study
+    (a study_prep ticket, with prep_idx 1, which no FK constrains)."""
+    if pool_idx is not None:
+        kind = "sequenced_pool"
+    elif prep_sample_idx is not None:
+        kind = "prep_sample"
+    else:
+        kind = "study_prep"
     action_id = "study-delete-test-action"
     version = f"v-{uuid.uuid4()}"
-    await pool.execute(
+    await db.execute(
         "INSERT INTO qiita.action ("
         "  action_id, version, target_kind, scopes, audience, steps,"
         "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling"
@@ -244,16 +259,17 @@ async def _seed_ticket(
         ["prep_sample:write"],
         '{"service": false, "human_roles": ["system_admin"]}',
     )
-    await pool.execute(
+    await db.execute(
         "INSERT INTO qiita.work_ticket"
-        " (action_id, action_version, originator_principal_idx,"
-        "  scope_target_kind, sequenced_pool_idx, study_idx, prep_idx, state)"
+        " (action_id, action_version, originator_principal_idx, scope_target_kind,"
+        "  sequenced_pool_idx, prep_sample_idx, study_idx, prep_idx, state)"
         " VALUES ($1, $2, (SELECT MIN(idx) FROM qiita.principal),"
-        "         $3::qiita.scope_target_kind, $4, $5, $6, $7::qiita.work_ticket_state)",
+        "         $3::qiita.scope_target_kind, $4, $5, $6, $7, $8::qiita.work_ticket_state)",
         action_id,
         version,
         kind,
         pool_idx,
+        prep_sample_idx,
         study_idx,
         None if study_idx is None else 1,
         state,
@@ -298,20 +314,50 @@ async def test_delete_study_removes_everything_only_it_holds(
         item_idx = await _seed_ena_item(
             postgres_pool, graph, owner, study_idx, BatchItemState.DOWNLOADING
         )
+        # A running import of an unrelated study does not block this one.
+        unrelated = await _new_study(postgres_pool, graph, owner)
+        await _seed_ena_item(postgres_pool, graph, owner, unrelated, BatchItemState.REGISTERED)
+        _, study_field_idx = await seed_local_metadata_value(
+            postgres_pool,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            entity_idx=seeded["samples"][1]["biosample_idx"],
+            study_idx=study_idx,
+            display_name="hidden",
+            value="h",
+            created_by_idx=owner,
+        )
+        await seed_field_exception(
+            postgres_pool,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            entity_idx=seeded["samples"][1]["biosample_idx"],
+            tier_override=Tier.ADMIN,
+            created_by_idx=owner,
+            study_field_idx=study_field_idx,
+        )
+        tag_idx = await postgres_pool.fetchval(
+            "INSERT INTO qiita.study_tag (name, created_by_idx) VALUES ($1, $2) RETURNING idx",
+            f"study-del-{secrets.token_hex(4)}",
+            owner,
+        )
+        graph.tags.append(tag_idx)
+        await postgres_pool.execute(
+            "INSERT INTO qiita.study_tag_to_study (study_tag_idx, study_idx, created_by_idx)"
+            " VALUES ($1, $2, $3)",
+            tag_idx,
+            study_idx,
+            owner,
+        )
         study_handle = await postgres_pool.fetchval(
             "SELECT export_entity_id FROM qiita.exported_entity WHERE study_idx = $1", study_idx
         )
-        biosample_handles = sorted(
-            (
-                r["export_entity_id"]
-                for r in await postgres_pool.fetch(
-                    "SELECT export_entity_id FROM qiita.exported_entity"
-                    " WHERE biosample_idx = ANY($1::bigint[])",
-                    graph.biosample_idxs,
-                )
-            ),
-            key=lambda h: int(h[2:]),
-        )
+        biosample_handles = [
+            r["export_entity_id"]
+            for r in await postgres_pool.fetch(
+                "SELECT export_entity_id FROM qiita.exported_entity"
+                " WHERE biosample_idx = ANY($1::bigint[]) ORDER BY biosample_idx",
+                graph.biosample_idxs,
+            )
+        ]
 
         resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=study_idx))
 
@@ -333,6 +379,7 @@ async def test_delete_study_removes_everything_only_it_holds(
         assert not await _study_exists(postgres_pool, study_idx)
         for table, column, idxs in (
             ("biosample", "idx", graph.biosample_idxs),
+            ("biosample_field_exception", "biosample_idx", graph.biosample_idxs),
             ("prep_sample", "idx", graph.prep_sample_idxs),
             ("exported_entity", "biosample_idx", graph.biosample_idxs),
         ):
@@ -345,6 +392,7 @@ async def test_delete_study_removes_everything_only_it_holds(
         for table in (
             "exported_entity",
             "study_access",
+            "study_tag_to_study",
             "biosample_study_field",
             "prep_sample_study_field",
         ):
@@ -376,7 +424,7 @@ async def test_delete_study_removes_everything_only_it_holds(
             "state": BatchItemState.FAILED,
             "study_idx": None,
             "study_created": False,
-            "failure_reason": f"study {study_idx} it named was deleted",
+            "failure_reason": "the study it named was deleted",
         }
     finally:
         await graph.cleanup(postgres_pool)
@@ -463,7 +511,7 @@ async def test_an_accession_blocks_unless_forced(
         assert resp.status_code == 409, resp.text
         detail = resp.json()["detail"]
         assert reason in detail
-        assert detail.endswith("re-issue with force=true to delete anyway")
+        assert detail.endswith(FORCE_DELETE_HINT)
         assert stub_data_plane_purge == []
         assert await _study_exists(postgres_pool, seeded["study_idx"])
 
@@ -534,6 +582,7 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
         }
     finally:
         if handle_idx is not None:
+            # The delete nulled its prep_sample_idx, the key the entity sweep matches on.
             await postgres_pool.execute(
                 "DELETE FROM qiita.exported_identifier WHERE idx = $1", handle_idx
             )
@@ -620,14 +669,14 @@ async def _running_import(pool, graph, owner, seeded):
     await _seed_ena_item(pool, graph, owner, seeded["study_idx"], BatchItemState.REGISTERED)
 
 
-def _running_import_by_accession(state):
-    """An import item in `state` naming the study by its accession only, as one
-    still resolving or not yet picked up does."""
+def _running_import_by_accession(state, column):
+    """An import item in `state` naming the study by its accession in `column`
+    only, as one still resolving or not yet picked up does."""
 
     async def _arrange(pool, graph, owner, seeded):
         accession = f"PRJEB{secrets.randbelow(10**8)}"
         await pool.execute(
-            "UPDATE qiita.study SET bioproject_accession = $2 WHERE idx = $1",
+            f"UPDATE qiita.study SET {column} = $2 WHERE idx = $1",
             seeded["study_idx"],
             accession,
         )
@@ -683,11 +732,11 @@ async def _in_flight_study_ticket(pool, graph, owner, seeded):
         (_submitted_study, "it has a recorded submission attempt"),
         (_running_import, "1 ENA import item(s) naming it are still running"),
         (
-            _running_import_by_accession(BatchItemState.PENDING),
+            _running_import_by_accession(BatchItemState.PENDING, "bioproject_accession"),
             "1 ENA import item(s) naming it are still running",
         ),
         (
-            _running_import_by_accession(BatchItemState.RESOLVING),
+            _running_import_by_accession(BatchItemState.RESOLVING, "ena_study_accession"),
             "1 ENA import item(s) naming it are still running",
         ),
         (_retired_link_to_another_study, "1 of its biosample(s) are also linked to another study"),
@@ -712,7 +761,7 @@ async def test_hard_blocks_refuse_even_with_force(
         assert resp.status_code == 409, resp.text
         detail = resp.json()["detail"]
         assert reason in detail
-        assert not detail.endswith("re-issue with force=true to delete anyway")
+        assert not detail.endswith(FORCE_DELETE_HINT)
         assert stub_data_plane_purge == []
         assert await _study_exists(postgres_pool, seeded["study_idx"])
         assert await postgres_pool.fetchval(
@@ -807,15 +856,19 @@ async def test_every_fk_into_study_and_biosample_is_handled(postgres_pool):
     assert found == _HANDLED_FKS
 
 
-@pytest.mark.parametrize("write", ["link_to_this_study", "link_to_another_study", "into_its_pool"])
+@pytest.mark.parametrize(
+    "write",
+    ["link_to_this_study", "link_to_another_study", "into_its_pool", "ticket_on_its_prep_sample"],
+)
 async def test_teardown_waits_for_a_write_made_during_the_purge(
     admin_client, postgres_pool, human_admin_session, monkeypatch, write
 ):
     """A write still uncommitted when the teardown starts, holding a key-share lock
     on a row the teardown locks: a biosample link to this study (the study row),
     one of this study's biosamples linked to another study (the biosample row), or
-    another study's prep_sample put into this study's pool (the pool row). The
-    teardown waits for it to commit, and the re-gate then refuses with 409."""
+    another study's prep_sample put into this study's pool (the pool row), or a work
+    ticket on one of its prep_samples (the prep_sample row). The teardown waits
+    for it to commit, and the re-gate then refuses with 409."""
     owner = human_admin_session["principal_idx"]
     graph = _Graph()
     held: list = []
@@ -831,6 +884,8 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
         elif write == "link_to_another_study":
             biosample_idx = seeded["samples"][0]["biosample_idx"]
             target = other
+        elif write == "ticket_on_its_prep_sample":
+            pass
         else:
             biosample_idx, foreign_prep = await seed_biosample_with_sequenced_prep_sample(
                 postgres_pool, owner_idx=owner
@@ -846,7 +901,13 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
             tr = conn.transaction()
             await tr.start()
             held.append(conn)
-            if write == "into_its_pool":
+            if write == "ticket_on_its_prep_sample":
+                await _seed_ticket(
+                    conn,
+                    state=WorkTicketState.QUEUED,
+                    prep_sample_idx=seeded["samples"][0]["prep_sample_idx"],
+                )
+            elif write == "into_its_pool":
                 run_idx, pool_idx = seeded["run_pool"]
                 await seed_sequenced_sample_subtype(
                     conn,
@@ -878,9 +939,39 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
         )
         resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
 
+        # Refused by the re-gate after the wait, not by the conflict mapping that a
+        # write the locks did not hold off would reach.
         assert resp.status_code == 409, resp.text
+        assert "was written to while it was being deleted" not in resp.json()["detail"]
         assert await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         if len(held) == 2:
             await held[1]
+        await graph.cleanup(postgres_pool)
+
+
+@pytest.mark.parametrize("error", [asyncpg.DeadlockDetectedError, asyncpg.ForeignKeyViolationError])
+async def test_teardown_conflict_is_409_and_rolls_back(
+    admin_client, postgres_pool, human_admin_session, monkeypatch, error
+):
+    """A deadlock with a concurrent writer, or a referencing row the locks did not
+    hold off, rolls the teardown back and answers 409 rather than 500."""
+    graph = _Graph()
+    try:
+        seeded = await _seed_two_sample_study(
+            postgres_pool, graph, human_admin_session["principal_idx"]
+        )
+        real_cascade = _study_routes.delete_study_cascade
+
+        async def _cascade_then_conflict(conn, study_idx, plan):
+            await real_cascade(conn, study_idx, plan)
+            raise error("simulated")
+
+        monkeypatch.setattr(_study_routes, "delete_study_cascade", _cascade_then_conflict)
+        resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
+
+        assert resp.status_code == 409, resp.text
+        assert "re-issuing the delete completes it" in resp.json()["detail"]
+        assert await _study_exists(postgres_pool, seeded["study_idx"])
+    finally:
         await graph.cleanup(postgres_pool)

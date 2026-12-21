@@ -666,7 +666,8 @@ def _build_parser() -> argparse.ArgumentParser:
             " not linked to it,"
             " a prep_sample is in no pool, a child study names it, a"
             " submission attempt is recorded for the study or a biosample, an ENA import of"
-            " it is still running, or a work ticket on it or its pools is in flight."
+            " it is still running, a work ticket on it or its pools is in flight, or a"
+            " reference claims a genome assembled from one of its prep_samples."
             " Terminal work tickets, accessions, published prep_samples and"
             " sequenced_samples carrying an ENA accession block it unless --force is passed."
         ),

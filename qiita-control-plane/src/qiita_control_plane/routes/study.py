@@ -1,4 +1,4 @@
-"""Study create / read / patch routes.
+"""Study create / read / patch / delete routes.
 
 POST creates a study and gates on caller scope plus the lab-tech-on-behalf
 rule, and on system_admin for an explicit study_idx; GET /study lists the
@@ -594,16 +594,19 @@ async def delete_study(
     What refuses it, and what force=true overrides, is
     `actions.study.assert_study_deletable`'s; what the teardown removes, and what
     becomes of the handles and of ENA import items naming the study, is
-    `delete_study_cascade`'s. Both 409 with every reason found.
+    `delete_study_cascade`'s. A refusal is a 409 naming every reason found.
 
     Ordering follows the pool delete: precheck, then the DuckLake purge of every
     pool's prep_samples (one data-plane transaction, idempotent; a failure 502s
     with nothing removed), then the Postgres teardown in one transaction, then the
-    staged-read reap. The teardown locks the study, its biosamples and its pools, re-runs the
-    gate with force=true, and 409s if what it would delete is no longer what was
-    purged, so the reads purged are those of the prep_samples deleted. The window
-    the pool delete's docstring describes, between the purge and that re-gate,
-    applies here too: a re-issued DELETE completes the purge.
+    staged-read reap. The teardown locks the study, its biosamples, its pools and
+    their prep_samples, re-runs the gate with force=true, and 409s if what it would
+    delete is no longer what was purged, so the reads purged are those of the
+    prep_samples deleted. A deadlock with a concurrent writer, or a row the locks
+    did not hold off that RESTRICTs the teardown, rolls the teardown back and
+    answers 409 too. The window the pool delete's docstring describes, between the
+    purge and that re-gate, applies here as well; a re-issued DELETE completes the
+    purge, which is idempotent.
     """
     try:
         plan = await assert_study_deletable(pool, study_idx, force=force)
@@ -626,34 +629,50 @@ async def delete_study(
             ),
         ) from exc
 
-    async with tx() as conn:
-        if await fetch_study(conn, study_idx, lock="update") is None:
-            raise HTTPException(
-                status_code=404, detail=resource_not_found_detail("study", study_idx)
-            )
-        await fetch_biosamples_by_idxs(conn, plan.biosample_idxs, lock="update")
-        # A sequenced_sample insert takes a key-share lock on its pool, so this waits
-        # out one in flight and holds off the next until commit: the re-gate's
-        # reading of each pool's prep_samples is then the set the cascade deletes.
-        await conn.execute(
-            "SELECT 1 FROM qiita.sequenced_pool WHERE idx = ANY($1::bigint[])"
-            " ORDER BY idx FOR UPDATE",
-            plan.sequenced_pool_idxs,
-        )
-        try:
-            current = await assert_study_deletable(conn, study_idx, force=True)
-        except StudyDeleteBlocked as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
-        if current != plan:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"study {study_idx} changed while it was being deleted (its biosamples,"
-                    " prep_samples or pools differ from those whose reads were purged);"
-                    " re-issue the delete"
-                ),
-            )
-        counts = await delete_study_cascade(conn, study_idx, current)
+    try:
+        async with tx() as conn:
+            if await fetch_study(conn, study_idx, lock="update") is None:
+                raise HTTPException(
+                    status_code=404, detail=resource_not_found_detail("study", study_idx)
+                )
+            # An insert referencing one of these rows (a biosample link, a
+            # prep_sample, a sequenced_sample into a pool, a prep_sample-scoped
+            # work ticket) takes a key-share lock on it, so these wait out one in
+            # flight and hold off the next until commit: what the re-gate reads is
+            # then what the cascade deletes.
+            await fetch_biosamples_by_idxs(conn, plan.biosample_idxs, lock="update")
+            for table, idxs in (
+                ("sequenced_pool", plan.sequenced_pool_idxs),
+                ("prep_sample", plan.prep_sample_idxs),
+            ):
+                await conn.execute(
+                    f"SELECT 1 FROM qiita.{table} WHERE idx = ANY($1::bigint[])"
+                    " ORDER BY idx FOR UPDATE",
+                    idxs,
+                )
+            try:
+                current = await assert_study_deletable(conn, study_idx, force=True)
+            except StudyDeleteBlocked as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            if current != plan:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"study {study_idx} changed while it was being deleted (its"
+                        " biosamples, prep_samples or pools differ from those whose reads"
+                        " were purged); re-issue the delete"
+                    ),
+                )
+            counts = await delete_study_cascade(conn, study_idx, current)
+    except (asyncpg.DeadlockDetectedError, asyncpg.ForeignKeyViolationError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"study {study_idx} was written to while it was being deleted, and nothing"
+                f" was removed from Postgres ({type(exc).__name__}: {exc}); its reads were"
+                " already purged, and re-issuing the delete completes it"
+            ),
+        ) from exc
 
     staged_reads_reaped = await asyncio.to_thread(
         reap_staged_reads, staging_root, plan.prep_sample_idxs

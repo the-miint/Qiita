@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 import asyncpg
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, TERMINAL_WORK_TICKET_STATES
-from qiita_common.models.ena_import import BatchItemState
+from qiita_common.models.ena_import import RUNNING_BATCH_ITEM_STATES, BatchItemState
 
 from ..auth.db import rows_affected
 from .sequenced_pool import (
@@ -30,16 +30,6 @@ from .sequenced_pool import (
     SequencedPoolDeleteBlocked,
     assert_sequenced_pool_deletable,
     delete_sequenced_pool_cascade,
-)
-
-# ENA import item states in which the import may still write into the study it
-# names. `downloading` is not among them: its writes into the study are done, and
-# the download tickets it waits on are the pools' work tickets, which the pool
-# gate counts.
-_ENA_IMPORT_ITEM_RUNNING_STATES = (
-    BatchItemState.PENDING.value,
-    BatchItemState.RESOLVING.value,
-    BatchItemState.REGISTERED.value,
 )
 
 
@@ -93,7 +83,9 @@ async def assert_study_deletable(
         qiita.biosample);
       * an ENA import naming it, by study_idx or by accession, is still running;
       * an in-flight work ticket on the study, and each pool's unconditional
-        blocks (`assert_sequenced_pool_deletable`).
+        blocks (`assert_sequenced_pool_deletable`: an in-flight ticket on the
+        pool or its prep_samples, or a genome assembled from one of its
+        prep_samples that a reference claims).
     Refused unless force: terminal work tickets on the study, an accession on
     the study or a biosample (or an ena_experiment row of one), and each pool's
     soft blocks.
@@ -184,7 +176,7 @@ async def assert_study_deletable(
         " WHERE state = ANY($2::text[])"
         "   AND (study_idx = $1 OR ena_study_accession IN ($3, $4))",
         study_idx,
-        list(_ENA_IMPORT_ITEM_RUNNING_STATES),
+        list(RUNNING_BATCH_ITEM_STATES),
         study["bioproject_accession"],
         study["ena_study_accession"],
     )
@@ -261,16 +253,14 @@ async def delete_study_cascade(
       study_tag_to_study → ENA import items detached → the study's
       exported_entity row → study.
 
-    The QS<n> and QB<n> handles are deleted with their entities, as the migration
-    that deleted the empty studies that failed ENA imports had left did with theirs:
-    exported_entity keeps no retired rows. The handles are returned so the caller can report
-    them.
+    The QS<n> and QB<n> handles are deleted with their entities; exported_entity
+    keeps no retired rows. The handles are returned so the caller can report them.
 
-    An ENA import item naming the study loses its study_idx and study_created and
-    is marked failed, with the reason appended, as that migration did for failed
-    items. A `downloading` item is marked failed too: the pool purge deleted the
-    download tickets its status rolls up, and a rollup over missing tickets reads
-    as downloading for ever."""
+    An ENA import item naming the study loses its study_idx and study_created, is
+    marked failed, and has the reason appended to its failure_reason. A
+    `downloading` item is marked failed too: the pool purge deleted the download
+    tickets its status rolls up, and a rollup over missing tickets reads as
+    downloading forever."""
     pool_counts = {"prep_sample_deleted": 0, "work_ticket_deleted": 0}
     for pool_idx in plan.sequenced_pool_idxs:
         counts = await delete_sequenced_pool_cascade(conn, pool_idx)
@@ -288,13 +278,13 @@ async def delete_study_cascade(
             biosample_idxs,
         )
     await conn.execute("DELETE FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx)
+    deleted_handles = await conn.fetch(
+        "DELETE FROM qiita.exported_entity WHERE biosample_idx = ANY($1::bigint[])"
+        " RETURNING export_entity_id, biosample_idx",
+        biosample_idxs,
+    )
     biosample_handles = [
-        r["export_entity_id"]
-        for r in await conn.fetch(
-            "DELETE FROM qiita.exported_entity WHERE biosample_idx = ANY($1::bigint[])"
-            " RETURNING export_entity_id, biosample_idx",
-            biosample_idxs,
-        )
+        r["export_entity_id"] for r in sorted(deleted_handles, key=lambda r: r["biosample_idx"])
     ]
     biosample_deleted = rows_affected(
         await conn.execute(
@@ -316,7 +306,7 @@ async def delete_study_cascade(
             "       study_created = false,"
             "       state = $2,"
             "       failure_reason = concat_ws('; ', failure_reason,"
-            "                                  format('study %s it named was deleted', $1::bigint))"
+            "                                  'the study it named was deleted')"
             " WHERE study_idx = $1",
             study_idx,
             BatchItemState.FAILED.value,
@@ -333,7 +323,7 @@ async def delete_study_cascade(
         "sequenced_pool_idxs": plan.sequenced_pool_idxs,
         "prep_sample_deleted": pool_counts["prep_sample_deleted"],
         "biosample_deleted": biosample_deleted,
-        "biosample_export_entity_ids": sorted(biosample_handles, key=lambda h: int(h[2:])),
+        "biosample_export_entity_ids": biosample_handles,
         "work_ticket_deleted": pool_counts["work_ticket_deleted"] + study_ticket_deleted,
         "ena_import_item_detached": ena_import_item_detached,
     }
