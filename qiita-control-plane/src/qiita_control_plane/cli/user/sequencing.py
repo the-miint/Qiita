@@ -242,9 +242,10 @@ def _handle_run_preflight_presubmit(
     returned preflight to --output, and print the output path and the route's
     warnings as JSON.
 
-    When the preflight file cannot be read, or --output is the input file,
-    already exists, or is in a directory that cannot be written into, the
-    command exits with an error naming the path and sends nothing. The body is
+    When the preflight file cannot be read or is over RUN_PREFLIGHT_MAX_BYTES,
+    or --output is the input file, already exists, or is in a directory that
+    cannot be written into, the command exits with an error naming the path and
+    sends nothing. The body is
     validated locally with the shared request model. When writing --output fails
     after the route has made its changes, the returned preflight is printed to
     stderr, base64-encoded, and the command exits 1.

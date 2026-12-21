@@ -36,6 +36,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCED_POOL_BY_IDX,
     URL_SEQUENCING_RUN_SEQUENCED_POOL,
 )
+from qiita_common.models import RUN_PREFLIGHT_MAX_BYTES
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEPLOY = _REPO_ROOT / "deploy"
@@ -931,6 +932,24 @@ def test_nginx_body_size_overrides_match_their_routes(url, neighbor) -> None:
     assert len(matching) == 1, (url, sized)
     if neighbor is not None:
         assert not re.search(matching[0], neighbor)
+
+
+def test_nginx_preflight_body_size_admits_a_preflight_at_the_cap() -> None:
+    """Tests the case where pool create and presubmit carry a preflight of
+    RUN_PREFLIGHT_MAX_BYTES: its base64 encoding, plus 64 KiB for the rest of
+    the body (the constant's comment gives the measured size), fits each route's
+    client_max_body_size."""
+    conf = (_DEPLOY / "nginx" / "qiita.conf").read_text()
+    blocks = re.findall(r"(?ms)^\s*location ~ (\S+) \{\n(.*?)^\s*\}", conf)
+    units = {"k": 1024, "m": 1024 * 1024}
+    encoded = 4 * -(-RUN_PREFLIGHT_MAX_BYTES // 3)
+    for url in (
+        URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=7),
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
+    ):
+        (body,) = [body for pattern, body in blocks if re.search(pattern, url)]
+        size, unit = re.search(r"client_max_body_size (\d+)([km]);", body).groups()
+        assert encoded + 64 * 1024 <= int(size) * units[unit], (url, size + unit)
 
 
 def test_activate_validates_data_plane_settings_before_installing_anything() -> None:

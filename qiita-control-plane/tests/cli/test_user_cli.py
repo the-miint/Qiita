@@ -1685,6 +1685,21 @@ def test_sequenced_pool_create_refuses_empty_blob_file(capsys, tmp_path):
     assert "is empty" in err
 
 
+def test_sequenced_pool_create_sends_blob_at_preflight_limit(tmp_path, monkeypatch):
+    """Tests the case where --run-preflight-blob is exactly RUN_PREFLIGHT_MAX_BYTES:
+    the command sends it whole."""
+    blob_path = tmp_path / "at-limit.db"
+    blob_path.write_bytes(b"x" * RUN_PREFLIGHT_MAX_BYTES)
+    requests = _fake_cli_request(monkeypatch, httpx.Response(201, json={"sequenced_pool_idx": 9}))
+
+    rc = main(
+        ["sequenced-pool", "create", "--run-idx", "4", "--run-preflight-blob", str(blob_path)]
+    )
+
+    sent = base64.b64decode(requests[0]["json"]["run_preflight_blob"])
+    assert (rc, len(requests), len(sent)) == (0, 1, RUN_PREFLIGHT_MAX_BYTES)
+
+
 def test_sequenced_pool_create_refuses_blob_over_preflight_limit(capsys, tmp_path, monkeypatch):
     """Tests the case where --run-preflight-blob is one byte over
     RUN_PREFLIGHT_MAX_BYTES: the command names the file's size and the limit,
@@ -1701,7 +1716,7 @@ def test_sequenced_pool_create_refuses_blob_over_preflight_limit(capsys, tmp_pat
     err = capsys.readouterr().err
     expected_tail = (
         f"--run-preflight-blob {blob_path}: {RUN_PREFLIGHT_MAX_BYTES + 1:,} bytes, over the"
-        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a pre-flight\n"
+        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight\n"
     )
     assert (exc_info.value.code, err.endswith(expected_tail), requests) == (2, True, [])
 
@@ -5652,7 +5667,7 @@ def test__handle_run_preflight_presubmit_refuses_file_over_limit(monkeypatch, tm
     err = capsys.readouterr().err
     expected_tail = (
         f"preflight file {preflight}: {RUN_PREFLIGHT_MAX_BYTES + 1:,} bytes, over the"
-        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a pre-flight\n"
+        f" server's limit of {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight\n"
     )
     actual = (exit_info.value.code, err.endswith(expected_tail), requests, output.exists())
     assert actual == (2, True, [], False)

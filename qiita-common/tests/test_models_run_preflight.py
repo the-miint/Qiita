@@ -38,3 +38,16 @@ def test_run_preflight_cap_admits_the_cap_and_refuses_one_byte_more(build, field
     with pytest.raises(ValidationError) as refused:
         build(over_cap)
     assert [(e["loc"], e["type"]) for e in refused.value.errors()] == [((field,), "too_long")]
+
+
+@pytest.mark.parametrize(
+    ("build", "field"),
+    [(_pool_body, "run_preflight_blob"), (_presubmit_body, "preflight")],
+    ids=["sequenced-pool-create", "presubmit-preflight"],
+)
+def test_run_preflight_refuses_an_empty_preflight(build, field) -> None:
+    """Tests the case where the preflight is empty: it is refused as too short,
+    naming the field."""
+    with pytest.raises(ValidationError) as refused:
+        build("")
+    assert [(e["loc"], e["type"]) for e in refused.value.errors()] == [((field,), "too_short")]

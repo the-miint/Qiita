@@ -1070,7 +1070,7 @@ RUN_PREFLIGHT_MAX_BYTES = 3_000_000
 # A run preflight on the wire: base64 in the JSON, decoded by Pydantic. In this
 # Annotated form max_length counts the decoded bytes; set by Field() on a field
 # declared as a bare Base64Bytes, it counts the encoded characters instead
-# (pydantic 2.12.5). tests/test_models_run_preflight.py pins the decoded count.
+# (pydantic 2.12.5).
 RunPreflightBytes = Annotated[Base64Bytes, Field(min_length=1, max_length=RUN_PREFLIGHT_MAX_BYTES)]
 
 

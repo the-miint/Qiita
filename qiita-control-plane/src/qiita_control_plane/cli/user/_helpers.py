@@ -103,7 +103,7 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
 
     A missing path, a path that cannot be looked at or read (the OS error is
     quoted, so a permission problem says so), a path that is not a regular file,
-    an empty file, and a file over the server's pre-flight size limit each exit 2
+    an empty file, and a file over the server's preflight size limit each exit 2
     via `parser.error` before any network call."""
     _require_local_file(path, parser, flag=flag)
 
@@ -120,11 +120,11 @@ def _require_preflight_within_limit(
     blob: bytes, path: Path, parser: argparse.ArgumentParser, *, flag: str
 ) -> None:
     """Exit 2 via `parser.error` when `blob` is larger than the server accepts
-    for a pre-flight, naming its size and the limit."""
+    for a preflight, naming its size and the limit."""
     if len(blob) > RUN_PREFLIGHT_MAX_BYTES:
         parser.error(
             f"{flag} {path}: {len(blob):,} bytes, over the server's limit of"
-            f" {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a pre-flight"
+            f" {RUN_PREFLIGHT_MAX_BYTES:,} bytes for a preflight"
         )
 
 
