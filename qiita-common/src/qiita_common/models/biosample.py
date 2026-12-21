@@ -398,6 +398,23 @@ class BiosampleBulkImportResponse(BaseModel):
     results: list[BiosampleImportResponse]
 
 
+class BiosampleRetiredUpdate(BaseModel):
+    """Body for PATCH /api/v1/admin/biosample/{idx}/retired: `retired=true` retires
+    the biosample and needs a `reason`, stored as its retire_reason; `retired=false`
+    un-retires it and clears the retirement fields, so a `reason` is not stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    retired: bool
+    reason: NonBlankText | None = None
+
+    @model_validator(mode="after")
+    def _reason_when_retiring(self) -> BiosampleRetiredUpdate:
+        if self.retired and self.reason is None:
+            raise ValueError("reason is required when retiring a biosample")
+        return self
+
+
 class OwnerBiosampleIdRow(BaseModel):
     """One row of the owner-id re-identification export.
 

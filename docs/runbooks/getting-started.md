@@ -626,11 +626,12 @@ warnings as JSON:
 }
 ```
 
-A warning names a row marked `do_not_use`, which is skipped; a study that a
-control's biosample was not linked to because that biosample is retired; or a
-study whose link to a control's biosample is retired, which presubmit leaves
-retired. None of these stops the command. `--output` must name a new file; the
-command does not overwrite anything, including the file you sent.
+A warning names a row marked `do_not_use`, which is skipped; a control whose
+biosample is retired, which presubmit does not link, and whose sequenced sample
+will be refused until a system_admin un-retires the biosample; or a study whose
+link to a control's biosample is retired, which presubmit leaves retired. None
+of these stops the command. `--output` must name a new file; the command does
+not overwrite anything, including the file you sent.
 
 If anything cannot be resolved — a project or biosample identifier that names
 nothing, two controls to be created that share a `matrix_tube_id` — the command

@@ -1,18 +1,20 @@
-"""Admin endpoints — service accounts, principal status / role mutations,
-audit log read, bulk token revocation. All routes require system_admin role
-PLUS the appropriate admin:* scope, so a token-scoped-narrow system_admin
-can't exfiltrate audit data without the right scope.
+"""Admin endpoints: system_admin routes, each requiring the role plus the scope
+it names, so a system_admin token minted with narrow scopes cannot reach a route
+outside its grant.
 """
 
 import base64
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
+    PATH_ADMIN_BIOSAMPLE_RETIRED,
     PATH_ADMIN_MASKED_READ_EXPORT_TICKET,
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_DISABLED,
@@ -36,6 +38,7 @@ from qiita_common.auth_constants import (
 from qiita_common.models import (
     AS_OF_SCOPE,
     AuthEventResponse,
+    BiosampleRetiredUpdate,
     DecisionSetToken,
     DefinitionKind,
     DoGetTicketResponse,
@@ -56,7 +59,7 @@ from qiita_common.models import (
 
 from ..auth.audit import AuthEvent, record_event, record_event_bulk
 from ..auth.db import insert_principal, rows_affected
-from ..auth.guards import require_human_with_role, require_scope
+from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
@@ -74,6 +77,8 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..error_responses import error_responses, unprocessable_or
+from ..repositories._sample_helpers import SampleEntityKind
+from ..repositories.biosample import fetch_biosample
 from ..repositories.block import MASK_SAMPLE_COMPLETED
 from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
@@ -664,6 +669,85 @@ async def export_owner_biosample_id(
         row_count=len(rows),
         rows=rows,
     )
+
+
+# ---------------------------------------------------------------------------
+# PATCH /admin/biosample/{idx}/retired
+# ---------------------------------------------------------------------------
+
+
+@router.patch(PATH_ADMIN_BIOSAMPLE_RETIRED, status_code=204, responses=error_responses(404, 409))
+async def set_biosample_retired(
+    biosample_idx: Annotated[int, Field(gt=0)],
+    body: BiosampleRetiredUpdate,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_WRITE)),
+) -> None:
+    """Set or clear a biosample's `retired`, recording who, when and why.
+
+    Reversible, like the prep_sample retire: `retired=false` un-retires and clears
+    the retirement fields. Setting the state it already has is a no-op success, so
+    a re-retire keeps the first reason. Its study links are left as they are, since
+    a biosample's retirement and its links' are independent. 409 on retiring a
+    biosample that has any prep_sample (retired ones included: they still carry its
+    reads and lineage), a BioSample or ENA sample accession, or a recorded
+    submission attempt. 404 on an unknown biosample. A retired biosample takes no
+    new prep_sample, including a control that a presubmitted preflight names.
+    """
+    async with tx() as conn:
+        biosample = await fetch_biosample(conn, biosample_idx, lock="update")
+        if biosample is None:
+            raise HTTPException(
+                status_code=404,
+                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
+            )
+        if biosample["retired"] == body.retired:
+            return
+        if not body.retired:
+            await conn.execute(
+                "UPDATE qiita.biosample SET retired = false, retired_at = NULL,"
+                "  retired_by_idx = NULL, retire_reason = NULL"
+                " WHERE idx = $1",
+                biosample_idx,
+            )
+            return
+        # A prep_sample insert holds a lock on the biosample until it commits (see
+        # insert_prep_sample), so the lock above waits for it. This check is a
+        # separate statement, so it reads after the wait; in the locking
+        # statement it would read the snapshot from before it.
+        has_prep_sample = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM qiita.prep_sample WHERE biosample_idx = $1)",
+            biosample_idx,
+        )
+        refusal = _biosample_retire_refusal(biosample, has_prep_sample=has_prep_sample)
+        if refusal is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"biosample {biosample_idx} cannot be retired: {refusal}",
+            )
+        await conn.execute(
+            "UPDATE qiita.biosample SET retired = true, retired_at = now(),"
+            "  retired_by_idx = $2, retire_reason = $3"
+            " WHERE idx = $1",
+            biosample_idx,
+            actor.principal_idx,
+            body.reason,
+        )
+
+
+def _biosample_retire_refusal(biosample: asyncpg.Record, *, has_prep_sample: bool) -> str | None:
+    """Why a live biosample cannot be retired, or None when it can."""
+    if has_prep_sample:
+        return "it has a prep_sample"
+    accessions = [
+        a for a in (biosample["biosample_accession"], biosample["ena_sample_accession"]) if a
+    ]
+    if accessions:
+        return f"it carries accession {', '.join(accessions)}"
+    if biosample["last_submission_at"] is not None:
+        return "it has a recorded submission attempt"
+    return None
 
 
 # ---------------------------------------------------------------------------

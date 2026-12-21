@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ADMIN_BIOSAMPLE_RETIRED,
     URL_BIOSAMPLE_BULK_BY_STUDY,
     URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
     URL_BIOSAMPLE_BY_IDX,
@@ -32,6 +33,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_FIELD_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
     URL_BIOSAMPLE_STUDY_LIST,
+    URL_SEQUENCED_SAMPLE_FROM_RUN,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -49,6 +51,7 @@ from qiita_common.models import (
     BiosampleStudyLookupKey,
     FieldDataType,
     LookupReturnKey,
+    Platform,
     StudyRecordView,
     Tier,
     normalize_matrix_tube_id,
@@ -131,6 +134,7 @@ from .conftest import (
     resolve_ineligible_owner_idx,
     seed_sample_linked_to_studies,
     study_list_item,
+    unique_instrument_id,
 )
 
 pytestmark = pytest.mark.db
@@ -3671,6 +3675,88 @@ async def test_presubmit_preflight_route_creates_control(ctx, build_amplicon_pre
     assert (body, returned_control.biosample) == expected
 
 
+async def test_presubmitted_control_retired_before_its_sequenced_sample_409(
+    ctx, build_amplicon_preflight
+):
+    """Tests the case where a control that presubmit created is retired before its
+    sequenced sample is created: the create answers 409 naming the biosample, and
+    succeeds once the biosample is un-retired."""
+    preflight_bytes, _, bioproject = _amplicon_preflight_with_one_usable_sample(
+        build_amplicon_preflight,
+        AMPLICON_CONTROL_SAMPLE,
+        ("biosample_accession", "matrix_tube_id"),
+    )
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(
+        ctx, owner_idx=wet_idx, suffix="presubmit-retired", bioproject_accession=bioproject
+    )
+    resp = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(preflight_bytes)
+    )
+    rows = await ctx["pool"].fetch(
+        "SELECT biosample_idx FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    ctx["created"]["biosample"].extend(row["biosample_idx"] for row in rows)
+    assert resp.status_code == 200, resp.text
+    (control_idx,) = [row["biosample_idx"] for row in rows]
+
+    run_idx = await ctx["pool"].fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, $2::qiita.platform, $3) RETURNING idx",
+        unique_instrument_id("presubmit-retired"),
+        Platform.ILLUMINA,
+        wet_idx,
+    )
+    pool_idx = await ctx["pool"].fetchval(
+        "INSERT INTO qiita.sequenced_pool (sequencing_run_idx, created_by_idx)"
+        " VALUES ($1, $2) RETURNING idx",
+        run_idx,
+        wet_idx,
+    )
+    url = URL_SEQUENCED_SAMPLE_FROM_RUN.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
+    )
+    sample_body = {
+        "biosample_idx": control_idx,
+        "prep_protocol_idx": await ctx["pool"].fetchval(
+            "SELECT idx FROM qiita.prep_protocol WHERE name = 'short_read_metagenomics'"
+        ),
+        "owner_idx": wet_idx,
+        "sequenced_pool_item_id": "control-well",
+        "primary_study_idx": study_idx,
+    }
+    retired_url = URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=control_idx)
+    prep_sample_idxs: list[int] = []
+
+    async def _create_sequenced_sample():
+        resp = await ctx["wet"].post(url, json=sample_body)
+        if resp.status_code == 201:
+            prep_sample_idxs.append(resp.json()["prep_sample_idx"])
+        return resp
+
+    try:
+        retire = await ctx["admin"].patch(
+            retired_url, json={"retired": True, "reason": "control dropped from the plate"}
+        )
+        assert retire.status_code == 204, retire.text
+        refused = await _create_sequenced_sample()
+        assert (refused.status_code, refused.json()["detail"]) == (
+            409,
+            f"biosample {control_idx} is retired",
+        )
+
+        unretire = await ctx["admin"].patch(retired_url, json={"retired": False})
+        assert unretire.status_code == 204, unretire.text
+        created = await _create_sequenced_sample()
+        assert created.status_code == 201, created.text
+    finally:
+        await teardown_entity_graph(
+            ctx["pool"], study_idxs=[], biosample_idxs=[], prep_sample_idxs=prep_sample_idxs
+        )
+        await ctx["pool"].execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+        await ctx["pool"].execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+
+
 async def test_presubmit_preflight_route_problems_422(ctx, build_amplicon_preflight):
     """Tests the case where a standard input sample's accession names nothing:
     the route answers 422 with an AllOrNothingFailure naming the problem."""
@@ -6889,6 +6975,55 @@ async def test_bulk_import_creates_all_rows(ctx):
         "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
     )
     assert count == 3
+
+
+async def test_import_refuses_an_owner_id_held_by_a_retired_biosample(ctx):
+    """A retired biosample keeps its owner id in the study, so a bulk row or a single
+    import naming it is refused with that biosample's handle; a live holder keeps
+    the generic refusal."""
+    wet_idx = ctx["wet_session"]["principal_idx"]
+    study_idx = await _seed_study(ctx, owner_idx=wet_idx, suffix="bulk-retired-id")
+    field_name = unique_field_name("BulkId")
+    resp = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP", "GONE"])
+    )
+    assert resp.status_code == 201, resp.text
+    retired = resp.json()["results"][1]
+    retire = await ctx["admin"].patch(
+        URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=retired["biosample_idx"]),
+        json={"retired": True, "reason": "duplicate"},
+    )
+    assert retire.status_code == 204, retire.text
+
+    expected = (
+        409,
+        f"owner_biosample_id_value 'GONE' through {field_name!r} belongs to retired"
+        f" biosample {retired['export_entity_id']}; ask a system_admin to un-retire it, or"
+        " change owner_biosample_id_value",
+    )
+    resp = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["NEW", "GONE"])
+    )
+    assert (resp.status_code, resp.json()["detail"]) == expected
+    single_body = _bulk_rows(wet_idx, field_name, ["GONE"])[0]
+    single = await _post_biosample(ctx["wet"], ctx, study_idx, **single_body)
+    assert (single.status_code, single.json()["detail"]) == expected
+    live = await _post_biosamples_bulk(
+        ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, field_name, ["KEEP"])
+    )
+    assert live.status_code == 409, live.text
+    assert "already used by another biosample" in live.json()["detail"]
+    count = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+    assert count == 2
+    # The retired biosample holds the id through its own field only.
+    other_field = unique_field_name("OtherId")
+    for values in (["FIRST"], ["GONE"]):
+        resp = await _post_biosamples_bulk(
+            ctx["wet"], ctx, study_idx, _bulk_rows(wet_idx, other_field, values)
+        )
+        assert resp.status_code == 201, resp.text
 
 
 def _bulk_rows(owner_idx: int, field_name: str, values: list[str]) -> list[dict]:
