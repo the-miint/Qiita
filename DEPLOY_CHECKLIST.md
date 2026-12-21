@@ -40,6 +40,11 @@ _None yet._
   from [the 2026-12-19 archive](docs/deploy-archive/2026-12-19-c465be72.md), bucket 6, once the
   importer confirms). Remove each pool with `qiita delete-sequenced-pool --force`, which takes
   every prep_sample in the pool, and import it again.
+- `[operator]` (#1061) **Remove ticket 18126's spill** under
+  `/qmounts/qiita_data/working_dir/qiita-miint-scratch/ticket/18126/reference_derive_chunks/`:
+  `attempt-0` and `attempt-5` (211 GB and 941 GB on 2026-12-10; still present on 2026-12-21; carried
+  over from [the 2026-12-11 archive](docs/deploy-archive/2026-12-11-f02f4c4e.md), bucket 6). The
+  ticket completed on 2026-12-11.
 
 ### Notes (no host action)
 
