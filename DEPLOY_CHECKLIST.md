@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[operator]` The sequenced-pool create and presubmit-preflight routes take a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422` from each, the control plane refusing a body that is not JSON; `413` means nginx refused it (#TBD):
+- `[operator]` The sequenced-pool create and presubmit-preflight routes take a body over nginx's 1m default (the deploy renders and reloads the new `qiita.conf` location). Expect `422` from each, the control plane refusing a body that is not JSON; `413` means nginx refused it (#1114):
   ```
   for p in sequencing-run/1/sequenced-pool biosample/presubmit-preflight; do head -c 1500000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w "$p %{http_code}\n" -X POST -H 'Content-Type: application/json' --data-binary @- "https://qiita-miint.ucsd.edu/api/v1/$p"; done
   ```
@@ -51,7 +51,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413 (the largest preflight stored on the live deploy on 2026-12-21 was 745,472 bytes, so a resend of any stored pool's preflight is under the cap). A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.
+- (#1114) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413 (the largest preflight stored on the live deploy on 2026-12-21 was 745,472 bytes, so a resend of any stored pool's preflight is under the cap). A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.
 
 ## Deployed history
 
