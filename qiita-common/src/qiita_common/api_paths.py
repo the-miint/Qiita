@@ -865,6 +865,8 @@ PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = "/principal/{principal_idx}/revoke-all-
 # Re-identification export: owner-submitted sample names for a study (optionally
 # filtered to one sequenced_pool via ?sequenced_pool_idx=). system_admin only.
 PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = "/study/{study_idx}/owner-biosample-id"
+# Set or clear a biosample's retired flag (system_admin): PATCH.
+PATH_ADMIN_BIOSAMPLE_RETIRED = "/biosample/{biosample_idx}/retired"
 # Output equivalences between two definitions of one kind (system_admin, the kind's
 # lifecycle scope): list (GET) and open (POST) on the root, show one, decide, revoke.
 PATH_ADMIN_OUTPUT_EQUIVALENCE = "/output-equivalence"
@@ -886,6 +888,7 @@ URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = (
     f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS}"
 )
 URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID}"
+URL_ADMIN_BIOSAMPLE_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_BIOSAMPLE_RETIRED}"
 URL_ADMIN_OUTPUT_EQUIVALENCE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION = (

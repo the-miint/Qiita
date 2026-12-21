@@ -18,6 +18,7 @@ from typing import NamedTuple
 import httpx
 import pytest
 from qiita_common.api_paths import (
+    URL_ADMIN_BIOSAMPLE_RETIRED,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_AUTH_WHOAMI,
     URL_BIOSAMPLE_BY_IDX,
@@ -1114,6 +1115,48 @@ def test_biosample_link_by_study_export_id(monkeypatch, capsys):
         ("POST", f"{_BASE}{link_url}", None),
     ]
     assert (rc, sent, json.loads(capsys.readouterr().out)) == (0, expected_sent, link_response)
+
+
+# ---------------------------------------------------------------------------
+# biosample retire
+# ---------------------------------------------------------------------------
+
+_RETIRE_ARGV = ["--base-url", _BASE, "biosample", "retire", "--biosample-idx", "9"]
+_RETIRE_URL = f"{_BASE}{URL_ADMIN_BIOSAMPLE_RETIRED.format(biosample_idx=9)}"
+
+
+def test_biosample_retire_patches_reason_and_confirms(monkeypatch, capsys):
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=204)
+
+    rc = main([*_RETIRE_ARGV, "--reason", "duplicate blank"])
+
+    sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
+    body = {"retired": True, "reason": "duplicate blank"}
+    assert (rc, sent) == (0, [("PATCH", _RETIRE_URL, body)])
+    assert json.loads(capsys.readouterr().out) == {"biosample_idx": 9, "retired": True}
+
+
+def test_biosample_unretire_patches_retired_false(monkeypatch, capsys):
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={}, status=204)
+
+    rc = main(["--base-url", _BASE, "biosample", "un-retire", "--biosample-idx", "9"])
+
+    sent = [(r["method"], r["url"], r["json"]) for r in captured["requests"]]
+    assert (rc, sent) == (0, [("PATCH", _RETIRE_URL, {"retired": False, "reason": None})])
+    assert json.loads(capsys.readouterr().out) == {"biosample_idx": 9, "retired": False}
+
+
+def test_biosample_retire_prints_refusal(monkeypatch, capsys):
+    detail = "biosample 9 cannot be retired: it has a prep_sample"
+    _stub_post(monkeypatch, {}, response_json={"detail": detail}, status=409)
+
+    rc = main([*_RETIRE_ARGV, "--reason", "duplicate blank"])
+
+    printed = capsys.readouterr()
+    assert (rc, printed.out) == (1, "")
+    assert detail in printed.err
 
 
 # ---------------------------------------------------------------------------

@@ -307,6 +307,26 @@ async def fetch_biosample_idxs_for_study(
     return [r["biosample_idx"] for r in rows]
 
 
+async def fetch_retired_holders_of_values(
+    conn: asyncpg.Connection,
+    *,
+    study_field_idx: int,
+    values: Sequence[str],
+) -> dict[str, str]:
+    """Return `{value: export_entity_id}` for each of `values` that a retired
+    biosample holds through the text study field `study_field_idx`."""
+    rows = await conn.fetch(
+        "SELECT m.value_text, ee.export_entity_id"
+        "  FROM qiita.biosample_metadata m"
+        "  JOIN qiita.biosample b ON b.idx = m.biosample_idx AND b.retired"
+        "  JOIN qiita.exported_entity ee ON ee.biosample_idx = b.idx"
+        " WHERE m.biosample_study_field_idx = $1 AND m.value_text = ANY($2::text[])",
+        study_field_idx,
+        list(values),
+    )
+    return {r["value_text"]: r["export_entity_id"] for r in rows}
+
+
 # Each lookup key's (column expression, join) over `qiita.biosample`. Only text from
 # this closed mapping reaches the SQL, since identifiers cannot be bound.
 _BIOSAMPLE_LOOKUP_SQL: dict[BiosampleLookupKey, tuple[str, str]] = {

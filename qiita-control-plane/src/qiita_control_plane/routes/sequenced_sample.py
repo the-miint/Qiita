@@ -99,6 +99,7 @@ from ..repositories._sample_helpers import (
     fetch_global_metadata,
     fetch_visible_metadata_last_change,
 )
+from ..repositories.prep_sample import RetiredBiosampleError
 from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from ..repositories.sequence_range import fetch_sequence_range_by_prep_sample_idx
 from ..repositories.sequenced_sample import (
@@ -281,7 +282,7 @@ async def import_sequenced_sample_from_run(
     The composer write runs inside one connection-scoped transaction;
     composer-side validation errors and DB-level constraint / trigger
     violations are mapped to 422 / 409 with user-friendly detail
-    strings. The body-level multi-study admin-access check runs first
+    strings; a retired biosample is a 409. The body-level multi-study admin-access check runs first
     inside the transaction so a forbidden study fails before the
     owner-eligibility lookup pulls more data.
 
@@ -363,6 +364,8 @@ async def import_sequenced_sample_from_run(
             await raise_http_for_sample_metadata_write_error(
                 conn, exc, spec=PREP_SAMPLE_METADATA_SPEC
             )
+        except RetiredBiosampleError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except asyncpg.UniqueViolationError as exc:
             detail = _SEQUENCED_SAMPLE_UNIQUE_MESSAGES.get(
                 exc.constraint_name, _GENERIC_SEQ_UNIQUE_VIOLATION
