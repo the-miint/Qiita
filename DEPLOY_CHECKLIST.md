@@ -51,7 +51,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded). No CLI update is needed.
+- (#TBD) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413. A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.
 
 ## Deployed history
 

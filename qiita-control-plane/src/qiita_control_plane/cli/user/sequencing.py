@@ -42,6 +42,7 @@ from ._helpers import (
     _read_preflight_blob,
     _require_local_file,
     _require_new_output,
+    _require_preflight_within_limit,
 )
 
 _PROJECT_STUDY_EXPORT_ID_FLAG = "--project-study-export-id"
@@ -63,11 +64,14 @@ def _post_sequenced_pool(base_url: str, token: str, run_idx: int, body: dict) ->
     (already-pruned) body. The run-preflight pair (blob + filename) is
     co-populated; the route's Pydantic validator returns 422 on a
     half-populated pair, but the CLI guards earlier so the user sees an
-    argparse-style error instead of a server round-trip.
+    argparse-style error instead of a server round-trip. A 413 prints that the
+    request (the preflight and --extra-metadata) is larger than the server
+    accepts and exits 1.
     """
-    return _common.call(
-        "POST", base_url, token, f"/sequencing-run/{run_idx}/sequenced-pool", json=body
-    )
+    with _common.exit_on_proxy_body_limit("the request (the preflight and --extra-metadata)"):
+        return _common.call(
+            "POST", base_url, token, f"/sequencing-run/{run_idx}/sequenced-pool", json=body
+        )
 
 
 def _list_sequenced_pools(base_url: str, token: str, sequencing_run_idx: int) -> dict:
@@ -254,6 +258,7 @@ def _handle_run_preflight_presubmit(
         preflight_bytes = args.preflight.read_bytes()
     except OSError as exc:
         parser.error(f"{args.preflight}: {exc}")
+    _require_preflight_within_limit(preflight_bytes, args.preflight, parser, flag="preflight file")
     encoded_preflight = base64.b64encode(preflight_bytes)
     try:
         request = PreflightPresubmitRequest(

@@ -1055,6 +1055,25 @@ class RosterResolveResponse(BaseModel):
     rows: list[RosterResolvedRow]
 
 
+# The largest run preflight a request may carry, in decoded bytes. Pool create
+# and presubmit send the preflight base64-encoded in their JSON body, and nginx
+# limits those routes' bodies to 4m (`deploy/nginx/qiita.conf`), as it does the
+# bulk biosample import's. The cap's encoding is 4,000,000 characters, leaving
+# 194,304 bytes of the 4 MiB for the rest of the body: measured through httpx
+# 0.28.1 as the CLI sends it, a body at the cap with a 38-character file name came
+# to 48 bytes more than the encoding for presubmit and 91-118 bytes more for pool
+# create, so the rest is room for the file name and a pool's extra_metadata. The
+# largest of the legacy amplicon preflights converted for 63 American Gut 16S
+# preps was 909,312 bytes (630 prep_samples).
+RUN_PREFLIGHT_MAX_BYTES = 3_000_000
+
+# A run preflight on the wire: base64 in the JSON, decoded by Pydantic. In this
+# Annotated form max_length counts the decoded bytes; set by Field() on a field
+# declared as a bare Base64Bytes, it counts the encoded characters instead
+# (pydantic 2.12.5). tests/test_models_run_preflight.py pins the decoded count.
+RunPreflightBytes = Annotated[Base64Bytes, Field(min_length=1, max_length=RUN_PREFLIGHT_MAX_BYTES)]
+
+
 class PreflightPresubmitRequest(BaseModel):
     """Body for POST /api/v1/biosample/presubmit-preflight.
 
@@ -1067,7 +1086,7 @@ class PreflightPresubmitRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    preflight: Base64Bytes = Field(min_length=1)
+    preflight: RunPreflightBytes
     check_legacy_sample_name: bool = False
 
 
