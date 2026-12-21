@@ -942,7 +942,7 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
         # Refused by the re-gate after the wait, not by the conflict mapping that a
         # write the locks did not hold off would reach.
         assert resp.status_code == 409, resp.text
-        assert "was written to while it was being deleted" not in resp.json()["detail"]
+        assert "could not be torn down" not in resp.json()["detail"]
         assert await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         if len(held) == 2:
@@ -972,6 +972,7 @@ async def test_teardown_conflict_is_409_and_rolls_back(
 
         assert resp.status_code == 409, resp.text
         assert "re-issuing the delete completes it" in resp.json()["detail"]
+        assert "simulated" not in resp.json()["detail"]
         assert await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         await graph.cleanup(postgres_pool)

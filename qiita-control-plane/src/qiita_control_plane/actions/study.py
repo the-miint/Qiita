@@ -180,6 +180,9 @@ async def assert_study_deletable(
         study["bioproject_accession"],
         study["ena_study_accession"],
     )
+    # A `downloading` item is not running here: its writes into the study are done,
+    # and the download tickets it waits on are the pools' work tickets, which the
+    # pool gate counts.
     if running_imports:
         hard.append(f"{running_imports} ENA import item(s) naming it are still running")
 

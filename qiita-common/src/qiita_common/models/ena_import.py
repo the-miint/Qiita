@@ -40,10 +40,7 @@ class BatchItemState(StrEnum):
     FAILED = "failed"
 
 
-# Stored states of an item whose import may still write into the study it names:
-# the startup reconcile re-drives these, and a study delete refuses while one
-# names the study. `downloading` is not among them: its writes into the study are
-# done, and the download tickets it waits on are work tickets.
+# Stored states of an item whose import may still write into the study it names.
 RUNNING_BATCH_ITEM_STATES: tuple[str, ...] = (
     BatchItemState.PENDING.value,
     BatchItemState.RESOLVING.value,
