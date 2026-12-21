@@ -42,9 +42,11 @@ _None yet._
   (`study:delete`, see Notes). First `qiita study delete --study-idx 25159`, without `--force`: it
   changes nothing and its 409 lists every block; the soft ones expected (not checked on live) are the study's and its
   biosamples' accessions and pool 25208's terminal tickets and ENA-accessioned samples. Any other
-  reason (another study's samples in pool 25208, a biosample linked elsewhere, a recorded submission
+  reason (prep_samples of other biosamples in pool 25208, a biosample linked elsewhere, a recorded submission
   attempt, a running import or ticket) means stop and ask. Then
-  `qiita study delete --study-idx 25159 --force`, and keep its JSON output (the deleted QS/QB handles).
+  `qiita study delete --study-idx 25159 --force > study-25159-delete.json`, and copy that JSON into
+  this step in the deploy's archive file under `docs/deploy-archive/`: nothing else records which
+  QS/QB handles were deleted.
 - `[operator]` (#1073) **Re-import the pools the 2026-12-19 deploy's admin query listed** (495
   prep_samples in 21 pools, ENA imports holding both paired and single-end reads; carried over
   from [the 2026-12-19 archive](docs/deploy-archive/2026-12-19-c465be72.md), bucket 6, once the
@@ -60,8 +62,7 @@ _None yet._
 
 - (#TBD) New `study:delete` scope + `DELETE /api/v1/study/{study_idx}` and `qiita study delete`
   (whole-study purge). Auto-granted to system_admin through `ROLE_IMPLIED_SCOPES`, so no grant step;
-  a PAT minted before this deploy does not carry it, so an admin who will delete a study mints a
-  fresh one (`qiita login`) after the deploy.
+  a PAT minted before this deploy does not carry it.
 
 ## Deployed history
 

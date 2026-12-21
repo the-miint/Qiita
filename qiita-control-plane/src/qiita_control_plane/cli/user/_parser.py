@@ -662,12 +662,13 @@ def _build_parser() -> argparse.ArgumentParser:
             " study's own rows. Its QS handle and its biosamples' QB handles are"
             " deleted with them. The parent sequencing runs are retained. Requires"
             " system_admin (study:delete). Refused, --force or not, when a biosample is"
-            " also linked to another study, a pool also holds another study's samples,"
+            " also linked to another study, a pool also holds prep_samples of biosamples"
+            " not linked to it,"
             " a prep_sample is in no pool, a child study names it, Qiita recorded an"
-            " ENA/NCBI submission attempt for the study or a biosample, an ENA import of"
+            " submission attempt for the study or a biosample, an ENA import of"
             " it is still running, or a work ticket on it or its pools is in flight."
             " Terminal work tickets, accessions, published prep_samples and"
-            " ENA-submitted sequenced samples block it unless --force is passed."
+            " sequenced_samples carrying an ENA accession block it unless --force is passed."
         ),
     )
     _add_study_arg(p_study_delete)

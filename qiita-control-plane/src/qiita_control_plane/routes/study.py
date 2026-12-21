@@ -599,7 +599,7 @@ async def delete_study(
     Ordering follows the pool delete: precheck, then the DuckLake purge of every
     pool's prep_samples (one data-plane transaction, idempotent; a failure 502s
     with nothing removed), then the Postgres teardown in one transaction, then the
-    staged-read reap. The teardown locks the study and its biosamples, re-runs the
+    staged-read reap. The teardown locks the study, its biosamples and its pools, re-runs the
     gate with force=true, and 409s if what it would delete is no longer what was
     purged, so the reads purged are those of the prep_samples deleted. The window
     the pool delete's docstring describes, between the purge and that re-gate,
@@ -632,6 +632,14 @@ async def delete_study(
                 status_code=404, detail=resource_not_found_detail("study", study_idx)
             )
         await fetch_biosamples_by_idxs(conn, plan.biosample_idxs, lock="update")
+        # A sequenced_sample insert takes a key-share lock on its pool, so this waits
+        # out one in flight and holds off the next until commit: the re-gate's
+        # reading of each pool's prep_samples is then the set the cascade deletes.
+        await conn.execute(
+            "SELECT 1 FROM qiita.sequenced_pool WHERE idx = ANY($1::bigint[])"
+            " ORDER BY idx FOR UPDATE",
+            plan.sequenced_pool_idxs,
+        )
         try:
             current = await assert_study_deletable(conn, study_idx, force=True)
         except StudyDeleteBlocked as exc:

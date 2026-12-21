@@ -157,6 +157,21 @@ def test_work_ticket_cancel_is_system_admin_only():
     assert Scope.WORK_TICKET_CANCEL not in SERVICE_ACCOUNT_SCOPE_CEILING
 
 
+@pytest.mark.parametrize("scope", [Scope.STUDY_DELETE])
+def test_destructive_delete_scope_is_system_admin_only(scope):
+    """A destructive delete scope is on the system_admin ceiling only: never on
+    wet_lab_admin's or USER's, nor on the service-account ceiling."""
+    from qiita_control_plane.auth.scopes import (
+        ROLE_IMPLIED_SCOPES,
+        SERVICE_ACCOUNT_SCOPE_CEILING,
+    )
+
+    assert scope in ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN]
+    assert scope not in ROLE_IMPLIED_SCOPES[SystemRole.WET_LAB_ADMIN]
+    assert scope not in ROLE_IMPLIED_SCOPES[SystemRole.USER]
+    assert scope not in SERVICE_ACCOUNT_SCOPE_CEILING
+
+
 def test_alignment_definition_lifecycle_is_system_admin_only():
     """alignment_definition:lifecycle deprecates an alignment, withdraws its runs and
     abandons a failed plan — system_admin only, like its mask and processing twins.

@@ -199,6 +199,11 @@ migration's header) and should list none:
 SELECT * FROM qiita.empty_ena_imported_study;
 ```
 
+An item whose reason ends `study <idx> it named was deleted` is `failed` with no
+`study_idx`: a system_admin deleted that study (`qiita study delete`), with its pools,
+biosamples and `QS`/`QB` handles. Re-importing the accession creates the study afresh,
+under a new idx and `QS` handle.
+
 If it lists any, an import on an older build left them. The migration's `migrate:up`
 block is idempotent; re-run it to delete them:
 

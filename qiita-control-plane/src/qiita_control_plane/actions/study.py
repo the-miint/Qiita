@@ -24,10 +24,10 @@ import asyncpg
 from qiita_common.models import NON_TERMINAL_WORK_TICKET_STATES, TERMINAL_WORK_TICKET_STATES
 from qiita_common.models.ena_import import BatchItemState
 
+from ..auth.db import rows_affected
 from .sequenced_pool import (
     FORCE_DELETE_HINT,
     SequencedPoolDeleteBlocked,
-    _rowcount,
     assert_sequenced_pool_deletable,
     delete_sequenced_pool_cascade,
 )
@@ -50,10 +50,8 @@ class StudyNotFound(Exception):
 class StudyDeleteBlocked(Exception):
     """Raised when a study cannot be deleted; the message says why.
 
-    `forceable` is True only when every reason is one force=true overrides:
-    terminal work tickets on the study, an accession on the study or one of its
-    biosamples, or a pool's own soft blocks (terminal tickets, published
-    prep_samples, ENA-submitted samples)."""
+    `forceable` is True only when every reason is one force=true overrides;
+    `assert_study_deletable` says which those are."""
 
     def __init__(self, study_idx: int, reasons: list[str], *, forceable: bool) -> None:
         self.study_idx = study_idx
@@ -88,8 +86,9 @@ async def assert_study_deletable(
       * a prep_sample of the study's biosamples is in no sequenced pool (only the
         pool purge removes a prep_sample and its reads);
       * a child study names it as its parent;
-      * the study or one of its biosamples has a recorded ENA submission attempt
-        from Qiita, whose QS/QB handle ENA then holds as the alias;
+      * the study or one of its biosamples has a recorded submission attempt
+        (`last_submission_at`), which only Qiita's own submission writes: an
+        accession without one was brought in from outside;
       * an ENA import naming it, by study_idx or by accession, is still running;
       * an in-flight work ticket on the study, and each pool's unconditional
         blocks (`assert_sequenced_pool_deletable`).
@@ -111,11 +110,13 @@ async def assert_study_deletable(
     soft: list[str] = []
 
     # Retired links included: a retired link is still the study's record of the
-    # biosample, and its FK RESTRICTs the study delete.
+    # biosample, and its FK RESTRICTs the study delete. Each list in the plan is
+    # sorted, so the route's comparison of the precheck's plan with the
+    # re-gate's compares sets.
     biosample_idxs = [
         r["biosample_idx"]
         for r in await conn.fetch(
-            "SELECT DISTINCT biosample_idx FROM qiita.biosample_to_study"
+            "SELECT biosample_idx FROM qiita.biosample_to_study"
             " WHERE study_idx = $1 ORDER BY biosample_idx",
             study_idx,
         )
@@ -142,8 +143,8 @@ async def assert_study_deletable(
         hard.append(f"{unpooled} prep_sample(s) of its biosamples are in no sequenced pool")
     pool_idxs = sorted({r["sequenced_pool_idx"] for r in prep_rows} - {None})
 
-    # A pool also holding another study's samples cannot be purged without
-    # deleting them too.
+    # A pool also holding prep_samples of other biosamples cannot be purged
+    # without deleting them too.
     foreign_in_pools = await conn.fetchval(
         "SELECT count(*) FROM qiita.sequenced_sample ss"
         "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
@@ -170,10 +171,10 @@ async def assert_study_deletable(
         biosample_idxs,
     )
     if study["last_submission_at"] is not None:
-        hard.append("it has a recorded ENA submission attempt")
+        hard.append("it has a recorded submission attempt")
     if submitted_biosamples:
         hard.append(
-            f"{submitted_biosamples} of its biosample(s) have a recorded ENA submission attempt"
+            f"{submitted_biosamples} of its biosample(s) have a recorded submission attempt"
         )
 
     running_imports = await conn.fetchval(
@@ -259,9 +260,8 @@ async def delete_study_cascade(
       exported_entity row → study.
 
     The QS<n> and QB<n> handles are deleted with their entities, as the migration
-    that deleted the empty ENA-imported studies did with theirs
-    (`20261207000000_delete_empty_ena_imported_studies.sql`): exported_entity
-    keeps no retired rows. The handles are returned so the caller can report
+    that deleted the studies failed ENA imports left empty did with theirs:
+    exported_entity keeps no retired rows. The handles are returned so the caller can report
     them.
 
     An ENA import item naming the study loses its study_idx and study_created and
@@ -275,7 +275,7 @@ async def delete_study_cascade(
         pool_counts["prep_sample_deleted"] += counts["prep_sample_deleted"]
         pool_counts["work_ticket_deleted"] += counts["work_ticket_deleted"]
 
-    study_ticket_deleted = _rowcount(
+    study_ticket_deleted = rows_affected(
         await conn.execute("DELETE FROM qiita.work_ticket WHERE study_idx = $1", study_idx)
     )
 
@@ -294,7 +294,7 @@ async def delete_study_cascade(
             biosample_idxs,
         )
     ]
-    biosample_deleted = _rowcount(
+    biosample_deleted = rows_affected(
         await conn.execute(
             "DELETE FROM qiita.biosample WHERE idx = ANY($1::bigint[])", biosample_idxs
         )
@@ -307,16 +307,17 @@ async def delete_study_cascade(
         "study_tag_to_study",
     ):
         await conn.execute(f"DELETE FROM qiita.{table} WHERE study_idx = $1", study_idx)
-    ena_import_item_detached = _rowcount(
+    ena_import_item_detached = rows_affected(
         await conn.execute(
             "UPDATE qiita.ena_import_batch_item"
             "   SET study_idx = NULL,"
             "       study_created = false,"
-            "       state = 'failed',"
+            "       state = $2,"
             "       failure_reason = concat_ws('; ', failure_reason,"
             "                                  format('study %s it named was deleted', $1::bigint))"
             " WHERE study_idx = $1",
             study_idx,
+            BatchItemState.FAILED.value,
         )
     )
     study_handle = await conn.fetchval(

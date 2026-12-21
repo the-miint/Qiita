@@ -7,7 +7,8 @@
   the study's own rows. The study's `QS<n>` handle and its biosamples' `QB<n>` handles are deleted
   with them and listed in the answer; a `QM<n>` naming one of the prep_samples is retired, as a
   pool delete retires it. The sequencing runs stay. It is refused, `--force` or not, when a biosample
-  is also linked to another study, a pool also holds another study's samples, a prep_sample of its
+  is also linked to another study, a pool also holds prep_samples of biosamples not linked to it, a
+  prep_sample of its
   biosamples is in no pool, a child study names it, Qiita recorded a submission attempt for the
   study or one of its biosamples, an ENA import naming it is still pending, resolving or registered,
   or a work ticket on it or its pools is in flight. Terminal work tickets, accessions on the study
