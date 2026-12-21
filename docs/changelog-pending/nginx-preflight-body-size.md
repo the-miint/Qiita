@@ -22,7 +22,8 @@
 
 - **A run preflight is limited to 3,000,000 bytes (#TBD).** Both routes refuse a larger
   preflight with a 422 naming the field (`run_preflight_blob`, `preflight`), of type
-  `too_long`; an empty one's 422 is now of type `too_short` (it was `bytes_too_short`). The five
+  `too_long`. Presubmit's 422 for an empty preflight is now of type `too_short`, as pool
+  create's already was (it was `bytes_too_short`). The five
   commands above refuse such a file before sending anything, naming its size and the
   limit, and exit 2. At the limit the request fits nginx's 4 MiB with room for the file
   name and a pool's `extra_metadata`.
