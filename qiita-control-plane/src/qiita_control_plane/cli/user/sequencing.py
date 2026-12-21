@@ -22,6 +22,7 @@ from qiita_common.api_paths import (
     PATH_PREP_PROTOCOL_PREFIX,
     PATH_PREP_SAMPLE_PREFIX,
     PATH_PREP_SAMPLE_RETIRED,
+    PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
     PATH_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_ID,
     PATH_SEQUENCING_RUN_PREFIX,
     PATH_SEQUENCING_RUN_SEQUENCED_POOL,
@@ -70,7 +71,12 @@ def _post_sequenced_pool(base_url: str, token: str, run_idx: int, body: dict) ->
     """
     with _common.exit_on_proxy_body_limit("the request (the preflight and --extra-metadata)"):
         return _common.call(
-            "POST", base_url, token, f"/sequencing-run/{run_idx}/sequenced-pool", json=body
+            "POST",
+            base_url,
+            token,
+            f"{PATH_SEQUENCING_RUN_PREFIX}"
+            f"{PATH_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=run_idx)}",
+            json=body,
         )
 
 
@@ -94,13 +100,10 @@ def _post_preflight_update_lane(
     reassignment on the pool's run-preflight SQLite blob. wet_lab_admin+; the
     server runs run_preflight.update_lane and refuses (409) once the run has been
     processed."""
-    return _common.call(
-        "POST",
-        base_url,
-        token,
-        f"/sequencing-run/{run_idx}/sequenced-pool/{pool_idx}/preflight/update-lane",
-        json=body,
+    path = PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
     )
+    return _common.call("POST", base_url, token, f"{PATH_SEQUENCING_RUN_PREFIX}{path}", json=body)
 
 
 def _post_preflight_presubmit(base_url: str, token: str, body: dict) -> dict:

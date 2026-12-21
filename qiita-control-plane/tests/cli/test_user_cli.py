@@ -1697,7 +1697,9 @@ def test_sequenced_pool_create_sends_blob_at_preflight_limit(tmp_path, monkeypat
     )
 
     sent = base64.b64decode(requests[0]["json"]["run_preflight_blob"])
-    assert (rc, len(requests), len(sent)) == (0, 1, RUN_PREFLIGHT_MAX_BYTES)
+    path = URL_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=4)
+    actual = (rc, len(requests), requests[0]["url"].endswith(path), len(sent))
+    assert actual == (0, 1, True, RUN_PREFLIGHT_MAX_BYTES)
 
 
 def test_sequenced_pool_create_refuses_blob_over_preflight_limit(capsys, tmp_path, monkeypatch):
