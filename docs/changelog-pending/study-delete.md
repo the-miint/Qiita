@@ -15,3 +15,9 @@
   one of its prep_samples. Terminal work tickets, accessions on the study
   or its biosamples, and a pool's own soft blocks refuse it unless `--force` is passed. An ENA import
   item that named the deleted study is left `failed`, naming no study, with the reason.
+
+### Changed
+
+- **The pool delete's ENA refusal counts sequenced_samples (#TBD).** `qiita delete-sequenced-pool`
+  without `--force` now says "N sequenced_sample(s) carry an ENA experiment/run accession" where it
+  said "N sample(s)".

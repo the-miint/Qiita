@@ -157,7 +157,7 @@ class SequencedPoolDeleteBlocked(Exception):
             if published:
                 parts.append(f"{published} prep_sample(s) are published into a study")
             if ena:
-                parts.append(f"{ena} sample(s) carry an ENA experiment/run accession")
+                parts.append(f"{ena} sequenced_sample(s) carry an ENA experiment/run accession")
             reason = "; ".join(parts) + FORCE_DELETE_HINT
         super().__init__(f"Sequenced pool {sequenced_pool_idx} cannot be deleted: {reason}")
 

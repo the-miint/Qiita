@@ -786,7 +786,10 @@ async def test_delete_pool_ena_submitted_requires_force(
     try:
         blocked = await admin_client.delete(_url(ids))
         assert blocked.status_code == 409
-        assert "ENA" in blocked.json()["detail"]
+        assert (
+            "1 sequenced_sample(s) carry an ENA experiment/run accession"
+            in blocked.json()["detail"]
+        )
 
         forced = await admin_client.delete(_url(ids), params={"force": "true"})
         assert forced.status_code == 200, forced.text
