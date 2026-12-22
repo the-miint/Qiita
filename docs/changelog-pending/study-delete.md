@@ -16,9 +16,10 @@
   one of its prep_samples. Terminal work tickets, accessions on the study
   or its biosamples, and a pool's own soft blocks refuse it unless `--force` is passed. An ENA import
   item that named the deleted study is left `failed`, naming no study, with the reason. A refusal
-  found only after the reads were purged (a block written meanwhile, or a teardown conflict) is a
-  409 saying so: the study's `read` and `read_mask` rows are gone, nothing else is, and a re-issued
-  delete finishes it once the block is cleared.
+  found only after the reads were purged (a block written meanwhile, a changed set of biosamples,
+  prep_samples or pools, or a teardown deadlock or RESTRICT) is a 409 saying so: the study's `read`
+  and `read_mask` rows are gone and nothing else is. A re-issued delete retries it, and finishes it
+  once nothing refuses it.
 
 ### Changed
 
