@@ -276,6 +276,11 @@ async def _seed_ticket(
     )
 
 
+async def _purge_only(**_kwargs):
+    """A data-plane purge stub that writes nothing, for a re-issued delete."""
+    return {}
+
+
 async def _study_exists(pool, study_idx: int) -> bool:
     return await pool.fetchval("SELECT 1 FROM qiita.study WHERE idx = $1", study_idx) == 1
 
@@ -800,6 +805,13 @@ async def test_study_that_changed_during_the_purge_is_refused(
         assert resp.status_code == 409, resp.text
         assert "changed while it was being deleted" in resp.json()["detail"]
         assert await _study_exists(postgres_pool, seeded["study_idx"])
+
+        # Re-issued as is, the delete takes the late biosample too.
+        monkeypatch.setattr(_study_routes, "delete_pool_reads_data", _purge_only)
+        resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["biosample_deleted"] == 3
+        assert not await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         await graph.cleanup(postgres_pool)
 
@@ -961,7 +973,7 @@ def _fk_violation():
     [
         (
             lambda: asyncpg.DeadlockDetectedError("simulated"),
-            "The teardown deadlocked with a concurrent write; re-issuing the delete completes it",
+            "The teardown deadlocked with a concurrent write; re-issuing the delete retries it",
             "does not clear",
         ),
         (
@@ -999,6 +1011,7 @@ async def test_teardown_conflict_is_409_and_rolls_back(
         assert resp.status_code == 409, resp.text
         detail = resp.json()["detail"]
         assert "could not be torn down" in detail
+        assert "its reads were already purged" in detail
         assert says in detail
         assert does_not_say not in detail
         assert "simulated" not in detail
@@ -1055,6 +1068,14 @@ async def test_soft_block_written_during_the_purge_refuses_an_unforced_delete(
         assert reason in detail
         assert "Its reads were already purged; nothing else was removed" in detail
         assert await _study_exists(postgres_pool, seeded["study_idx"])
+
+        # Re-issued with force, the delete finishes.
+        monkeypatch.setattr(_study_routes, "delete_pool_reads_data", _purge_only)
+        resp = await admin_client.delete(
+            URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]), params={"force": "true"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert not await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         await graph.cleanup(postgres_pool)
 
@@ -1083,6 +1104,18 @@ async def test_hard_block_written_during_the_purge_says_the_reads_are_gone(
         assert "1 child study(ies) name it as their parent" in detail
         assert "Its reads were already purged; nothing else was removed" in detail
         assert await _study_exists(postgres_pool, seeded["study_idx"])
+
+        # Once the child no longer names it, a re-issued forced delete finishes.
+        await postgres_pool.execute(
+            "UPDATE qiita.study SET parent_study_idx = NULL WHERE parent_study_idx = $1",
+            seeded["study_idx"],
+        )
+        monkeypatch.setattr(_study_routes, "delete_pool_reads_data", _purge_only)
+        resp = await admin_client.delete(
+            URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]), params={"force": "true"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert not await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
         await graph.cleanup(postgres_pool)
 

@@ -680,8 +680,7 @@ async def delete_study(
             )
         else:
             cause = (
-                "The teardown deadlocked with a concurrent write; re-issuing the delete"
-                " completes it"
+                "The teardown deadlocked with a concurrent write; re-issuing the delete retries it"
             )
         raise HTTPException(
             status_code=409,
