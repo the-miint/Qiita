@@ -777,6 +777,8 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
     `index_reads_are_rc: false` every prep_sample gets its 500 reads, as the
     fixture's own orientation gives at the default; at the default the same reads
     do not."""
+    from qiita_common.models import WorkTicketState
+
     owner = human_admin_session["principal_idx"]
     prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
     context: dict = {
@@ -812,8 +814,10 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
     finally:
         lake.close()
     if all_reads_land:
-        assert state == "completed"
+        assert state == WorkTicketState.COMPLETED
         assert per_sample == {p: _READS_PER_SAMPLE for p in prep_idxs}
     else:
-        assert state != "failed"
+        # Ends without failing: no read lands (no_data), or a few within the
+        # correctable distance of another barcode do (completed).
+        assert state in {WorkTicketState.COMPLETED, WorkTicketState.NO_DATA}
         assert all(n < _READS_PER_SAMPLE for n in per_sample.values())

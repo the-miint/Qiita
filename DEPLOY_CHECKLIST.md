@@ -48,7 +48,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) `golay-demux-fastq` 1.0.0 gains an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. `golay-demux` is unchanged.
+- (#TBD) `golay-demux-fastq` 1.0.0 gains an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. Before the deploy's action sync, the running 1.0.0 maps no such field, so a ticket carrying it runs with index reads reverse-complemented: use the flag only after the deploy. `golay-demux` is unchanged.
 
 ## Deployed history
 
