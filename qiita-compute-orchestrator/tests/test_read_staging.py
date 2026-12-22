@@ -209,10 +209,8 @@ def test_write_read_parts_numbered_across_prep_samples_filters_on_a_bound_prep_s
     assert [r["read_id"] for r in _read_out(out)] == ["s7"]
 
 
-def test_write_read_parts_numbered_across_prep_samples_scans_only_its_row_groups(
-    tmp_path, monkeypatch
-):
-    """Every scan of a renumbered intermediate in a part's write carries the
+def test_write_read_parts_numbered_across_prep_samples_filters_every_scan(tmp_path, monkeypatch):
+    """Every scan of an intermediate numbered across prep_samples in a part's write carries the
     `prep_sample_idx` filter."""
     src = tmp_path / "demuxed.parquet"
     _write_source(
