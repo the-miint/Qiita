@@ -318,3 +318,22 @@ def test_a_failed_removal_of_the_intermediate_is_logged_not_raised(monkeypatch, 
         assert "could not remove the demux intermediate" in caplog.text
     finally:
         (ws / "_demuxed").chmod(0o755)
+
+
+def test_a_demux_that_fails_before_writing_raises_its_own_error(monkeypatch, tmp_path, caplog):
+    """A demux that fails before it creates the intermediate raises its own error, and
+    the missing intermediate is not logged as a failed removal."""
+    i1, r1 = tmp_path / "I1.fastq", tmp_path / "R1.fastq"
+    for p in (i1, r1):
+        p.write_bytes(b"")
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+
+    def _demux(*_a, **_k):
+        raise ValueError("barcodes decode to no Golay codeword")
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
+    inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+
+    with caplog.at_level("WARNING"), pytest.raises(ValueError, match="no Golay codeword"):
+        asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+    assert "could not remove" not in caplog.text

@@ -161,9 +161,12 @@ def test_a_failed_close_after_a_failed_split_keeps_the_splits_error(
     assert caplog.text.count("could not close the split file") == 2
 
 
-def test_a_failed_close_after_a_split_is_raised_once_all_are_closed(tmp_path, recording_writer):
+def test_a_failed_close_after_a_split_is_raised_once_all_are_closed(
+    tmp_path, recording_writer, caplog
+):
+    """The first failed close is raised; the second is logged."""
     recording_writer.fail_close = True
-    with pytest.raises(OSError, match="close failed"):
+    with caplog.at_level("WARNING"), pytest.raises(OSError, match="close failed"):
         key_split.split_by_key(
             _reader([{"k": [1, 2], "v": ["a", "b"]}]),
             "k",
@@ -173,3 +176,4 @@ def test_a_failed_close_after_a_split_is_raised_once_all_are_closed(tmp_path, re
             keep_key=True,
         )
     assert len(recording_writer.closed) == 2
+    assert caplog.text.count("could not close the split file") == 1

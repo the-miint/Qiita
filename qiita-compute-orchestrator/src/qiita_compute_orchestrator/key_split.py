@@ -102,8 +102,8 @@ def split_by_key(
 def _close_all(
     writers: dict[int, tuple[Path, pq.ParquetWriter, RowGroupBuffer]], *, raise_first: bool
 ) -> None:
-    """Close every writer. The first close that fails is raised once all are closed when
-    `raise_first`, and every failure is logged otherwise."""
+    """Close every writer. Every close that fails is logged, except, when `raise_first`,
+    the first one, which is raised once all are closed."""
     first: BaseException | None = None
     for path, writer, _ in writers.values():
         try:
