@@ -518,6 +518,8 @@ async def test_golay_demux_then_amplicon(
     human_admin_session,
     tmp_path,
 ):
+    from qiita_common.models import WorkTicketState
+
     owner = human_admin_session["principal_idx"]
     pool_idx = seeded_pool["pool_idx"]
     prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
@@ -543,13 +545,7 @@ async def test_golay_demux_then_amplicon(
             "barcode_map": barcode_map,
         },
     )
-    assert (
-        await postgres_pool.fetchval(
-            "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            golay_ticket,
-        )
-        == "completed"
-    )
+    assert await _ticket_state(postgres_pool, golay_ticket) == WorkTicketState.COMPLETED
 
     # Every read matched a barcode (the fixture is 4 clean codewords x 500), so
     # the pool carries one sequence_range per sample and 2000 reads total.
@@ -590,13 +586,7 @@ async def test_golay_demux_then_amplicon(
             "trim": _TRIM,
         },
     )
-    assert (
-        await postgres_pool.fetchval(
-            "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            amplicon_ticket,
-        )
-        == "completed"
-    )
+    assert await _ticket_state(postgres_pool, amplicon_ticket) == WorkTicketState.COMPLETED
 
     # amplicon_membership carries the runner-minted processing_idx; scope the
     # ASV-yield assertions by this pool's prep_samples (unique to this test) and
