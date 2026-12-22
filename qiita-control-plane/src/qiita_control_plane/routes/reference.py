@@ -60,6 +60,7 @@ from qiita_common.auth_constants import Scope
 from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
+    INDEX_BUILD_TICKET_PARAM,
     CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
@@ -85,7 +86,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
-from qiita_common.sylph_constants import SYLPH_BUILD_TICKET_PARAM, SYLPH_PROFILE_TABLE
+from qiita_common.sylph_constants import SYLPH_PROFILE_TABLE
 
 from ..actions.library import (
     MIRROR_SYNC_FAILURES,
@@ -323,7 +324,7 @@ async def delete_reference_sylph_database(
             removed = await delete_sylph_database(
                 conn, reference_idx=reference_idx, reference_index_idx=reference_index_idx
             )
-            build_ticket_idx = json.loads(removed["params"])[SYLPH_BUILD_TICKET_PARAM]
+            build_ticket_idx = json.loads(removed["params"])[INDEX_BUILD_TICKET_PARAM]
             try:
                 await client.purge_sylph_database(reference_idx, build_ticket_idx)
             except httpx.HTTPError as exc:
@@ -417,8 +418,8 @@ async def get_reference_index(
     reference metadata GETs — because fs_path exposes internal filesystem
     layout; reference:read is held by every human role and service account.
 
-    A krepp build's `fs_path` is relative to the orchestrator's PATH_DERIVED
-    (NODE_CACHED_INDEX_TYPES)."""
+    A NODE_CACHED_INDEX_TYPES row's `fs_path` is relative to the orchestrator's
+    PATH_DERIVED."""
     await require_reference_exists(pool, reference_idx)
     rows = await pool.fetch(
         "SELECT reference_index_idx, reference_idx, index_type, fs_path, params, created_at,"

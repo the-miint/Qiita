@@ -1,5 +1,5 @@
-"""A reference's sylph databases (`qiita.reference_index` rows of index_type `sylph`):
-which one is current, and removing one that is not.
+"""Removing a reference's sylph database (`qiita.reference_index` row of index_type
+`sylph`) that is not current (`reference_index.current_index_by_build_ticket`).
 
 A sylph database has no lifecycle state: every registered build is servable, and a
 new profile reads the current one. A ticket that already profiled reads the one its
@@ -13,33 +13,12 @@ import asyncpg
 from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.models import INDEX_TYPE_SYLPH, NON_TERMINAL_WORK_TICKET_STATES
 from qiita_common.sylph_constants import (
-    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_REFERENCE_IDX_BINDING,
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
 from . import require_transaction
-
-SYLPH_DATABASE_COLUMNS = (
-    "reference_index_idx, reference_idx, index_type, fs_path, params, created_at, shard_id"
-)
-
-
-async def current_sylph_database(
-    conn: asyncpg.Connection | asyncpg.Pool, reference_idx: int
-) -> asyncpg.Record | None:
-    """The reference's current sylph database (`SYLPH_DATABASE_COLUMNS`): the one its
-    newest build ticket made (`SYLPH_BUILD_TICKET_PARAM` says why not the newest row),
-    or None when it has none. A row that records no build ticket sorts first, so a
-    caller sees it and refuses it rather than ranking it."""
-    return await conn.fetchrow(
-        f"SELECT {SYLPH_DATABASE_COLUMNS} FROM qiita.reference_index"
-        " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
-        " ORDER BY (params->>$3)::bigint DESC NULLS FIRST LIMIT 1",
-        reference_idx,
-        INDEX_TYPE_SYLPH,
-        SYLPH_BUILD_TICKET_PARAM,
-    )
+from .reference_index import REFERENCE_INDEX_COLUMNS, current_index_by_build_ticket
 
 
 class SylphDatabaseNotFound(LookupError):
@@ -72,7 +51,7 @@ async def delete_sylph_database(
     `reference_index_idx` in their processing params, as the run's identity."""
     require_transaction(conn)
     row = await conn.fetchrow(
-        f"SELECT {SYLPH_DATABASE_COLUMNS} FROM qiita.reference_index"
+        f"SELECT {REFERENCE_INDEX_COLUMNS} FROM qiita.reference_index"
         " WHERE reference_index_idx = $1 AND reference_idx = $2 AND index_type = $3"
         " FOR UPDATE",
         reference_index_idx,
@@ -81,7 +60,7 @@ async def delete_sylph_database(
     )
     if row is None:
         raise SylphDatabaseNotFound(reference_idx, reference_index_idx)
-    current = await current_sylph_database(conn, reference_idx)
+    current = await current_index_by_build_ticket(conn, reference_idx, INDEX_TYPE_SYLPH)
     if current is not None and current["reference_index_idx"] == reference_index_idx:
         raise SylphDatabaseRemovalRefused(
             reference_index_idx,

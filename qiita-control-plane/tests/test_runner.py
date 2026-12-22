@@ -4854,6 +4854,72 @@ async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tm
     assert "not a sequence_reference" in failure.reason
 
 
+_BUILD_SORTMERNA_INDEX_STEPS = [
+    {
+        "step": "build_sortmerna_index",
+        "step_type": "singleton",
+        "module": "qiita_compute_orchestrator.jobs.build_sortmerna_index",
+        "inputs": [],
+        "outputs": ["sortmerna_index_meta"],
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    },
+    {"action": "register-index", "inputs": ["sortmerna_index_meta"], "outputs": []},
+]
+
+
+async def test_build_sortmerna_index_refuses_its_reference_before_any_step(
+    postgres_pool, reference_idx, human_admin_session, tmp_path
+):
+    """A build-sortmerna-index ticket on a reference denoise could not filter with (the
+    fixture's is `pending`) fails at submission, and no step is dispatched."""
+    version = f"runner-test-{uuid.uuid4()}"
+    await postgres_pool.execute(
+        "INSERT INTO qiita.action ("
+        "  action_id, version, target_kind, scopes, audience,"
+        "  context_schema, steps, cpu_ceiling, mem_ceiling_gb, walltime_ceiling,"
+        "  success_status, failure_status"
+        ") VALUES ('build-sortmerna-index', $1, 'reference', $2::text[], $3::jsonb,"
+        "  '{}'::jsonb, $4::jsonb, 1, 1, '1 minute', NULL, NULL)",
+        version,
+        ["reference:write"],
+        json.dumps({"service": False, "human_roles": ["system_admin"]}),
+        json.dumps(_BUILD_SORTMERNA_INDEX_STEPS),
+    )
+    wt_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket ("
+        "  action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, reference_idx, action_context"
+        ") VALUES ('build-sortmerna-index', $1, $2, 'reference', $3, '{}'::jsonb)"
+        " RETURNING work_ticket_idx",
+        version,
+        human_admin_session["principal_idx"],
+        reference_idx,
+    )
+    backend = FakeBackendClient()
+    try:
+        with pytest.raises(BackendFailure, match="'pending'"):
+            await _run(wt_idx, postgres_pool, backend, tmp_path / "ws")
+        row = await postgres_pool.fetchrow(
+            "SELECT state, failure_stage, failure_reason"
+            " FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            wt_idx,
+        )
+        assert (row["state"], row["failure_stage"]) == (
+            WorkTicketState.FAILED,
+            WorkTicketFailureStage.SUBMISSION,
+        )
+        assert "'pending'" in row["failure_reason"]
+        assert backend.calls == []
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.action WHERE action_id = 'build-sortmerna-index' AND version = $1",
+            version,
+        )
+
+
 async def test_resolve_qc_adapters_empty_set(postgres_pool, reference_idx, tmp_path, monkeypatch):
     """An adapter reference that DoGets zero sequences is a misconfiguration →
     BAD_INPUT, and no partial adapters.parquet is left behind."""

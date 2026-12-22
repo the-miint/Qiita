@@ -14,9 +14,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.api_paths import URL_REFERENCE_INDEX_REMOVE, URL_REFERENCE_SYLPH_DATABASE_BY_IDX
-from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.models import INDEX_BUILD_TICKET_PARAM, INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
-    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_PARAM_C,
     SYLPH_PARAM_K,
     SYLPH_PROFILE_C,
@@ -69,7 +68,7 @@ async def world(postgres_pool, human_admin_session):
                 {
                     SYLPH_PARAM_K: SYLPH_PROFILE_K,
                     SYLPH_PARAM_C: SYLPH_PROFILE_C,
-                    SYLPH_BUILD_TICKET_PARAM: build_ticket,
+                    INDEX_BUILD_TICKET_PARAM: build_ticket,
                 }
             ),
         )

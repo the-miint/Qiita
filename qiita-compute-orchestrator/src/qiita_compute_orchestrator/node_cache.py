@@ -44,6 +44,7 @@ from pathlib import Path
 from .config import get_settings, resolve_path_node_local
 from .derived_store import relative_path_under
 from .publish import PARTIAL_SUFFIX
+from .slurm.contract import EXPECTED_FILE_MODE
 
 SHA256SUMS = "SHA256SUMS"
 MANIFEST = "manifest.json"
@@ -151,6 +152,13 @@ def seal(folder: Path, fields: dict, *, threads: int = 1) -> tuple[str, dict]:
             f"{SHA256SUMS} exists with other content; the folder changed since it was sealed",
         )
     return hashlib.sha256(sums.encode()).hexdigest(), manifest
+
+
+def make_read_only(folder: Path) -> None:
+    """Set every file under `folder` to the mode a native step's outputs get
+    (EXPECTED_FILE_MODE): owner and group read, no write."""
+    for rel in all_files(folder):
+        (folder / rel).chmod(EXPECTED_FILE_MODE)
 
 
 def _parse_sums(text: str) -> dict[str, str]:
@@ -331,6 +339,25 @@ def evict(relpaths: Iterable[str]) -> None:
                 if _present(path):
                     _log(f"deleting {path}")
                     shutil.rmtree(path)
+
+
+def materialize_for(relpath: str, expected_sums_sha256: str, *, what: str) -> Path:
+    """`materialize`, for a job whose failure reason a user may read. A failure is
+    logged here with its paths, for the operator, and raised again naming only `what`
+    (e.g. "the SortMeRNA index of reference gg 13_5"): ValueError when the folder is
+    not the recorded one, RuntimeError when the node cannot hold a copy."""
+    try:
+        return materialize(relpath, expected_sums_sha256)
+    except SealedFolderInvalid as exc:
+        _log(f"{what} ({relpath}): {exc}")
+        raise ValueError(
+            f"{what} is not the folder that was recorded (check {exc.check!r} failed)"
+        ) from exc
+    except NodeCacheError as exc:
+        _log(f"{what} ({relpath}): {exc}")
+        raise RuntimeError(
+            f"this node could not hold a copy of {what} (check {exc.check!r} failed)"
+        ) from exc
 
 
 def master_path(relpath: str) -> Path:

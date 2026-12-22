@@ -10,9 +10,6 @@ if TYPE_CHECKING:
 # The workflow context key naming the build (`qiita.reference_index.reference_index_idx`).
 REFERENCE_INDEX_IDX_BINDING = "reference_index_idx"
 
-# The key in a krepp row's `params` holding the sha256 of the build's SHA256SUMS file.
-SHA256SUMS_SHA256_PARAM = "sha256sums_sha256"
-
 # krepp's own version string as a loaded miint reports it (`miint_versions()`,
 # https://the-miint.github.io/duckdb-miint/phylogeny/): the placer version of a krepp
 # placement (`qiita_common.placement_constants.PLACER_VERSION_BINDING`).

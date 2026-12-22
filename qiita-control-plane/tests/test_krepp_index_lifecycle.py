@@ -14,11 +14,11 @@ from qiita_common.krepp import (
     PLACEMENT_BUILD_PATH_BINDING,
     PLACEMENT_BUILD_SUMS_SHA256_BINDING,
     PLACEMENT_REFERENCE_IDX_BINDING,
-    SHA256SUMS_SHA256_PARAM,
 )
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NODE_CACHED_INDEX_TYPES,
+    SHA256SUMS_SHA256_PARAM,
     ReferenceIndexState,
     ScopeTargetKind,
     WorkTicketState,

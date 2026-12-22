@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -16,13 +17,23 @@ from qiita_common.models import (
     HOST_CONTIG_EXCLUSION,
     HOST_FILTER_INDEX_TYPE_MINIMAP2,
     HOST_FILTER_INDEX_TYPE_RYPE,
+    INDEX_BUILD_TICKET_PARAM,
     INDEX_TYPE_BOWTIE2,
     INDEX_TYPE_MINIMAP2,
     INDEX_TYPE_RYPE_ROUTER,
+    INDEX_TYPE_SORTMERNA,
+    SHA256SUMS_SHA256_PARAM,
     ReferenceStatus,
 )
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE
+from qiita_common.sortmerna_constants import (
+    SORTMERNA_INDEX_PATH_BINDING,
+    SORTMERNA_INDEX_SUMS_SHA256_BINDING,
+    SORTMERNA_REFERENCE_LABEL_BINDING,
+    SORTMERNA_SEED_WIN_LEN,
+    SORTMERNA_SEED_WIN_LEN_PARAM,
+)
 
 import qiita_control_plane.runner as _runner_pkg
 
@@ -35,7 +46,9 @@ from ..miint import connect_with_miint_staged
 from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_handle import reference_label
+from ..repositories.reference_index import current_index_by_build_ticket
 from ..repositories.reference_membership import GENOME_MAP_PAIRS_SQL
+from ._base import _log
 from ._read_ingest import _workflow_declares_input
 from ._upload import _submission_bad_input, _submission_dp_fetch_failure
 
@@ -127,7 +140,7 @@ async def _resolve_reference_index_path(
         # Newest-row is the rule for the host-filter indexes only. A krepp build has a
         # lifecycle and a path relative to the orchestrator's PATH_DERIVED; a sylph
         # database's current one is its newest build ticket's
-        # (`repositories.sylph_index.current_sylph_database`), not its newest row. Not a
+        # (`repositories.reference_index.current_index_by_build_ticket`), not its newest row. Not a
         # ValueError: callers turn one into a user-facing refusal, and every caller
         # passes rype or minimap2, so another type is a programming error.
         raise RuntimeError(
@@ -716,9 +729,11 @@ async def _resolve_qc_adapters(
 # SortMeRNA reference resolution (amplicon denoise)
 # =============================================================================
 #
-# amplicon's denoise step 16S-filters with SortMeRNA, which needs a FASTA. the
-# workflow names a loaded `sequence_reference` by reference_idx; the runner
-# materializes its sequences to a FASTA and binds `sortmerna_ref`.
+# amplicon's denoise step 16S-filters with SortMeRNA against a loaded
+# `sequence_reference` that the workflow names by reference_idx. the runner materializes
+# its sequences to a FASTA and binds `sortmerna_ref`, or, for a step that loads the
+# reference's SortMeRNA index, binds that index, which the build-sortmerna-index
+# workflow builds.
 
 SORTMERNA_REF_BINDING = "sortmerna_ref"
 
@@ -762,6 +777,82 @@ def _write_reference_fasta(
     return count
 
 
+async def _require_sortmerna_reference(
+    pool: asyncpg.Pool | asyncpg.Connection, reference_idx: int
+) -> None:
+    """Refuse, as a SUBMISSION BAD_INPUT, a reference that is not an ACTIVE
+    `sequence_reference`, which SortMeRNA cannot filter with."""
+    kind = await _require_active_reference_for_submission(
+        pool, reference_idx, purpose="to serve as the SortMeRNA reference"
+    )
+    if kind != "sequence_reference":
+        raise _submission_bad_input(
+            f"reference {await reference_label(pool, reference_idx)} is not a sequence_reference"
+        )
+
+
+async def _resolve_sortmerna_index(
+    pool: asyncpg.Pool | asyncpg.Connection, action_context: dict[str, Any]
+) -> dict[str, Any]:
+    """bind the SortMeRNA reference's current `sortmerna` index
+    (`current_index_by_build_ticket`) for a step that loads it: its folder, its
+    SHA256SUMS hash and the reference's label.
+
+    run before the step loop when a step threads `SORTMERNA_INDEX_PATH_BINDING`. Refused
+    as a SUBMISSION BAD_INPUT when the reference is not an ACTIVE `sequence_reference`,
+    has no index, or its current index was built at a seed length other than
+    `SORTMERNA_SEED_WIN_LEN`. The index is not part of the processing identity: it is
+    built from the reference the identity names, and SortMeRNA finds the same reads with
+    it as without (duckdb-miint docs, "Index creation with SortMeRNA"). Measured with
+    miint aae542ab, which links SortMeRNA f38a239: on a pool of 181 prep_samples and
+    16.2M reads, amplicon 1.2.0's denoise counted the same 56,938 (prep_sample,
+    sequence_hash, count) rows with the index as with the reference's FASTA."""
+    reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)
+    if reference_idx is None:
+        raise _submission_bad_input("amplicon requires sortmerna_reference_idx")
+    await _require_sortmerna_reference(pool, reference_idx)
+    label = await reference_label(pool, reference_idx)
+    row = await current_index_by_build_ticket(pool, reference_idx, INDEX_TYPE_SORTMERNA)
+    if row is None:
+        raise _submission_bad_input(
+            f"reference {label} has no SortMeRNA index; build one with the"
+            " build-sortmerna-index workflow"
+        )
+    params = json.loads(row["params"])
+    missing = {
+        key: what
+        for key, what in (
+            (INDEX_BUILD_TICKET_PARAM, "the work ticket that built it"),
+            (SHA256SUMS_SHA256_PARAM, "its folder's SHA256SUMS hash"),
+            (SORTMERNA_SEED_WIN_LEN_PARAM, "its seed length"),
+        )
+        if key not in params
+    }
+    if missing:
+        # The failure reason can reach a `user`; the operator finds the row here.
+        _log.error(
+            "sortmerna index reference_index_idx=%s records no %s",
+            row["reference_index_idx"],
+            sorted(missing),
+        )
+        raise RuntimeError(
+            f"the current SortMeRNA index of reference {label} does not record"
+            f" {' or '.join(missing.values())}"
+        )
+    if params[SORTMERNA_SEED_WIN_LEN_PARAM] != SORTMERNA_SEED_WIN_LEN:
+        raise _submission_bad_input(
+            f"the SortMeRNA index of reference {label} was built at seed length"
+            f" {params[SORTMERNA_SEED_WIN_LEN_PARAM]}; denoise aligns at"
+            f" {SORTMERNA_SEED_WIN_LEN}. Build it again with the build-sortmerna-index"
+            " workflow."
+        )
+    return {
+        SORTMERNA_INDEX_PATH_BINDING: row["fs_path"],
+        SORTMERNA_INDEX_SUMS_SHA256_BINDING: params[SHA256SUMS_SHA256_PARAM],
+        SORTMERNA_REFERENCE_LABEL_BINDING: label,
+    }
+
+
 async def _resolve_sortmerna_ref(
     pool: asyncpg.Pool | asyncpg.Connection,
     action_context: dict[str, Any],
@@ -779,13 +870,7 @@ async def _resolve_sortmerna_ref(
     reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)
     if reference_idx is None:
         raise _submission_bad_input("amplicon requires sortmerna_reference_idx")
-    kind = await _require_active_reference_for_submission(
-        pool, reference_idx, purpose="to serve as the SortMeRNA reference"
-    )
-    if kind != "sequence_reference":
-        raise _submission_bad_input(
-            f"reference {await reference_label(pool, reference_idx)} is not a sequence_reference"
-        )
+    await _require_sortmerna_reference(pool, reference_idx)
 
     ticket = sign_ticket(
         table=_REFERENCE_CHUNKS_TABLE,

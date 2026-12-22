@@ -248,7 +248,8 @@ Signatures are abbreviated — go to the upstream `.md` for full parameter docs.
 
   **The two scale on different axes, which is the part that is easy to get wrong.** The view tracks total BYTES — it grows with read count *and* read length (+75% from 160 → 320 bp at fixed count). The table tracks reads-per-shard only and is **flat in read length** (3.4 → 3.5 ms), because DuckDB scans a narrow id column and fetches sequences only for the rows the shard asked for. Over 1000 shards: **169 s → 27 s** for a 10M-read SE short block, **331 s → 40 s** for the PE one, and — extrapolating the view along the byte axis — near **26 min → seconds** for a 1M-read HiFi block at ~15 kb (~15 GB, too large to measure on a dev box, so that one is an extrapolation from 9.4× below it). Building the copy costs one full Parquet scan: **22 ms** at 1M reads, **241 ms** at 10M. Do not derive a per-1000-bp/read slope from one read count and apply it to another — doing exactly that understated the short-read case by 10× while this was being written.
 - `align_mafft(table_name, [sample_id='col'])`
-- `align_sortmerna(query_table, ref_paths=paths, [options])` / `align_sortmerna_rrna(...)`
+- `align_sortmerna(query_table, ref_paths=paths, [options])` / `align_sortmerna_rrna(...)` — with `index := dir` instead of `ref_paths`, loads an index `save_sortmerna_index` wrote rather than building one per call; passing `ref_paths` or `subject_table` with it is an error.
+- `save_sortmerna_index(ref_path, index_dir, [seed_win_len])` — builds the SortMeRNA index of a FASTA into `index_dir`, which must be missing or empty, and copies the FASTA in, so the directory is all a load needs. Returns `(success, index_path, files)`. Consumed by `build_sortmerna_index`.
 
 **Chimera / search / cluster / denoise:**
 - `detect_chimera_uchime(query_table, db='refs_table', [sample_id='col'], [options])`

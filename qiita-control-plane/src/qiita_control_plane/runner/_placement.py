@@ -33,9 +33,8 @@ from qiita_common.krepp import (
     PLACEMENT_BUILD_PATH_BINDING,
     PLACEMENT_BUILD_SUMS_SHA256_BINDING,
     PLACEMENT_REFERENCE_IDX_BINDING,
-    SHA256SUMS_SHA256_PARAM,
 )
-from qiita_common.models import ReferenceIndexState
+from qiita_common.models import SHA256SUMS_SHA256_PARAM, ReferenceIndexState
 from qiita_common.placement_constants import (
     CAP_FRACTION_BINDING,
     JEST_POST_ALPHA,

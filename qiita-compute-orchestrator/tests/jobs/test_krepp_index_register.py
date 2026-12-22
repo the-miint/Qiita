@@ -9,8 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers import place_krepp_build, write_jest_nulls
-from qiita_common.krepp import SHA256SUMS_SHA256_PARAM
-from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
+from qiita_common.models import INDEX_TYPE_KREPP, SHA256SUMS_SHA256_PARAM, ReferenceIndexState
 from qiita_common.placement_constants import JEST_VERSION
 
 from qiita_compute_orchestrator.derived_store import krepp_build_relpath

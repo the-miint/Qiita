@@ -40,7 +40,7 @@ the map keeps only the pairs of those genomes.
 The database is written beside `sylph_index_path`, outside the workspace, and renamed
 onto it once it is whole, so a killed build leaves no file at that path.
 `register-index` records it from the meta JSON this returns, whose params carry the
-build's `work_ticket_idx` (`SYLPH_BUILD_TICKET_PARAM`).
+build's `work_ticket_idx` (`INDEX_BUILD_TICKET_PARAM`).
 """
 
 from __future__ import annotations
@@ -53,14 +53,13 @@ import duckdb
 import pyarrow.parquet as pq
 from pydantic import BaseModel
 from qiita_common import genome_map
-from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.models import INDEX_BUILD_TICKET_PARAM, INDEX_TYPE_SYLPH
 from qiita_common.parquet import (
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_INTERMEDIATE,
     validate_parquet_path,
 )
 from qiita_common.sylph_constants import (
-    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_PARAM_C,
     SYLPH_PARAM_K,
     SYLPH_PROFILE_C,
@@ -348,7 +347,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         "params": {
             SYLPH_PARAM_K: K,
             SYLPH_PARAM_C: C,
-            SYLPH_BUILD_TICKET_PARAM: inputs.work_ticket_idx,
+            INDEX_BUILD_TICKET_PARAM: inputs.work_ticket_idx,
             "two_stage": True,
             "screen_c": SCREEN_C,
             "min_sparse_kmers": MIN_SPARSE_KMERS,

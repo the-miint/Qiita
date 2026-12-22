@@ -31,6 +31,10 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.placement_constants import CAP_FRACTION_BINDING
+from qiita_common.sortmerna_constants import (
+    SORTMERNA_INDEX_META_BINDING,
+    SORTMERNA_INDEX_PATH_BINDING,
+)
 
 from .. import step_progress
 from ..fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
@@ -149,9 +153,11 @@ from ._reference import (
     QC_ADAPTER_BINDING,
     SORTMERNA_REF_BINDING,
     SYLPH_EXCLUDED_FEATURE_BINDING,
+    _require_sortmerna_reference,
     _resolve_host_filter_indexes,
     _resolve_qc_adapters,
     _resolve_sharded_align_index_bindings,
+    _resolve_sortmerna_index,
     _resolve_sortmerna_ref,
     _resolve_syndna_index,
     _stage_sylph_build_inputs,
@@ -446,7 +452,9 @@ async def run_workflow(
         if _workflow_declares_input(action.steps, READS_STAGING_ROOT_BINDING):
             bound[READS_STAGING_ROOT_BINDING] = str(upload_staging_root)
 
-        # amplicon's denoise: materialize the SortMeRNA reference to a FASTA.
+        # amplicon's denoise: the SortMeRNA reference's index, or its FASTA.
+        if _workflow_declares_param(action.steps, SORTMERNA_INDEX_PATH_BINDING):
+            bound.update(await _resolve_sortmerna_index(pool, bound))
         if _workflow_declares_input(action.steps, SORTMERNA_REF_BINDING):
             bound.update(
                 await _resolve_sortmerna_ref(
@@ -671,6 +679,13 @@ async def run_workflow(
             bound.update(
                 await _stage_sylph_build_inputs(pool, scope_target["reference_idx"], workspace)
             )
+
+        # SortMeRNA index build (build-sortmerna-index workflow, whose register-index
+        # reads the build's meta): the reference must be one denoise could filter with.
+        if scope_target["kind"] == ScopeTargetKind.REFERENCE.value and _workflow_declares_input(
+            action.steps, SORTMERNA_INDEX_META_BINDING
+        ):
+            await _require_sortmerna_reference(pool, scope_target["reference_idx"])
 
         # sylph profile (sylph-profile workflow): check the ticket's mask and fix its
         # sylph database before the processing mint, which hashes both
