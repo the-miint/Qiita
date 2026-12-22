@@ -41,7 +41,12 @@ def _run_with_an_earlier_copy(monkeypatch, tmp_path, *, copy_start: int):
         "_find_undetermined",
         lambda _d: _MultiplexedReads(index_reads_path=fastq, forward_reads_path=fastq),
     )
-    monkeypatch.setattr(golay, "_run_demux", lambda *a, **k: [(7, 1), (8, 1)])
+
+    def _demux(_inputs, _reads, demuxed, *_a, **_k):
+        demuxed.mkdir()
+        return [(7, 1), (8, 1)]
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
     monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
     monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
     monkeypatch.setattr(
@@ -337,3 +342,39 @@ def test_a_demux_that_fails_before_writing_raises_its_own_error(monkeypatch, tmp
     with caplog.at_level("WARNING"), pytest.raises(ValueError, match="no Golay codeword"):
         asyncio.run(golay.execute(inputs, tmp_path / "ws"))
     assert "could not remove" not in caplog.text
+
+
+def test_a_successful_step_that_cannot_remove_the_intermediate_fails(monkeypatch, tmp_path):
+    """The intermediate sits in the workspace register-files stages from, so a step
+    whose writes all succeeded but whose intermediate cannot be removed raises rather
+    than return a workspace holding `_demuxed/`."""
+    i1, r1 = tmp_path / "I1.fastq", tmp_path / "R1.fastq"
+    for p in (i1, r1):
+        p.write_bytes(b"")
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    ws = tmp_path / "ws"
+
+    def _demux(_inputs, _reads, demuxed, *_a, **_k):
+        demuxed.mkdir()
+        (demuxed / "7.parquet").write_bytes(b"reads")
+        demuxed.chmod(0o555)
+        return [(7, 1)]
+
+    async def _mint(_http, prep_sample_idx, _count, **_kw):
+        return 1
+
+    def _write(src, *, out_dir, **_kw):
+        out_dir.mkdir()
+        (out_dir / "part_00000.parquet").write_bytes(b"new")
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
+    monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
+    monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
+    monkeypatch.setattr(golay, "write_read_parts", _write)
+    inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+
+    try:
+        with pytest.raises(PermissionError):
+            asyncio.run(golay.execute(inputs, ws))
+    finally:
+        (ws / "_demuxed").chmod(0o755)

@@ -66,13 +66,25 @@ _None yet._
 
 - `[operator]` (#1120) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
   was killed at its 56 GB memory ceiling on 2026-12-21 after 207 of its 476 prep_samples
-  had sequence ranges (`pool-completion`'s 207 ingested). First check that
-  `qiita ticket status 21340` shows it `failed` (a redrive takes a failed or cancelled ticket).
-  The redrive starts the step at the memory the failed run escalated it to, not at the
-  32 GB baseline: the redrive keeps the ticket's `escalated_resource_floor` and the runner
-  starts from it. If that is the 56 GB ceiling, another OOM fails the ticket at once
-  (`resource_ceiling_exhausted`) with no retry. `qiita ticket run 21340`
-  re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
+  had sequence ranges (`pool-completion`'s 207 ingested). A redrive takes a failed or
+  cancelled ticket, and starts the step at the memory floor the failed run escalated it to,
+  not at the 32 GB baseline: it keeps the ticket's `escalated_resource_floor`. Read both
+  first (read-only):
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+      psql "$DATABASE_URL" -c "SELECT state, escalated_resource_floor FROM qiita.work_ticket WHERE work_ticket_idx = 21340;"'
+  ```
+  - `state` other than `failed` or `cancelled`: do not redrive; find out what moved it first.
+  - `escalated_resource_floor` NULL, or without a `golay_demux` key: the step starts at
+    32 GB and can escalate once to the 56 GB ceiling.
+  - `{"golay_demux": {"mem_gb": 56, …}}` (the ceiling): the operator's choice. Leave it, and
+    the step gets one attempt at 56 GB; another OOM fails the ticket at once
+    (`resource_ceiling_exhausted`) with no retry. Or set the column to SQL `NULL` (the
+    migration's comment: never `'null'::jsonb`, which its CHECK refuses) to put the step
+    back on the 32 GB baseline, with one escalation to 56 GB after it:
+    `UPDATE qiita.work_ticket SET escalated_resource_floor = NULL WHERE work_ticket_idx = 21340 AND state = 'failed';`
+
+  `qiita ticket run 21340` re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
   linked, not rewritten. A new `submit-golay-demux` would be a new ticket, whose mint is
   refused for those 207. Once the redrive has completed, remove the intermediates the killed
   attempts left (the kernel's kill skips the job's cleanup; an attempt that ends removes its

@@ -177,3 +177,35 @@ def test_a_failed_close_after_a_split_is_raised_once_all_are_closed(
         )
     assert len(recording_writer.closed) == 2
     assert caplog.text.count("could not close the split file") == 1
+
+
+def test_an_interrupt_during_the_split_closes_every_writer_and_propagates(
+    tmp_path, recording_writer, monkeypatch
+):
+    """A `BaseException` that is not an `Exception` (a KeyboardInterrupt, or the
+    CancelledError of a cancelled job) still closes every writer opened so far, and
+    is the one raised."""
+    adds = []
+
+    def interrupting_add(self, data):
+        adds.append(data.num_rows)
+        if len(adds) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(key_split.RowGroupBuffer, "add", interrupting_add)
+    try:
+        key_split.split_by_key(
+            _reader([{"k": [1, 2], "v": ["a", "b"]}]),
+            "k",
+            lambda k: tmp_path / f"{k}.parquet",
+            max_keys=2,
+            buffer_bytes=1,
+            keep_key=True,
+        )
+    except KeyboardInterrupt:
+        # Counted while the traceback still holds the split's frame, so a writer the
+        # split left open is not yet closed by its finalizer.
+        closed_when_raised = len(recording_writer.closed)
+    else:
+        pytest.fail("the interrupt was not raised")
+    assert closed_when_raised == 2

@@ -6,23 +6,28 @@
   with the read count, and work ticket 21340 (sequenced pool 6055, one HiSeq 4000 lane
   with a 30.8 GB R2) was killed at the 56 GB ceiling. The demux now streams the matched
   reads and appends each prep_sample's reads to its own intermediate file; 4 GB of the
-  step's memory is held back from DuckDB for that (0.5 GB of buffered rows, and a
-  pyarrow pool that peaked at 1.9-2.4 GiB in the measurements below). Measured on
-  synthetic lanes (DuckDB 2.0.0, `memory_limit` 2 GB, 8 threads, 150-nt read pairs, 476
-  prep_samples): the old demux ran out of memory at 32M pairs on Linux and on macOS,
-  where the new one finished (4.4 GiB peak RSS on Linux, 5.8 GiB on macOS). Below 32M
-  pairs, new against old: on Linux 3.9 against 5.2 GiB at 16M; on macOS 4.2 against
-  5.7 GiB at 2M, 5.8 against 6.0 at 8M, and at 16M 5.5 against 6.1 in one run. In a
-  second macOS run at 16M the new demux peaked higher, 6.3 against 5.7 GiB. Its peak also grows with the lane
-  (6.6 GiB at 64M pairs on Linux). Nothing was measured above 64M pairs, at the live
-  step's memory, or on the live lane. The
-  per-prep_sample write that follows reads only that prep_sample's file. The step also
-  logs the reads demultiplexed and each prep_sample as it writes it.
+  step's memory is held back from DuckDB for that (0.5 GB of buffered rows; the pyarrow
+  pool peaked at 1.3-2.4 GiB in the runs that measured it). The per-prep_sample write
+  that follows reads only that prep_sample's file, and the step logs the reads
+  demultiplexed and each prep_sample as it writes it. A step that succeeds but cannot
+  remove the intermediate now fails, rather than leave it where register-files would
+  register it.
+
+  Measured on synthetic lanes (DuckDB 2.0.0, `memory_limit` 2 GB, 8 threads, 150-nt
+  read pairs, 476 prep_samples, one run each): the old demux ran out of memory at 32M
+  pairs on Linux and on macOS, and the new one finished (4.4 GiB peak RSS on Linux,
+  5.8 GiB on macOS). At 16M pairs, new against old: 3.9 against 5.2 GiB on Linux, 5.5
+  against 6.1 GiB on macOS. A second set of macOS runs (same limit and threads; the 8M
+  lane had 476 prep_samples and 30% of its reads in one) measured 4.2 against 5.7 GiB
+  at 2M pairs, 5.8 against 6.0 at 8M, and 6.3 against 5.7 at 16M, where the new demux
+  peaked higher. The new demux's peak grows with the lane (6.6 GiB at 64M pairs on
+  Linux). Nothing was measured above 64M pairs, at the live step's memory, or on the
+  live lane.
 
 ### Changed
 
 - **`build_sylph_index`'s split of a reference's chunks into buckets is the shared
-  `key_split.split_by_key` (#1120),** which the golay demux also uses. The split writes the same
-  files; the open-file limit is now raised once the chunk stream is open rather than
-  before, and its refusal reads "the split needs N open files" (it named the sylph
-  source).
+  `key_split.split_by_key` (#1120),** which the golay demux also uses. The split writes
+  the same files; the open-file limit is now raised once the chunk stream is open
+  rather than before, and its refusal reads "the split needs N open files" (it named
+  the sylph source).
