@@ -46,6 +46,9 @@ YAML_STEP_NAME = "denoise"
 
 _LOG = logging.getLogger(__name__)
 
+# GB kept outside DuckDB for SortMeRNA and MAFFT, which run in this process.
+_IN_PROCESS_RESERVE_GB = 32
+
 
 class Inputs(BaseModel):
     """Typed input contract for the amplicon denoise step.
@@ -151,7 +154,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     counts_out = workspace / "asv_counts.parquet"
     manifest_out = workspace / "manifest.parquet"
     sequences_out = workspace / "asv_sequences.parquet"
-    threads, memory_gb = duckdb_resources()
+    threads, memory_gb = duckdb_resources(_IN_PROCESS_RESERVE_GB)
     _LOG.info(
         "pool %d (run %d): trim %d, rRNA reference %s; duckdb %d GB, %d threads",
         inputs.sequenced_pool_idx,

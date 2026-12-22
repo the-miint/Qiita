@@ -41,6 +41,12 @@ YAML_STEP_NAME = "denoise"
 
 _LOG = logging.getLogger(__name__)
 
+# GB kept outside DuckDB for SortMeRNA's loaded index and deblur, which run in this
+# process. Measured: the whole step peaked at 1.4 GB RSS (8 threads, Apple M4 Max) on a
+# pool of 181 prep_samples and 16.2M reads, with Greengenes 13_5's 88% OTU index
+# (~0.5 GB loaded). The YAML's 12 GB leaves DuckDB 5 GB under `resolve_duckdb_memory_gb`.
+_IN_PROCESS_RESERVE_GB = 1
+
 
 class Inputs(BaseModel):
     """Typed input contract for the amplicon 1.2.0 denoise step.
@@ -171,7 +177,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     counts_out = workspace / "asv_counts.parquet"
     manifest_out = workspace / "manifest.parquet"
     sequences_out = workspace / "asv_sequences.parquet"
-    threads, memory_gb = duckdb_resources()
+    threads, memory_gb = duckdb_resources(_IN_PROCESS_RESERVE_GB)
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)

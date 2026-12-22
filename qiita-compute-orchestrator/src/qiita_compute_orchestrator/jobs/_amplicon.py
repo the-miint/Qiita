@@ -23,11 +23,7 @@ from ..read_source import bind_step_reads
 
 _LOG = logging.getLogger(__name__)
 
-# reserve headroom for the tools miint runs inside this process (SortMeRNA, MAFFT,
-# deblur; docs/duckdb-miint.md, "GPL boundary"), whose memory DuckDB's limit does not
-# cover, so DuckDB stays modest.
 _DUCKDB_FALLBACK_MEMORY_GB = 8
-_DUCKDB_RESERVE_GB = 32
 
 # The shortest `trim` a denoise step takes; each amplicon workflow's context_schema
 # `trim.minimum` matches it.
@@ -50,14 +46,15 @@ MIN_SEQUENCES_PER_PREP_SAMPLE = 2
 UCHIME_DENOVO_SETTINGS = "dn := 0.000001, xn := 1000, minh := 10000000, mindiffs := 5"
 
 
-def duckdb_resources() -> tuple[int, int]:
+def duckdb_resources(reserve_gb: int) -> tuple[int, int]:
     """(threads, memory_gb) for a denoise step's DuckDB. Every allocated CPU:
     SortMeRNA's thread pool and deblur's per-sample workers are sized from DuckDB's
     thread count (duckdb-miint docs: `align_sortmerna` `num_threads`, `deblur`
-    `sample_id`)."""
+    `sample_id`). `reserve_gb` is kept for the tools miint runs inside this process
+    (docs/duckdb-miint.md, "GPL boundary"), whose memory DuckDB's limit does not cover."""
     threads = default_threads()
     return threads, resolve_duckdb_memory_gb(
-        _DUCKDB_FALLBACK_MEMORY_GB, threads=threads, reserve_gb=_DUCKDB_RESERVE_GB
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=threads, reserve_gb=reserve_gb
     )
 
 

@@ -359,7 +359,7 @@ def test_amplicon_1_1_0_drops_the_primer_knobs():
 
 def test_amplicon_1_2_0_changes_only_the_denoise_step():
     """1.2.0 keeps 1.1.0's context, steps and outputs; its denoise step runs the new
-    module and takes the reference's SortMeRNA index."""
+    module, takes the reference's SortMeRNA index, and asks for less memory."""
     from pathlib import Path
 
     from qiita_common.sortmerna_constants import (
@@ -375,7 +375,8 @@ def test_amplicon_1_2_0_changes_only_the_denoise_step():
     old, new = by_version[("amplicon", "1.1.0")], by_version[("amplicon", "1.2.0")]
 
     assert new.context_schema == old.context_schema
-    assert new.action_ceiling == old.action_ceiling
+    assert new.action_ceiling.cpu == old.action_ceiling.cpu
+    assert new.action_ceiling.mem_gb < old.action_ceiling.mem_gb
     old_steps = [s.model_dump() for s in old.steps]
     new_steps = [s.model_dump() for s in new.steps]
     assert [s for s in new_steps if s["name"] != "denoise"] == [

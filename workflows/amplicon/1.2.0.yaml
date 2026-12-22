@@ -68,10 +68,12 @@ steps:
       sortmerna_index_sums_sha256: sortmerna_index_sums_sha256
       sortmerna_reference_label: sortmerna_reference_label
     outputs: [asv_counts, manifest, asv_sequences]
+    # memory: see amplicon_denoise._IN_PROCESS_RESERVE_GB. cpu: the step scales close to
+    # linearly with threads (the same pool: 19 s at 8, 32 s at 4, 59 s at 2).
     baseline_resources:
       cpu: 8
-      mem_gb: 64
-      walltime: PT8H
+      mem_gb: 12
+      walltime: PT2H
 
   # mint a feature_idx per ASV against the shared feature space.
   - action: mint-features
@@ -120,5 +122,5 @@ steps:
 action_ceiling:
   # mem_gb above the denoise baseline so a memory retry can escalate.
   cpu: 8
-  mem_gb: 128
-  walltime: PT12H
+  mem_gb: 48
+  walltime: PT8H
