@@ -1,6 +1,6 @@
 ### Added
 
-- **A system_admin can delete a whole study (#TBD).** `DELETE /api/v1/study/{study_idx}` (scope
+- **A system_admin can delete a whole study (#1118).** `DELETE /api/v1/study/{study_idx}` (scope
   `study:delete`) and `qiita study delete (--study-export-id X | --study-idx S) [--force]` remove every
   sequenced pool holding a prep_sample of the study's biosamples (as `qiita delete-sequenced-pool`
   does, DuckLake reads and staged read copies included), every biosample linked to the study, and
@@ -18,6 +18,6 @@
 
 ### Changed
 
-- **The pool delete's ENA refusal counts sequenced_samples (#TBD).** `qiita delete-sequenced-pool`
+- **The pool delete's ENA refusal counts sequenced_samples (#1118).** `qiita delete-sequenced-pool`
   without `--force` now says "N sequenced_sample(s) carry an ENA experiment/run accession" where it
   said "N sample(s)".
