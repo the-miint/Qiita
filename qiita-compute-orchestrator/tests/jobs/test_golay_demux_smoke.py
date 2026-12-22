@@ -19,6 +19,7 @@ from qiita_compute_orchestrator.jobs.golay_demux import (
     _find_undetermined,
     _golay_codeword,
     _MultiplexedReads,
+    _prep_sample_file,
     _run_demux,
 )
 from qiita_compute_orchestrator.miint import duckdb_tmp_dir, open_miint_conn
@@ -93,16 +94,68 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
     _write_barcode_map(bc_map, [(11, bc0, False), (12, bc1, False)])
 
     inputs, reads = _demux(tmp_path, bc_map, i1, r1)
-    demuxed = tmp_path / "_demuxed.parquet"
+    demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
         _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
 
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
-            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}') "
+            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}/*.parquet') "
             "ORDER BY prep_sample_idx"
         ).fetchall()
     assert rows == [(11, "ACGTACGTACGTACGT"), (12, "TTTTGGGGCCCCAAAA")]
+
+
+def test_run_demux_writes_each_prep_samples_reads_to_its_own_file(tmp_path):
+    """Each prep_sample's reads land in its own file with their lane-wide
+    `sequence_index`, so its durable write reads only them, and `_run_demux` returns
+    the count per prep_sample."""
+    bc0 = _bits_to_dna(_golay_codeword(0))
+    bc1 = _bits_to_dna(_golay_codeword(1))
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    order = [("a", bc1), ("b", bc0), ("c", bc1), ("d", bc1)]
+    _write_fastq(i1, [(name, _rc(bc)) for name, bc in order])
+    _write_fastq(r1, [(name, "ACGTACGTACGTACGT") for name, _ in order])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, bc0, False), (12, bc1, False)])
+
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1)
+    demuxed = tmp_path / "_demuxed"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        counts = _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+
+    assert counts == [(11, 1), (12, 3)]
+    assert sorted(p.name for p in demuxed.iterdir()) == ["11.parquet", "12.parquet"]
+    with duckdb.connect(":memory:") as conn:
+        by_file = {
+            idx: conn.execute(
+                "SELECT prep_sample_idx, read_id, sequence_index FROM read_parquet(?) "
+                "ORDER BY sequence_index",
+                [str(_prep_sample_file(demuxed, idx))],
+            ).fetchall()
+            for idx in (11, 12)
+        }
+    assert by_file == {
+        11: [(11, "b", 2)],
+        12: [(12, "a", 1), (12, "c", 3), (12, "d", 4)],
+    }
+
+
+def test_run_demux_returns_no_counts_when_no_read_matched(tmp_path):
+    """No read matches a barcode: no file is written and no prep_sample is counted
+    (execute's StepNoData)."""
+    bc0 = _bits_to_dna(_golay_codeword(0))
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [("bad", "AAAAAAAAAAAA")])
+    _write_fastq(r1, [("bad", "ACGTACGTACGTACGT")])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, bc0, False)])
+
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1)
+    demuxed = tmp_path / "_demuxed"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        assert _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2) == []
+    assert list(demuxed.iterdir()) == []
 
 
 def test_run_demux_reads_an_uncompressed_index_file(tmp_path):
@@ -118,13 +171,13 @@ def test_run_demux_reads_an_uncompressed_index_file(tmp_path):
     _write_barcode_map(bc_map, [(11, bc0, False)])
 
     inputs, reads = _demux(tmp_path, bc_map, i1, r1)
-    demuxed = tmp_path / "_demuxed.parquet"
+    demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
         _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
 
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
-            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}')"
+            f"SELECT prep_sample_idx, sequence1 FROM read_parquet('{demuxed}/*.parquet')"
         ).fetchall()
     assert rows == [(11, "ACGTACGTACGTACGT")]
 
@@ -142,12 +195,14 @@ def test_run_demux_drops_unmatched_index(tmp_path):
     _write_barcode_map(bc_map, [(11, bc0, False)])
 
     inputs, reads = _demux(tmp_path, bc_map, i1, r1)
-    demuxed = tmp_path / "_demuxed.parquet"
+    demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
         _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
 
     with duckdb.connect(":memory:") as conn:
-        rows = conn.execute(f"SELECT prep_sample_idx FROM read_parquet('{demuxed}')").fetchall()
+        rows = conn.execute(
+            f"SELECT prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
+        ).fetchall()
     assert rows == [(11,)]
 
 
@@ -189,12 +244,12 @@ def test_run_demux_assigns_within_the_threshold_in_bit_errors(tmp_path, threshol
     _write_barcode_map(bc_map, [(11, _bits_to_dna(a), False), (12, _bits_to_dna(b), False)])
 
     inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=threshold)
-    demuxed = tmp_path / "_demuxed.parquet"
+    demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
         _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
-            f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}')"
+            f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
         ).fetchall()
     assert dict(rows) == expected
 
@@ -213,7 +268,7 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
         pytest.raises(ValueError, match="no Golay codeword"),
     ):
         inputs, reads = _demux(tmp_path, bc_map, i1, r1)
-        _run_demux(inputs, reads, tmp_path / "_demuxed.parquet", duckdb_tmp, memory_gb=2)
+        _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
 
 
 def test_run_demux_carries_r2(tmp_path):
@@ -225,13 +280,13 @@ def test_run_demux_carries_r2(tmp_path):
     _write_fastq(r2, [("read0", "TTTTGGGGCCCCAAAA")])
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc0, False)])
-    demuxed = tmp_path / "_demuxed.parquet"
+    demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
         inputs, reads = _demux(tmp_path, bc_map, i1, r1, r2=r2)
         _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
-            f"SELECT prep_sample_idx, sequence1, sequence2 FROM read_parquet('{demuxed}')"
+            f"SELECT prep_sample_idx, sequence1, sequence2 FROM read_parquet('{demuxed}/*.parquet')"
         ).fetchall()
     assert rows == [(11, "ACGTACGTACGTACGT", "TTTTGGGGCCCCAAAA")]
 

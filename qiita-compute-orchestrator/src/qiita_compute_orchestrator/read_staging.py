@@ -95,9 +95,9 @@ def write_read_parts(
 
     `sequence_idx_start` is the inclusive mint start. The prep_sample's 1-based row
     index is the intermediate's own per-file `sequence_index`, unless rows are
-    filtered out: a `pooled` intermediate (golay_demux's) holds every prep_sample of a
-    pool, numbered across all of them, and is filtered to rows whose `prep_sample_idx`
-    column is this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
+    filtered out: a `pooled` intermediate (golay_demux's) numbers its rows across every
+    prep_sample of a pool, and is filtered to rows whose `prep_sample_idx` column is
+    this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
     counted and renumbered with `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The
     window is computed again for each part, over `sequence_index` alone, and joined
     back to the rows, so it never carries the reads' payload.

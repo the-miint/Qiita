@@ -49,6 +49,18 @@ _None yet._
   over from [the 2026-12-11 archive](docs/deploy-archive/2026-12-11-f02f4c4e.md), bucket 6). The
   ticket completed on 2026-12-11.
 
+- `[operator]` (#TBD) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
+  was killed at its 56 GB memory ceiling on 2026-12-21 after 207 of its 476 prep_samples
+  had sequence ranges (`pool-completion`'s 207 ingested). `qiita ticket run 21340`
+  re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
+  linked, not rewritten. A new `submit-golay-demux` would be a new ticket, whose mint is
+  refused for those 207. Then remove the intermediates the killed attempts left in their attempt
+  directories (the kernel's kill skips the job's cleanup); look first:
+  ```
+  du -sh <scratch>/ticket/21340/golay_demux/attempt-*/
+  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name .duckdb_tmp \)
+  ```
+
 ### Notes (no host action)
 
 - (#1114) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413 (the largest preflight stored on the live deploy on 2026-12-21 was 745,472 bytes, so a resend of any stored pool's preflight is under the cap). A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.

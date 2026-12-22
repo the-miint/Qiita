@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -12,6 +13,7 @@ from qiita_common.api_paths import compute_reads_staging_path
 
 import qiita_compute_orchestrator.jobs.golay_demux as golay
 from qiita_compute_orchestrator.jobs.golay_demux import Inputs, _MultiplexedReads
+from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 
 
 def _run_with_an_earlier_copy(monkeypatch, tmp_path, *, copy_start: int):
@@ -39,8 +41,7 @@ def _run_with_an_earlier_copy(monkeypatch, tmp_path, *, copy_start: int):
         "_find_undetermined",
         lambda _d: _MultiplexedReads(index_reads_path=fastq, forward_reads_path=fastq),
     )
-    monkeypatch.setattr(golay, "_run_demux", lambda *a, **k: None)
-    monkeypatch.setattr(golay, "_sample_counts", lambda *a, **k: [(7, 1), (8, 1)])
+    monkeypatch.setattr(golay, "_run_demux", lambda *a, **k: [(7, 1), (8, 1)])
     monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
     monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
     monkeypatch.setattr(
@@ -137,8 +138,7 @@ def test_execute_reads_the_named_paths(monkeypatch, tmp_path):
         raise AssertionError("_find_undetermined must not run when paths are named")
 
     monkeypatch.setattr(golay, "_find_undetermined", _no_dir)
-    monkeypatch.setattr(golay, "_run_demux", lambda _i, reads, *a, **k: seen.append(reads))
-    monkeypatch.setattr(golay, "_sample_counts", lambda *a, **k: [])
+    monkeypatch.setattr(golay, "_run_demux", lambda _i, reads, *a, **k: seen.append(reads) or [])
     inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
 
     with pytest.raises(golay.StepNoData):
@@ -205,3 +205,48 @@ def test_execute_names_a_convert_dir_that_is_a_file(tmp_path):
     inputs = _inputs(tmp_path, convert_dir=not_a_dir)
     with pytest.raises(ValueError, match="not a directory"):
         asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+
+
+def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path):
+    """Each prep_sample's durable copy is written from its own file, and the
+    intermediate is removed afterwards. Under a 32 GB SLURM allocation the demux's
+    DuckDB gets the allocation less its headroom and the split's reserve, and the
+    writes, which run after the split, the allocation less its headroom."""
+    i1, r1 = tmp_path / "I1.fastq", tmp_path / "R1.fastq"
+    for p in (i1, r1):
+        p.write_bytes(b"")
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    ws = tmp_path / "ws"
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", str(32 * 1024))
+    demux_targets: list[tuple[Path, int]] = []
+    sources: list[tuple[int, Path, int]] = []
+
+    def _demux(_inputs, _reads, demuxed, *_a, memory_gb, **_k):
+        demux_targets.append((demuxed, memory_gb))
+        demuxed.mkdir()
+        return [(7, 1), (8, 1)]
+
+    async def _mint(_http, prep_sample_idx, _count, **_kw):
+        return 1
+
+    def _write(src, *, prep_sample_idx, out_dir, memory_gb, **_kw):
+        sources.append((prep_sample_idx, src, memory_gb))
+        out_dir.mkdir()
+        (out_dir / "part_00000.parquet").write_bytes(b"new")
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
+    monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
+    monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
+    monkeypatch.setattr(golay, "write_read_parts", _write)
+    inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+
+    asyncio.run(golay.execute(inputs, ws))
+
+    demuxed = ws.resolve() / "_demuxed"
+    headroom = duckdb_headroom_gb(golay._DUCKDB_THREADS)
+    assert demux_targets == [(demuxed, 32 - headroom - golay._SPLIT_RESERVE_GB)]
+    assert sources == [
+        (7, demuxed / "7.parquet", 32 - headroom),
+        (8, demuxed / "8.parquet", 32 - headroom),
+    ]
+    assert not demuxed.exists()

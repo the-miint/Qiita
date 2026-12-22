@@ -46,12 +46,10 @@ build's `work_ticket_idx` (`SYLPH_BUILD_TICKET_PARAM`).
 from __future__ import annotations
 
 import json
-import resource
 import shutil
 from pathlib import Path
 
 import duckdb
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from pydantic import BaseModel
 from qiita_common import genome_map
@@ -59,7 +57,6 @@ from qiita_common.models import INDEX_TYPE_SYLPH
 from qiita_common.parquet import (
     PARQUET_COMPRESSION_INTERMEDIATE,
     PARQUET_OPTS_INTERMEDIATE,
-    RowGroupBuffer,
     validate_parquet_path,
 )
 from qiita_common.sylph_constants import (
@@ -73,6 +70,7 @@ from qiita_common.sylph_constants import (
 from ..config import get_settings
 from ..data_plane_client import open_reference_chunk_stream, open_reference_genome_map_stream
 from ..derived_store import sylph_index_path
+from ..key_split import split_by_key
 from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
@@ -132,15 +130,12 @@ SORTED_SUBDIR = "sorted"
 # The whole reference is under `_SPLIT_BUFFER_BYTES`, so most of it was buffered at once;
 # a larger reference holds at most that much.
 _MAX_SOURCE_BUCKETS = 1024
-# Open files beyond the buckets' split files, for what else the process holds while they
-# are open: DuckDB's spill files, the data plane's stream, logs. Not measured.
-_OPEN_FILE_HEADROOM = 256
 # Rows per record batch read from the join, each up to `qiita_common.chunking.CHUNK_SIZE`
 # bytes. With a 256 MB split buffer and the stream, the split and sorts peaked at 9.3 GB
 # RSS with 256-row batches and 12.2 GB with 1024-row ones.
 _SPLIT_BATCH_ROWS = 256
 # Arrow data buffered across all buckets before their row groups are written, shared
-# equally (`RowGroupBuffer` says why it buffers): half of the reserve held back from
+# equally (`key_split.split_by_key`): half of the reserve held back from
 # DuckDB, which the split runs inside. DuckDB's GB, which the reserve is counted in, is
 # decimal (`qiita_common.parquet`).
 _SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1000**3 // 2
@@ -164,17 +159,6 @@ class Inputs(BaseModel):
     work_ticket_idx: int
     sylph_excluded_feature_path: Path
     sylph_genome_path: Path
-
-
-def _raise_open_file_limit(needed: int) -> None:
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft == resource.RLIM_INFINITY or soft >= needed:
-        return
-    if hard != resource.RLIM_INFINITY and hard < needed:
-        raise RuntimeError(
-            f"splitting the sylph source needs {needed} open files; the hard limit is {hard}"
-        )
-    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
 
 
 def _bucket_file(directory: Path, bucket: int) -> Path:
@@ -201,13 +185,11 @@ def _write_source(
     256, it ran out of memory at 10 threads and 32 buckets and at 4 threads and 256
     buckets."""
     buckets = min(n_genomes, _MAX_SOURCE_BUCKETS)
-    _raise_open_file_limit(buckets + _OPEN_FILE_HEADROOM)
     split_dir = source_dir / SPLIT_SUBDIR
     sorted_dir = source_dir / SORTED_SUBDIR
     split_dir.mkdir(parents=True)
     sorted_dir.mkdir()
 
-    writers: dict[int, tuple[Path, pq.ParquetWriter, RowGroupBuffer]] = {}
     # The reader is closed inside the chunk stream's block, however the split ends: one
     # left open makes the stream's unregister fail (`qiita_common.duckdb_relation`).
     with (
@@ -221,55 +203,34 @@ def _write_source(
             f" FROM {chunks} c JOIN bucketed b ON c.feature_idx = b.feature_idx"
         ).to_arrow_reader(_SPLIT_BATCH_ROWS) as reader,
     ):
-        columns = [name for name in reader.schema.names if name != "bucket"]
         schema = reader.schema.remove(reader.schema.get_field_index("bucket"))
-        threshold = _SPLIT_BUFFER_BYTES // buckets
-        try:
-            for batch in reader:
-                order = pc.sort_indices(batch.column("bucket"))
-                runs = pc.run_end_encode(batch.column("bucket").take(order))
-                rows = batch.select(columns)
-                start = 0
-                for bucket, end in zip(
-                    runs.values.to_pylist(), runs.run_ends.to_pylist(), strict=True
-                ):
-                    if bucket not in writers:
-                        split = _bucket_file(split_dir, bucket)
-                        writer = pq.ParquetWriter(
-                            split, schema, compression=PARQUET_COMPRESSION_INTERMEDIATE
-                        )
-                        writers[bucket] = (
-                            split,
-                            writer,
-                            RowGroupBuffer(writer, threshold=threshold),
-                        )
-                    # `take` copies, so a buffered bucket does not hold the whole batch.
-                    writers[bucket][2].add(rows.take(order.slice(start, end - start)))
-                    start = end
-            for _, _, buffer in writers.values():
-                buffer.flush()
-        finally:
-            for _, writer, _ in writers.values():
-                writer.close()
-        if not writers:
+        split = split_by_key(
+            reader,
+            "bucket",
+            lambda bucket: _bucket_file(split_dir, bucket),
+            max_keys=buckets,
+            buffer_bytes=_SPLIT_BUFFER_BYTES,
+            keep_key=False,
+        )
+        if not split:
             pq.write_table(
                 schema.empty_table(),
                 _bucket_file(sorted_dir, 0),
                 compression=PARQUET_COMPRESSION_INTERMEDIATE,
             )
 
-    for bucket in sorted(writers):
-        split = writers[bucket][0]
+    for bucket in sorted(split):
+        split_file = split[bucket][0]
         if buckets == n_genomes:
-            split.rename(_bucket_file(sorted_dir, bucket))
+            split_file.rename(_bucket_file(sorted_dir, bucket))
             continue
         conn.execute(
-            f"COPY (SELECT * FROM read_parquet('{validate_parquet_path(split)}')"
+            f"COPY (SELECT * FROM read_parquet('{validate_parquet_path(split_file)}')"
             " ORDER BY genome_idx)"
             f" TO '{validate_parquet_path(_bucket_file(sorted_dir, bucket))}'"
             f" ({PARQUET_OPTS_INTERMEDIATE}, ROW_GROUP_SIZE {_SOURCE_ROW_GROUP_ROWS})"
         )
-        split.unlink()
+        split_file.unlink()
 
 
 def _run_sylph_index_create(conn: duckdb.DuckDBPyConnection, source: str, output_path: str) -> None:
