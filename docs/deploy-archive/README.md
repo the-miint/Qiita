@@ -5,6 +5,7 @@ per deploy, newest first. Written by `/deploy-archive` when a deploy closes out;
 [`../runbooks/redeploy.md`](../runbooks/redeploy.md) §8. Each file carries the buckets exactly as the
 operator ran them, with the per-line `(#N)` provenance tags.
 
+- [2026-12-22 — `33ceee52`](2026-12-22-33ceee52.md)
 - [2026-12-21 — `3293e10c`](2026-12-21-3293e10c.md)
 - [2026-12-19 — `c465be72`](2026-12-19-c465be72.md)
 - [2026-12-17 — `bcb1a2c5`](2026-12-17-bcb1a2c5.md)
