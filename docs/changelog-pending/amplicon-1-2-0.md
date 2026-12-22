@@ -1,6 +1,6 @@
 ### Added
 
-- **amplicon 1.2.0: a new denoise step with the same steps around it (#TBD).** The
+- **amplicon 1.2.0: a new denoise step with the same steps around it (#1122).** The
   `denoise` step names each dereplicated sequence by its canonical `sequence_hash`,
   16S-filters each distinct sequence of the pool once rather than once per prep_sample,
   loads the filter reference's SortMeRNA index, and deblurs without MAFFT: deblur aligns
@@ -14,7 +14,7 @@
   The step asks for 12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB):
   on a pool of 16.2M reads it ran in 19 s and peaked at 1.4 GB, against 342 s and 2.3 GB
   for 1.1.0's denoise.
-- **A SortMeRNA index can be built for a 16S reference (#TBD).** The
+- **A SortMeRNA index can be built for a 16S reference (#1122).** The
   `build-sortmerna-index` workflow (system_admin, reference-scoped) builds the
   reference's SortMeRNA index into one sealed folder,
   `references/{reference_idx}/sortmerna/{work_ticket_idx}/` under `PATH_DERIVED`, and
@@ -24,5 +24,5 @@
 
 ### Changed
 
-- **amplicon's denoise step runs DuckDB on every CPU it is allocated (#TBD)**, rather
+- **amplicon's denoise step runs DuckDB on every CPU it is allocated (#1122)**, rather
   than 4 of its 8.
