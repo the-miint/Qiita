@@ -37,6 +37,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
+from ..node_cache import default_threads
 from ..publish import published
 from ..read_source import bind_step_reads
 
@@ -46,7 +47,6 @@ _LOG = logging.getLogger(__name__)
 
 # reserve headroom for miint's in-process co-consumers (SortMeRNA/MAFFT/deblur
 # link statically and share this process's memory), so DuckDB stays modest.
-_DUCKDB_THREADS = 4
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 _DUCKDB_RESERVE_GB = 32
 
@@ -184,8 +184,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     counts_out = workspace / "asv_counts.parquet"
     manifest_out = workspace / "manifest.parquet"
     sequences_out = workspace / "asv_sequences.parquet"
+    # every allocated CPU: SortMeRNA's thread pool and deblur's per-sample workers are
+    # sized from DuckDB's thread count (duckdb-miint docs: `align_sortmerna`
+    # `num_threads`, `deblur` `sample_id`).
+    threads = default_threads()
     memory_gb = resolve_duckdb_memory_gb(
-        _DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=_DUCKDB_RESERVE_GB
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=threads, reserve_gb=_DUCKDB_RESERVE_GB
     )
     _LOG.info(
         "pool %d (run %d): trim %d, rRNA reference %s; duckdb %d GB, %d threads",
@@ -194,7 +198,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.trim,
         inputs.sortmerna_ref.name,
         memory_gb,
-        _DUCKDB_THREADS,
+        threads,
     )
 
     with (
@@ -202,7 +206,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         mafft_scratch_cwd(workspace),
         open_miint_conn() as conn,
     ):
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
+        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
         _set_session_vars(conn, trim=inputs.trim, sortmerna_ref=inputs.sortmerna_ref)
         # stream the pool's reads from the data plane (the runner stages nothing;
         # the stream spills transiently to the job workspace).
