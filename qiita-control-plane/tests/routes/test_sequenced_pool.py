@@ -15,7 +15,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_SEQUENCING_RUN_SEQUENCED_POOL
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING
+from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, RUN_PREFLIGHT_MAX_BYTES
 
 from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_teardown import delete_idxs
@@ -319,6 +319,37 @@ async def test_create_sequenced_pool_no_preflight_201(ctx):
         "extra_metadata": {"lane": 2},
         "created_by_idx": ctx["wet_session"]["principal_idx"],
     }
+    assert actual == expected
+
+
+async def test_create_sequenced_pool_preflight_at_limit_201_one_byte_over_422(ctx):
+    """Tests the case where the preflight is RUN_PREFLIGHT_MAX_BYTES, then one
+    byte more: the first is stored whole, the second refused naming the field,
+    with no pool created."""
+    run_idx = await _seed_sequencing_run(ctx, "preflcap")
+    at_cap = b"\x01" * RUN_PREFLIGHT_MAX_BYTES
+    ok = await _post_pool(
+        ctx["wet"], ctx, run_idx, run_preflight_blob=_b64(at_cap), run_preflight_filename="a.db"
+    )
+    assert ok.status_code == 201, ok.text[:200]
+    stored = await ctx["pool"].fetchval(
+        "SELECT octet_length(run_preflight_blob) FROM qiita.sequenced_pool WHERE idx = $1",
+        ok.json()["sequenced_pool_idx"],
+    )
+
+    over = await _post_pool(
+        ctx["wet"],
+        ctx,
+        run_idx,
+        run_preflight_blob=_b64(at_cap + b"\x01"),
+        run_preflight_filename="b.db",
+    )
+    pools = await ctx["pool"].fetchval(
+        "SELECT count(*) FROM qiita.sequenced_pool WHERE sequencing_run_idx = $1", run_idx
+    )
+    refused = [(e["loc"], e["type"]) for e in over.json()["detail"]]
+    actual = (stored, over.status_code, refused, pools)
+    expected = (RUN_PREFLIGHT_MAX_BYTES, 422, [(["body", "run_preflight_blob"], "too_long")], 1)
     assert actual == expected
 
 
