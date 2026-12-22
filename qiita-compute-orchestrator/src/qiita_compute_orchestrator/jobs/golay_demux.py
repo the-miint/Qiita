@@ -72,6 +72,10 @@ _DUCKDB_FALLBACK_MEMORY_GB = 8
 # The ORDER BY alone (no I1 join, rows read from Parquet) ran out of memory on Linux at
 # 48M pairs. DuckDB's `COPY … (PARTITION_BY (prep_sample_idx))` of the 90%-one-sample
 # lane ran out of memory on macOS and on Linux went past 7.7 GB resident and was killed.
+# The old statement without its ORDER BY (the joins into one unsorted Parquet) ran out
+# of memory on Linux at 64M pairs. What still grows with the lane is the join on
+# `sequence_index`, whose build side (EXPLAIN) is the index reads that matched a
+# barcode, one row per read; the split does not change it.
 #
 # `_SPLIT_RESERVE_GB` is held back from DuckDB's limit during the demux for the split.
 # With `_SPLIT_BUFFER_BYTES` of 0.5 GB the pyarrow pool peaked at 1.9-2.2 GiB in every
