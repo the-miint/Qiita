@@ -101,14 +101,14 @@ def kept(
     sequence_col: str = "sequence1",
 ) -> list[int]:
     """Log what a stage left in `table` (`sample_col`, `sequence_col`, abundance), warn
-    on the samples it dropped from `before`, and return the samples it kept."""
+    on the prep samples it dropped from `before`, and return the prep samples it kept."""
     per_sample = conn.execute(
         f"SELECT {sample_col}, sum(abundance)::BIGINT FROM {table} GROUP BY 1 ORDER BY 1"
     ).fetchall()
     unique = conn.execute(f"SELECT count(DISTINCT {sequence_col}) FROM {table}").fetchone()[0]
     samples = [sample for sample, _ in per_sample]
     _LOG.info(
-        "%s: %d unique sequences, %d reads, %d of %d samples",
+        "%s: %d unique sequences, %d reads, %d of %d prep samples",
         stage,
         unique,
         sum(reads for _, reads in per_sample),
@@ -117,7 +117,7 @@ def kept(
     )
     dropped = sorted(set(before) - set(samples))
     if dropped:
-        _LOG.warning("%s dropped %d samples: %s", stage, len(dropped), listed(dropped))
+        _LOG.warning("%s dropped %d prep samples: %s", stage, len(dropped), listed(dropped))
     return samples
 
 
