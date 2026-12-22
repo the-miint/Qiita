@@ -485,10 +485,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         except BaseException:
             shutil.rmtree(demuxed, onexc=_log_cleanup_failure)
             raise
-        # On success the removal raises: the intermediate sits in the workspace that
-        # register-files stages from (`_staged_register_files` registers each
-        # top-level directory of Parquet files as a table), so a step that left it
-        # behind would register a full read copy as `_demuxed`.
+        # On success the removal raises: register-files registers each top-level
+        # directory of Parquet files in this workspace as a table, so a step that left
+        # the intermediate behind would register a full read copy as `_demuxed`.
         shutil.rmtree(demuxed)
 
     return {"read_staging_dir": workspace}

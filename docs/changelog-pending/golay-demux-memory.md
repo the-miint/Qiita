@@ -6,10 +6,12 @@
   with the read count, and work ticket 21340 (sequenced pool 6055, one HiSeq 4000 lane
   with a 30.8 GB R2) was killed at the 56 GB ceiling. The demux now streams the matched
   reads and appends each prep_sample's reads to its own intermediate file; 4 GB of the
-  step's memory is held back from DuckDB for that (0.5 GB of buffered rows; the pyarrow
-  pool peaked at 1.3-2.4 GiB in the runs that measured it). The per-prep_sample write
-  that follows reads only that prep_sample's file, and the step logs the reads
-  demultiplexed and each prep_sample as it writes it. A step that succeeds but cannot
+  step's memory is held back from DuckDB for that (0.5 GB of buffered rows; sampled
+  `pa.total_allocated_bytes()` peaked at 1.9-2.4 GiB in the new demux's runs of
+  the first set below, one each, and `pa.default_memory_pool().max_memory()` was
+  1.31 GiB in two runs at 2M pairs on macOS). The per-prep_sample write that follows
+  reads only that prep_sample's file, and the step logs the reads demultiplexed and each
+  prep_sample as it writes it. A step that succeeds but cannot
   remove the intermediate now fails, rather than leave it where register-files would
   register it.
 
