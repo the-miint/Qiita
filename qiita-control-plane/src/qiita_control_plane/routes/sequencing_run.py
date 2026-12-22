@@ -1439,9 +1439,10 @@ async def delete_sequenced_pool(
     _run_exists: None = Depends(require_sequencing_run_exists),
     _pool_in_run: None = Depends(require_sequenced_pool_in_run),
 ) -> SequencedPoolDeleteResponse:
-    """Fully purge a sequenced_pool — its Postgres subtree, the DuckLake `read`/
+    """Delete a sequenced_pool — its Postgres subtree, the DuckLake `read`/
     `read_mask` rows its prep_samples produced, and the durable staged read
-    copies on disk. system_admin only (`sequenced_pool:delete`). Mirrors
+    copies on disk. Other DuckLake tables keep their rows for those
+    prep_samples. system_admin only (`sequenced_pool:delete`). Mirrors
     DELETE /reference.
 
     The Postgres cascade removes the pool row plus every sequenced_sample /

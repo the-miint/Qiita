@@ -3112,11 +3112,12 @@ def _build_parser() -> argparse.ArgumentParser:
             " sheet's worth of prep_samples) and everything under it. Admin only."
         ),
         description=(
-            "Fully purge a sequenced_pool: the pool row plus every"
+            "Delete a sequenced_pool: the pool row plus every"
             " sequenced_sample / prep_sample under it, their metadata, study"
             " links, and pool- and prep_sample-scoped work tickets, PLUS the DuckLake"
-            " read/read_mask rows those prep_samples produced and their durable"
-            " staged read copies on disk. The parent sequencing_run and the"
+            " read and read_mask rows those prep_samples produced and their durable"
+            " staged read copies on disk. Other DuckLake tables keep their rows for"
+            " those prep_samples. The parent sequencing_run and the"
             " underlying biosamples are retained. Because each prep_sample is"
             " exclusive to this pool, deleting it removes those prep_samples from"
             " EVERY study they link to, not only one. Requires system_admin"

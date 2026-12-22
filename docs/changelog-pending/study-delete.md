@@ -24,4 +24,5 @@
 
 - **The pool delete's ENA refusal counts sequenced_samples (#1118).** `qiita delete-sequenced-pool`
   without `--force` now says "N sequenced_sample(s) carry an ENA experiment/run accession" where it
-  said "N sample(s)".
+  said "N sample(s)". Its help no longer says it fully purges a pool: it deletes the DuckLake `read`
+  and `read_mask` rows of the pool's prep_samples, and other DuckLake tables keep theirs.
