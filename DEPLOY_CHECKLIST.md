@@ -49,7 +49,7 @@ _None yet._
   over from [the 2026-12-11 archive](docs/deploy-archive/2026-12-11-f02f4c4e.md), bucket 6). The
   ticket completed on 2026-12-11.
 
-- `[operator]` (#TBD) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
+- `[operator]` (#1120) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
   was killed at its 56 GB memory ceiling on 2026-12-21 after 207 of its 476 prep_samples
   had sequence ranges (`pool-completion`'s 207 ingested). `qiita ticket run 21340`
   re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
