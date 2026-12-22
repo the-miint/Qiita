@@ -23,8 +23,9 @@ from ..read_source import bind_step_reads
 
 _LOG = logging.getLogger(__name__)
 
-# reserve headroom for miint's in-process co-consumers (SortMeRNA/MAFFT/deblur
-# link statically and share this process's memory), so DuckDB stays modest.
+# reserve headroom for the tools miint runs inside this process (SortMeRNA, MAFFT,
+# deblur; docs/duckdb-miint.md, "GPL boundary"), whose memory DuckDB's limit does not
+# cover, so DuckDB stays modest.
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 _DUCKDB_RESERVE_GB = 32
 
