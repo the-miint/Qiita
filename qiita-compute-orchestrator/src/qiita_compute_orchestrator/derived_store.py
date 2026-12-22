@@ -40,10 +40,6 @@ to ``PATH_DERIVED``; ``node_cache`` copies it to the same relative path under
 it under either, so the node cache shares this module's layout rather than having one of
 its own.
 
-Before this module the ``{PATH_DERIVED}/references/{idx}/...`` layout was
-reconstructed by hand in each of those places; centralizing it here removes the
-duplication and gives the convention one owner.
-
 These paths live **outside** ``$QIITA_OUTPUT_PATH`` on purpose. A native job
 must therefore never declare a derived path as a step output: the launcher's
 manifest write and the verifier both require every declared output to resolve
