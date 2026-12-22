@@ -54,11 +54,13 @@ _None yet._
   had sequence ranges (`pool-completion`'s 207 ingested). `qiita ticket run 21340`
   re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
   linked, not rewritten. A new `submit-golay-demux` would be a new ticket, whose mint is
-  refused for those 207. Then remove the intermediates the killed attempts left in their attempt
-  directories (the kernel's kill skips the job's cleanup); look first:
+  refused for those 207. Once the redrive has completed, remove the intermediates the killed
+  attempts left (the kernel's kill skips the job's cleanup; an attempt that ends removes its
+  own, so whatever is still there is from a killed one). Look, then remove what `find` lists:
   ```
   du -sh <scratch>/ticket/21340/golay_demux/attempt-*/
-  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name .duckdb_tmp \)
+  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name _demuxed -o -name .duckdb_tmp \)
+  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name _demuxed -o -name .duckdb_tmp \) -prune -exec rm -rf {} +
   ```
 
 ### Notes (no host action)

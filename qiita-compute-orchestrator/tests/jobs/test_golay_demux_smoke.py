@@ -13,6 +13,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import qiita_compute_orchestrator.jobs.golay_demux as golay
 from qiita_compute_orchestrator.jobs.golay_demux import (
     Inputs,
     _bits_to_dna,
@@ -106,10 +107,19 @@ def test_run_demux_assigns_reads_by_golay_barcode(tmp_path):
     assert rows == [(11, "ACGTACGTACGTACGT"), (12, "TTTTGGGGCCCCAAAA")]
 
 
-def test_run_demux_writes_each_prep_samples_reads_to_its_own_file(tmp_path):
+def test_run_demux_writes_each_prep_samples_reads_to_its_own_file(tmp_path, monkeypatch):
     """Each prep_sample's reads land in its own file with their lane-wide
     `sequence_index`, so its durable write reads only them, and `_run_demux` returns
-    the count per prep_sample."""
+    the count per prep_sample. The split shares its buffer among the roster's
+    prep_samples."""
+    real_split = golay.split_by_key
+    max_keys: list[int] = []
+
+    def recording_split(*args, **kwargs):
+        max_keys.append(kwargs["max_keys"])
+        return real_split(*args, **kwargs)
+
+    monkeypatch.setattr(golay, "split_by_key", recording_split)
     bc0 = _bits_to_dna(_golay_codeword(0))
     bc1 = _bits_to_dna(_golay_codeword(1))
     i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
@@ -125,6 +135,7 @@ def test_run_demux_writes_each_prep_samples_reads_to_its_own_file(tmp_path):
         counts = _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
 
     assert counts == [(11, 1), (12, 3)]
+    assert max_keys == [2]
     assert sorted(p.name for p in demuxed.iterdir()) == ["11.parquet", "12.parquet"]
     with duckdb.connect(":memory:") as conn:
         by_file = {
