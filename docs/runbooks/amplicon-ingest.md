@@ -67,13 +67,23 @@ see [`getting-started.md`](getting-started.md).
 - `--sequenced-pool-idx` creates the pool at the legacy prep's id (below 25,000).
   It is system_admin only; the CLI refuses it for anyone else before creating
   anything.
-- Barcode orientation: `golay_demux` always reverse-complements the I1 read and
-  matches it against each prep_sample's barcode, itself reverse-complemented first
-  when the pre-flight sets `barcodes_are_rc`. So a run's I1 orientation is carried
-  per prep_sample by `barcodes_are_rc`. If the I1 reads do not match, that
-  prep_sample gets no reads (the ticket ends `no_data` when none match); a flag that
-  turns a barcode into a non-codeword fails the ticket ("barcodes decode to no Golay
-  codeword").
+- Barcode orientation: `golay_demux` reverse-complements each I1 read and matches it
+  against each prep_sample's barcode, itself reverse-complemented first when the
+  pre-flight sets `barcodes_are_rc`. The barcode the demux matches has to be a Golay
+  codeword; a flag that turns one into a non-codeword fails the ticket ("barcodes
+  decode to no Golay codeword"). So `barcodes_are_rc` cannot carry a run whose I1
+  reads are the codeword itself rather than its reverse complement: for that run,
+  pass `--index-reads-not-rc` (FASTQ mode only), and the demux matches each I1 read
+  as read. Check a run's orientation before submitting: count the first 12 nt of its
+  I1 reads that equal a prep barcode as the pre-flight holds it, against those that
+  equal its reverse complement. In legacy Qiita AGP, the runs whose split-libraries
+  parameters set `rev_comp_mapping_barcodes` without `rev_comp_barcode` (2013 to
+  2015) read the index this way.
+- A wrong orientation does not fail the ticket. Index reads matched in the wrong
+  orientation mostly decode to no prep_sample's barcode, but some fall within the
+  correctable distance of one: on 200,000 reads of one legacy AGP run, 5,208 were
+  assigned, to 407 of 448 prep_samples. Read the per-prep_sample counts against the
+  run's expected yield.
 - The roster check and the `--then-*` follow-on behave as for `golay-demux`.
 - A pool takes one demux. A `bcl-convert`, `golay-demux` or `golay-demux-fastq`
   ticket on the pool (any version) refuses another of the three (409) while it is in

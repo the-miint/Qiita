@@ -58,11 +58,22 @@ def _write_barcode_map(path: Path, roster: list[tuple[int, str, bool]]) -> None:
         conn.execute(f"COPY t TO '{path}' (FORMAT PARQUET)")
 
 
-def _demux(tmp_path, bc_map, i1, r1, r2=None, *, threshold: float | None = 1.5):
+def _demux(
+    tmp_path,
+    bc_map,
+    i1,
+    r1,
+    r2=None,
+    *,
+    threshold: float | None = 1.5,
+    index_reads_are_rc: bool | None = None,
+):
     """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
     (the reads are located from it in execute), so any dir stands in here.
-    `threshold=None` leaves `golay_error_threshold` at the job's default."""
-    chosen = {} if threshold is None else {"golay_error_threshold": threshold}
+    `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
+    chosen: dict[str, object] = {} if threshold is None else {"golay_error_threshold": threshold}
+    if index_reads_are_rc is not None:
+        chosen["index_reads_are_rc"] = index_reads_are_rc
     inputs = Inputs(
         convert_dir=tmp_path,
         barcode_map=bc_map,
@@ -280,6 +291,43 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
     ):
         inputs, reads = _demux(tmp_path, bc_map, i1, r1)
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+
+
+@pytest.mark.parametrize(
+    ("index_reads_are_rc", "own_sample"), [(False, True), (None, False)], ids=["as-read", "default"]
+)
+def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(
+    tmp_path, index_reads_are_rc, own_sample
+):
+    """A run whose I1 reads are the codeword itself, not its reverse complement:
+    with `index_reads_are_rc=False` every read lands under its own prep_sample; at the
+    default the same reads are reverse-complemented first, and none of them does."""
+    words = [_bits_to_dna(_golay_codeword(m)) for m in (1, 2, 3, 4)]
+    assert all(w != _rc(w) for w in words)
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [(f"read{i}", w.lower() if i == 0 else w) for i, w in enumerate(words)])
+    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(words))])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(words)])
+    demuxed = tmp_path / "_demuxed"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        inputs, reads = _demux(
+            tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=index_reads_are_rc
+        )
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    with duckdb.connect(":memory:") as conn:
+        rows = (
+            conn.execute(
+                f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
+            ).fetchall()
+            if demuxed.exists() and any(demuxed.iterdir())
+            else []
+        )
+    own = {f"read{i}": 11 + i for i in range(len(words))}
+    if own_sample:
+        assert dict(rows) == own
+    else:
+        assert not any(own[read_id] == idx for read_id, idx in rows)
 
 
 def test_run_demux_carries_r2(tmp_path):

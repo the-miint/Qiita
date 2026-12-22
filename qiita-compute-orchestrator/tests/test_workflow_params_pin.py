@@ -347,23 +347,30 @@ def test_golay_demux_cpu_pins_duckdb_threads(workflow):
         )
 
 
-@pytest.mark.parametrize("workflow", ["golay-demux", "golay-demux-fastq"])
-def test_golay_error_threshold_default_matches_the_job(workflow):
-    """Every version's `context_schema` default for `golay_error_threshold` must equal
+@pytest.mark.parametrize(
+    ("workflow", "field"),
+    [
+        ("golay-demux", "golay_error_threshold"),
+        ("golay-demux-fastq", "golay_error_threshold"),
+        ("golay-demux-fastq", "index_reads_are_rc"),
+    ],
+)
+def test_golay_demux_param_default_matches_the_job(workflow, field):
+    """Every version's `context_schema` default for a `golay_demux` param must equal
     `golay_demux.Inputs`' default.
 
-    The job's default is the one a ticket without its own threshold runs with (see
+    The job's default is the one a ticket that omits the param runs with (see
     `golay_demux.Inputs`); a schema default that differs tells a submitter the wrong value.
     """
     mod = importlib.import_module("qiita_compute_orchestrator.jobs.golay_demux")
-    job_default = mod.Inputs.model_fields["golay_error_threshold"].default
+    job_default = mod.Inputs.model_fields[field].default
     yaml_paths = sorted(_WORKFLOWS_DIR.glob(f"{workflow}/*.yaml"))
     assert yaml_paths, f"no workflow YAML under workflows/{workflow}/"
     for yaml_path in yaml_paths:
         action = ActionDefinition.model_validate(yaml.safe_load(yaml_path.read_text()))
-        declared = context_schema_default(action.context_schema, "golay_error_threshold")
+        declared = context_schema_default(action.context_schema, field)
         assert declared == job_default, (
-            f"{yaml_path.relative_to(_REPO_ROOT)} declares golay_error_threshold default "
+            f"{yaml_path.relative_to(_REPO_ROOT)} declares {field} default "
             f"{declared!r} but golay_demux.Inputs' default is {job_default!r}"
         )
 

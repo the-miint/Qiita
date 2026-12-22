@@ -65,10 +65,11 @@ _GOLAY_DEMUX_ACTION_VERSION = "1.0.0"
 _GOLAY_DEMUX_FASTQ_ACTION_VERSION = "1.0.0"
 
 
-def _fastq_mode_paths(
+def _fastq_mode_context(
     args: argparse.Namespace, parser: argparse.ArgumentParser
-) -> dict[str, str] | None:
-    """The FASTQ-mode action_context paths, or None for a run-folder submission.
+) -> dict[str, str | bool] | None:
+    """The FASTQ-mode action_context entries, or None for a run-folder submission:
+    the paths, and `index_reads_are_rc: false` when --index-reads-not-rc is given.
 
     Refuses a partial FASTQ set, a relative path, and FASTQ-only flags without
     --index-reads (parser.error, exit 2, before any network call). The paths are
@@ -78,6 +79,7 @@ def _fastq_mode_paths(
         "--forward-reads": args.forward_reads,
         "--reverse-reads": args.reverse_reads,
         "--instrument-model": args.instrument_model,
+        "--index-reads-not-rc": args.index_reads_not_rc or None,
     }
     if args.index_reads is None:
         given = [flag for flag, value in fastq_only.items() if value is not None]
@@ -93,15 +95,17 @@ def _fastq_mode_paths(
         "forward_reads_path": args.forward_reads,
         "reverse_reads_path": args.reverse_reads,
     }
-    paths: dict[str, str] = {}
+    context: dict[str, str | bool] = {}
     for key, value in named.items():
         if value is None:
             continue
         if not value.startswith("/"):
             flag = "--" + key.removesuffix("_path").replace("_", "-")
             parser.error(f"{flag} must be absolute: {value}")
-        paths[key] = value
-    return paths
+        context[key] = value
+    if args.index_reads_not_rc:
+        context["index_reads_are_rc"] = False
+    return context
 
 
 class _AmpliconPreflightRow(NamedTuple):
@@ -185,7 +189,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     # Open the preflight locally and pull the per-prep_sample rows before any network
     # call. Errors here are operator-actionable (parser.error, exit 2).
     preflight_rows = _read_amplicon_preflight_rows(blob_bytes, args.preflight_blob, parser)
-    fastq_paths = _fastq_mode_paths(args, parser)
+    fastq_context = _fastq_mode_context(args, parser)
 
     pool_fields: dict[str, Any] = {}
     if args.sequenced_pool_idx is not None:
@@ -212,7 +216,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
                     file=sys.stderr,
                 )
                 sys.exit(1)
-        if fastq_paths is None:
+        if fastq_context is None:
             # Resolve the run folder from its run id on the control plane, and read
             # the instrument identity from its RunInfo.xml — the same server-side
             # read submit-bcl-convert does, so the gesture needs no cluster mount and
@@ -232,7 +236,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             # No run folder: the run identity is what the submitter names.
             instrument_run_id = args.instrument_run_id
             instrument_model = args.instrument_model
-            read_source = dict(fastq_paths)
+            read_source = dict(fastq_context)
             action_id = GOLAY_DEMUX_FASTQ_ACTION_ID
             action_version = _GOLAY_DEMUX_FASTQ_ACTION_VERSION
         run_body = SequencingRunCreateRequest(
@@ -318,6 +322,9 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             "instrument_run_id": instrument_run_id,
             "instrument_model": instrument_model,
             "prep_protocol_idx": args.prep_protocol_idx,
+            # Whether the demux reverse-complements each index read (the job's
+            # default when the ticket does not set it).
+            "index_reads_are_rc": read_source.get("index_reads_are_rc", True),
         }
 
     return _common.run_http_subcommand(_run)

@@ -5,11 +5,11 @@ sheet sent every decodable read to Undetermined and emitted the Golay I1 index, 
 three FASTQ paths named in the inputs.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
-I1 reverse-complemented, assign each read to its prep_sample, and write each
-prep_sample's reads to its own intermediate file) and ingest (mint a sequence_idx range
-per prep_sample, write its reads as sorted parts). The I1 index keys the record, so R1
-and R2 land under the same prep_sample; R2 is persisted as sequence2/qual2 in `read`
-(deblur is R1-only, matching the GG2 V4 catalog).
+I1 reverse-complemented unless `index_reads_are_rc` is false, assign each read to its
+prep_sample, and write each prep_sample's reads to its own intermediate file) and ingest
+(mint a sequence_idx range per prep_sample, write its reads as sorted parts). The I1
+index keys the record, so R1 and R2 land under the same prep_sample; R2 is persisted as
+sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
 and `ingest_ena_reads` use. golay passes `numbered_across_prep_samples=True`: a
@@ -205,6 +205,12 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
+    index_reads_are_rc: whether the run's I1 reads are the reverse complement of the
+        Golay codeword. True (the default) reverse-complements each I1 read before it
+        is matched; False matches it as read, for a run whose I1 reads are the
+        codeword itself (some legacy Qiita runs). A property of the run, so one value
+        per ticket; the roster's `barcodes_are_rc` cannot express it, because it
+        changes only the barcode side and the barcode side must be a codeword.
     golay_error_threshold: a read is assigned when its index read's barcode is
         fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
         filter in `_run_demux`); it also bounds the decode cloud's radius. the
@@ -220,6 +226,7 @@ class Inputs(BaseModel):
     reverse_reads_path: Path | None = None
     barcode_map: Path
     golay_error_threshold: float = 3.5
+    index_reads_are_rc: bool = True
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int
@@ -326,13 +333,15 @@ def _run_demux(
         if bad:
             named = ", ".join(f"{r[0]}:{r[1]}" for r in bad)
             raise ValueError(f"barcodes decode to no Golay codeword: {named}")
-        # per-record RC'd barcode-length index read, keyed by record order. The
-        # prefix is correct at any length (a shorter I1 just won't match a codeword).
+        # per-record barcode-length index read, RC'd unless the run's I1 reads are
+        # the codeword itself, keyed by record order. The prefix is correct at any
+        # length (a shorter I1 just won't match a codeword).
+        index_read = f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])"
+        if inputs.index_reads_are_rc:
+            index_read = f"sequence_dna_reverse_complement({index_read})"
         conn.execute(
-            "CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, "
-            "sequence_dna_reverse_complement("
-            f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])) AS index_read "
-            f"FROM read_fastx('{i1}')"
+            f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
+            f"AS index_read FROM read_fastx('{i1}')"
         )
         # per-record R1(+R2), keyed by record order (matches I1's order).
         conn.execute(

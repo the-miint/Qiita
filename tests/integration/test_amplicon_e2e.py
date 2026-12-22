@@ -722,3 +722,98 @@ async def test_golay_demux_then_verify_data_type(
     assert row["work_ticket_idx"] == second
     assert row["marker_16s_n"] == _READS_PER_SAMPLE
     assert row["unclassified_n"] == 0
+
+
+@pytest.fixture
+async def synced_golay_demux_fastq(postgres_pool, tmp_path):
+    """Sync the shipped golay-demux-fastq workflow (native steps only, so LocalBackend
+    runs it as shipped); clean it up after."""
+    await _sync_workflow_yaml(
+        postgres_pool,
+        tmp_path / "golay-fastq",
+        "golay-demux-fastq",
+        (_WORKFLOWS / "golay-demux-fastq" / "1.0.0.yaml").read_text(),
+    )
+    yield
+    await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE action_id = 'golay-demux-fastq'"
+    )
+    await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = 'golay-demux-fastq'")
+
+
+def _codeword_orientation_index_reads(dest: Path) -> Path:
+    """The fixture's I1 with every index read reverse-complemented (qualities
+    reversed to match), in record order: the reads of a run whose I1 reads are the
+    Golay codeword itself."""
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        conn.execute(
+            "COPY (SELECT read_id, sequence_dna_reverse_complement(sequence1) AS sequence1,"
+            " list_reverse(qual1) AS qual1"
+            f" FROM read_fastx('{_FIXTURE / 'I1.fastq.gz'}') ORDER BY sequence_index)"
+            f" TO '{dest}' (FORMAT FASTQ, COMPRESSION 'gzip')"
+        )
+    return dest
+
+
+@pytest.mark.parametrize(
+    ("index_reads_are_rc", "all_reads_land"),
+    [(False, True), (None, False)],
+    ids=["index-reads-not-rc", "default"],
+)
+async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
+    postgres_pool,
+    data_plane,
+    synced_golay_demux_fastq,
+    seeded_pool,
+    co_cp_bridge,
+    human_admin_session,
+    tmp_path,
+    index_reads_are_rc,
+    all_reads_land,
+):
+    """The shipped golay-demux-fastq over index reads in codeword orientation: with
+    `index_reads_are_rc: false` every prep_sample gets its 500 reads, as the
+    fixture's own orientation gives at the default; at the default the same reads
+    do not."""
+    owner = human_admin_session["principal_idx"]
+    prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
+    context: dict = {
+        "index_reads_path": str(_codeword_orientation_index_reads(tmp_path / "I1.fastq.gz")),
+        "forward_reads_path": str(_FIXTURE / "R1.fastq.gz"),
+        "reverse_reads_path": str(_FIXTURE / "R2.fastq.gz"),
+        "barcode_map": [
+            {"prep_sample_idx": prep_idx, "barcode": barcode, "barcodes_are_rc": True}
+            for prep_idx, barcode in zip(prep_idxs, _BARCODES, strict=True)
+        ],
+    }
+    if index_reads_are_rc is not None:
+        context["index_reads_are_rc"] = index_reads_are_rc
+    ticket = await _run(
+        postgres_pool,
+        data_plane,
+        action_id="golay-demux-fastq",
+        pool_idx=seeded_pool["pool_idx"],
+        owner=owner,
+        action_context=context,
+    )
+    state = await _ticket_state(postgres_pool, ticket)
+
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        per_sample = dict(
+            lake.execute(
+                "SELECT prep_sample_idx, count(*) FROM qiita_lake.read"
+                " WHERE prep_sample_idx = ANY(?) GROUP BY prep_sample_idx",
+                [prep_idxs],
+            ).fetchall()
+        )
+    finally:
+        lake.close()
+    if all_reads_land:
+        assert state == "completed"
+        assert per_sample == {p: _READS_PER_SAMPLE for p in prep_idxs}
+    else:
+        assert state != "failed"
+        assert all(n < _READS_PER_SAMPLE for n in per_sample.values())

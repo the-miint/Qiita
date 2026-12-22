@@ -3102,6 +3102,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
     )
+    fastq.add_argument(
+        "--index-reads-not-rc",
+        action="store_true",
+        help=(
+            "The run's index reads are the Golay codeword itself, not its reverse"
+            " complement, so the demux matches each one as read instead of"
+            " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
+            " Some legacy Qiita runs read the index this way. Omitted: index reads are"
+            " reverse-complemented."
+        ),
+    )
     _add_follow_on_args(p_submit_golay)
     p_submit_golay.set_defaults(handler=_handle_submit_golay_demux)
 

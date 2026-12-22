@@ -387,6 +387,39 @@ def test_submit_golay_demux_fastq_mode_single_end(monkeypatch, build_amplicon_pr
     assert "reverse_reads_path" not in _golay_ticket_body(captured)["action_context"]
 
 
+def test_submit_golay_demux_fastq_mode_index_reads_not_rc(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """--index-reads-not-rc sets the ticket's index_reads_are_rc to false and the
+    answer echoes it; without the flag the context leaves the key to the job's
+    default and the answer reports true."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight()) + ["--index-reads-not-rc"]) == 0
+    assert _golay_ticket_body(captured)["action_context"]["index_reads_are_rc"] is False
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is False
+
+    captured = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight())) == 0
+    assert "index_reads_are_rc" not in _golay_ticket_body(captured)["action_context"]
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is True
+
+
+def test_submit_golay_demux_refuses_index_reads_not_rc_without_index_reads(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """--index-reads-not-rc is FASTQ mode only: a run-folder submission refuses it
+    before any network call."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    with pytest.raises(SystemExit) as exc:
+        main(_golay_argv(build_amplicon_preflight(), "--index-reads-not-rc"))
+    assert exc.value.code == 2
+    assert "--index-reads-not-rc requires --index-reads" in capsys.readouterr().err
+    assert captured["requests"] == []
+
+
 def test_submit_golay_demux_sends_the_explicit_pool_idx(monkeypatch, build_amplicon_preflight):
     """--sequenced-pool-idx rides on the pool create body."""
     captured: dict = {}
