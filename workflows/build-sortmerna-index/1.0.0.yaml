@@ -31,7 +31,7 @@ steps:
     module: qiita_compute_orchestrator.jobs.build_sortmerna_index
     inputs: []
     outputs: [sortmerna_index_meta]
-    # Measured on an Apple M4 Max laptop with miint aae542ab (SortMeRNA f38a239):
+    # Measured on an Apple M4 Max laptop with the miint of duckdb-miint#599:
     # greengenes 13_5's 88% OTUs (10,544 sequences, a 15 MB FASTA) built in 11 s at
     # 0.5 GB peak RSS, into a 272 MB folder. save_sortmerna_index builds on one thread;
     # the second CPU lets the seal hash the folder's files two at a time.

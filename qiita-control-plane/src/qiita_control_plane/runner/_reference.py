@@ -804,7 +804,7 @@ async def _resolve_sortmerna_index(
     `SORTMERNA_SEED_WIN_LEN`. The index is not part of the processing identity: it is
     built from the reference the identity names, and SortMeRNA finds the same reads with
     it as without (duckdb-miint docs, "Index creation with SortMeRNA"). Measured with
-    miint aae542ab, which links SortMeRNA f38a239: on a pool of 181 prep_samples and
+    the miint of duckdb-miint#599 (SortMeRNA of sortmerna#2): on a pool of 181 prep_samples and
     16.2M reads, amplicon 1.2.0's denoise counted the same 56,938 (prep_sample,
     sequence_hash, count) rows with the index as with the reference's FASTA."""
     reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)

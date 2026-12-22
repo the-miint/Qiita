@@ -253,7 +253,7 @@ Signatures are abbreviated — go to the upstream `.md` for full parameter docs.
 
 **Chimera / search / cluster / denoise:**
 - `detect_chimera_uchime(query_table, db='refs_table', [sample_id='col'], [options])`
-- `detect_chimera_uchime_denovo(input_table, [sample_id='col'], [options])` — the output's id column is `read_id` whatever `id_col` names, and the `sample_id` column keeps its own name. **qiita-verified 2026-12-22** (build `aae542ab`, probe with `sample_id := 'prep_sample_idx', id_col := 'sequence_hash'`). Consumed by `amplicon_deblur` and `amplicon_denoise`.
+- `detect_chimera_uchime_denovo(input_table, [sample_id='col'], [options])` — the output's id column is `read_id` whatever `id_col` names, and the `sample_id` column keeps its own name. **qiita-verified 2026-12-22** (duckdb-miint#599, probe with `sample_id := 'prep_sample_idx', id_col := 'sequence_hash'`). Consumed by `amplicon_deblur` and `amplicon_denoise`.
 - `search_sequences_vsearch(query_table, db='ref_table', id=threshold, [options])`
 - `cluster_sequences_vsearch(input_table, id=threshold, [options])`
 - `deblur(input_table, [sample_id='col'], [options])` — `alignment := 'pairwise'` takes ungapped reads of one length and aligns each pair itself, in place of an MSA's rows; the id column may be VARCHAR, BIGINT or UUID. As for `detect_chimera_uchime_denovo`, the output's id column is `read_id` and the `sample_id` column keeps its own name (**qiita-verified 2026-12-22**, same probe). Consumed by `amplicon_deblur` (an `align_mafft` MSA) and `amplicon_denoise` (`'pairwise'`).
