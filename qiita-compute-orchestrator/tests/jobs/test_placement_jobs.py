@@ -602,3 +602,23 @@ def test_place_refuses_a_setting_it_does_not_write():
             batch_settings={"threads": "8"},
             out_table="p",
         )
+
+
+def test_a_build_whose_folder_changed_is_refused_without_its_path(tmp_path, monkeypatch):
+    """A user may read the failure reason, so it names neither the folder nor the
+    build's idx; the node cache logs both for the operator."""
+    from qiita_compute_orchestrator import node_cache
+
+    monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
+    monkeypatch.delenv("PATH_NODE_LOCAL", raising=False)
+    relpath = "references/7/krepp/31"
+    folder = tmp_path / "derived" / relpath
+    folder.mkdir(parents=True)
+    (folder / "index.bin").write_text("x")
+    sums, _ = node_cache.seal(folder, {})
+    (folder / "index.bin").write_text("changed")
+    with pytest.raises(ValueError, match="the placement's krepp build is not") as ei:
+        _placement.open_build("31", relpath, sums)
+    assert isinstance(ei.value.__cause__, node_cache.SealedFolderInvalid)
+    for leaked in (relpath, str(tmp_path), "31"):
+        assert leaked not in str(ei.value)

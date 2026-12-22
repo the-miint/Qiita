@@ -27,7 +27,7 @@ from qiita_common.placement_constants import (
 
 from ..data_plane_client import open_assembly_chunk_stream
 from ..derived_store import KREPP_INDEX_SUBDIR
-from ..node_cache import master_path, materialize
+from ..node_cache import master_path, materialize_for
 from ..subject import stage_subject
 
 # Which placement step records the minted settings and which refuses a record that
@@ -82,8 +82,9 @@ class Build:
 
 def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Build:
     """The build the ticket is fixed to, checked (`node_cache.verify_sealed`) and,
-    with PATH_NODE_LOCAL set, copied to this node on first use."""
-    folder = materialize(relpath, sums_sha256)
+    with PATH_NODE_LOCAL set, copied to this node on first use. A failure names
+    neither the folder nor the build's idx (`node_cache.materialize_for`)."""
+    folder = materialize_for(relpath, sums_sha256, what="the placement's krepp build")
     return Build(
         reference_index_idx=int(reference_index_idx),
         folder=folder,
