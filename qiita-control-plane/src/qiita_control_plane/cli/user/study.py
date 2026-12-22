@@ -1,8 +1,8 @@
-"""qiita user CLI — study subcommands: create and list."""
+"""qiita user CLI — study subcommands: create, list and delete."""
 
 import argparse
 
-from qiita_common.api_paths import PATH_STUDY_PREFIX
+from qiita_common.api_paths import PATH_STUDY_BY_IDX, PATH_STUDY_PREFIX
 from qiita_common.models import StudyCreate
 
 from .. import _common
@@ -57,3 +57,17 @@ def _list_studies(base_url: str, token: str, args: argparse.Namespace) -> dict:
 
 def _handle_study_list(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _common.run_http_subcommand(lambda t: _list_studies(args.base_url, t, args))
+
+
+def _handle_study_delete(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """DELETE /study/{study_idx} — whole-study purge. system_admin only. Passes
+    ``force=true`` as a query param when --force is set; the response echoes what
+    was removed."""
+    params = {"force": "true"} if args.force else None
+
+    def _run(token: str) -> dict:
+        _common.resolve_study_idx(args, parser, args.base_url, token)
+        path = PATH_STUDY_PREFIX + PATH_STUDY_BY_IDX.format(study_idx=args.study_idx)
+        return _common.call("DELETE", args.base_url, token, path, params=params)
+
+    return _common.run_http_subcommand(_run)

@@ -97,6 +97,9 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # PREP_SAMPLE_WRITE but not destroy them. Service accounts never
             # get it.
             Scope.SEQUENCED_POOL_DELETE,
+            # Whole-study purge, system_admin-only for the same reason: it runs the
+            # pool purge over every pool of the study and deletes its biosamples.
+            Scope.STUDY_DELETE,
             # Deprecating a mask / withdrawing its runs is system_admin-only: it
             # decides that published results were produced by a filter we no
             # longer stand behind. Repointing a host-filter profile rides the same

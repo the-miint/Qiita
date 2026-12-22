@@ -1161,6 +1161,53 @@ def test_biosample_retire_prints_refusal(monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------
+# study delete
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("flags", "params"), [([], None), (["--force"], {"force": "true"})])
+def test_study_delete_sends_delete_with_force_param(monkeypatch, capsys, flags, params):
+    answer = {"study_idx": 7, "export_entity_id": "QS9"}
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json=answer, status=200)
+
+    rc = main(["--base-url", _BASE, "study", "delete", "--study-idx", "7", *flags])
+
+    sent = [(r["method"], r["url"], r["params"]) for r in captured["requests"]]
+    url = f"{_BASE}{URL_STUDY_BY_IDX.format(study_idx=7)}"
+    assert (rc, sent) == (0, [("DELETE", url, params)])
+    assert json.loads(capsys.readouterr().out) == answer
+
+
+def test_study_delete_by_export_id_resolves_it_first(monkeypatch):
+    captured: dict = {}
+    _stub_post(
+        monkeypatch,
+        captured,
+        response_json={},
+        status=200,
+        responses_by_url={URL_STUDY_LOOKUP: {"resolved": {"QS9": 7}, "missing": []}},
+    )
+
+    rc = main(["--base-url", _BASE, "study", "delete", "--study-export-id", "QS9"])
+
+    sent = [(r["method"], r["url"]) for r in captured["requests"]]
+    url = f"{_BASE}{URL_STUDY_BY_IDX.format(study_idx=7)}"
+    assert (rc, sent) == (0, [("POST", f"{_BASE}{URL_STUDY_LOOKUP}"), ("DELETE", url)])
+
+
+def test_study_delete_prints_refusal(monkeypatch, capsys):
+    detail = "Study 7 cannot be deleted: it has a recorded submission attempt"
+    _stub_post(monkeypatch, {}, response_json={"detail": detail}, status=409)
+
+    rc = main(["--base-url", _BASE, "study", "delete", "--study-idx", "7", "--force"])
+
+    printed = capsys.readouterr()
+    assert (rc, printed.out) == (1, "")
+    assert detail in printed.err
+
+
+# ---------------------------------------------------------------------------
 # sequencing-run create
 # ---------------------------------------------------------------------------
 

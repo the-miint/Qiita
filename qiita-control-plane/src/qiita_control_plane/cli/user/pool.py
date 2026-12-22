@@ -517,7 +517,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
 
 
 def _handle_delete_sequenced_pool(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """DELETE /sequencing-run/{run}/sequenced-pool/{pool} — full pool purge.
+    """DELETE /sequencing-run/{run}/sequenced-pool/{pool} — pool delete.
 
     system_admin only. Passes ``force=true`` as a query param when --force is
     set; the server gates in-flight work tickets unconditionally regardless.

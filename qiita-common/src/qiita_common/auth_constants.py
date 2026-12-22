@@ -190,6 +190,11 @@ class Scope(StrEnum):
     # Study data
     STUDY_READ = "study:read"
     STUDY_WRITE = "study:write"
+    # Full hard-delete of a study: its sequenced pools (as SEQUENCED_POOL_DELETE
+    # purges one), every biosample linked to it, and the study's own rows.
+    # Granted solely to system_admin in ROLE_IMPLIED_SCOPES, never to
+    # wet_lab_admin or service accounts.
+    STUDY_DELETE = "study:delete"
 
     # Admin operations
     ADMIN_USER = "admin:user"
@@ -219,7 +224,8 @@ class Scope(StrEnum):
     # — it stops running work and crosses into the compute account's reap on the
     # operator's behalf — so it is granted solely to system_admin in
     # ROLE_IMPLIED_SCOPES, never to wet_lab_admin or service accounts. Mirrors the
-    # destructive-delete scopes (REFERENCE_DELETE / SEQUENCED_POOL_DELETE).
+    # destructive-delete scopes (REFERENCE_DELETE / SEQUENCED_POOL_DELETE /
+    # STUDY_DELETE).
     WORK_TICKET_CANCEL = "work_ticket:cancel"
 
     # Self-service (humans only)

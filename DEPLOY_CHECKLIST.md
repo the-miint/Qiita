@@ -23,7 +23,9 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `[operator]` (#1118) Run `make migrate` — adds `20261221000000_exported_entity_study_delete_comment`: a new
+  COMMENT on `qiita.exported_entity` naming the study delete as a path that deletes QS/QB handles; no
+  schema or row change.
 
 ### 4. Deploy
 
@@ -38,6 +40,19 @@ _None yet._
 
 ### 6. After the deploy verifies green
 
+- `[operator]` (#1118) **Delete live study 25159 (QS9800)**, the ENA-import copy of PRJEB67895 that legacy
+  study 14770 will replace, before 14770 is loaded. As a system_admin, `qiita login` again after this
+  deploy: a PAT minted before it does not carry `study:delete`, and the stale-scope 403 says so. Run
+  `qiita study delete --study-idx 25159 > study-25159-delete.json`, without `--force`. If nothing blocks
+  the delete, it deletes the study then and there. Otherwise its 409 lists every block, and nothing is
+  removed. The blocks expected (not checked on live) are the soft ones: the accessions on the study
+  and its biosamples, and pool 25208's terminal tickets and its sequenced_samples' ENA accessions.
+  If the 409 names any other reason (prep_samples of other biosamples in pool 25208, a biosample
+  linked elsewhere, a recorded submission attempt, a running import or ticket, a reference claiming a
+  genome), stop and ask. If it names only soft ones, run
+  `qiita study delete --study-idx 25159 --force > study-25159-delete.json`. Copy the JSON of
+  whichever call deleted the study into this step in the deploy's archive file under
+  `docs/deploy-archive/`: nothing else records which QS/QB handles were deleted.
 - `[operator]` (#1073) **Re-import the pools the 2026-12-19 deploy's admin query listed** (495
   prep_samples in 21 pools, ENA imports holding both paired and single-end reads; carried over
   from [the 2026-12-19 archive](docs/deploy-archive/2026-12-19-c465be72.md), bucket 6, once the
@@ -71,6 +86,9 @@ _None yet._
 ### Notes (no host action)
 
 - (#1114) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413 (the largest preflight stored on the live deploy on 2026-12-21 was 745,472 bytes, so a resend of any stored pool's preflight is under the cap). A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.
+- (#1118) New `study:delete` scope + `DELETE /api/v1/study/{study_idx}` and `qiita study delete`
+  (whole-study purge). Auto-granted to system_admin through `ROLE_IMPLIED_SCOPES`, so no grant step;
+  a PAT minted before this deploy does not carry it; `qiita login` mints one that does.
 
 ## Deployed history
 
