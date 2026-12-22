@@ -44,6 +44,7 @@ from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
     MATRIX_TUBE_ID_KEY,
+    RUN_PREFLIGHT_MAX_BYTES,
     UNIQUE_FIELD_KEY,
     BiosampleAccessionField,
     BiosampleBulkImportReport,
@@ -3987,6 +3988,26 @@ async def test_presubmit_preflight_route_malformed_422(ctx):
         {"detail": f"the uploaded file is not a readable preflight: {reading_error.value}"},
     )
     assert (resp.status_code, resp.json()) == expected
+
+
+async def test_presubmit_preflight_route_preflight_over_limit_422(ctx):
+    """Tests the case where the preflight is RUN_PREFLIGHT_MAX_BYTES, then one
+    byte more: the first gets past the body's validation to the preflight read
+    (not a SQLite database here), the second is refused by the body's size limit."""
+    at_cap = b"\x01" * RUN_PREFLIGHT_MAX_BYTES
+
+    ok = await ctx["wet"].post(URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(at_cap))
+    over = await ctx["wet"].post(
+        URL_BIOSAMPLE_PRESUBMIT_PREFLIGHT, json=_presubmit_body(at_cap + b"\x01")
+    )
+
+    actual = (
+        ok.status_code,
+        ok.json()["detail"].startswith("the uploaded file is not a readable preflight"),
+        over.status_code,
+        [(e["loc"], e["type"]) for e in over.json()["detail"]],
+    )
+    assert actual == (422, True, 422, [(["body", "preflight"], "too_long")])
 
 
 async def test_presubmit_preflight_route_legacy_field_missing_422(ctx, build_amplicon_preflight):

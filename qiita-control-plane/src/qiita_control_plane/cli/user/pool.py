@@ -228,7 +228,9 @@ def _provision_run_pool_roster(
 
     Raises SystemExit(1) (after printing one combined block to stderr) if any
     row does not resolve — before the run/pool are created, so a fixable
-    preflight leaves nothing behind."""
+    preflight leaves nothing behind. Also exits 1, saying the preflight is larger
+    than the server accepts, when the pool POST answers 413; the run is created
+    by then."""
     # Resolve the caller's principal_idx once for the per-sample owner_idx — the
     # composer requires it and the route does not auto-fill it server-side.
     owner_idx = _common.whoami(base_url, token)["principal_idx"]
@@ -243,14 +245,15 @@ def _provision_run_pool_roster(
         "POST", base_url, token, PATH_SEQUENCING_RUN_PREFIX, json=run_body
     )
     sequencing_run_idx = run_resp["sequencing_run_idx"]
-    pool_resp, pool_status = _common.call_with_status(
-        "POST",
-        base_url,
-        token,
-        f"{PATH_SEQUENCING_RUN_PREFIX}"
-        f"{PATH_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=sequencing_run_idx)}",
-        json=pool_body,
-    )
+    with _common.exit_on_proxy_body_limit("the preflight"):
+        pool_resp, pool_status = _common.call_with_status(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_SEQUENCING_RUN_PREFIX}"
+            f"{PATH_SEQUENCING_RUN_SEQUENCED_POOL.format(sequencing_run_idx=sequencing_run_idx)}",
+            json=pool_body,
+        )
     sequenced_pool_idx = pool_resp["sequenced_pool_idx"]
 
     # Create-missing: the composer 409s on a duplicate (pool, item_id), so GET the
@@ -514,7 +517,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
 
 
 def _handle_delete_sequenced_pool(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """DELETE /sequencing-run/{run}/sequenced-pool/{pool} — full pool purge.
+    """DELETE /sequencing-run/{run}/sequenced-pool/{pool} — pool delete.
 
     system_admin only. Passes ``force=true`` as a query param when --force is
     set; the server gates in-flight work tickets unconditionally regardless.

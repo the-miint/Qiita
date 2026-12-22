@@ -198,6 +198,7 @@ from .stored_feature_table import (
 )
 from .study import (
     _handle_study_create,
+    _handle_study_delete,
     _handle_study_list,
 )
 from .ticket import (
@@ -657,6 +658,40 @@ def _build_parser() -> argparse.ArgumentParser:
         patch_idx_arg="study_idx",
         patch_json_fields=("extra_metadata",),
     )
+
+    p_study_delete = p_study_sub.add_parser(
+        "delete",
+        help="Hard-delete a whole study and what only it holds (DELETE /study/{S}); admin only",
+        description=(
+            "Delete a study: every sequenced pool holding a prep_sample of its"
+            " biosamples (as delete-sequenced-pool deletes one, including the DuckLake"
+            " read and read_mask rows of its prep_samples and their staged read"
+            " copies), every biosample linked to it, and the study's own rows. Other"
+            " DuckLake tables keep their rows for the deleted prep_samples, as after"
+            " delete-sequenced-pool. Its QS handle and its biosamples' QB handles are"
+            " deleted with them. The parent sequencing runs are retained. Requires"
+            " system_admin (study:delete). Refused, --force or not, when a biosample is"
+            " also linked to another study, a pool also holds prep_samples of biosamples"
+            " not linked to it,"
+            " a prep_sample is in no pool, a child study names it, a"
+            " submission attempt is recorded for the study or a biosample, an ENA import of"
+            " it is still running, a work ticket on it or its pools is in flight, or a"
+            " reference claims a genome assembled from one of its prep_samples."
+            " Terminal work tickets, accessions, published prep_samples and"
+            " sequenced_samples carrying an ENA accession block it unless --force is passed."
+        ),
+    )
+    _add_study_arg(p_study_delete)
+    p_study_delete.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Override the soft blocks: terminal work tickets, accessions on the study or"
+            " its biosamples, and each pool's own soft blocks. Overrides none of the"
+            " refusals listed above."
+        ),
+    )
+    p_study_delete.set_defaults(handler=_handle_study_delete)
 
     grantable_tiers = tuple(t.value for t in Tier if t in STORABLE_ACCESS_TIERS)
     access_path = f"{PATH_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
@@ -3226,11 +3261,12 @@ def _build_parser() -> argparse.ArgumentParser:
             " sheet's worth of prep_samples) and everything under it. Admin only."
         ),
         description=(
-            "Fully purge a sequenced_pool: the pool row plus every"
+            "Delete a sequenced_pool: the pool row plus every"
             " sequenced_sample / prep_sample under it, their metadata, study"
             " links, and pool- and prep_sample-scoped work tickets, PLUS the DuckLake"
-            " read/read_mask rows those prep_samples produced and their durable"
-            " staged read copies on disk. The parent sequencing_run and the"
+            " read and read_mask rows those prep_samples produced and their durable"
+            " staged read copies on disk. Other DuckLake tables keep their rows for"
+            " those prep_samples. The parent sequencing_run and the"
             " underlying biosamples are retained. Because each prep_sample is"
             " exclusive to this pool, deleting it removes those prep_samples from"
             " EVERY study they link to, not only one. Requires system_admin"

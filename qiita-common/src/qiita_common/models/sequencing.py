@@ -46,6 +46,7 @@ from qiita_common.models._base import (
 from qiita_common.models.biosample import (
     MetadataChecklistRef,
     MetadataEntry,
+    RunPreflightBytes,
 )
 from qiita_common.models.definition_group import (
     DecisionProvenance,
@@ -150,7 +151,8 @@ class SequencedPoolCreateRequest(BaseModel):
     The preflight is an optional, co-populated pair: send both
     `run_preflight_blob` and `run_preflight_filename` or neither. A
     half-populated pair is rejected (422). When present, each must be
-    non-empty (`min_length=1`).
+    non-empty (`min_length=1`), and the blob at most RUN_PREFLIGHT_MAX_BYTES
+    (qiita_common.models.biosample) decoded.
 
     `sequenced_pool_idx` places the pool at an explicit idx in the reserved band
     below LEGACY_IDX_RESERVED_CEILING, for a legacy Qiita prep carried over under
@@ -162,7 +164,7 @@ class SequencedPoolCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sequenced_pool_idx: LegacyIdx | None = None
-    run_preflight_blob: Base64Bytes | None = Field(default=None, min_length=1)
+    run_preflight_blob: RunPreflightBytes | None = None
     run_preflight_filename: str | None = Field(default=None, min_length=1)
     extra_metadata: dict[str, Any] | None = None
 
