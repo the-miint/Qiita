@@ -229,7 +229,9 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
     async def _mint(_http, prep_sample_idx, _count, **_kw):
         return 1
 
-    def _write(src, *, prep_sample_idx, out_dir, memory_gb, **_kw):
+    def _write(src, *, prep_sample_idx, out_dir, memory_gb, pooled, **_kw):
+        # pooled: a prep_sample's file keeps the lane's numbering, so it is renumbered.
+        assert pooled is True
         sources.append((prep_sample_idx, src, memory_gb))
         out_dir.mkdir()
         (out_dir / "part_00000.parquet").write_bytes(b"new")
@@ -280,3 +282,39 @@ def test_execute_removes_the_intermediate_when_a_write_fails(monkeypatch, tmp_pa
     with pytest.raises(OSError, match="disk full"):
         asyncio.run(golay.execute(inputs, ws))
     assert not (ws / "_demuxed").exists()
+
+
+def test_a_failed_removal_of_the_intermediate_is_logged_not_raised(monkeypatch, tmp_path, caplog):
+    """When the intermediate cannot be removed, the job's own error is still the one
+    raised, and the path left behind is logged."""
+    i1, r1 = tmp_path / "I1.fastq", tmp_path / "R1.fastq"
+    for p in (i1, r1):
+        p.write_bytes(b"")
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    ws = tmp_path / "ws"
+
+    def _demux(_inputs, _reads, demuxed, *_a, **_k):
+        demuxed.mkdir()
+        (demuxed / "7.parquet").write_bytes(b"reads")
+        demuxed.chmod(0o555)
+        return [(7, 1)]
+
+    async def _mint(_http, prep_sample_idx, _count, **_kw):
+        return 1
+
+    def _write(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
+    monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
+    monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
+    monkeypatch.setattr(golay, "write_read_parts", _write)
+    inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+
+    try:
+        with caplog.at_level("WARNING"), pytest.raises(OSError, match="disk full"):
+            asyncio.run(golay.execute(inputs, ws))
+        assert (ws / "_demuxed" / "7.parquet").exists()
+        assert "could not remove the demux intermediate" in caplog.text
+    finally:
+        (ws / "_demuxed").chmod(0o755)

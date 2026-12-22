@@ -97,3 +97,79 @@ def test_open_file_limit_is_raised_to_what_the_split_needs(monkeypatch):
     assert calls == [(1280, 4096)]
     with pytest.raises(RuntimeError, match="needs 5000 open files; the hard limit is 4096"):
         key_split.raise_open_file_limit(5000)
+
+
+def test_a_value_beyond_max_keys_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="more than max_keys=2"):
+        key_split.split_by_key(
+            _reader([{"k": [1, 2, 3], "v": ["a", "b", "c"]}]),
+            "k",
+            lambda k: tmp_path / f"{k}.parquet",
+            max_keys=2,
+            buffer_bytes=1,
+            keep_key=True,
+        )
+
+
+def test_max_keys_below_one_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="max_keys must be at least 1"):
+        key_split.split_by_key(
+            _reader([]),
+            "k",
+            lambda k: tmp_path / f"{k}.parquet",
+            max_keys=0,
+            buffer_bytes=1,
+            keep_key=True,
+        )
+
+
+class _RecordingWriter(pq.ParquetWriter):
+    closed: list[str] = []
+    fail_close = False
+
+    def close(self):
+        super().close()
+        type(self).closed.append(str(self.where))
+        if type(self).fail_close:
+            raise OSError(f"close failed: {self.where}")
+
+
+@pytest.fixture
+def recording_writer(monkeypatch):
+    _RecordingWriter.closed = []
+    _RecordingWriter.fail_close = False
+    monkeypatch.setattr(key_split.pq, "ParquetWriter", _RecordingWriter)
+    return _RecordingWriter
+
+
+def test_a_failed_close_after_a_failed_split_keeps_the_splits_error(
+    tmp_path, recording_writer, caplog
+):
+    """Both writers are closed, each failed close is logged, and the split's own error
+    is the one raised."""
+    recording_writer.fail_close = True
+    with caplog.at_level("WARNING"), pytest.raises(ValueError, match="more than max_keys"):
+        key_split.split_by_key(
+            _reader([{"k": [1, 2, 3], "v": ["a", "b", "c"]}]),
+            "k",
+            lambda k: tmp_path / f"{k}.parquet",
+            max_keys=2,
+            buffer_bytes=1,
+            keep_key=True,
+        )
+    assert len(recording_writer.closed) == 2
+    assert caplog.text.count("could not close the split file") == 2
+
+
+def test_a_failed_close_after_a_split_is_raised_once_all_are_closed(tmp_path, recording_writer):
+    recording_writer.fail_close = True
+    with pytest.raises(OSError, match="close failed"):
+        key_split.split_by_key(
+            _reader([{"k": [1, 2], "v": ["a", "b"]}]),
+            "k",
+            lambda k: tmp_path / f"{k}.parquet",
+            max_keys=2,
+            buffer_bytes=1,
+            keep_key=True,
+        )
+    assert len(recording_writer.closed) == 2

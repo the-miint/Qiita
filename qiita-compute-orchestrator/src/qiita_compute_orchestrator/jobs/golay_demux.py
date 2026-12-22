@@ -55,10 +55,10 @@ _DUCKDB_THREADS = 8
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 
 # The demux writes each prep_sample's reads to its own file (`key_split.split_by_key`),
-# not one file under `ORDER BY prep_sample_idx`, which needs memory that grows with the
-# lane. Measured on DuckDB 2.0.0 at `memory_limit` 2 GB and 8 threads, over synthetic
-# lanes of 150-nt read pairs with 12-nt Golay index reads and 476 prep_samples
-# (2026-12-22):
+# not one file under `ORDER BY prep_sample_idx`, which ran out of memory at 32M pairs on
+# macOS and on Linux where the split did not. Peak RSS of `_run_demux` alone, on DuckDB
+# 2.0.0 at `memory_limit` 2 GB and 8 threads, over synthetic lanes of 150-nt read pairs
+# with 12-nt Golay index reads and 476 prep_samples (2026-12-22), one run each:
 #
 #   pairs                     platform  ORDER BY prep_sample_idx  this split
 #   16M                       macOS     6.1 GiB peak RSS          5.5 GiB
@@ -69,12 +69,18 @@ _DUCKDB_FALLBACK_MEMORY_GB = 8
 #   64M                       Linux     -                         6.6 GiB
 #   16M, 90% one prep_sample  Linux     -                         4.2 GiB
 #
+# The split's peak is not below the sort's at every size: a second set of macOS runs
+# measured 4.24 / 5.78 / 6.34 GiB for the split and 5.68 / 6.02 / 5.69 GiB for the sort
+# at 2M / 8M / 16M pairs. The split's peak also grows with the lane. Neither was
+# measured above 32M pairs on macOS, above 64M on Linux, at the live step's 46 GB
+# DuckDB limit, or on the live lane.
+#
 # The ORDER BY alone (no I1 join, rows read from Parquet) ran out of memory on Linux at
 # 48M pairs. DuckDB's `COPY … (PARTITION_BY (prep_sample_idx))` of the
 # 90%-one-prep_sample lane ran out of memory on macOS and on Linux went past 7.7 GB
 # resident and was killed.
-# The old statement without its ORDER BY (the joins into one unsorted Parquet) ran out
-# of memory on Linux at 64M pairs. What still grows with the lane is the join on
+# A `COPY` of the joins into one unsorted Parquet (no ORDER BY) ran out of memory on
+# Linux at 64M pairs. What still grows with the lane is the join on
 # `sequence_index`, whose build side (EXPLAIN) is the index reads that matched a
 # barcode, one row per read; the split does not change it.
 #
@@ -85,8 +91,9 @@ _DUCKDB_FALLBACK_MEMORY_GB = 8
 _SPLIT_RESERVE_GB = 4
 _SPLIT_BUFFER_BYTES = 500_000_000
 # Rows per record batch read from the demux join (about 170 MB of the pairs above). A
-# batch holds every prep_sample's reads in lane order, so the split writes one slice
-# per prep_sample in it.
+# batch holds reads of every prep_sample, in no fixed order (`preserve_insertion_order`
+# is off); the split writes one slice per prep_sample in it, and `write_read_parts`
+# renumbers each prep_sample's reads by `sequence_index`.
 _SPLIT_BATCH_ROWS = 262_144
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
@@ -355,6 +362,15 @@ def _run_demux(
     return sorted((idx, rows) for idx, (_, rows) in split.items())
 
 
+def _log_cleanup_failure(_function, path, exc: BaseException) -> None:
+    """`shutil.rmtree`'s `onexc` for the demux intermediate: log what could not be
+    removed rather than raise, so the job's own error is not replaced. An intermediate
+    that is already gone is not a failure."""
+    if isinstance(exc, FileNotFoundError):
+        return
+    _LOG.warning("could not remove the demux intermediate at %s: %s", path, exc)
+
+
 def _prep_sample_file(demuxed_dir: Path, prep_sample_idx: int) -> Path:
     """The file `_run_demux` writes a prep_sample's reads to."""
     return demuxed_dir / f"{prep_sample_idx}.parquet"
@@ -408,7 +424,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
         # the demux intermediate is a full read copy; always remove it, including on
-        # StepNoData and any mid-loop failure, so failed attempts don't strand it.
+        # StepNoData and any mid-loop failure, so failed attempts don't strand it. A
+        # removal that fails is logged (`_log_cleanup_failure`).
         demuxed = workspace / "_demuxed"
         try:
             counts = _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=demux_memory_gb)
@@ -460,6 +477,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         )
                     link_read_parts(durable, register_dir, prep_sample_idx)
         finally:
-            shutil.rmtree(demuxed, ignore_errors=True)
+            shutil.rmtree(demuxed, onexc=_log_cleanup_failure)
 
     return {"read_staging_dir": workspace}

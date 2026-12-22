@@ -162,6 +162,13 @@ def stubbed(tmp_path, monkeypatch):
             ]
             for f in sorted(sorted_dir.glob("*.parquet"))
         }
+        build["columns"] = {
+            name
+            for f in sorted_dir.glob("*.parquet")
+            for (name,) in duckdb.execute(
+                f"SELECT name FROM parquet_schema('{f}') WHERE num_children IS NULL"
+            ).fetchall()
+        }
         build["output_path"] = output_path
         Path(output_path).write_bytes(b"syldb")
 
@@ -186,6 +193,8 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
 
     assert stream_capture == {"reference_idx": 7, "feature_idx": None}
     rows = build["rows"]
+    # The split's bucket key is not written into the source.
+    assert build["columns"] == {"genome_idx", "read_id", "chunk_index", "sequence1"}
     # Three genomes, so a bucket each.
     assert build["files"] == {
         "00000.parquet": [10, 10, 10],

@@ -51,7 +51,12 @@ _None yet._
 
 - `[operator]` (#1120) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
   was killed at its 56 GB memory ceiling on 2026-12-21 after 207 of its 476 prep_samples
-  had sequence ranges (`pool-completion`'s 207 ingested). `qiita ticket run 21340`
+  had sequence ranges (`pool-completion`'s 207 ingested). First check that
+  `qiita ticket status 21340` shows it `failed` (a redrive takes a failed or cancelled ticket).
+  The redrive starts the step at the memory the failed run escalated it to, not at the
+  32 GB baseline: the redrive keeps the ticket's `escalated_resource_floor` and the runner
+  starts from it. If that is the 56 GB ceiling, another OOM fails the ticket at once
+  (`resource_ceiling_exhausted`) with no retry. `qiita ticket run 21340`
   re-runs it: the ranges minted for this ticket are reused and a durable copy it wrote is
   linked, not rewritten. A new `submit-golay-demux` would be a new ticket, whose mint is
   refused for those 207. Once the redrive has completed, remove the intermediates the killed

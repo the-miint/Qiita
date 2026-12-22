@@ -135,7 +135,7 @@ _MAX_SOURCE_BUCKETS = 1024
 # RSS with 256-row batches and 12.2 GB with 1024-row ones.
 _SPLIT_BATCH_ROWS = 256
 # Arrow data buffered across all buckets before their row groups are written, shared
-# equally (`key_split.split_by_key`): half of the reserve held back from
+# equally (`RowGroupBuffer` says why it buffers): half of the reserve held back from
 # DuckDB, which the split runs inside. DuckDB's GB, which the reserve is counted in, is
 # decimal (`qiita_common.parquet`).
 _SPLIT_BUFFER_BYTES = _SYLPH_RESERVE_GB * 1000**3 // 2
