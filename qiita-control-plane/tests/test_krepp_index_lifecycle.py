@@ -192,15 +192,21 @@ async def test_two_krepp_rows_cannot_name_one_folder(world):
 @pytest.mark.parametrize("index_type", sorted(NODE_CACHED_INDEX_TYPES))
 async def test_a_node_cached_path_is_relative(world, index_type):
     """Every NODE_CACHED_INDEX_TYPES row's fs_path is relative to PATH_DERIVED; the
-    CHECK must cover each type listed there."""
-    with pytest.raises(asyncpg.CheckViolationError):
+    CHECK must cover each type listed there. The row is otherwise valid (only krepp
+    takes a lifecycle state), so the path CHECK is the one that refuses it."""
+    state = (
+        ReferenceIndexState.REGISTERED
+        if index_type == INDEX_TYPE_KREPP
+        else ReferenceIndexState.ACTIVE
+    )
+    with pytest.raises(asyncpg.CheckViolationError, match="path_is_relative"):
         await world["pool"].execute(
             "INSERT INTO qiita.reference_index"
             " (reference_idx, index_type, fs_path, params, state)"
             " VALUES ($1, $2, '/srv/x/a', '{}'::jsonb, $3)",
             world["reference_idx"],
             index_type,
-            ReferenceIndexState.REGISTERED,
+            state,
         )
 
 
