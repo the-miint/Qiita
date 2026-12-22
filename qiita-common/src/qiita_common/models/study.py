@@ -331,6 +331,33 @@ class StudyAccessResponse(BaseModel):
     granted_at: AwareDatetime
 
 
+class StudyDeleteResponse(BaseModel):
+    """Summary of a whole-study delete (DELETE /study/{study_idx}).
+
+    `export_entity_id` and `biosample_export_entity_ids` are the public handles
+    (QS<n>, QB<n>) the delete removed with their entities; nothing resolves them
+    afterwards, and identity columns never mint them again. `sequenced_pool_idxs`
+    are the pools purged with the study, each as DELETE on the pool would purge it.
+    The `*_deleted` counts are rows the Postgres teardown removed;
+    `read_rows_deleted` / `read_mask_rows_deleted` are the DuckLake rows the data
+    plane purged for the pools' prep_samples, and `staged_reads_reaped` the
+    on-disk staged read copies removed. `ena_import_item_detached` counts the ENA
+    import items that named the study and now name none, marked failed with the
+    reason."""
+
+    study_idx: Annotated[int, Field(gt=0)]
+    export_entity_id: str
+    sequenced_pool_idxs: list[int]
+    prep_sample_deleted: int
+    biosample_deleted: int
+    biosample_export_entity_ids: list[str]
+    work_ticket_deleted: int
+    ena_import_item_detached: int
+    read_rows_deleted: int = 0
+    read_mask_rows_deleted: int = 0
+    staged_reads_reaped: int = 0
+
+
 # The two qiita.study accession columns a lookup may key on; each value is the
 # literal Postgres column name it selects.
 StudyAccessionField = Literal["ena_study_accession", "bioproject_accession"]
