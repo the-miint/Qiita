@@ -85,7 +85,7 @@ def write_read_parts(
     memory_gb: int,
     threads: int,
     *,
-    pooled: bool = False,
+    numbered_across_prep_samples: bool = False,
     mates: Mates = Mates.KEEP,
 ) -> int:
     """Second pass: read the staged intermediate, assign the minted `sequence_idx`,
@@ -95,9 +95,11 @@ def write_read_parts(
 
     `sequence_idx_start` is the inclusive mint start. The prep_sample's 1-based row
     index is the intermediate's own per-file `sequence_index`, unless rows are
-    filtered out: a `pooled` intermediate (golay_demux's) holds every prep_sample of a
-    pool, numbered across all of them, and is filtered to rows whose `prep_sample_idx`
-    column is this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
+    filtered out or its numbering is not dense per prep_sample:
+    `numbered_across_prep_samples` says the intermediate's `sequence_index` runs across
+    several prep_samples (golay_demux's per-prep_sample files keep the lane's
+    numbering), and the writer then keeps only the rows whose `prep_sample_idx` column
+    is this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
     counted and renumbered with `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The
     window is computed again for each part, over `sequence_index` alone, and joined
     back to the rows, so it never carries the reads' payload.
@@ -123,7 +125,7 @@ def write_read_parts(
     source = str(intermediate_path)
     conditions: list[str] = []
     filter_params: list[object] = []
-    if pooled:
+    if numbered_across_prep_samples:
         conditions.append("prep_sample_idx = ?")
         filter_params.append(prep_sample_idx)
     mate_columns = "sequence2, qual2"
@@ -140,8 +142,8 @@ def write_read_parts(
         where = " AND ".join(conditions)
         counted = f"(SELECT * FROM read_parquet(?) WHERE {where})"
         counted_params = [source, *filter_params]
-        # Both sides of the join filter on `prep_sample_idx`, so each scan of a pooled
-        # intermediate prunes row groups on it.
+        # Both sides of the join carry the same conditions, so the window numbers exactly
+        # the rows that the part writes, whichever prep_samples the intermediate holds.
         relation = (
             f"(SELECT r.*, k.local_index FROM {counted} r JOIN (SELECT sequence_index, "
             "ROW_NUMBER() OVER (ORDER BY sequence_index) AS local_index "

@@ -64,6 +64,41 @@ _None yet._
   over from [the 2026-12-11 archive](docs/deploy-archive/2026-12-11-f02f4c4e.md), bucket 6). The
   ticket completed on 2026-12-11.
 
+- `[operator]` (#1120) **Redrive golay-demux-fastq ticket 21340 (sequenced pool 6055)**, which
+  was killed at its 56 GB memory ceiling on 2026-12-21 after 207 of its 476 prep_samples
+  had sequence ranges (`pool-completion`'s 207 ingested). A redrive takes a failed or
+  cancelled ticket, and starts the step at the memory floor the failed run escalated it to,
+  not at the 32 GB baseline: it keeps the ticket's `escalated_resource_floor`. Read both
+  first (read-only):
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+      psql "$DATABASE_URL" -c "SELECT state, escalated_resource_floor FROM qiita.work_ticket WHERE work_ticket_idx = 21340;"'
+  ```
+  - `state` other than `failed` or `cancelled`: do not redrive; find out what moved it first.
+  - `escalated_resource_floor` NULL, or without a `golay_demux` key: the step starts at
+    32 GB and can escalate once to the 56 GB ceiling.
+  - `{"golay_demux": {"mem_gb": 56, …}}` (the ceiling): the operator's choice. Leave it, and
+    the step gets one attempt at 56 GB; another OOM fails the ticket at once
+    (`resource_ceiling_exhausted`) with no retry. Or set the column to SQL `NULL` (the
+    migration's comment: never `'null'::jsonb`, which its CHECK refuses) to put the step
+    back on the 32 GB baseline, with one escalation to 56 GB after it, then re-run the
+    SELECT to see it NULL:
+    ```
+    sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+        psql "$DATABASE_URL" -c "UPDATE qiita.work_ticket SET escalated_resource_floor = NULL WHERE work_ticket_idx = 21340 AND state IN ('"'"'failed'"'"', '"'"'cancelled'"'"');"'
+    ```
+
+  `qiita ticket run 21340` re-runs it: the ranges minted for this ticket are reused and a
+  durable copy it wrote is linked, not rewritten. A new `submit-golay-demux` would be a new ticket, whose mint is
+  refused for those 207. Once the redrive has completed, remove the intermediates the killed
+  attempts left (the kernel's kill skips the job's cleanup; an attempt that ends removes its
+  own, so whatever is still there is from a killed one). Look, then remove what `find` lists:
+  ```
+  du -sh <scratch>/ticket/21340/golay_demux/attempt-*/
+  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name _demuxed -o -name .duckdb_tmp \)
+  find <scratch>/ticket/21340/golay_demux -maxdepth 3 \( -name _demuxed.parquet -o -name _demuxed -o -name .duckdb_tmp \) -prune -exec rm -rf {} +
+  ```
+
 ### Notes (no host action)
 
 - (#1114) nginx takes a body up to 4m on `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` and `POST /api/v1/biosample/presubmit-preflight` (it was nginx's 1m default, which a preflight file over about 768 KiB exceeds once base64-encoded), and the control plane refuses a preflight over 3,000,000 bytes on both routes with a 422 rather than nginx's 413 (the largest preflight stored on the live deploy on 2026-12-21 was 745,472 bytes, so a resend of any stored pool's preflight is under the cap). A `qiita` CLI installed before this change still sends such a file, and gets the 422, or nginx's 413 for one over about 3.1 MB; an updated CLI refuses it before sending.

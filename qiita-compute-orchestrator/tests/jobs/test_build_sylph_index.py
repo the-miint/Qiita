@@ -162,6 +162,13 @@ def stubbed(tmp_path, monkeypatch):
             ]
             for f in sorted(sorted_dir.glob("*.parquet"))
         }
+        build["columns"] = {
+            name
+            for f in sorted_dir.glob("*.parquet")
+            for (name,) in duckdb.execute(
+                f"SELECT name FROM parquet_schema('{f}') WHERE num_children IS NULL"
+            ).fetchall()
+        }
         build["output_path"] = output_path
         Path(output_path).write_bytes(b"syldb")
 
@@ -186,6 +193,8 @@ def test_source_is_the_mapped_unexcluded_chunks_sorted_by_genome(stubbed, tmp_pa
 
     assert stream_capture == {"reference_idx": 7, "feature_idx": None}
     rows = build["rows"]
+    # The split's bucket key is not written into the source.
+    assert build["columns"] == {"genome_idx", "read_id", "chunk_index", "sequence1"}
     # Three genomes, so a bucket each.
     assert build["files"] == {
         "00000.parquet": [10, 10, 10],
@@ -254,7 +263,9 @@ def test_a_split_that_fails_raises_its_own_error(stubbed, tmp_path, monkeypatch)
     def failing_add(self, data):
         raise OSError("disk full")
 
-    monkeypatch.setattr(build_sylph_index.RowGroupBuffer, "add", failing_add)
+    from qiita_compute_orchestrator import key_split
+
+    monkeypatch.setattr(key_split.RowGroupBuffer, "add", failing_add)
     excluded = _excluded(tmp_path / "excluded.parquet", [])
     with pytest.raises(OSError, match="disk full"):
         asyncio.run(
@@ -267,31 +278,17 @@ def test_a_split_that_fails_raises_its_own_error(stubbed, tmp_path, monkeypatch)
 
 
 def test_the_split_raises_the_open_file_limit_for_its_buckets(stubbed, tmp_path, monkeypatch):
+    from qiita_compute_orchestrator import key_split
+
     build_sylph_index, _, _, _ = stubbed
     asked = []
-    monkeypatch.setattr(build_sylph_index, "_raise_open_file_limit", asked.append)
+    monkeypatch.setattr(key_split, "raise_open_file_limit", asked.append)
     monkeypatch.setattr(build_sylph_index, "_MAX_SOURCE_BUCKETS", 2)
     excluded = _excluded(tmp_path / "excluded.parquet", [])
     asyncio.run(
         build_sylph_index.execute(_inputs(build_sylph_index, excluded=excluded), tmp_path / "ws")
     )
-    assert asked == [2 + build_sylph_index._OPEN_FILE_HEADROOM]
-
-
-def test_open_file_limit_is_raised_to_what_the_split_needs(monkeypatch):
-    import resource
-
-    from qiita_compute_orchestrator.jobs import build_sylph_index
-
-    calls = []
-    monkeypatch.setattr(resource, "getrlimit", lambda _: (1024, 4096))
-    monkeypatch.setattr(resource, "setrlimit", lambda kind, limits: calls.append(limits))
-    build_sylph_index._raise_open_file_limit(1000)
-    assert calls == []
-    build_sylph_index._raise_open_file_limit(1280)
-    assert calls == [(1280, 4096)]
-    with pytest.raises(RuntimeError, match="needs 5000 open files; the hard limit is 4096"):
-        build_sylph_index._raise_open_file_limit(5000)
+    assert asked == [2 + key_split.OPEN_FILE_HEADROOM]
 
 
 def test_a_genome_set_keeps_only_its_genomes_pairs(stubbed, tmp_path):
