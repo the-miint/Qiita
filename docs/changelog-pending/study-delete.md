@@ -15,7 +15,10 @@
   a work ticket on it or its pools is in flight, or a reference claims a genome assembled from
   one of its prep_samples. Terminal work tickets, accessions on the study
   or its biosamples, and a pool's own soft blocks refuse it unless `--force` is passed. An ENA import
-  item that named the deleted study is left `failed`, naming no study, with the reason.
+  item that named the deleted study is left `failed`, naming no study, with the reason. A refusal
+  found only after the reads were purged (a block written meanwhile, or a teardown conflict) is a
+  409 saying so: the study's `read` and `read_mask` rows are gone, nothing else is, and a re-issued
+  delete finishes it once the block is cleared.
 
 ### Changed
 

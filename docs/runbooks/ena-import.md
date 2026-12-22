@@ -193,7 +193,8 @@ biosamples and `QS`/`QB` handles, and kept its sequencing runs. A re-import of t
 accession takes the first-import path, since no study holds the accession any more
 (`get_or_create_study_by_ena_accessions`), so it creates a study under a new idx and `QS`
 handle. It reuses the kept sequencing run named `<accession>:<platform>`
-(`insert_sequencing_run` returns the existing row) and adds a new pool to it.
+(`insert_sequencing_run` returns the existing row), and puts the runs in the newest pool on it
+that no download ticket covers, adding a pool when there is none.
 
 An item whose reason ends `the empty study it named was deleted later` has no
 `study_idx`: migration `20261207000000_delete_empty_ena_imported_studies` deleted the
