@@ -12,8 +12,9 @@ and R2 land under the same prep_sample; R2 is persisted as sequence2/qual2 in `r
 (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
-and `ingest_ena_reads` use. golay passes `renumber=True`: a prep_sample's intermediate keeps
-the lane-wide record numbers, so its rows are renumbered (see `write_read_parts`).
+and `ingest_ena_reads` use. golay passes `numbered_across_prep_samples=True`: a
+prep_sample's intermediate keeps the lane-wide record numbers, so its rows are
+renumbered (see `write_read_parts`).
 """
 
 from __future__ import annotations
@@ -473,7 +474,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                             duckdb_tmp=duckdb_tmp,
                             memory_gb=memory_gb,
                             threads=_DUCKDB_THREADS,
-                            renumber=True,
+                            numbered_across_prep_samples=True,
                         )
                     link_read_parts(durable, register_dir, prep_sample_idx)
         finally:

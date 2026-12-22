@@ -229,9 +229,9 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
     async def _mint(_http, prep_sample_idx, _count, **_kw):
         return 1
 
-    def _write(src, *, prep_sample_idx, out_dir, memory_gb, renumber, **_kw):
+    def _write(src, *, prep_sample_idx, out_dir, memory_gb, numbered_across_prep_samples, **_kw):
         # a prep_sample's file keeps the lane's numbering, so it is renumbered.
-        assert renumber is True
+        assert numbered_across_prep_samples is True
         sources.append((prep_sample_idx, src, memory_gb))
         out_dir.mkdir()
         (out_dir / "part_00000.parquet").write_bytes(b"new")

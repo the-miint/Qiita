@@ -66,8 +66,8 @@ def test_under_slurm_detected_ram_is_irrelevant(monkeypatch):
 # write_read_parts: the shared per-prep_sample writer.
 #   - default mode (sequence_index verbatim): ingest_reads / ingest_ena_reads,
 #     whose intermediate is already per-prep_sample.
-#   - renumber mode (ROW_NUMBER + per-prep_sample filter): golay_demux, whose demux
-#     intermediate numbers its rows across all prep_samples.
+#   - numbered_across_prep_samples (ROW_NUMBER + per-prep_sample filter): golay_demux,
+#     whose demux intermediate numbers its rows across all prep_samples.
 # ---------------------------------------------------------------------------
 
 _OUT_COLS = [
@@ -130,7 +130,7 @@ def test_write_read_parts_default_mode(tmp_path):
     assert not (tmp_path / "read.parquet.partial").exists()
 
 
-def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
+def test_write_read_parts_numbered_across_prep_samples_renumbers_per_prep_sample(tmp_path):
     """An intermediate numbered across ALL prep_samples (golay's) is re-numbered
     densely 1..count per prep_sample via ROW_NUMBER + a per-prep_sample filter, regardless
     of the gappy global sequence_index."""
@@ -155,7 +155,7 @@ def test_write_read_parts_golay_mode_renumbers_per_prep_sample(tmp_path):
         tmp_path,
         1,
         1,
-        renumber=True,
+        numbered_across_prep_samples=True,
     )
     rows = _read_out(out)
     assert [r["read_id"] for r in rows] == ["s7a", "s7b", "s7c"]
@@ -189,8 +189,8 @@ def test_write_read_parts_mates(tmp_path, mates, expected):
     assert all((r["qual2"] is None) == (r["sequence2"] is None) for r in rows)
 
 
-def test_write_read_parts_renumber_filters_on_a_bound_prep_sample_idx(tmp_path):
-    """The renumber slice is `prep_sample_idx = ?` with the writer's own argument bound,
+def test_write_read_parts_numbered_across_prep_samples_filters_on_a_bound_prep_sample_idx(tmp_path):
+    """The per-prep_sample slice is `prep_sample_idx = ?` with the writer's own argument bound,
     not caller SQL: a prep_sample absent from the pool fails loudly and publishes
     nothing, and a present one gets only its own rows."""
     src = tmp_path / "demuxed.parquet"
@@ -201,13 +201,17 @@ def test_write_read_parts_renumber_filters_on_a_bound_prep_sample_idx(tmp_path):
     )
     out = tmp_path / "read.parquet"
     with pytest.raises(ValueError, match="no reads to write for prep_sample 8"):
-        read_staging.write_read_parts(src, 8, 1, out, tmp_path, 1, 1, renumber=True)
+        read_staging.write_read_parts(
+            src, 8, 1, out, tmp_path, 1, 1, numbered_across_prep_samples=True
+        )
     assert not out.exists()
-    read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, renumber=True)
+    read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, numbered_across_prep_samples=True)
     assert [r["read_id"] for r in _read_out(out)] == ["s7"]
 
 
-def test_write_read_parts_renumber_scans_only_its_prep_samples_row_groups(tmp_path, monkeypatch):
+def test_write_read_parts_numbered_across_prep_samples_scans_only_its_row_groups(
+    tmp_path, monkeypatch
+):
     """Every scan of a renumbered intermediate in a part's write carries the
     `prep_sample_idx` filter."""
     src = tmp_path / "demuxed.parquet"
@@ -236,7 +240,7 @@ def test_write_read_parts_renumber_scans_only_its_prep_samples_row_groups(tmp_pa
 
     monkeypatch.setattr(read_staging, "open_conn", recording_open_conn)
     read_staging.write_read_parts(
-        src, 7, 1, tmp_path / "read.parquet", tmp_path, 1, 1, renumber=True
+        src, 7, 1, tmp_path / "read.parquet", tmp_path, 1, 1, numbered_across_prep_samples=True
     )
     assert copies
     with duckdb.connect() as conn:
