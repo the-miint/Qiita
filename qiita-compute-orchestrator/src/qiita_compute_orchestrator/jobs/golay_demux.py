@@ -60,25 +60,26 @@ _DUCKDB_FALLBACK_MEMORY_GB = 8
 # lanes of 150-nt read pairs with 12-nt Golay index reads and 476 prep_samples
 # (2026-12-22):
 #
-#   pairs                    platform  ORDER BY prep_sample_idx       this split
-#   16M                      macOS     6.1 GiB peak RSS               5.5 GiB
-#   32M                      macOS     out of memory                  5.8 GiB
-#   16M, 90% one sample      macOS     -                              5.5 GiB
-#   16M                      Linux     5.2 GiB                        3.9 GiB
-#   32M                      Linux     out of memory                  4.4 GiB
-#   64M                      Linux     -                              6.6 GiB
-#   16M, 90% one sample      Linux     -                              4.2 GiB
+#   pairs                     platform  ORDER BY prep_sample_idx  this split
+#   16M                       macOS     6.1 GiB peak RSS          5.5 GiB
+#   32M                       macOS     out of memory             5.8 GiB
+#   16M, 90% one prep_sample  macOS     -                         5.5 GiB
+#   16M                       Linux     5.2 GiB                   3.9 GiB
+#   32M                       Linux     out of memory             4.4 GiB
+#   64M                       Linux     -                         6.6 GiB
+#   16M, 90% one prep_sample  Linux     -                         4.2 GiB
 #
 # The ORDER BY alone (no I1 join, rows read from Parquet) ran out of memory on Linux at
-# 48M pairs. DuckDB's `COPY … (PARTITION_BY (prep_sample_idx))` of the 90%-one-sample
-# lane ran out of memory on macOS and on Linux went past 7.7 GB resident and was killed.
+# 48M pairs. DuckDB's `COPY … (PARTITION_BY (prep_sample_idx))` of the
+# 90%-one-prep_sample lane ran out of memory on macOS and on Linux went past 7.7 GB
+# resident and was killed.
 # The old statement without its ORDER BY (the joins into one unsorted Parquet) ran out
 # of memory on Linux at 64M pairs. What still grows with the lane is the join on
 # `sequence_index`, whose build side (EXPLAIN) is the index reads that matched a
 # barcode, one row per read; the split does not change it.
 #
 # `_SPLIT_RESERVE_GB` is held back from DuckDB's limit during the demux for the split.
-# With `_SPLIT_BUFFER_BYTES` of 0.5 GB the pyarrow pool peaked at 1.9-2.2 GiB in every
+# With `_SPLIT_BUFFER_BYTES` of 0.5 GB the pyarrow pool peaked at 1.9-2.4 GiB in every
 # run above; with 2 GB, at 6.3 GiB (16M pairs, macOS), so its peak is not the buffer
 # alone.
 _SPLIT_RESERVE_GB = 4

@@ -250,3 +250,33 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
         (8, demuxed / "8.parquet", 32 - headroom),
     ]
     assert not demuxed.exists()
+
+
+def test_execute_removes_the_intermediate_when_a_write_fails(monkeypatch, tmp_path):
+    """A prep_sample's write that raises still leaves no intermediate behind."""
+    i1, r1 = tmp_path / "I1.fastq", tmp_path / "R1.fastq"
+    for p in (i1, r1):
+        p.write_bytes(b"")
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    ws = tmp_path / "ws"
+
+    def _demux(_inputs, _reads, demuxed, *_a, **_k):
+        demuxed.mkdir()
+        (demuxed / "7.parquet").write_bytes(b"reads")
+        return [(7, 1)]
+
+    async def _mint(_http, prep_sample_idx, _count, **_kw):
+        return 1
+
+    def _write(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(golay, "_run_demux", _demux)
+    monkeypatch.setattr(golay, "make_cp_client", contextlib.nullcontext)
+    monkeypatch.setattr(golay, "mint_or_reuse_sequence_range", _mint)
+    monkeypatch.setattr(golay, "write_read_parts", _write)
+    inputs = _inputs(tmp_path, index_reads_path=i1, forward_reads_path=r1)
+
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(golay.execute(inputs, ws))
+    assert not (ws / "_demuxed").exists()

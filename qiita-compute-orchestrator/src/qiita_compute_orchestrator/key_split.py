@@ -51,15 +51,15 @@ def split_by_key(
 
     Each value's rows are buffered (`RowGroupBuffer`) up to `buffer_bytes // max_keys`
     before they are written as a row group, so the buffers hold at most `buffer_bytes`
-    when no more than `max_keys` values occur, plus the batch being split. The files are
-    snappy (`PARQUET_COMPRESSION_INTERMEDIATE`). The open-file limit is raised to
+    when no more than `max_keys` values occur, plus the batch being split. The files use
+    `PARQUET_COMPRESSION_INTERMEDIATE`. The open-file limit is raised to
     `max_keys + OPEN_FILE_HEADROOM` first. A stream with no rows writes no file.
 
     The caller closes `reader` after this returns or raises."""
     raise_open_file_limit(max_keys + OPEN_FILE_HEADROOM)
     columns = [name for name in reader.schema.names if keep_key or name != key]
     schema = pa.schema([reader.schema.field(name) for name in columns])
-    threshold = max(1, buffer_bytes // max_keys)
+    threshold = buffer_bytes // max_keys
     writers: dict[int, tuple[Path, pq.ParquetWriter, RowGroupBuffer]] = {}
     rows: dict[int, int] = {}
     try:
