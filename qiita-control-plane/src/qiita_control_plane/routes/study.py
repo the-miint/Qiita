@@ -585,11 +585,13 @@ async def delete_study(
     staging_root: Path | None = Depends(get_scratch_staging),
     _scope: Principal = Depends(require_scope(Scope.STUDY_DELETE)),
 ) -> StudyDeleteResponse:
-    """Fully purge a study: every sequenced pool holding a prep_sample of its
-    biosamples (as DELETE on the pool purges one: its Postgres subtree, its
-    DuckLake `read`/`read_mask` rows, its staged read copies), every biosample
-    linked to it, and the study's own rows, QS<n> and QB<n> handles included.
-    system_admin only (`study:delete`). The parent sequencing runs stay.
+    """Delete a study: every sequenced pool holding a prep_sample of its
+    biosamples (as DELETE on the pool deletes one: its Postgres subtree, the
+    DuckLake `read` and `read_mask` rows of its prep_samples, its staged read
+    copies), every biosample linked to it, and the study's own rows, QS<n> and
+    QB<n> handles included. Other DuckLake tables keep their rows for the deleted
+    prep_samples, as they do after a pool delete. system_admin only
+    (`study:delete`). The parent sequencing runs stay.
 
     What refuses it, and what force=true overrides, is
     `actions.study.assert_study_deletable`'s; what the teardown removes, and what
@@ -600,7 +602,7 @@ async def delete_study(
     pool's prep_samples (one data-plane transaction, idempotent; a failure 502s
     with nothing removed), then the Postgres teardown in one transaction, then the
     staged-read reap. The teardown locks the study, its biosamples, its pools and
-    their prep_samples, re-runs the gate with force=true, and 409s if what it would
+    their prep_samples, re-runs the gate with the caller's force, and 409s if what it would
     delete is no longer what was purged, so the reads purged are those of the
     prep_samples deleted. A deadlock with a concurrent writer, or a row the locks
     did not hold off that RESTRICTs the teardown, rolls the teardown back and
@@ -651,9 +653,12 @@ async def delete_study(
                     idxs,
                 )
             try:
-                current = await assert_study_deletable(conn, study_idx, force=True)
+                current = await assert_study_deletable(conn, study_idx, force=force)
             except StudyDeleteBlocked as exc:
-                raise HTTPException(status_code=409, detail=str(exc))
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{exc}. Its reads were already purged; nothing else was removed",
+                )
             if current != plan:
                 raise HTTPException(
                     status_code=409,
@@ -668,12 +673,16 @@ async def delete_study(
         # The constraint name, not str(exc): its DETAIL carries other rows' keys.
         if isinstance(exc, asyncpg.ForeignKeyViolationError):
             cause = (
-                f"A row references it through {exc.constraint_name}: either one written"
-                " concurrently, which re-issuing the delete clears, or one the delete does"
-                " not clear, if it fails the same way again"
+                "A row still references a row the delete removes, through"
+                f" {exc.constraint_name}: either one written concurrently, which"
+                " re-issuing the delete clears, or one the delete does not clear, if it"
+                " fails the same way again"
             )
         else:
-            cause = "It deadlocked with a concurrent write; re-issuing the delete completes it"
+            cause = (
+                "The teardown deadlocked with a concurrent write; re-issuing the delete"
+                " completes it"
+            )
         raise HTTPException(
             status_code=409,
             detail=(

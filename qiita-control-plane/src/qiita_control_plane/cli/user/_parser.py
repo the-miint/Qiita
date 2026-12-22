@@ -656,10 +656,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "delete",
         help="Hard-delete a whole study and what only it holds (DELETE /study/{S}); admin only",
         description=(
-            "Fully purge a study: every sequenced pool holding a prep_sample of its"
-            " biosamples (as delete-sequenced-pool purges one, DuckLake reads and"
-            " staged read copies included), every biosample linked to it, and the"
-            " study's own rows. Its QS handle and its biosamples' QB handles are"
+            "Delete a study: every sequenced pool holding a prep_sample of its"
+            " biosamples (as delete-sequenced-pool deletes one, including the DuckLake"
+            " read and read_mask rows of its prep_samples and their staged read"
+            " copies), every biosample linked to it, and the study's own rows. Other"
+            " DuckLake tables keep their rows for the deleted prep_samples, as after"
+            " delete-sequenced-pool. Its QS handle and its biosamples' QB handles are"
             " deleted with them. The parent sequencing runs are retained. Requires"
             " system_admin (study:delete). Refused, --force or not, when a biosample is"
             " also linked to another study, a pool also holds prep_samples of biosamples"

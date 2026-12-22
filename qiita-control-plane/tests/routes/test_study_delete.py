@@ -14,7 +14,7 @@ import asyncpg
 import pyarrow.flight as _flight
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_STUDY_BY_IDX
+from qiita_common.api_paths import URL_STUDY_BY_IDX, compute_reads_staging_path
 from qiita_common.models import GenomeSource, Tier, WorkTicketState
 from qiita_common.models.ena_import import BatchItemState
 
@@ -961,12 +961,16 @@ def _fk_violation():
     [
         (
             lambda: asyncpg.DeadlockDetectedError("simulated"),
-            "It deadlocked with a concurrent write; re-issuing the delete completes it",
+            "The teardown deadlocked with a concurrent write; re-issuing the delete completes it",
             "does not clear",
         ),
         (
             _fk_violation,
-            "through some_table_study_idx_fkey: either one written concurrently",
+            (
+                "A row still references a row the delete removes, through"
+                " some_table_study_idx_fkey: either one written concurrently, which"
+                " re-issuing the delete clears, or one the delete does not clear"
+            ),
             "deadlocked",
         ),
     ],
@@ -1005,4 +1009,116 @@ async def test_teardown_conflict_is_409_and_rolls_back(
         assert resp.status_code == 200, resp.text
         assert not await _study_exists(postgres_pool, seeded["study_idx"])
     finally:
+        await graph.cleanup(postgres_pool)
+
+
+async def _write_an_accession(pool, seeded):
+    await pool.execute(
+        "UPDATE qiita.biosample SET ena_sample_accession = 'SAMEA1' || $2 WHERE idx = $1",
+        seeded["samples"][0]["biosample_idx"],
+        str(secrets.randbelow(10**9)),
+    )
+
+
+async def _write_a_completed_study_ticket(pool, seeded):
+    await _seed_ticket(pool, state=WorkTicketState.COMPLETED, study_idx=seeded["study_idx"])
+
+
+@pytest.mark.parametrize(
+    ("write", "reason"),
+    [
+        (_write_an_accession, "1 of its biosample(s) carry an ENA accession"),
+        (_write_a_completed_study_ticket, "1 terminal work ticket(s) reference it"),
+    ],
+)
+async def test_soft_block_written_during_the_purge_refuses_an_unforced_delete(
+    admin_client, postgres_pool, human_admin_session, monkeypatch, write, reason
+):
+    """The teardown re-gates with the caller's force: a soft block that appears
+    while the reads are purged refuses a delete made without force, and the 409
+    says the reads are already gone."""
+    graph = _Graph()
+    try:
+        seeded = await _seed_two_sample_study(
+            postgres_pool, graph, human_admin_session["principal_idx"]
+        )
+
+        async def _purge_then_write(**_kwargs):
+            await write(postgres_pool, seeded)
+            return {}
+
+        monkeypatch.setattr(_study_routes, "delete_pool_reads_data", _purge_then_write)
+        resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
+
+        assert resp.status_code == 409, resp.text
+        detail = resp.json()["detail"]
+        assert reason in detail
+        assert "Its reads were already purged; nothing else was removed" in detail
+        assert await _study_exists(postgres_pool, seeded["study_idx"])
+    finally:
+        await graph.cleanup(postgres_pool)
+
+
+async def test_hard_block_written_during_the_purge_says_the_reads_are_gone(
+    admin_client, postgres_pool, human_admin_session, monkeypatch
+):
+    """A hard block that appears while the reads are purged refuses even a forced
+    delete, and the 409 says the reads are already gone."""
+    owner = human_admin_session["principal_idx"]
+    graph = _Graph()
+    try:
+        seeded = await _seed_two_sample_study(postgres_pool, graph, owner)
+
+        async def _purge_then_add_a_child(**_kwargs):
+            await _child_study(postgres_pool, graph, owner, seeded)
+            return {}
+
+        monkeypatch.setattr(_study_routes, "delete_pool_reads_data", _purge_then_add_a_child)
+        resp = await admin_client.delete(
+            URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]), params={"force": "true"}
+        )
+
+        assert resp.status_code == 409, resp.text
+        detail = resp.json()["detail"]
+        assert "1 child study(ies) name it as their parent" in detail
+        assert "Its reads were already purged; nothing else was removed" in detail
+        assert await _study_exists(postgres_pool, seeded["study_idx"])
+    finally:
+        await graph.cleanup(postgres_pool)
+
+
+async def test_delete_reaps_every_prep_samples_staged_reads(
+    admin_client, postgres_pool, human_admin_session, tmp_path
+):
+    """The staged read copy of each deleted prep_sample is removed from the
+    staging root, and the answer counts them."""
+    from qiita_control_plane.config import Settings
+    from qiita_control_plane.main import app
+
+    graph = _Graph()
+    app.state.settings = Settings(
+        database_url="unused",
+        flight_signing_key=b"\x00" * 32,
+        data_plane_url="unused",
+        path_scratch_staging=tmp_path,
+    )
+    try:
+        seeded = await _seed_two_sample_study(
+            postgres_pool, graph, human_admin_session["principal_idx"]
+        )
+        staged = [
+            compute_reads_staging_path(tmp_path, sample["prep_sample_idx"])
+            for sample in seeded["samples"]
+        ]
+        for path in staged:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"PAR1-fake")
+
+        resp = await admin_client.delete(URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]))
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["staged_reads_reaped"] == 2
+        assert [path.exists() for path in staged] == [False, False]
+    finally:
+        _install_settings(app)
         await graph.cleanup(postgres_pool)

@@ -3,8 +3,9 @@
 - **A system_admin can delete a whole study (#1118).** `DELETE /api/v1/study/{study_idx}` (scope
   `study:delete`) and `qiita study delete (--study-export-id X | --study-idx S) [--force]` remove every
   sequenced pool holding a prep_sample of the study's biosamples (as `qiita delete-sequenced-pool`
-  does, DuckLake reads and staged read copies included), every biosample linked to the study, and
-  the study's own rows. The study's `QS<n>` handle and its biosamples' `QB<n>` handles are deleted
+  does, including the DuckLake `read` and `read_mask` rows of its prep_samples and their staged read
+  copies), every biosample linked to the study, and the study's own rows. Other DuckLake tables keep
+  their rows for the deleted prep_samples, as after a pool delete. The study's `QS<n>` handle and its biosamples' `QB<n>` handles are deleted
   with them and listed in the answer; a `QM<n>` naming one of the prep_samples is retired, as a
   pool delete retires it. The sequencing runs stay. It is refused, `--force` or not, when a biosample
   is also linked to another study, a pool also holds prep_samples of biosamples not linked to it, a

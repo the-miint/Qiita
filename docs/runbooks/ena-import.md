@@ -189,8 +189,11 @@ answers 409. If the import then rolls back, the same request succeeds.
 
 An item whose reason ends `the study it named was deleted` is `failed` with no
 `study_idx`: a system_admin deleted that study (`qiita study delete`), with its pools,
-biosamples and `QS`/`QB` handles. Re-importing the accession creates the study afresh,
-under a new idx and `QS` handle.
+biosamples and `QS`/`QB` handles, and kept its sequencing runs. A re-import of the
+accession takes the first-import path, since no study holds the accession any more
+(`get_or_create_study_by_ena_accessions`), so it creates a study under a new idx and `QS`
+handle. It reuses the kept sequencing run named `<accession>:<platform>`
+(`insert_sequencing_run` returns the existing row) and adds a new pool to it.
 
 An item whose reason ends `the empty study it named was deleted later` has no
 `study_idx`: migration `20261207000000_delete_empty_ena_imported_studies` deleted the

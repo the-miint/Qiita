@@ -91,7 +91,7 @@ async def assert_study_deletable(
     soft blocks.
 
     Run it before any destructive step, and again inside the teardown
-    transaction with force=True."""
+    transaction with the caller's force."""
     study = await conn.fetchrow(
         "SELECT ena_study_accession, bioproject_accession, last_submission_at"
         " FROM qiita.study WHERE idx = $1",

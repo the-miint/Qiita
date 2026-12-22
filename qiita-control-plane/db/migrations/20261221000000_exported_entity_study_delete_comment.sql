@@ -1,9 +1,8 @@
 -- migrate:up
 
 -- DELETE /study/{study_idx} deletes a study, every biosample linked to it,
--- and the QS and QB handles of both (actions/study.py). The table comment said
--- no path hard-deletes a handle; it is restated to name this path too. No row
--- or constraint changes.
+-- and the QS and QB handles of both (actions/study.py). The table comment names
+-- the paths that delete a handle. No row or constraint changes.
 COMMENT ON TABLE qiita.exported_entity IS
     'Public handle (export_entity_id, ''QS<n>'' for a study and ''QB<n>'' for a '
     'biosample, <n> being this table''s own idx) for one curated entity, so nothing '
