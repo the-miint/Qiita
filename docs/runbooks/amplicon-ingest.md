@@ -4,7 +4,7 @@
 > detail is filled in once the workflow has run end-to-end on a real deploy. The
 > workflow *contracts* live in the YAML `description:` blocks
 > (`workflows/golay-demux/1.0.0.yaml`, `workflows/golay-demux-fastq/1.0.0.yaml`,
-> `workflows/amplicon/1.1.0.yaml`) — this
+> `workflows/amplicon/1.2.0.yaml`) — this
 > runbook is the operator/analyst playbook, not the contract.
 
 **For:** whoever processes an EMP-style 16S run — Golay-barcoded, with no
@@ -21,6 +21,12 @@ see [`getting-started.md`](getting-started.md).
 - _(TODO)_ A SortMeRNA 16S database loaded as an ACTIVE `sequence_reference`; the
   `amplicon` context names it as `"sortmerna_reference": {"name": …, "version": …}`. (The
   Golay decode cloud is **not** a prerequisite — it is generated in-job.)
+- That reference's SortMeRNA index, built by a system_admin:
+  `qiita ticket submit --action-id build-sortmerna-index --action-version 1.0.0
+  --scope-target-json '{"kind": "reference", "reference": {"name": "<name>", "version": "<version>"}}'`.
+  An amplicon ticket whose reference has none is refused, and denoise refuses an index
+  another SortMeRNA version built; build it again after a miint update that changes
+  SortMeRNA's version.
 - _(TODO)_ For the derived ASV-reference-match feature table: the reference (e.g. GG2)
   loaded so its `reference_membership` can be intersected with the ASV features.
   **The feature-table reader itself is not part of these workflows** — see the
@@ -47,7 +53,7 @@ see [`getting-started.md`](getting-started.md).
   orchestrator has no DB access). Loads per-prep_sample reads into `read`.
 
 - To take the run straight on to ASV counts, chain the amplicon run:
-  `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
+  `--then-action-id amplicon --then-action-version 1.2.0 --then-context-json
   '{"trim": 150, "sortmerna_reference": {"name": "<name>", "version": "<version>"}}'`
   (the CLI sends the `sortmerna_reference_idx` the action takes). The control plane submits
   it, as you, on the same pool once demux completes. It is checked against the

@@ -2,8 +2,8 @@
 
 The full chain (SortMeRNA → UCHIME → MAFFT → deblur) needs the GPL-boundary
 tools and real 16S input, and is validated on a live stack; here we pin the
-deterministic output writer (`_write_outputs`) with real miint scalars:
-per-sample counts, the mint-features manifest, and asv_sequences carrying each
+deterministic output writer (`write_outputs`) with real miint scalars:
+per-prep_sample counts, the mint-features manifest, and asv_sequences carrying each
 ASV's bytes inline.
 """
 
@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import duckdb
 
-from qiita_compute_orchestrator.jobs.amplicon_deblur import _write_outputs
+from qiita_compute_orchestrator.jobs._amplicon import write_outputs
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 
 def test_write_outputs_emits_counts_manifest_and_sequences(tmp_path):
-    """`_write_outputs` writes per-sample counts, a (read_id, sequence_hash,
+    """`write_outputs` writes per-prep_sample counts, a (read_id, sequence_hash,
     sequence_length_bp) manifest, and asv_sequences (sequence_hash, sequence) with each
     ASV's bytes inline."""
     counts_out = tmp_path / "asv_counts.parquet"
@@ -32,9 +32,9 @@ def test_write_outputs_emits_counts_manifest_and_sequences(tmp_path):
         conn.execute(
             "CREATE TABLE asv_seq AS SELECT * FROM (VALUES "
             "  (md5('AAAA')::uuid, 'AAAA', 4), (md5('CCCC')::uuid, 'CCCC', 4)"
-            ") AS t(sequence_hash, sequence1, sequence_length_bp)"
+            ") AS t(sequence_hash, sequence, sequence_length_bp)"
         )
-        _write_outputs(
+        write_outputs(
             conn, counts_out=counts_out, manifest_out=manifest_out, sequences_out=sequences_out
         )
 

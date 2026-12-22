@@ -48,6 +48,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.backend_failure import BackendFailure
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
@@ -257,6 +258,26 @@ async def synced_amplicon_actions(postgres_pool, tmp_path):
 
 
 @pytest.fixture
+async def synced_amplicon_1_2_0_actions(postgres_pool, tmp_path):
+    """Sync the trimmed golay-demux, the shipped build-sortmerna-index and amplicon
+    1.2.0 into qiita.action; clean them up after."""
+    await _sync_workflow_yaml(
+        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
+    )
+    for name, version in (("build-sortmerna-index", "1.0.0"), ("amplicon", "1.2.0")):
+        await _sync_workflow_yaml(
+            postgres_pool,
+            tmp_path / name,
+            name,
+            (_WORKFLOWS / name / f"{version}.yaml").read_text(),
+        )
+    yield
+    for action_id in ("golay-demux", "build-sortmerna-index", "amplicon"):
+        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
+        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+
+
+@pytest.fixture
 async def synced_verify_data_type_actions(postgres_pool, tmp_path):
     """Sync the trimmed golay-demux and verify-data-type; clean both up."""
     await _sync_workflow_yaml(
@@ -384,6 +405,12 @@ async def sortmerna_reference(postgres_pool, human_admin_session, data_plane):
     finally:
         lake.close()
     await postgres_pool.execute(
+        "DELETE FROM qiita.work_ticket WHERE reference_idx = $1", reference_idx
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.reference_index WHERE reference_idx = $1", reference_idx
+    )
+    await postgres_pool.execute(
         "DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
 
@@ -468,23 +495,27 @@ async def _run(
     action_context,
     pool_idx=None,
     prep_sample_idx=None,
+    reference_idx=None,
+    action_version="1.0.0",
 ) -> int:
-    """Seed a sequenced_pool (or, with `prep_sample_idx`, prep_sample) work_ticket and
-    drive it through the runner."""
+    """Seed a sequenced_pool (or, with `prep_sample_idx`, prep_sample; with
+    `reference_idx`, reference) work_ticket and drive it through the runner."""
     from qiita_control_plane.runner import run_workflow
 
-    scope_kind, scope_column, scope_idx = (
-        ("prep_sample", "prep_sample_idx", prep_sample_idx)
-        if prep_sample_idx is not None
-        else ("sequenced_pool", "sequenced_pool_idx", pool_idx)
-    )
+    if reference_idx is not None:
+        scope_kind, scope_column, scope_idx = ("reference", "reference_idx", reference_idx)
+    elif prep_sample_idx is not None:
+        scope_kind, scope_column, scope_idx = ("prep_sample", "prep_sample_idx", prep_sample_idx)
+    else:
+        scope_kind, scope_column, scope_idx = ("sequenced_pool", "sequenced_pool_idx", pool_idx)
     work_ticket_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.work_ticket ("
         "  action_id, action_version, originator_principal_idx, scope_target_kind,"
         f"  {scope_column}, action_context"
-        ") VALUES ($1, '1.0.0', $2, $3, $4, $5::jsonb)"
+        ") VALUES ($1, $2, $3, $4, $5, $6::jsonb)"
         " RETURNING work_ticket_idx",
         action_id,
+        action_version,
         owner,
         scope_kind,
         scope_idx,
@@ -508,17 +539,8 @@ async def _ticket_state(postgres_pool, work_ticket_idx: int) -> str:
     )
 
 
-async def test_golay_demux_then_amplicon(
-    postgres_pool,
-    data_plane,
-    synced_amplicon_actions,
-    seeded_pool,
-    sortmerna_reference,
-    co_cp_bridge,
-    human_admin_session,
-    tmp_path,
-):
-    owner = human_admin_session["principal_idx"]
+async def _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path) -> list[int]:
+    """golay-demux the fixture run into the seeded pool; return its prep_sample_idxs."""
     pool_idx = seeded_pool["pool_idx"]
     prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
 
@@ -578,6 +600,23 @@ async def test_golay_demux_then_amplicon(
     finally:
         lake.close()
 
+    return prep_idxs
+
+
+async def test_golay_demux_then_amplicon(
+    postgres_pool,
+    data_plane,
+    synced_amplicon_actions,
+    seeded_pool,
+    sortmerna_reference,
+    co_cp_bridge,
+    human_admin_session,
+    tmp_path,
+):
+    owner = human_admin_session["principal_idx"]
+    pool_idx = seeded_pool["pool_idx"]
+    prep_idxs = await _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path)
+
     # 2. amplicon -> denoise streams the pool's reads, deblur -> amplicon_membership.
     amplicon_ticket = await _run(
         postgres_pool,
@@ -615,6 +654,99 @@ async def test_golay_demux_then_amplicon(
     assert len({r[2] for r in rows}) == _EXPECTED_FEATURES
     assert {r[0] for r in rows} == set(prep_idxs)
     assert len({r[1] for r in rows}) == 1  # one processing_idx for the whole run
+    assert all(r[3] > 0 for r in rows)
+
+
+# amplicon 1.2.0 over the same fixture, pinned from the run: deblur's pairwise
+# alignment finds the ASVs 1.0.0's MSA does here.
+_EXPECTED_1_2_0_MEMBERSHIP_ROWS = _EXPECTED_MEMBERSHIP_ROWS
+_EXPECTED_1_2_0_FEATURES = _EXPECTED_FEATURES
+
+
+async def test_golay_demux_then_amplicon_1_2_0_on_a_sortmerna_index(
+    postgres_pool,
+    data_plane,
+    synced_amplicon_1_2_0_actions,
+    seeded_pool,
+    sortmerna_reference,
+    co_cp_bridge,
+    human_admin_session,
+    tmp_path,
+):
+    """amplicon 1.2.0 is refused while its reference has no SortMeRNA index;
+    build-sortmerna-index seals one under PATH_DERIVED and registers it, and the
+    denoise step loads it."""
+    from qiita_common.models import INDEX_TYPE_SORTMERNA, WorkTicketState
+    from qiita_common.sortmerna_constants import SORTMERNA_INDEX_SUBDIR
+    from qiita_compute_orchestrator.node_cache import MANIFEST
+
+    owner = human_admin_session["principal_idx"]
+    pool_idx = seeded_pool["pool_idx"]
+    prep_idxs = await _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path)
+    context = {"sortmerna_reference_idx": sortmerna_reference, "trim": _TRIM}
+
+    with pytest.raises(BackendFailure, match="has no SortMeRNA index"):
+        await _run(
+            postgres_pool,
+            data_plane,
+            action_id="amplicon",
+            action_version="1.2.0",
+            pool_idx=pool_idx,
+            owner=owner,
+            action_context=context,
+        )
+    state, reason = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason FROM qiita.work_ticket"
+        " WHERE action_id = 'amplicon' AND sequenced_pool_idx = $1",
+        pool_idx,
+    )
+    assert state == WorkTicketState.FAILED and "build-sortmerna-index" in reason
+
+    build_ticket = await _run(
+        postgres_pool,
+        data_plane,
+        action_id="build-sortmerna-index",
+        reference_idx=sortmerna_reference,
+        owner=owner,
+        action_context={},
+    )
+    assert await _ticket_state(postgres_pool, build_ticket) == WorkTicketState.COMPLETED
+    index = await postgres_pool.fetchrow(
+        "SELECT fs_path, params FROM qiita.reference_index"
+        " WHERE reference_idx = $1 AND index_type = $2",
+        sortmerna_reference,
+        INDEX_TYPE_SORTMERNA,
+    )
+    relpath = f"references/{sortmerna_reference}/sortmerna/{build_ticket}"
+    assert index["fs_path"] == relpath
+    folder = Path(data_plane["workspace_root"]) / relpath
+    assert (folder / MANIFEST).is_file() and (folder / SORTMERNA_INDEX_SUBDIR).is_dir()
+
+    amplicon_ticket = await _run(
+        postgres_pool,
+        data_plane,
+        action_id="amplicon",
+        action_version="1.2.0",
+        pool_idx=pool_idx,
+        owner=owner,
+        action_context=context,
+    )
+    assert await _ticket_state(postgres_pool, amplicon_ticket) == WorkTicketState.COMPLETED
+
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        rows = lake.execute(
+            "SELECT prep_sample_idx, processing_idx, feature_idx, count"
+            " FROM qiita_lake.amplicon_membership WHERE prep_sample_idx = ANY(?)",
+            [prep_idxs],
+        ).fetchall()
+    finally:
+        lake.close()
+
+    assert len(rows) == _EXPECTED_1_2_0_MEMBERSHIP_ROWS
+    assert len({r[2] for r in rows}) == _EXPECTED_1_2_0_FEATURES
+    assert {r[0] for r in rows} == set(prep_idxs)
+    assert len({r[1] for r in rows}) == 1
     assert all(r[3] > 0 for r in rows)
 
 

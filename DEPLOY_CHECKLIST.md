@@ -23,15 +23,24 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `[operator]` (#TBD) Run `make migrate` — adds `20261222000000_reference_index_sortmerna_type`: admits `sortmerna` in the `reference_index.index_type` CHECK, with its `fs_path` relative to `PATH_DERIVED`. No out-of-band setup.
 
 ### 4. Deploy
 
-_None yet._
+- `[admin]` (#TBD) **The staged miint must have `save_sortmerna_index`, `align_sortmerna_rrna`'s `index` and `deblur`'s `alignment`.** The redeploy stages miint from the team mirror, so the mirror must carry a build that has them (`save_sortmerna_index` copying the FASTA into the index directory). The action sync enables `amplicon` 1.2.0 and disables 1.1.0, and neither `build-sortmerna-index` nor a 1.2.0 denoise step runs on a miint without them.
+- `[operator]` (#TBD) **Right after the restart, build the SortMeRNA index of each reference that amplicon tickets name.** 1.1.0 is disabled from the restart, and 1.2.0 refuses a ticket whose reference has no index, so amplicon runs are refused until the builds complete (the build step's resources in `workflows/build-sortmerna-index/1.0.0.yaml` give a measured build time). With `DATABASE_URL` in the shell (see `docs/runbooks/redeploy.md`), submit one build per reference:
+  ```
+  for idx in $(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+      "SELECT DISTINCT action_context->>'sortmerna_reference_idx' FROM qiita.work_ticket WHERE action_id = 'amplicon'"); do
+    qiita ticket submit --action-id build-sortmerna-index --action-version 1.0.0 \
+      --scope-target-json "{\"kind\": \"reference\", \"reference_idx\": $idx}"
+  done
+  ```
+  Then confirm one `sortmerna` row per reference (`GET /api/v1/reference/{reference_idx}/index`). Build them again after any miint update that changes SortMeRNA's version: a 1.2.0 denoise step refuses an index another SortMeRNA built.
 
 ### 5. Verify
 
-_None yet._
+- `[admin]` (#TBD) The compute-readiness rows that verify-deploy prints include `miint-amplicon-1-2-fns=ok`: the staged miint registers `save_sortmerna_index`, `align_sortmerna_rrna` with an `index` parameter, and `deblur` with an `alignment` parameter. A `fail` names what is missing; run the redeploy again with `FORCE_STAGE_MIINT=1` once the mirror carries a build that has it.
 
 ### 6. After the deploy verifies green
 
@@ -48,7 +57,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) New workflows `build-sortmerna-index` 1.0.0 (system_admin) and `amplicon` 1.2.0, which leaves 1.1.0 disabled; a follow-on chained as `amplicon` 1.1.0 (`--then-action-version 1.1.0`) is refused, so clients pass 1.2.0. amplicon 1.2.0's context and outputs are 1.1.0's; its runs are new processing identities.
 
 ## Deployed history
 

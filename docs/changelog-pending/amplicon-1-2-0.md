@@ -1,0 +1,25 @@
+### Added
+
+- **amplicon 1.2.0: a new denoise step with the same steps around it (#TBD).** The
+  `denoise` step names each dereplicated sequence by its canonical `sequence_hash`,
+  16S-filters each distinct sequence of the pool once rather than once per prep_sample,
+  loads the filter reference's SortMeRNA index, and deblurs without MAFFT: deblur aligns
+  pairs of the equal-length trimmed reads itself. The context and the outputs are
+  1.1.0's. 1.2.0 runs are new processing identities, and the action sync leaves 1.1.0
+  disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA index is refused
+  before any step runs, and the step refuses an index another SortMeRNA version built;
+  either refusal says to run `build-sortmerna-index`. A prep_sample holding a sequence
+  and its reverse complement fails the step, since the canonical hash would count them
+  as one feature.
+- **A SortMeRNA index can be built for a 16S reference (#TBD).** The
+  `build-sortmerna-index` workflow (system_admin, reference-scoped) builds the
+  reference's SortMeRNA index into one sealed folder,
+  `references/{reference_idx}/sortmerna/{work_ticket_idx}/` under `PATH_DERIVED`, and
+  registers it as a `reference_index` row of the new index_type `sortmerna`, recording
+  the SortMeRNA version and seed length it was built with. amplicon 1.2.0 reads the one
+  that the newest build ticket made, through the node cache.
+
+### Changed
+
+- **amplicon's denoise step runs DuckDB on every CPU it is allocated (#TBD)**, rather
+  than 4 of its 8.
