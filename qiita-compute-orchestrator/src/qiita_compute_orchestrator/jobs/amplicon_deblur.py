@@ -97,7 +97,7 @@ FROM _inputs
 WHERE length(sequence1) >= getvariable('trim');
 
 CREATE OR REPLACE TABLE derep AS
-SELECT sample_id, MIN(read_id) AS read_id, sequence1, COUNT(*)::BIGINT AS abundance
+SELECT sample_id, MIN(read_id) AS read_id, sequence1, count(*) AS abundance
 FROM trimmed GROUP BY sample_id, sequence1 HAVING COUNT(*) >= {MIN_COPIES};
 
 CREATE OR REPLACE VIEW is_rrna AS
