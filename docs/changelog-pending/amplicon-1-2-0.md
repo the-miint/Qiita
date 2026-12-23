@@ -14,8 +14,8 @@
   since the canonical hash would count them as one feature; how such reads should be
   counted is open for maintainer input.
   The step asks for 12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB):
-  on a pool of 16.2M reads it ran in 19 s and peaked at 1.4 GB, against 342 s and 2.3 GB
-  for 1.1.0's denoise.
+  on the host and pool that `workflows/amplicon/1.2.0.yaml` names, it ran in 19 s and
+  peaked at 1.4 GB, against 342 s and 2.3 GB for 1.1.0's denoise.
 - **A SortMeRNA index can be built for a 16S reference (#1122).** The
   `build-sortmerna-index` workflow (system_admin, reference-scoped) builds the
   reference's SortMeRNA index into one sealed folder,

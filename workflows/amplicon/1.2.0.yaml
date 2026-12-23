@@ -68,8 +68,9 @@ steps:
       sortmerna_index_sums_sha256: sortmerna_index_sums_sha256
       sortmerna_reference_label: sortmerna_reference_label
     outputs: [asv_counts, manifest, asv_sequences]
-    # memory: see amplicon_denoise._IN_PROCESS_RESERVE_GB. cpu: the step scales close to
-    # linearly with threads (the same pool: 19 s at 8, 32 s at 4, 59 s at 2).
+    # memory: see amplicon_denoise._IN_PROCESS_RESERVE_GB; the 12 GB rests on RSS measured
+    # on a laptop, not on a compute node. cpu: the step scales close to linearly with
+    # threads (Apple M4 Max, a 16.2M-read pool: 19 s at 8, 32 s at 4, 59 s at 2).
     baseline_resources:
       cpu: 8
       mem_gb: 12
