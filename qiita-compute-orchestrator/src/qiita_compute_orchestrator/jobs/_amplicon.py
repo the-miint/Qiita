@@ -37,7 +37,8 @@ RRNA_HIT_SQL = f"aligned = 1 AND coverage >= {RRNA_MIN_COVERAGE_PCT}"
 # many copies of it.
 MIN_COPIES = 2
 # A prep_sample is kept only while at least this many distinct sequences survive each
-# filter: MAFFT, which `amplicon_deblur` runs, aligns no fewer.
+# filter: MAFFT (`amplicon_deblur`) aligns no fewer, and 1.2.0 keeps the floor so the
+# same prep_samples survive as under 1.0.0 and 1.1.0.
 MIN_SEQUENCES_PER_PREP_SAMPLE = 2
 
 # UCHIME de novo settings of the biocore/deblur port (deblur/workflow.py): 1 mismatch
