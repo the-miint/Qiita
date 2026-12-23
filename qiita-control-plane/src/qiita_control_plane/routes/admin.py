@@ -469,8 +469,8 @@ async def revoke_all_principal_tokens(
     """Bulk-revoke the target principal's active tokens: every one, or with
     `?origin=` only those of that origin.
 
-    Scope policy: targeting a user-kind principal requires `admin:users`;
-    targeting a service-kind principal requires `admin:service_accounts`.
+    Scope policy: targeting a user-kind principal requires `admin:user`;
+    targeting a service-kind principal requires `admin:service_account`.
     The route resolves the target's kind first and demands the matching
     scope so an admin can be issued a narrower-than-full token (e.g. for
     a workflow that only manages workers) and have the route layer enforce
