@@ -30,6 +30,7 @@ from qiita_common.parquet import PARQUET_COMPRESSION_INTERMEDIATE
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_PATH_BINDING,
     SORTMERNA_INDEX_SUMS_SHA256_BINDING,
+    SORTMERNA_LIBRARY,
     SORTMERNA_REFERENCE_LABEL_BINDING,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
@@ -44,7 +45,7 @@ from ..actions.reference import (
     ReferenceNotFound,
 )
 from ..auth.tickets import run_signed_flight_call, sign_ticket
-from ..miint import connect_with_miint_staged, linked_sortmerna_version
+from ..miint import connect_with_miint_staged, staged_library_version
 from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_handle import reference_label
@@ -838,7 +839,7 @@ async def _resolve_sortmerna_index(
             f" {' or '.join(missing.values())}"
         )
     wanted = {
-        SORTMERNA_VERSION_PARAM: await asyncio.to_thread(linked_sortmerna_version),
+        SORTMERNA_VERSION_PARAM: await asyncio.to_thread(staged_library_version, SORTMERNA_LIBRARY),
         SORTMERNA_SEED_WIN_LEN_PARAM: SORTMERNA_SEED_WIN_LEN,
     }
     if (mismatch := sortmerna_build_mismatch(params, wanted)) is not None:

@@ -68,7 +68,7 @@ def stubbed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(build_sortmerna_index, "open_reference_chunk_stream", fake_stream)
     monkeypatch.setattr(build_sortmerna_index, "_run_sortmerna_build", fake_build)
-    monkeypatch.setattr(_sortmerna_index, "linked_sortmerna_version", lambda conn: "v4.3.7")
+    monkeypatch.setattr(_sortmerna_index, "linked_library_version", lambda conn, library: "v4.3.7")
     return captured
 
 
@@ -132,7 +132,7 @@ def test_a_retry_refuses_a_folder_changed_since_it_was_sealed(stubbed, tmp_path)
 
 def test_a_retry_on_another_sortmerna_refuses_the_earlier_folder(stubbed, tmp_path, monkeypatch):
     _run(tmp_path)
-    monkeypatch.setattr(_sortmerna_index, "linked_sortmerna_version", lambda conn: "v4.3.8")
+    monkeypatch.setattr(_sortmerna_index, "linked_library_version", lambda conn, library: "v4.3.8")
     with pytest.raises(ValueError, match="Submit a new build-sortmerna-index ticket"):
         _run(tmp_path)
 

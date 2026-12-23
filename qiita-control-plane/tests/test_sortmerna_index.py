@@ -39,7 +39,7 @@ _LINKED = "4.3.7"
 @pytest.fixture(autouse=True)
 def _linked_sortmerna(monkeypatch):
     monkeypatch.setattr(
-        "qiita_control_plane.runner._reference.linked_sortmerna_version", lambda: _LINKED
+        "qiita_control_plane.runner._reference.staged_library_version", lambda library: _LINKED
     )
 
 

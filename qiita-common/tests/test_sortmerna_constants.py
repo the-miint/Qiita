@@ -1,27 +1,12 @@
-"""`linked_sortmerna_version` against a stand-in `miint_versions()` (a table macro), so
-the row-count cases run without miint loaded, and `sortmerna_build_mismatch`."""
+"""`sortmerna_build_mismatch`."""
 
-import duckdb
 import pytest
 
 from qiita_common.sortmerna_constants import (
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
-    linked_sortmerna_version,
     sortmerna_build_mismatch,
 )
-
-
-@pytest.mark.parametrize("n", [0, 2])
-def test_raises_unless_exactly_one_row(n):
-    with duckdb.connect() as conn:
-        conn.execute(
-            "CREATE MACRO miint_versions() AS TABLE"
-            f" SELECT 'sortmerna' AS library, 'v' || i AS version FROM range({n}) t(i)"
-        )
-        with pytest.raises(RuntimeError, match=f"{n} sortmerna row"):
-            linked_sortmerna_version(conn)
-
 
 _WANTED = {SORTMERNA_VERSION_PARAM: "4.3.7", SORTMERNA_SEED_WIN_LEN_PARAM: 18}
 

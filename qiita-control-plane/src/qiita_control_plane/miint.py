@@ -44,8 +44,9 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from typing import TYPE_CHECKING
 
 import duckdb
-from qiita_common import krepp, sortmerna_constants
+from qiita_common import krepp
 from qiita_common.duckdb_miint import (
+    linked_library_version,
     miint_connect_config,
     miint_install_sql,
     miint_load_sql,
@@ -210,12 +211,12 @@ def linked_krepp_version() -> str:
 
 
 @functools.cache
-def linked_sortmerna_version() -> str:
-    """The SortMeRNA linked into the staged miint
-    (`qiita_common.sortmerna_constants.linked_sortmerna_version`), read once per process
-    for the reason `linked_krepp_version` gives."""
+def staged_library_version(library: str) -> str:
+    """The version of `library` linked into the staged miint
+    (`qiita_common.duckdb_miint.linked_library_version`), read once per process and
+    library for the reason `linked_krepp_version` gives."""
     with connect_with_miint_staged() as conn:
-        return sortmerna_constants.linked_sortmerna_version(conn)
+        return linked_library_version(conn, library)
 
 
 def connect_with_miint_staged() -> duckdb.DuckDBPyConnection:

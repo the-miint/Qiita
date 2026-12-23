@@ -13,13 +13,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    import duckdb
-
 # The folder's index directory, as `save_sortmerna_index` writes it: it holds the
 # reference FASTA too, so a load names only the directory.
 SORTMERNA_INDEX_SUBDIR = "idx"
 # SortMeRNA's default seed window length, passed to both the build and the alignment.
 SORTMERNA_SEED_WIN_LEN = 18
+# SortMeRNA's row in miint's `miint_versions()` (`duckdb_miint.linked_library_version`).
+SORTMERNA_LIBRARY = "sortmerna"
 
 # Bound by the runner before the step loop of a workflow whose step loads the index.
 # All three are strings, as `params:` values are: the folder's path relative to
@@ -51,17 +51,3 @@ def sortmerna_build_mismatch(built: Mapping, wanted: Mapping) -> str | None:
         f" {wanted[SORTMERNA_VERSION_PARAM]} at seed length"
         f" {wanted[SORTMERNA_SEED_WIN_LEN_PARAM]}"
     )
-
-
-_SORTMERNA_VERSION_SQL = "SELECT version FROM miint_versions() WHERE library = 'sortmerna'"
-
-
-def linked_sortmerna_version(conn: duckdb.DuckDBPyConnection) -> str:
-    """The SortMeRNA linked into the miint loaded on `conn`. Raises unless
-    `miint_versions()` reports exactly one."""
-    rows = conn.execute(_SORTMERNA_VERSION_SQL).fetchall()
-    if len(rows) != 1:
-        raise RuntimeError(
-            f"the loaded miint reports {len(rows)} sortmerna row(s) in miint_versions(), expected 1"
-        )
-    return rows[0][0]

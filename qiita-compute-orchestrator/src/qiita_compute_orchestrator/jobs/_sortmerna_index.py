@@ -9,12 +9,13 @@ import json
 from pathlib import Path
 
 import duckdb
+from qiita_common.duckdb_miint import linked_library_version
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_SUBDIR,
+    SORTMERNA_LIBRARY,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
-    linked_sortmerna_version,
     sortmerna_build_mismatch,
 )
 
@@ -26,7 +27,7 @@ def build_fields(conn: duckdb.DuckDBPyConnection) -> dict:
     (`loadable_index` says why)."""
     return {
         SORTMERNA_SEED_WIN_LEN_PARAM: SORTMERNA_SEED_WIN_LEN,
-        SORTMERNA_VERSION_PARAM: linked_sortmerna_version(conn),
+        SORTMERNA_VERSION_PARAM: linked_library_version(conn, SORTMERNA_LIBRARY),
     }
 
 
