@@ -1,9 +1,10 @@
-"""DB test for the migration that adds `qiita.api_token.origin` and backfills it.
+"""DB tests for the migration that adds `qiita.api_token.origin`: its backfill,
+the insert trigger that fills a missing origin, and the NOT NULL and CHECK on it.
 
-The up- and down-SQL are read from the file, so the test tracks the real
+The up- and down-SQL are read from the file, so the tests track the real
 migration rather than a copy. The session database already has the migration
-applied; each test runs the down half, seeds tokens without an origin, runs the
-up half, and rolls the whole transaction back.
+applied; the backfill tests run the down half, seed tokens without an origin,
+run the up half, and roll the whole transaction back.
 """
 
 import re
@@ -109,39 +110,112 @@ async def test_up_refuses_a_token_of_a_principal_that_is_neither_kind(postgres_p
             await _drop_tokens_of_bare_principals(conn)
             await conn.execute(migrate_down(_MIGRATION.read_text()))
             await _token(conn, await _principal(conn, "user"), "fine")
-            await _token(conn, await _principal(conn, None), "orphan")
-            with pytest.raises(asyncpg.RaiseError, match="1 api_token row") as excinfo:
+            orphan = await _principal(conn, None)
+            await _token(conn, orphan, "orphan")
+            with pytest.raises(asyncpg.RaiseError) as excinfo:
                 await conn.execute(migrate_up(_MIGRATION.read_text()))
         finally:
             await tr.rollback()
-    assert "neither a user nor a service account" in str(excinfo.value)
+    assert str(excinfo.value) == (
+        f"principal {orphan} is neither a user nor a service account;"
+        " cannot assign an api_token origin"
+    )
 
 
-async def test_origin_check_admits_each_token_origin_and_refuses_another_value(postgres_pool):
-    """`api_token_origin_check` lists exactly `TokenOrigin`'s values (and NULL,
-    for rows inserted by code without the column)."""
+async def _insert_token(conn: asyncpg.Connection, principal_idx: int, origin: str | None) -> str:
+    """Insert a token naming `origin` (None leaves it NULL); return the stored origin."""
+    return await conn.fetchval(
+        "INSERT INTO qiita.api_token (principal_idx, token_hash, label, origin)"
+        " VALUES ($1, $2, 'fill', $3) RETURNING origin",
+        principal_idx,
+        secrets.token_bytes(32),
+        origin,
+    )
+
+
+@pytest.mark.parametrize(
+    ("subtype", "expected"),
+    [("user", TokenOrigin.CLI), ("service_account", TokenOrigin.SERVICE)],
+)
+async def test_insert_without_origin_gets_the_principal_kinds_origin(
+    postgres_pool, subtype, expected
+):
+    """Code deployed before the column inserts no origin; the trigger fills it,
+    by the same rule as the backfill. Omitting the column and passing NULL alike."""
+    async with postgres_pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            pidx = await _principal(conn, subtype)
+            omitted = await conn.fetchval(
+                "SELECT origin FROM qiita.api_token WHERE token_idx = $1",
+                await _token(conn, pidx, "old code"),
+            )
+            passed_null = await _insert_token(conn, pidx, None)
+        finally:
+            await tr.rollback()
+    assert (omitted, passed_null) == (expected, expected)
+
+
+async def test_insert_without_origin_for_a_principal_of_neither_kind_fails(postgres_pool):
+    async with postgres_pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            pidx = await _principal(conn, None)
+            with pytest.raises(asyncpg.RaiseError, match="neither a user nor a service account"):
+                await _token(conn, pidx, "old code")
+        finally:
+            await tr.rollback()
+
+
+async def test_insert_keeps_an_explicit_origin(postgres_pool):
+    """The trigger fills only a missing origin: a user's `browser` token and a
+    bare principal's `cli` token keep what the insert names."""
+    async with postgres_pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            user_browser = await _insert_token(
+                conn, await _principal(conn, "user"), TokenOrigin.BROWSER
+            )
+            bare_cli = await _insert_token(conn, await _principal(conn, None), TokenOrigin.CLI)
+        finally:
+            await tr.rollback()
+    assert (user_browser, bare_cli) == (TokenOrigin.BROWSER, TokenOrigin.CLI)
+
+
+async def test_origin_refuses_null(postgres_pool):
+    """The column is NOT NULL: an insert's NULL is filled before the check, and an
+    UPDATE to NULL is refused."""
     async with postgres_pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
         try:
             pidx = await _principal(conn, "user")
-            for origin in [*TokenOrigin, None]:
+            token_idx = await _token(conn, pidx, "null")
+            with pytest.raises(asyncpg.NotNullViolationError) as excinfo:
                 await conn.execute(
-                    "INSERT INTO qiita.api_token (principal_idx, token_hash, label, origin)"
-                    " VALUES ($1, $2, 'check', $3)",
-                    pidx,
-                    secrets.token_bytes(32),
-                    origin,
-                )
-            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
-                await conn.execute(
-                    "INSERT INTO qiita.api_token (principal_idx, token_hash, label, origin)"
-                    " VALUES ($1, $2, 'check', 'pat')",
-                    pidx,
-                    secrets.token_bytes(32),
+                    "UPDATE qiita.api_token SET origin = NULL WHERE token_idx = $1", token_idx
                 )
         finally:
             await tr.rollback()
+    assert excinfo.value.column_name == "origin"
+
+
+async def test_origin_check_admits_each_token_origin_and_refuses_another_value(postgres_pool):
+    """`api_token_origin_check` lists exactly `TokenOrigin`'s values."""
+    async with postgres_pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            pidx = await _principal(conn, "user")
+            stored = [await _insert_token(conn, pidx, origin) for origin in TokenOrigin]
+            with pytest.raises(asyncpg.CheckViolationError) as excinfo:
+                await _insert_token(conn, pidx, "pat")
+        finally:
+            await tr.rollback()
+    assert stored == list(TokenOrigin)
     assert excinfo.value.constraint_name == "api_token_origin_check"
 
 

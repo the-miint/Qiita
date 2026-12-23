@@ -51,6 +51,7 @@ from qiita_common.auth_constants import (
     AuthEventType,
     Scope,
     TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import (
     ApiTokenMintRequest,
@@ -332,7 +333,7 @@ async def list_own_tokens(
     """List the caller's own tokens. Metadata only — no plaintext, no hash.
     Anonymous: 401. Both HumanUser and ServiceAccount can list their own."""
     rows = await pool.fetch(
-        "SELECT token_idx, label, scopes, expires_at, revoked_at,"
+        "SELECT token_idx, label, scopes, origin, expires_at, revoked_at,"
         "  last_used_at, created_at"
         " FROM qiita.api_token WHERE principal_idx = $1"
         " ORDER BY token_idx",
@@ -415,7 +416,7 @@ async def revoke_own_tokens_of_kind(
             principal_idx=p.principal_idx,
             origin=kind,
             actor_principal_idx=p.principal_idx,
-            reason="self_bulk",
+            reason=TokenRevokeReason.SELF_BULK,
         )
 
 
@@ -542,8 +543,8 @@ To rotate, run <code>qiita-admin login</code> again or visit
 """
 
 
-# PAT labels surfaced via `api_token.label` and rendered in
-# `qiita-admin token list` — pin the spelling so a typo in a future
+# PAT labels surfaced via `api_token.label` and listed by `GET /auth/token`
+# — pin the spelling so a typo in a future
 # refactor doesn't silently change what users see in their token table.
 # Audit `via` discriminators are kept side-by-side so the two stay in
 # lockstep (they describe the same two minting flows, from two angles).
@@ -583,8 +584,6 @@ async def handoff(
     Three flows, discriminated by the presence and contents of the login
     cookie set by `/auth/login`:
 
-    Both cookie-anchored flows mint a token of origin `cli`.
-
     - **CLI flow** (cookie present, `cli=true`): store PAT under a
       one-time code in `qiita.cli_login_code`, redirect browser to
       `http://127.0.0.1:<port>/?ot_code=<plaintext>` with the cookie
@@ -601,6 +600,8 @@ async def handoff(
       resolver and then **redirects to `/auth/login`** so the PAT is minted
       only through the cookie-anchored path. No CLI dispatch possible —
       invitations are browser-only.
+
+    Both cookie-anchored flows mint a token of origin `cli`.
 
     **Only the two cookie-anchored flows mint here.** CLI and browser-login
     bound the AuthRocket round-trip with the signed cookie's
@@ -621,8 +622,8 @@ async def handoff(
         # absent: an attacker cannot forge "no cookie" but can plant a
         # malformed one. Every refusal answers the same static 401, so the
         # response does not say which check failed; the log line does, for the
-        # operator (a missing `n` on every sign-in would mean the IdP stopped
-        # keeping the return address's query).
+        # operator (`docs/runbooks/authrocket-realm-setup.md` says what a
+        # `missing_n` on every sign-in means).
         try:
             cookie_payload = verify_login_cookie(
                 cookie,

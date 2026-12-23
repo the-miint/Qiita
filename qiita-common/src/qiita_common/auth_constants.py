@@ -250,6 +250,23 @@ class TokenOrigin(StrEnum):
     SERVICE = "service"
 
 
+class TokenRevokeReason(StrEnum):
+    """The `reason` in a `token_revoke` audit event's detail: why the token was
+    revoked.
+
+    Distinct from `AuthEventType`, which names the event itself.
+    `SYSTEM_ROLE_CHANGE` shares the spelling of `AuthEventType.SYSTEM_ROLE_CHANGE`
+    but names why a token was revoked, not an event.
+    """
+
+    # POST /admin/principal/{idx}/revoke-all-tokens.
+    ADMIN_BULK = "admin_bulk"
+    # POST /auth/token/revoke-all.
+    SELF_BULK = "self_bulk"
+    # A change of the principal's system_role, which revokes its browser tokens.
+    SYSTEM_ROLE_CHANGE = "system_role_change"
+
+
 class AuthEventType(StrEnum):
     """Closed set of event_type values written to qiita.auth_event.
 

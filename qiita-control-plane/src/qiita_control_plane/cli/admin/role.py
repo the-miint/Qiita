@@ -55,8 +55,10 @@ async def _set_system_role(database_url: str, email: str, role: str) -> tuple[in
                 f"refusing to modify the system principal (idx={SYSTEM_PRINCIPAL_IDX})"
             )
         async with conn.transaction():
+            # Locked as `PATCH /admin/principal/{idx}/system-role` locks it
+            # (`routes/admin.py`).
             old_role = await conn.fetchval(
-                "SELECT system_role FROM qiita.principal WHERE idx = $1", idx
+                "SELECT system_role FROM qiita.principal WHERE idx = $1 FOR UPDATE", idx
             )
             await conn.execute(
                 "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",

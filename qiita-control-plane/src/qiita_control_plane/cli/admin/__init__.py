@@ -183,14 +183,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
     p_revoke = p_token_sub.add_parser(
         "revoke-all",
-        help="Bulk-revoke a principal's tokens: every one, or with --kind those of one origin",
+        help="Bulk-revoke a principal's tokens: every one, or with --kind those of one kind",
     )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
     p_revoke.add_argument(
         "--kind",
         type=TokenOrigin,
         choices=list(TokenOrigin),
-        help="Revoke only the tokens of this origin; omit to revoke every token",
+        help="Revoke only these tokens; omit to revoke every token. cli: the tokens"
+        " `qiita login` / `qiita-admin login` saved (and any minted by POST /auth/pat);"
+        " browser: web sign-ins; service: a service account's tokens",
     )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 

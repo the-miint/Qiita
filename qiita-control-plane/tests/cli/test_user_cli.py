@@ -267,10 +267,10 @@ def test_token_revoke_all_sends_kind(monkeypatch):
     assert captured["params"] == {"kind": "browser"}
 
 
-@pytest.mark.parametrize("argv_kind", [[], ["--kind", "pat"]])
+@pytest.mark.parametrize("argv_kind", [[], ["--kind", "pat"], ["--kind", "service"]])
 def test_token_revoke_all_requires_a_known_kind(monkeypatch, argv_kind):
-    """Without `--kind`, or with a value that is not an origin, argparse exits 2
-    and nothing is sent."""
+    """Without `--kind`, or with a value other than `cli` or `browser` (a user
+    holds no `service` token), argparse exits 2 and nothing is sent."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli.user import main
 

@@ -1,5 +1,6 @@
 """Integration tests for /api/v1/admin/*."""
 
+import asyncio
 import json
 
 import pytest
@@ -19,7 +20,10 @@ from qiita_common.auth_constants import (
     Scope,
     SystemRole,
     TokenOrigin,
+    TokenRevokeReason,
 )
+
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
 
@@ -477,7 +481,10 @@ async def test_patch_principal_system_role_change_revokes_browser_tokens_only(
     events = await _revoke_events(postgres_pool, target)
     assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
         (
-            {"token_idx": tokens[TokenOrigin.BROWSER], "reason": "system_role_change"},
+            {
+                "token_idx": tokens[TokenOrigin.BROWSER],
+                "reason": TokenRevokeReason.SYSTEM_ROLE_CHANGE,
+            },
             admin_idx,
         )
     ]
@@ -523,7 +530,13 @@ async def test_set_system_role_direct_db_change_revokes_browser_tokens_only(
     assert await _revoked_token_idxs(postgres_pool, target) == {tokens[TokenOrigin.BROWSER]}
     events = await _revoke_events(postgres_pool, target)
     assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
-        ({"token_idx": tokens[TokenOrigin.BROWSER], "reason": "system_role_change"}, None)
+        (
+            {
+                "token_idx": tokens[TokenOrigin.BROWSER],
+                "reason": TokenRevokeReason.SYSTEM_ROLE_CHANGE,
+            },
+            None,
+        )
     ]
 
 
@@ -540,6 +553,88 @@ async def test_set_system_role_direct_db_unchanged_revokes_nothing(
     assert await _set_system_role(postgres_url, email, SystemRole.USER) == (target, [])
     assert await _revoked_token_idxs(postgres_pool, target) == set()
     assert await _revoke_events(postgres_pool, target) == []
+
+
+async def _role_change_behind_a_held_one(postgres_pool, target: int, second_change) -> object:
+    """Change `target` to wet_lab_admin on a connection of its own and hold that
+    uncommitted while `second_change()` starts; commit once the second waits on
+    it, then return the second's result."""
+    async with postgres_pool.acquire() as first:
+        task, committed = None, False
+        first_tr = first.transaction()
+        await first_tr.start()
+        try:
+            await first.execute("SELECT 1 FROM qiita.principal WHERE idx = $1 FOR UPDATE", target)
+            await first.execute(
+                "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
+                SystemRole.WET_LAB_ADMIN,
+                target,
+            )
+            task = asyncio.create_task(second_change())
+            await asyncio.wait_for(until_blocked_by(postgres_pool, first, task), timeout=10)
+            assert not task.done()
+            await first_tr.commit()
+            committed = True
+            return await asyncio.wait_for(task, timeout=10)
+        finally:
+            await cancel_unfinished(task)
+            if not committed:
+                await first_tr.rollback()
+
+
+async def test_patch_principal_system_role_reads_the_role_a_concurrent_change_wrote(
+    admin_client, postgres_pool
+):
+    """Two role changes at once: the second reads the role the first wrote. The
+    first makes the user a wet_lab_admin; the second sets `user`, which is then a
+    change, so it records `from: wet_lab_admin` and revokes the browser token."""
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email="role-race@example.com")
+    _track(admin_client, target)
+    tokens = await _mint_one_of_each_origin(postgres_pool, target)
+
+    resp = await _role_change_behind_a_held_one(
+        postgres_pool,
+        target,
+        lambda: admin_client.patch(
+            URL_ADMIN_PRINCIPAL_SYSTEM_ROLE.format(principal_idx=target),
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"system_role": SystemRole.USER, "reason": "back"},
+        ),
+    )
+
+    assert resp.status_code == 204
+    role_events = await postgres_pool.fetch(
+        "SELECT detail FROM qiita.auth_event WHERE event_type = $1 AND principal_idx = $2",
+        AuthEventType.SYSTEM_ROLE_CHANGE,
+        target,
+    )
+    assert [_detail(e) for e in role_events] == [
+        {"from": SystemRole.WET_LAB_ADMIN, "to": SystemRole.USER, "reason": "back"}
+    ]
+    assert await _revoked_token_idxs(postgres_pool, target) == {tokens[TokenOrigin.BROWSER]}
+
+
+async def test_set_system_role_direct_db_reads_the_role_a_concurrent_change_wrote(
+    admin_client, postgres_pool, postgres_url
+):
+    """As the PATCH route test above, through `qiita-admin set-system-role`'s
+    direct-database path: the second change sees wet_lab_admin and revokes."""
+    from qiita_control_plane.cli.admin.role import _set_system_role
+
+    email = "direct-role-race@example.com"
+    target = await _seed_human(postgres_pool, email=email)
+    _track(admin_client, target)
+    tokens = await _mint_one_of_each_origin(postgres_pool, target)
+
+    result = await _role_change_behind_a_held_one(
+        postgres_pool,
+        target,
+        lambda: _set_system_role(postgres_url, email, SystemRole.USER),
+    )
+
+    assert result == (target, [tokens[TokenOrigin.BROWSER]])
+    assert await _revoked_token_idxs(postgres_pool, target) == {tokens[TokenOrigin.BROWSER]}
 
 
 async def test_patch_principal_system_role_refuses_self(admin_client, postgres_pool):
@@ -917,7 +1012,7 @@ async def test_revoke_all_tokens_with_kind_revokes_only_that_origin(
     assert await _revoked_token_idxs(postgres_pool, target) == revoked_before | {active[kind]}
     events = await _revoke_events(postgres_pool, target)
     assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
-        ({"token_idx": active[kind], "reason": "admin_bulk"}, admin_idx)
+        ({"token_idx": active[kind], "reason": TokenRevokeReason.ADMIN_BULK}, admin_idx)
     ]
 
 

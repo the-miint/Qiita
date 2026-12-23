@@ -19,6 +19,7 @@ from qiita_common.auth_constants import (
     LAST_USED_AT_COALESCE_INTERVAL,
     AuthEventType,
     TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import RevokeAllTokensResponse
 
@@ -115,7 +116,7 @@ async def revoke_principal_tokens(
     principal_idx: int,
     origin: TokenOrigin | None,
     actor_principal_idx: int | None,
-    reason: str,
+    reason: TokenRevokeReason,
 ) -> RevokeAllTokensResponse:
     """Revoke the principal's active tokens of one `origin`, or of every origin
     when `origin` is None, and record one `token_revoke` event per token revoked.
@@ -160,17 +161,13 @@ async def revoke_principal_tokens(
     )
 
 
-# The `reason` of the token_revoke events a role change writes.
-ROLE_CHANGE_REVOKE_REASON = "system_role_change"
-
-
 async def revoke_browser_tokens_on_role_change(
     conn: asyncpg.Connection, *, principal_idx: int, actor_principal_idx: int | None
 ) -> RevokeAllTokensResponse:
     """Revoke the principal's `browser` tokens after its system role changed.
 
-    OWASP's Session Management Cheat Sheet has a session renewed after any
-    privilege level change; revoking the browser tokens makes the user sign in
+    OWASP's Session Management Cheat Sheet says to renew a session after any
+    privilege-level change; revoking the browser tokens makes the user sign in
     again in the browser under the new role. `cli` and `service` tokens
     are left as they are. Every writer of `qiita.principal.system_role` calls
     this in the transaction that changes the role; `actor_principal_idx` is None
@@ -181,7 +178,7 @@ async def revoke_browser_tokens_on_role_change(
         principal_idx=principal_idx,
         origin=TokenOrigin.BROWSER,
         actor_principal_idx=actor_principal_idx,
-        reason=ROLE_CHANGE_REVOKE_REASON,
+        reason=TokenRevokeReason.SYSTEM_ROLE_CHANGE,
     )
 
 

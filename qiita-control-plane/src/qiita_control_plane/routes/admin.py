@@ -35,6 +35,7 @@ from qiita_common.auth_constants import (
     Scope,
     SystemRole,
     TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import (
     AS_OF_SCOPE,
@@ -392,8 +393,11 @@ async def set_principal_system_role(
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
     async with tx() as conn:
+        # FOR UPDATE: a concurrent role change waits here until this one
+        # commits, then reads the role it wrote, so `from` and the decision to
+        # revoke rest on the current role.
         old_role = await conn.fetchval(
-            "SELECT system_role FROM qiita.principal WHERE idx = $1", principal_idx
+            "SELECT system_role FROM qiita.principal WHERE idx = $1 FOR UPDATE", principal_idx
         )
         if old_role is None:
             raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
@@ -524,7 +528,7 @@ async def revoke_all_principal_tokens(
             principal_idx=principal_idx,
             origin=kind,
             actor_principal_idx=actor.principal_idx,
-            reason="admin_bulk",
+            reason=TokenRevokeReason.ADMIN_BULK,
         )
 
 

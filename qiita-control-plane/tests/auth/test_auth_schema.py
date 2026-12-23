@@ -601,6 +601,10 @@ async def test_user_identity_on_delete_restrict(postgres_pool):
 # api_token
 # ---------------------------------------------------------------------------
 
+# The principals these tests insert have no user or service_account row, so each
+# token names its origin: the insert trigger that fills a missing one raises for
+# such a principal.
+
 
 async def test_api_token_check_no_sentinel_principal(postgres_pool):
     async with postgres_pool.acquire() as conn:
@@ -610,7 +614,7 @@ async def test_api_token_check_no_sentinel_principal(postgres_pool):
             with pytest.raises(asyncpg.CheckViolationError):
                 await conn.execute(
                     "INSERT INTO qiita.api_token"
-                    "  (principal_idx, token_hash, label) VALUES (1, $1, 'x')",
+                    "  (principal_idx, token_hash, label, origin) VALUES (1, $1, 'x', 'cli')",
                     b"\x00" * 32,
                 )
         finally:
@@ -636,14 +640,14 @@ async def test_api_token_hash_unique(postgres_pool):
             h = b"\x42" * 32
             await conn.execute(
                 "INSERT INTO qiita.api_token"
-                "  (principal_idx, token_hash, label) VALUES ($1, $2, 'a')",
+                "  (principal_idx, token_hash, label, origin) VALUES ($1, $2, 'a', 'cli')",
                 p,
                 h,
             )
             with pytest.raises(asyncpg.UniqueViolationError):
                 await conn.execute(
                     "INSERT INTO qiita.api_token"
-                    "  (principal_idx, token_hash, label) VALUES ($1, $2, 'b')",
+                    "  (principal_idx, token_hash, label, origin) VALUES ($1, $2, 'b', 'cli')",
                     p,
                     h,
                 )
@@ -667,7 +671,7 @@ async def test_retirement_revokes_tokens_trigger(postgres_pool):
             for i in range(2):
                 await conn.execute(
                     "INSERT INTO qiita.api_token"
-                    "  (principal_idx, token_hash, label) VALUES ($1, $2, $3)",
+                    "  (principal_idx, token_hash, label, origin) VALUES ($1, $2, $3, 'cli')",
                     target,
                     bytes([i + 1]) * 32,
                     f"tok-{i}",
@@ -705,7 +709,7 @@ async def test_retirement_does_not_touch_other_principals_tokens(postgres_pool):
             other = await _insert_principal(conn, display_name="retire-cross-bystander")
             await conn.execute(
                 "INSERT INTO qiita.api_token"
-                "  (principal_idx, token_hash, label) VALUES ($1, $2, 'survivor')",
+                "  (principal_idx, token_hash, label, origin) VALUES ($1, $2, 'survivor', 'cli')",
                 other,
                 b"\x33" * 32,
             )
@@ -735,8 +739,8 @@ async def test_retirement_preserves_already_revoked_at(postgres_pool):
             target = await _insert_principal(conn, display_name="retire-preserve-target")
             await conn.execute(
                 "INSERT INTO qiita.api_token"
-                "  (principal_idx, token_hash, label, revoked_at)"
-                " VALUES ($1, $2, 'pre-revoked', '2020-01-01T00:00:00Z')",
+                "  (principal_idx, token_hash, label, origin, revoked_at)"
+                " VALUES ($1, $2, 'pre-revoked', 'cli', '2020-01-01T00:00:00Z')",
                 target,
                 b"\x44" * 32,
             )
@@ -766,7 +770,7 @@ async def test_disabling_does_not_revoke_tokens(postgres_pool):
             target = await _insert_principal(conn, display_name="disable-target")
             await conn.execute(
                 "INSERT INTO qiita.api_token"
-                "  (principal_idx, token_hash, label) VALUES ($1, $2, 'live')",
+                "  (principal_idx, token_hash, label, origin) VALUES ($1, $2, 'live', 'cli')",
                 target,
                 b"\x09" * 32,
             )

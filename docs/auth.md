@@ -68,7 +68,7 @@ Auth-layer behavior: login and token-use are rejected when **either** flag is tr
 
 Single FK to `principal(idx)` — there's no separate user/service token table. The principal's subtype determines the token kind. `token_hash BYTEA UNIQUE` stores SHA-256 of the plaintext; the partial index `api_tokens_hash_active` (where `revoked_at IS NULL`) keeps the active-token lookup hot. `scopes TEXT[]` carries per-token capability.
 
-`origin TEXT` (CHECK `api_token_origin_check`; Python twin `TokenOrigin` in `qiita_common.auth_constants`) records which mint path produced the token, so a revocation can take one kind (`?kind=` on the revoke-all routes below):
+`origin TEXT NOT NULL` (CHECK `api_token_origin_check`; Python twin `TokenOrigin` in `qiita_common.auth_constants`) records which mint path produced the token, so a revocation can take one kind (`?kind=` on the revoke-all routes below):
 
 | `origin` | Minted by |
 |---|---|
@@ -76,7 +76,7 @@ Single FK to `principal(idx)` — there's no separate user/service token table. 
 | `browser` | a browser session (no route mints one) |
 | `service` | `POST /admin/service-account` |
 
-The column is nullable: a token minted by code deployed before the column existed, between `make migrate` and the restart, has no origin, and `?kind=` does not select it. The migration that added it set every existing token of a service account to `service` and every existing token of a user to `cli`; it refuses to run while a token belongs to a principal that is neither. A change of `system_role` revokes the principal's `browser` tokens, through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin set-system-role` alike, with one `token_revoke` event each (`reason: system_role_change`).
+An insert that leaves `origin` NULL gets it from the kind of principal that holds the token, `service` for a service account and `cli` for a user (trigger `api_token_fill_origin`, function `qiita.api_token_origin_for_principal`), and fails for a principal that is neither. That covers the code still running between `make migrate` and the restart, which inserts no origin. The migration that added the column backfilled the existing tokens by the same rule, so it refuses to run while a token belongs to a principal that is neither. A change of `system_role` revokes the principal's `browser` tokens, through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin set-system-role` alike, with one `token_revoke` event each (`reason: system_role_change`).
 
 ### `auth_event`
 
@@ -249,9 +249,9 @@ Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The u
 
 **Binding the JWT to the browser that started the sign-in (`n`).** Nothing in the JWT says which browser asked for it, so without a binding a handoff would accept any valid JWT beside any fresh login cookie: a page could send a victim's browser to `/auth/handoff` with a JWT for the attacker's own account. `/auth/login` therefore puts a random value (`n`) both in the signed cookie and in the return address it hands AuthRocket, which keeps the query and appends `&token=` (`docs/runbooks/authrocket-realm-setup.md`). When a login cookie is present, the handoff refuses unless the address's `n` equals the cookie's (constant-time compare), before it reads the JWT. An attacker cannot read the victim's HttpOnly cookie, so cannot supply its `n`. With no login cookie the handoff takes the no-cookie path below (a 302 to `/auth/login` that mints nothing), which also covers a remembered return address with an old `n`.
 
-**Cookie name.** A browser that implements cookie name prefixes (RFC 6265bis) accepts a `__Host-` cookie only when it is `Secure`, has `Path=/` and no `Domain`, so a sibling host under the parent domain cannot set `__Host-qiita_login_state` (with a `Domain=<parent>` cookie of its own, under the plain name, it could otherwise plant a genuine login cookie and the matching `n`). The handoff reads only the prefixed name; a cookie under the plain name `qiita_login_state` is ignored.
+**Cookie name.** The login cookie is `__Host-qiita_login_state`; why the `__Host-` prefix, and what it requires of the cookie, is at `LOGIN_COOKIE_NAME` in `auth/handoff.py`. The handoff reads only the prefixed name; a cookie under the plain name `qiita_login_state` is ignored.
 
-**Refusals.** Every refusal of a cookie-carrying handoff answers the same static `401 {"detail": "login session invalid or expired"}`, on the browser and CLI branches alike. The control plane's log line `login handoff refused: refusal=<r> reason=<text>` names the check: `forged` (bad signature, or a malformed cookie or payload), `stale` (genuine, older than `AUTH_HANDOFF_FRESHNESS_SECONDS`), `future_dated` (genuine, dated after the server's clock), `missing_n` (the return address carries no `n`) or `mismatched_n`. The signature is checked first, so `stale` and `future_dated` are reported only for a cookie this server signed. A `missing_n` on every sign-in means the return address lost its query on the way back from AuthRocket.
+**Refusals.** Every refusal of a cookie-carrying handoff answers the same static `401 {"detail": "login session invalid or expired"}`, on the browser and CLI branches alike. The control plane's log line `login handoff refused: refusal=<r> reason=<text>` names the check: `forged` (bad signature, or a malformed cookie or payload), `stale` (genuine, older than `AUTH_HANDOFF_FRESHNESS_SECONDS`), `future_dated` (genuine, dated after the server's clock), `missing_n` (the return address carries no `n`) or `mismatched_n`. The signature is checked first, so `stale` and `future_dated` are reported only for a cookie this server signed. For what a `missing_n` on every sign-in means, see [the realm setup runbook](runbooks/authrocket-realm-setup.md#2-app-or-login-url-optional).
 
 `/auth/login` always appends `&prompt=login` to the AuthRocket URL. AuthRocket honors it (shows the login form) even when a session is cached — this is independent of the JWT-reuse behavior above and is what blocks "logged-in browser walked away → attacker pivots."
 
@@ -345,7 +345,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 |---|---|---|
 | `/api/v1/auth/whoami` | GET | Public. Returns `{kind: anonymous}` for unauthenticated callers; otherwise the resolved principal's profile / scopes. |
 | `/api/v1/auth/pat` | POST | **Requires a fresh OIDC JWT** — the `auth_time` claim must be present, ≥ now − `AUTHROCKET_PAT_MAX_AUTH_AGE_SECONDS`, and ≤ now + `AUTHROCKET_JWT_LEEWAY_SECONDS` (the upper bound rejects forward IdP clock skew, the lower bound enforces interactive freshness). PAT-via-PAT (`Bearer qk_...`) is rejected. Body: `{label, scopes?, ttl_days?}`. Returns plaintext + metadata exactly once. |
-| `/api/v1/auth/token` | GET | Lists the caller's own tokens. Metadata only — no plaintext, no hash. Requires `self:token` scope. |
+| `/api/v1/auth/token` | GET | Lists the caller's own tokens: `token_idx`, `label`, `scopes`, `origin`, `expires_at`, `revoked_at`, `last_used_at`, `created_at`. Metadata only — no plaintext, no hash. Requires `self:token` scope. |
 | `/api/v1/auth/token/revoke-all?kind=K` | POST | Revokes every active token of the caller's whose `origin` is `K` (`cli`, `browser` or `service`), with one `token_revoke` event each (`reason: self_bulk`), and returns `{revoked_token_idxs, already_revoked_count}` (the count covers the same origin). `kind` is required: without it the route answers 422 and revokes nothing. `kind=cli` revokes the token that sends the request too. Requires `self:token`. |
 | `/api/v1/auth/token/{idx}` | DELETE | Revokes the caller's token. Requires `self:token`. Returns 404 for both "no such token" and "exists but owned by someone else" so probing `token_idx` values cannot enumerate the table. |
 
@@ -355,7 +355,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 - Explicit `scopes` must be a subset of the role ceiling. Out-of-ceiling scopes return 422 with body `{detail: "scopes not granted by your role", rejected_scopes: [...]}`. The body does **not** echo the ceiling — that would leak structure to a probing attacker.
 - `ttl_days` defaults to `QIITA_TOKEN_DEFAULT_TTL_DAYS` (90). Pydantic enforces `0 < ttl_days <= 365`.
 - Profile must be complete. Otherwise: 422 with flat body `{detail: "profile incomplete", reason: "profile_incomplete", missing_fields: [...]}`.
-- Mint emits a `token_mint` audit event with `token_idx`, `scopes`, `kind` — never plaintext.
+- Mint emits a `token_mint` audit event with `token_idx`, `scopes`, `kind`, `origin` — never plaintext.
 
 ### Admin (system_admin only)
 
@@ -586,7 +586,7 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 |---|---|---|
 | `login` | HTTP | Same LoginRocket loopback flow as `qiita-admin login`; defaults to writing the PAT to `~/.qiita/token`. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. |
-| `token revoke-all --kind K` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?kind=K`: revokes every one of your own tokens of origin `K`. `--kind browser` signs you out of every browser; `--kind cli` revokes the token the command uses too, so run `qiita login` afterwards. `--kind` is required. |
+| `token revoke-all --kind K` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?kind=K`: revokes every one of your own tokens of origin `K`, `cli` or `browser` (a user holds no `service` token). `--kind browser` signs you out of every browser; `--kind cli` revokes the token the command uses too, so run `qiita login` afterwards. `--kind` is required. |
 | `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
 | `study list [--query Q] [--min-tier T] [--limit N] [--after-study-idx C] [--all]` | HTTP | Calls `GET /api/v1/study`. Defaults to your own and shared studies (`--min-tier viewer`); `--min-tier public` lists every study you can read (for wet_lab_admin+, every study); `--all` follows the cursor to the end. |

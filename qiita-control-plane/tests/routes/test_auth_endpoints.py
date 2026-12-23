@@ -27,6 +27,7 @@ from qiita_common.auth_constants import (
     Scope,
     SystemRole,
     TokenOrigin,
+    TokenRevokeReason,
 )
 
 pytestmark = pytest.mark.db
@@ -622,6 +623,13 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
         scopes=[Scope.SELF_TOKEN],
         origin=TokenOrigin.CLI,
     )
+    _, browser_token_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=pidx,
+        label="a-browser",
+        scopes=[],
+        origin=TokenOrigin.BROWSER,
+    )
 
     resp = await auth_client.get(
         URL_AUTH_TOKEN,
@@ -629,7 +637,10 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert any(t["token_idx"] == token_idx for t in body)
+    assert {t["token_idx"]: t["origin"] for t in body} == {
+        token_idx: TokenOrigin.CLI,
+        browser_token_idx: TokenOrigin.BROWSER,
+    }
     # Plaintext / hash NEVER returned.
     raw = json.dumps(body)
     assert plaintext not in raw
@@ -2043,7 +2054,7 @@ async def test_self_revoke_all_browser_revokes_only_own_browser_tokens(auth_clie
         pidx,
     )
     assert [(_detail(r), r["actor_principal_idx"]) for r in rows] == [
-        ({"token_idx": active[TokenOrigin.BROWSER], "reason": "self_bulk"}, pidx)
+        ({"token_idx": active[TokenOrigin.BROWSER], "reason": TokenRevokeReason.SELF_BULK}, pidx)
     ]
 
 

@@ -3,10 +3,6 @@
 -- Which mint path produced each token, so a revocation can take only one kind
 -- (`?kind=` on the revoke-all routes). The values are `TokenOrigin`'s in
 -- `qiita_common.auth_constants`.
---
--- The column is nullable: migrations run before the restart, and the code
--- running in between inserts tokens without an origin. The rows that exist
--- when this migration runs are backfilled below.
 ALTER TABLE qiita.api_token
     ADD COLUMN origin TEXT
         CONSTRAINT api_token_origin_check CHECK (origin IN ('cli', 'browser', 'service'));
@@ -14,43 +10,55 @@ ALTER TABLE qiita.api_token
 COMMENT ON COLUMN qiita.api_token.origin IS
     'Mint path: cli (a token file for qiita / qiita-admin, or POST /auth/pat),'
     ' browser (a browser session), service (a service account''s token).'
-    ' NULL only on rows minted by code that predates the column.';
+    ' An INSERT that leaves it NULL gets qiita.api_token_origin_for_principal().';
 
--- Every token belongs to a user or a service account. A token of any other
--- principal has no origin to assign, so the migration stops instead of
--- guessing one.
-DO $$
-DECLARE
-    n_unassignable BIGINT;
+-- The origin a token gets when nothing names one, from the kind of principal
+-- that holds it: a service account's token is `service`, a user's is `cli`
+-- (the only user tokens minted before this column existed were command-line
+-- tokens; the browser sign-in of that time showed its token for the user to
+-- save to the CLI's token file). A principal that is neither has no origin to
+-- assign, so this raises instead of guessing one. The fill trigger and the
+-- backfill below both use it.
+CREATE FUNCTION qiita.api_token_origin_for_principal(p_principal_idx BIGINT)
+RETURNS TEXT AS $$
 BEGIN
-    SELECT count(*) INTO n_unassignable
-      FROM qiita.api_token t
-     WHERE NOT EXISTS (SELECT 1 FROM qiita.user u WHERE u.principal_idx = t.principal_idx)
-       AND NOT EXISTS (SELECT 1 FROM qiita.service_account s
-                        WHERE s.principal_idx = t.principal_idx);
-    IF n_unassignable > 0 THEN
-        RAISE EXCEPTION
-            '% api_token row(s) belong to a principal that is neither a user nor a'
-            ' service account; cannot assign origin', n_unassignable;
+    IF EXISTS (SELECT 1 FROM qiita.service_account WHERE principal_idx = p_principal_idx) THEN
+        RETURN 'service';
     END IF;
-END
-$$;
+    IF EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = p_principal_idx) THEN
+        RETURN 'cli';
+    END IF;
+    RAISE EXCEPTION
+        'principal % is neither a user nor a service account; cannot assign an'
+        ' api_token origin', p_principal_idx;
+END;
+$$ LANGUAGE plpgsql STABLE;
 
--- Service accounts first, by principal kind (a token's label is set by the
--- admin who mints it, so it does not say which kind of principal holds it).
-UPDATE qiita.api_token t
-   SET origin = 'service'
-  FROM qiita.service_account s
- WHERE s.principal_idx = t.principal_idx;
+-- Migrations run before the restart, and the code running in between inserts
+-- tokens without an origin. This fills it, so those inserts succeed under the
+-- NOT NULL below.
+CREATE FUNCTION qiita.tg_api_token_fill_origin() RETURNS trigger AS $$
+BEGIN
+    IF NEW.origin IS NULL THEN
+        NEW.origin := qiita.api_token_origin_for_principal(NEW.principal_idx);
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 
--- Every token of a user is `cli`: the browser sign-in that predates this
--- migration showed its token for the user to save to the CLI's token file.
-UPDATE qiita.api_token t
-   SET origin = 'cli'
-  FROM qiita.user u
- WHERE u.principal_idx = t.principal_idx
-   AND t.origin IS NULL;
+CREATE TRIGGER api_token_fill_origin
+    BEFORE INSERT ON qiita.api_token
+    FOR EACH ROW EXECUTE FUNCTION qiita.tg_api_token_fill_origin();
+
+UPDATE qiita.api_token
+   SET origin = qiita.api_token_origin_for_principal(principal_idx)
+ WHERE origin IS NULL;
+
+ALTER TABLE qiita.api_token ALTER COLUMN origin SET NOT NULL;
 
 -- migrate:down
 
+DROP TRIGGER api_token_fill_origin ON qiita.api_token;
+DROP FUNCTION qiita.tg_api_token_fill_origin();
+DROP FUNCTION qiita.api_token_origin_for_principal(BIGINT);
 ALTER TABLE qiita.api_token DROP COLUMN origin;

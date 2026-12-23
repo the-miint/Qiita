@@ -147,8 +147,8 @@ async def test_mint_raises_on_hash_collision(postgres_pool, principal_idx, monke
     # Pre-insert a row with this hash.
     await postgres_pool.execute(
         "INSERT INTO qiita.api_token"
-        "  (principal_idx, token_hash, label, scopes)"
-        " VALUES ($1, $2, 'pre-existing', '{}'::text[])",
+        "  (principal_idx, token_hash, label, scopes, origin)"
+        " VALUES ($1, $2, 'pre-existing', '{}'::text[], 'cli')",
         principal_idx,
         fixed_hash,
     )

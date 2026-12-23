@@ -47,7 +47,9 @@ from qiita_common.hashing import canonical_json
 # and Strict would block the cookie from accompanying it. A browser accepts a
 # `__Host-` cookie only when it is Secure, has Path=/ and no Domain (RFC 6265bis,
 # "Cookie Name Prefixes"), so a sibling host under the parent domain cannot
-# set one; the handoff reads only this name.
+# set one. Under a plain name, such a host could set a `Domain=<parent>` cookie
+# of its own and so plant a genuine login cookie with the matching `n`. The
+# handoff reads only this name.
 LOGIN_COOKIE_NAME = "__Host-qiita_login_state"
 
 # A short-lived signed value that proves "qiita just sent this user out the
