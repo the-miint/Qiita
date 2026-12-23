@@ -40,14 +40,14 @@ _None yet._
 
   Expect `golay-demux|t` and `golay-demux-fastq|t`. An `f` means `qiita-admin actions sync` did not pick the edited YAML up, and a ticket carrying `index_reads_are_rc: false` still runs with its index reads reverse-complemented.
 
-- `[operator]` (#1123) **No golay demux ticket ran with `index_reads_are_rc: false` ignored.** Until this deploy's action sync, the running 1.0.0s accepted the field and mapped it to nothing, so such a ticket ran with its index reads reverse-complemented. Lists the tickets carrying it created before the sync (`qiita.action.updated_at`, which every sync sets); must print no rows:
+- `[operator]` (#1123) **No golay demux ticket ran with `index_reads_are_rc: false` ignored.** Until this deploy's action sync, the running 1.0.0s accepted the field and mapped it to nothing, so such a ticket ran with its index reads reverse-complemented. Lists the tickets carrying it created before the sync (`qiita.action.updated_at`, which every sync sets), with their submitter; run it once, right after the deploy, and expect no rows:
 
   ```bash
   set -a; . /etc/qiita/control-plane.env; set +a
-  psql "$DATABASE_URL" -tAc "SELECT t.work_ticket_idx, t.action_id, t.state, p.sequencing_run_idx, t.sequenced_pool_idx FROM qiita.work_ticket t JOIN qiita.action a ON a.action_id = t.action_id AND a.version = t.action_version LEFT JOIN qiita.sequenced_pool p ON p.idx = t.sequenced_pool_idx WHERE t.action_id IN ('golay-demux','golay-demux-fastq') AND t.action_context->>'index_reads_are_rc' = 'false' AND t.created_at < a.updated_at ORDER BY t.work_ticket_idx"
+  psql "$DATABASE_URL" -tAc "SELECT t.work_ticket_idx, t.action_id, t.state, p.sequencing_run_idx, t.sequenced_pool_idx, o.display_name FROM qiita.work_ticket t JOIN qiita.action a ON a.action_id = t.action_id AND a.version = t.action_version LEFT JOIN qiita.sequenced_pool p ON p.idx = t.sequenced_pool_idx JOIN qiita.principal o ON o.idx = t.originator_principal_idx WHERE t.action_id IN ('golay-demux','golay-demux-fastq') AND t.action_context->>'index_reads_are_rc' = 'false' AND t.created_at < a.updated_at ORDER BY t.work_ticket_idx"
   ```
 
-  For each row, by state, the submitter resubmits with `qiita submit-golay-demux`, the same arguments and `--index-reads-not-rc`:
+  Each row printed is one to act on, and the list does not shrink as they are handled: a later run still lists the `failed`, `no_data` and `cancelled` ones. For each row, by state, tell the submitter (`display_name`) to resubmit with `qiita submit-golay-demux`, the same arguments and `--index-reads-not-rc`:
   - `pending`, `queued` or `processing`: first `qiita-admin ticket cancel <work_ticket_idx>`.
   - `failed`, `no_data` or `cancelled`: resubmit only.
   - `completed`: the pool's reads were demuxed in the wrong orientation. First a system_admin runs `qiita delete-sequenced-pool --sequencing-run-idx <sequencing_run_idx> --sequenced-pool-idx <sequenced_pool_idx> --force`; the resubmit's `--preflight-blob` creates the pool again.

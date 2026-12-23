@@ -16,10 +16,9 @@ description: >
   Downstream: amplicon, which reads the raw reads unmasked.
 
   The roster (`barcode_map`) is checked against the pool's stored pre-flight and
-  materialized by the runner exactly as for golay-demux. golay_demux refuses a
-  ticket whose index reads decode in the other orientation exactly as for
-  golay-demux. The three paths are checked against PATH_INGEST_ROOTS when the
-  ticket is created.
+  materialized by the runner exactly as for golay-demux. golay_demux checks the
+  index reads' orientation by the same rule as golay-demux. The three paths are
+  checked against PATH_INGEST_ROOTS when the ticket is created.
 
 scopes: []
 
