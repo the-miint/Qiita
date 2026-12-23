@@ -9,9 +9,9 @@
 -- biosample apart, and a 'QM<n>' (exported_identifier) exists only for a
 -- processed (processing, prep_sample) pair.
 --
--- Not an exported_entity kind: that table deletes a handle with its entity (its
--- table comment names the paths), while a published 'QL<n>' must keep resolving
--- after its prep_sample is deleted with its sequenced pool. So this
+-- Not an exported_entity kind: that table deletes a handle with its entity (the
+-- exported_entity table comment names the paths), while a published 'QL<n>' must
+-- keep resolving after its prep_sample is deleted with its sequenced pool. So this
 -- table keeps the retire-on-delete shape of exported_identifier: the FK is
 -- ON DELETE SET NULL, a BEFORE DELETE trigger on prep_sample writes the deleted
 -- prep_sample's biosample accession and 'QB<n>' onto the row, and

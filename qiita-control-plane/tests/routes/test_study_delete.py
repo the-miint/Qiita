@@ -123,28 +123,29 @@ class _Graph:
         self.study_idxs: list[int] = []
         self.biosample_idxs: list[int] = []
         self.prep_sample_idxs: list[int] = []
-        self.ql_idxs: list[int] = []
+        self.ql_idx_by_prep_sample: dict[int, int] = {}
         self.pools: list[tuple[int, int]] = []
         self.batch_idxs: list[int] = []
         self.features: list[int] = []
         self.tags: list[int] = []
 
     async def add_prep_sample(self, pool, prep_sample_idx: int) -> None:
-        """Record a seeded prep_sample and its `QL`. A study delete retires the `QL`
-        and deletes the `QB` that it then names, which leaves the entity sweep no key
-        to find it by, so cleanup deletes it by idx."""
+        """Record a seeded prep_sample and its `QL`, which a study delete retires
+        while deleting its `QB` (testing/db_teardown.py's docstring says why cleanup
+        then deletes it by idx)."""
         self.prep_sample_idxs.append(prep_sample_idx)
         ql_idx = await pool.fetchval(
             "SELECT idx FROM qiita.exported_prep_sample WHERE prep_sample_idx = $1 AND NOT retired",
             prep_sample_idx,
         )
         assert ql_idx is not None, prep_sample_idx
-        self.ql_idxs.append(ql_idx)
+        self.ql_idx_by_prep_sample[prep_sample_idx] = ql_idx
 
     async def cleanup(self, pool) -> None:
         await teardown_ena_import_batch(pool, self.batch_idxs)
         await pool.execute(
-            "DELETE FROM qiita.exported_prep_sample WHERE idx = ANY($1::bigint[])", self.ql_idxs
+            "DELETE FROM qiita.exported_prep_sample WHERE idx = ANY($1::bigint[]) AND retired",
+            list(self.ql_idx_by_prep_sample.values()),
         )
         for _run_idx, pool_idx in self.pools:
             await pool.execute(
@@ -582,11 +583,7 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
             first["prep_sample_idx"],
             owner,
         )
-        ql_idx = await postgres_pool.fetchval(
-            "SELECT idx FROM qiita.exported_prep_sample WHERE prep_sample_idx = $1 AND NOT retired",
-            first["prep_sample_idx"],
-        )
-        assert ql_idx is not None
+        ql_idx = graph.ql_idx_by_prep_sample[first["prep_sample_idx"]]
 
         resp = await admin_client.delete(
             URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]), params={"force": "true"}
@@ -621,8 +618,8 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
         )
     finally:
         if handle_idx is not None:
-            # The delete nulled its prep_sample_idx and deleted the QB it names, the
-            # two keys the entity sweep finds a handle by.
+            # The study delete detached this QM and deleted its QB, so it is deleted by
+            # idx (testing/db_teardown.py's docstring says why).
             await postgres_pool.execute(
                 "DELETE FROM qiita.exported_identifier WHERE idx = $1", handle_idx
             )

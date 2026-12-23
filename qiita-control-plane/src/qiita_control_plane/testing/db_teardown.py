@@ -5,7 +5,11 @@ The sweep deletes by parent FK rather than by row idx, so a caller needs no
 per-row bookkeeping and a row nothing recorded — one a trigger or a cascade
 produced — goes with the rest. It covers the study / biosample / prep_sample
 graph only, and the caller supplies those three idx lists itself, because an
-entity may legitimately carry no study link.
+entity may legitimately carry no study link. One exception: a retired handle in
+DETACHING_HANDLE_TABLES is found by its prep_sample_idx, or once that is nulled
+by the `QB` that it names, so a handle whose `QB` is deleted too (the
+`exported_entity` table comment names the paths that delete one) has no key left;
+the test whose delete removed the `QB` deletes that handle by idx.
 
 A caller that owns parents above that graph — pools, runs, principals — either
 deletes them with delete_idxs once the sweep has returned, or calls one of the
@@ -293,9 +297,7 @@ async def _delete_detached_handles(pool: _Executor, biosample_idxs: list[int]) -
     sweep (a pool delete, a cascade) that were of these biosamples. Such a row has no
     prep_sample_idx left to sweep by; it names its biosample by the `QB`
     (`named_biosample_export_entity_id`), so this runs before the tier that deletes
-    `exported_entity`. A handle whose `QB` is already deleted (the `exported_entity`
-    table comment names the paths that delete one) is out of its reach: the caller
-    deletes it by idx."""
+    `exported_entity`. The module docstring says which handles this cannot reach."""
     for table in DETACHING_HANDLE_TABLES:
         await pool.execute(
             f"DELETE FROM qiita.{table} h"
