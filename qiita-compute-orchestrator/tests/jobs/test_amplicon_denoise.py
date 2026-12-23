@@ -1,5 +1,5 @@
 """Tests for the amplicon 1.2.0 denoise step (`amplicon_denoise`): its Inputs contract,
-which SortMeRNA index it loads, and dereplication by canonical sequence_hash.
+which SortMeRNA index it loads, dereplication, and the ASVs' canonical sequence_hash.
 
 The whole chain (SortMeRNA, UCHIME, pairwise deblur) runs in
 `tests/integration/test_amplicon_e2e.py`.
@@ -12,21 +12,16 @@ from pathlib import Path
 import pytest
 import yaml
 from pydantic import ValidationError
-from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_SUBDIR,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
 )
-from qiita_common.step_log import listed
 
 from qiita_compute_orchestrator import node_cache
-from qiita_compute_orchestrator.jobs import (
-    _sortmerna_index,
-    amplicon_denoise,
-    run_native_job,
-)
+from qiita_compute_orchestrator.jobs import _sortmerna_index, amplicon_denoise
+from qiita_compute_orchestrator.jobs._amplicon import write_outputs
 from qiita_compute_orchestrator.jobs.amplicon_denoise import TRIM_MIN, Inputs
 from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -144,7 +139,6 @@ def test_dereplication_counts_trimmed_sequences_seen_twice_per_prep_sample():
     assert rows == [(1, "ACGT", 2)]
     (uniq,) = conn.execute("SELECT count(*) FROM uniq").fetchone()
     assert uniq == 1
-    amplicon_denoise._require_one_strand(conn)
 
 
 def test_a_sequence_hash_names_one_sequence_however_many_prep_samples_hold_it():
@@ -154,51 +148,37 @@ def test_a_sequence_hash_names_one_sequence_however_many_prep_samples_hold_it():
     assert len(hashes) == 1 and uniq == [(hashes[0][0], "ACGG")]
 
 
-def _both_strands():
-    """ACGG and CCGT, reverse complements, share one canonical hash; prep_sample 1 holds
-    both, so it would count one feature twice."""
-    return _derep([(1, "ACGG"), (1, "ACGG"), (1, "CCGT"), (1, "CCGT"), (2, "ACGG"), (2, "ACGG")])
+def test_the_strands_are_dereplicated_apart_and_aligned_once_each():
+    """ACGG and CCGT are reverse complements: each is its own sequence until deblur."""
+    conn = _derep([(1, "ACGG"), (1, "ACGG"), (1, "CCGT"), (1, "CCGT"), (2, "CCGT"), (2, "CCGT")])
+    assert conn.execute("SELECT prep_sample_idx, sequence1 FROM derep ORDER BY ALL").fetchall() == [
+        (1, "ACGG"),
+        (1, "CCGT"),
+        (2, "CCGT"),
+    ]
+    assert conn.execute("SELECT sequence1 FROM uniq ORDER BY ALL").fetchall() == [
+        ("ACGG",),
+        ("CCGT",),
+    ]
 
 
-def test_a_prep_sample_holding_a_sequence_and_its_reverse_complement_is_refused():
-    with pytest.raises(
-        ValueError,
-        match=r"1 trimmed sequences appear in one prep sample alongside their reverse"
-        r" complement, in 1 prep samples \(prep_sample 1\)",
-    ):
-        amplicon_denoise._require_one_strand(_both_strands())
-
-
-def test_the_both_strands_refusal_caps_the_prep_samples_it_names():
-    pairs = [(s, seq) for s in range(1, 26) for seq in ("ACGG", "CCGT") for _ in (0, 1)]
-    with pytest.raises(ValueError) as ei:
-        amplicon_denoise._require_one_strand(_derep(pairs))
-    assert "25 trimmed sequences" in str(ei.value)
-    assert f"(prep_sample {listed(list(range(1, 26)))})" in str(ei.value)
-    assert "(5 more)" in str(ei.value)
-
-
-async def test_the_dispatcher_reports_both_strands_as_bad_input(monkeypatch, tmp_path):
-    conn = _both_strands()
-
-    async def execute(inputs, workspace):
-        amplicon_denoise._require_one_strand(conn)
-
-    monkeypatch.setattr(amplicon_denoise, "execute", execute)
-    with pytest.raises(BackendFailure) as ei:
-        await run_native_job(
-            amplicon_denoise.__name__,
-            {"trim": 150, **_INDEX, **_SCOPE},
-            tmp_path,
-            step_name=amplicon_denoise.YAML_STEP_NAME,
-        )
-    assert ei.value.kind is FailureKind.BAD_INPUT
-    assert "reverse complement" in ei.value.reason
-
-
-def test_the_two_strands_in_two_prep_samples_align_once():
-    """uniq holds one row per sequence_hash: the strands share one, so SortMeRNA aligns
-    the hash once, as the lex-smaller strand."""
-    conn = _derep([(1, "ACGG"), (1, "ACGG"), (2, "CCGT"), (2, "CCGT")])
-    amplicon_denoise._require_one_strand(conn)
-    assert conn.execute("SELECT sequence1 FROM uniq").fetchall() == [("ACGG",)]
+def test_a_prep_samples_two_strands_of_an_asv_are_one_feature_of_their_summed_count(tmp_path):
+    """deblur keeps a prep_sample's two strands apart; the outputs count them as one
+    feature, the lex-smaller strand, as 1.1.0 does."""
+    conn = _derep([(1, "ACGG")] * 3 + [(1, "CCGT")] * 2 + [(2, "CCGT")] * 2)
+    # deblur's output shape (docs/duckdb-miint.md, `deblur`), every sequence surviving.
+    conn.execute(
+        "CREATE TABLE deblurred AS SELECT prep_sample_idx, sequence_hash AS read_id,"
+        " sequence1 AS sequence, abundance FROM derep"
+    )
+    conn.execute(amplicon_denoise._ASV_SQL)
+    out = {k: tmp_path / f"{k}.parquet" for k in ("counts", "manifest", "sequences")}
+    write_outputs(
+        conn, counts_out=out["counts"], manifest_out=out["manifest"], sequences_out=out["sequences"]
+    )
+    counts = conn.execute(
+        f"SELECT prep_sample_idx, sequence_hash, count FROM '{out['counts']}' ORDER BY ALL"
+    ).fetchall()
+    sequences = conn.execute(f"SELECT sequence_hash, sequence FROM '{out['sequences']}'").fetchall()
+    assert sequences == [(sequences[0][0], "ACGG")]
+    assert counts == [(1, sequences[0][0], 5), (2, sequences[0][0], 2)]

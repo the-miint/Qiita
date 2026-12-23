@@ -1,20 +1,17 @@
 ### Added
 
 - **amplicon 1.2.0: a new denoise step with the same steps around it (#1122).** The
-  `denoise` step names each dereplicated sequence by its canonical `sequence_hash`,
-  16S-filters each distinct sequence of the pool once rather than once per prep_sample,
-  loads the filter reference's SortMeRNA index, and deblurs without MAFFT: deblur aligns
-  pairs of the equal-length trimmed reads itself. The context and the outputs are
-  1.1.0's. 1.2.0 runs are new processing identities, and the action sync leaves 1.1.0
-  disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA index, or whose
-  index another SortMeRNA version or seed length built, is refused before any step runs,
-  and the step checks the index again when it loads it; each refusal says to ask a
-  system_admin to run `build-sortmerna-index`. A prep_sample holding a sequence and its
-  reverse complement fails the step, which names the prep_samples, since the canonical
-  hash would count them as one feature.
-  The step asks for 12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB):
-  on the host and pool that `workflows/amplicon/1.2.0.yaml` names, it ran in 19 s and
-  peaked at 1.4 GB, against 342 s and 2.3 GB for 1.1.0's denoise.
+  `denoise` step 16S-filters each distinct sequence of the pool once rather than once
+  per prep_sample, loads the filter reference's SortMeRNA index, and deblurs without
+  MAFFT: deblur aligns pairs of the equal-length trimmed reads itself. The context and
+  the outputs are 1.1.0's. 1.2.0 runs are new processing identities, and the action sync
+  leaves 1.1.0 disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA
+  index, or whose index another SortMeRNA version or seed length built, is refused
+  before any step runs, and the step checks the index again when it loads it; each
+  refusal says to ask a system_admin to run `build-sortmerna-index`. The step asks for
+  12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB): on the host and
+  pool that `workflows/amplicon/1.2.0.yaml` names, it ran in 19 s and peaked at 1.4 GB,
+  against 342 s and 2.3 GB for 1.1.0's denoise.
 - **A SortMeRNA index can be built for a 16S reference (#1122).** The
   `build-sortmerna-index` workflow (system_admin, reference-scoped) builds the
   reference's SortMeRNA index into one sealed folder,

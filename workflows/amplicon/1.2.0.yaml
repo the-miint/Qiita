@@ -15,14 +15,13 @@ description: >
   loads the sequence_reference's SortMeRNA index, which build-sortmerna-index builds;
   a ticket whose reference has none is refused before any step runs.
 
-  The `denoise` step (native, miint) trims → per-prep_sample dereplicates, naming
-  each sequence by its canonical sequence_hash → SortMeRNA 16S pre-filters each
-  distinct sequence of the pool once → UCHIME chimera-filters → deblur-denoises into
-  ASVs, aligning pairs of the equal-length trimmed reads itself (no MSA), emitting
-  each ASV's canonical sequence_hash + per-prep_sample abundance.
-  `mint-features` mints a feature_idx per ASV against the shared `qiita.feature`
-  space; `amplicon_load` joins the counts to the feature map and writes the
-  DuckLake `amplicon_membership` (prep_sample_idx, processing_idx, feature_idx,
+  The `denoise` step (native, miint) trims → per-prep_sample dereplicates → SortMeRNA
+  16S pre-filters each distinct sequence of the pool once → UCHIME chimera-filters →
+  deblur-denoises into ASVs, aligning pairs of the equal-length trimmed reads itself (no
+  MSA), emitting each ASV's canonical sequence_hash + per-prep_sample abundance.
+  `mint-features` mints a feature_idx per ASV against the shared `qiita.feature` space;
+  `amplicon_load` joins the counts to the feature map and writes the DuckLake
+  `amplicon_membership` (prep_sample_idx, processing_idx, feature_idx,
   count) plus the ASV sequences themselves (`amplicon_sequence`, keyed by
   feature_idx with the bytes inline, so an ASV is never recomputed to read back);
   register-files loads them. The ASV-reference-match (e.g. GG2)

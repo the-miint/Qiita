@@ -1,7 +1,8 @@
 """Rapid 16S deblur as a native miint job: the `denoise` step of amplicon 1.2.0.
 
-Reference-agnostic. A dereplicated sequence is named by its canonical sequence_hash,
-the hash that mints its feature. SortMeRNA 16S-filters each distinct sequence of the
+Reference-agnostic. A dereplicated sequence is named by the hash of its bytes as read
+(`oriented_sequence_hash_expr`); only the ASVs take the canonical hash that mints their
+features (`_ASV_SQL`). SortMeRNA 16S-filters each distinct sequence of the
 pool once, loading the reference's index (`_sortmerna_index`), and deblur aligns pairs
 of the equal-length trimmed reads itself (miint's `deblur`, `alignment`), so there is
 no MSA step.
@@ -18,9 +19,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 from qiita_common.backend_failure import StepNoData
-from qiita_common.chunking import canonical_sequence_hash_expr
+from qiita_common.chunking import canonical_sequence_hash_expr, oriented_sequence_hash_expr
 from qiita_common.sortmerna_constants import SORTMERNA_SEED_WIN_LEN
-from qiita_common.step_log import listed, summarize
+from qiita_common.step_log import summarize
 
 from ..miint import (
     apply_duckdb_settings,
@@ -85,13 +86,13 @@ class Inputs(BaseModel):
 # since a CTE does not resolve inside one (docs/duckdb-miint.md, "Reading tables/views
 # inside table functions"); everything else is a CTE.
 
-# One row per (prep_sample, trimmed sequence) seen at least MIN_COPIES times, keyed by
-# the canonical sequence_hash that mints its feature. `uniq` holds one row per
-# sequence_hash of the pool, so SortMeRNA aligns each once however many prep_samples
-# hold it; its id column is `read_id` (docs/duckdb-miint.md, `align_sortmerna`).
+# One row per (prep_sample, trimmed sequence) seen at least MIN_COPIES times. `uniq`
+# holds one row per distinct sequence of the pool, so SortMeRNA aligns each once however
+# many prep_samples hold it; its id column is `read_id` (docs/duckdb-miint.md,
+# `align_sortmerna`).
 _DEREPLICATE_SQL = f"""
 CREATE OR REPLACE TABLE derep AS
-SELECT prep_sample_idx, {canonical_sequence_hash_expr("sequence1")} AS sequence_hash,
+SELECT prep_sample_idx, {oriented_sequence_hash_expr("sequence1")} AS sequence_hash,
        sequence1, abundance
 FROM (SELECT prep_sample_idx, sequence1[:getvariable('trim')] AS sequence1,
              count(*) AS abundance
@@ -100,17 +101,7 @@ FROM (SELECT prep_sample_idx, sequence1[:getvariable('trim')] AS sequence1,
       GROUP BY ALL
       HAVING count(*) >= {MIN_COPIES});
 CREATE OR REPLACE TABLE uniq AS
-SELECT sequence_hash AS read_id, min(sequence1) AS sequence1 FROM derep GROUP BY sequence_hash;
-"""
-
-# A sequence and its reverse complement share one canonical hash, so a prep_sample
-# holding both strands would hold two rows of one sequence_hash, and the steps after
-# denoise count one feature per (prep_sample, sequence_hash).
-_BOTH_STRANDS_SQL = """
-SELECT prep_sample_idx, count(*)
-FROM (SELECT prep_sample_idx FROM derep
-      GROUP BY prep_sample_idx, sequence_hash HAVING count(*) > 1)
-GROUP BY prep_sample_idx ORDER BY prep_sample_idx
+SELECT DISTINCT sequence_hash AS read_id, sequence1 FROM derep;
 """
 
 # 16S filter, then drop prep_samples left with too few sequences.
@@ -148,30 +139,21 @@ SELECT * FROM deblur('nonchimeric', sample_id := 'prep_sample_idx', id_col := 's
 """
 
 # What `write_outputs` reads: per-prep_sample counts, and one representative sequence
-# per ASV. deblur's id column is `read_id` (docs/duckdb-miint.md, `deblur`). A
-# prep_sample holds one row per sequence_hash (`_BOTH_STRANDS_SQL`); across prep_samples
-# a sequence and its reverse complement share a hash, so the lex-smaller is kept.
-_ASV_SQL = """
+# per ASV. deblur's id column is `read_id` (docs/duckdb-miint.md, `deblur`). A sequence
+# and its reverse complement are one feature, so the canonical hash is taken here, after
+# deblur, as 1.1.0 does: a prep_sample's two strands sum, and the lex-smaller is kept.
+_ASV_SQL = f"""
 CREATE OR REPLACE TABLE asv AS
-SELECT prep_sample_idx, read_id AS sequence_hash, abundance AS count FROM deblurred;
+SELECT prep_sample_idx, {canonical_sequence_hash_expr("sequence")} AS sequence_hash,
+       sum(abundance)::BIGINT AS count
+FROM deblurred GROUP BY prep_sample_idx, sequence_hash;
 CREATE OR REPLACE TABLE asv_seq AS
-SELECT DISTINCT ON (read_id) read_id AS sequence_hash, sequence,
+SELECT DISTINCT ON (sequence_hash) sequence_hash, sequence,
        length(sequence) AS sequence_length_bp
-FROM deblurred ORDER BY read_id, sequence;
+FROM (SELECT {canonical_sequence_hash_expr("sequence")} AS sequence_hash, sequence
+      FROM deblurred)
+ORDER BY sequence_hash, sequence;
 """
-
-
-def _require_one_strand(conn) -> None:
-    """Refuse a prep_sample holding a sequence and its reverse complement
-    (`_BOTH_STRANDS_SQL`): the reads are bad input, so a ValueError."""
-    rows = conn.execute(_BOTH_STRANDS_SQL).fetchall()
-    if rows:
-        raise ValueError(
-            f"{sum(n for _, n in rows)} trimmed sequences appear in one prep sample alongside"
-            f" their reverse complement, in {len(rows)} prep samples (prep_sample"
-            f" {listed([idx for idx, _ in rows])}), and a sequence and its reverse"
-            " complement are counted as one feature"
-        )
 
 
 def _timed(conn, sql: str, what: str) -> None:
@@ -222,7 +204,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             columns="prep_sample_idx, sequence1",
         ) as (reads_in, prep_samples_in):
             _timed(conn, _DEREPLICATE_SQL, "trim and dereplicate")
-            _require_one_strand(conn)
             derep = kept(
                 conn, "derep", f"trim and dereplicate (>={MIN_COPIES} copies)", prep_samples_in
             )
