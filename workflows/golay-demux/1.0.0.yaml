@@ -26,8 +26,11 @@ description: >
   materializing it, the runner rebuilds the roster from the pre-flight stored on
   the pool and fails the ticket (bad input) if the submitted one differs in any
   prep_sample, barcode or orientation, or if the pool stores no pre-flight to check
-  against. golay_demux fails the ticket when the index reads match the roster's
-  barcodes more often in the other orientation. `bcl_input_dir` is resolved from the
+  against. golay_demux first checks up to a fixed number of the index reads, and
+  fails the ticket (bad input) when more of them decode through the Golay cloud to a
+  roster barcode in the other orientation than in the one the ticket uses, and the
+  other orientation's count reaches a fixed minimum.
+  `bcl_input_dir` is resolved from the
   submitted run id server-side; the Golay [24,12,8] decode cloud is generated in-job
   (no vendored table / fixed path).
 
