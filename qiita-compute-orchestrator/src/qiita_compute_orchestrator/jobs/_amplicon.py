@@ -125,18 +125,20 @@ def write_outputs(conn, *, counts_out: Path, manifest_out: Path, sequences_out: 
     mint-features manifest (read_id, sequence_hash, sequence_length_bp), and
     `asv_sequences` — one row per ASV, `(sequence_hash, sequence)`, the bytes inline
     (both from `asv_seq`). An ASV is shorter than one chunk, so it is stored whole
-    rather than split and reassembled. write each to `.partial`, then rename in."""
+    rather than split and reassembled. write each to `.partial`, then rename in.
+    Unordered: no reader depends on their row order, and amplicon_load sorts what it
+    writes from them."""
     with published(counts_out, manifest_out, sequences_out) as partials:
         safe_counts, safe_manifest, safe_sequences = map(validate_parquet_path, partials)
         conn.execute(
-            f"COPY (SELECT prep_sample_idx, sequence_hash, count FROM asv "
-            f"ORDER BY prep_sample_idx, sequence_hash) TO '{safe_counts}' ({PARQUET_OPTS_TRANSFER})"
+            f"COPY (SELECT prep_sample_idx, sequence_hash, count FROM asv)"
+            f" TO '{safe_counts}' ({PARQUET_OPTS_TRANSFER})"
         )
         conn.execute(
-            f"COPY (SELECT sequence_hash AS read_id, sequence_hash, sequence_length_bp "
-            f"FROM asv_seq ORDER BY sequence_hash) TO '{safe_manifest}' ({PARQUET_OPTS_TRANSFER})"
+            f"COPY (SELECT sequence_hash AS read_id, sequence_hash, sequence_length_bp"
+            f" FROM asv_seq) TO '{safe_manifest}' ({PARQUET_OPTS_TRANSFER})"
         )
         conn.execute(
-            f"COPY (SELECT sequence_hash, sequence FROM asv_seq "
-            f"ORDER BY sequence_hash) TO '{safe_sequences}' ({PARQUET_OPTS_TRANSFER})"
+            f"COPY (SELECT sequence_hash, sequence FROM asv_seq)"
+            f" TO '{safe_sequences}' ({PARQUET_OPTS_TRANSFER})"
         )
