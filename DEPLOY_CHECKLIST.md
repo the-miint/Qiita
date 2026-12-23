@@ -47,7 +47,7 @@ _None yet._
   psql "$DATABASE_URL" -tAc "SELECT t.work_ticket_idx, t.action_id, t.state, p.sequencing_run_idx, t.sequenced_pool_idx, o.display_name FROM qiita.work_ticket t JOIN qiita.action a ON a.action_id = t.action_id AND a.version = t.action_version LEFT JOIN qiita.sequenced_pool p ON p.idx = t.sequenced_pool_idx JOIN qiita.principal o ON o.idx = t.originator_principal_idx WHERE t.action_id IN ('golay-demux','golay-demux-fastq') AND t.action_context->>'index_reads_are_rc' = 'false' AND t.created_at < a.updated_at ORDER BY t.work_ticket_idx"
   ```
 
-  Each row printed is one to act on, and the list does not shrink as they are handled: a later run still lists the `failed`, `no_data` and `cancelled` ones. For each row, by state, tell the submitter (`display_name`) to resubmit with `qiita submit-golay-demux`, the same arguments and `--index-reads-not-rc`:
+  Save the output before acting on it: a later run lists different rows, since deleting a pool removes all of its tickets and the other rows stay. For each row, by state, tell the submitter (`display_name`) to resubmit with `qiita submit-golay-demux`, the same arguments and `--index-reads-not-rc`:
   - `pending`, `queued` or `processing`: first `qiita-admin ticket cancel <work_ticket_idx>`.
   - `failed`, `no_data` or `cancelled`: resubmit only.
   - `completed`: the pool's reads were demuxed in the wrong orientation. First a system_admin runs `qiita delete-sequenced-pool --sequencing-run-idx <sequencing_run_idx> --sequenced-pool-idx <sequenced_pool_idx> --force`; the resubmit's `--preflight-blob` creates the pool again.
