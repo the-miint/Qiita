@@ -36,7 +36,7 @@ _None yet._
       --scope-target-json "{\"kind\": \"reference\", \"reference_idx\": $idx}"
   done
   ```
-  Then confirm one `sortmerna` row per reference (`GET /api/v1/reference/{reference_idx}/index`). Build them again after any miint update that changes SortMeRNA's version: a 1.2.0 denoise step refuses an index another SortMeRNA built.
+  Then confirm one `sortmerna` row per reference (`GET /api/v1/reference/{reference_idx}/index`). Build them again after any miint update that changes SortMeRNA's version: amplicon 1.2.0 refuses a ticket whose index another SortMeRNA built.
 
 ### 5. Verify
 

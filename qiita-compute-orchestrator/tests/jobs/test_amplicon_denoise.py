@@ -103,7 +103,7 @@ def test_an_index_built_by_this_sortmerna_is_loaded(sealed_index, tmp_path):
 def test_an_index_another_sortmerna_built_is_refused(sealed_index, built):
     """The refusal names the reference by name and version and says how to rebuild."""
     relpath, sums = sealed_index(42, **built)
-    with pytest.raises(ValueError, match="build-sortmerna-index") as ei:
+    with pytest.raises(ValueError, match="Ask a system_admin to run build-sortmerna-index") as ei:
         _load(relpath, sums)
     assert "reference gg 13_5" in str(ei.value)
     assert relpath not in str(ei.value)

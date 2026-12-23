@@ -160,18 +160,6 @@ def test_a_build_miint_does_not_report_as_succeeded_raises(tmp_path):
             build_sortmerna_index._run_sortmerna_build(conn, tmp_path / "r.fasta", tmp_path / "i")
 
 
-@pytest.mark.parametrize("n", [0, 2])
-def test_the_linked_sortmerna_version_needs_exactly_one_row(n):
-    """`linked_sortmerna_version` against a stand-in `miint_versions()` (a table macro)."""
-    with duckdb.connect() as conn:
-        conn.execute(
-            "CREATE MACRO miint_versions() AS TABLE"
-            f" SELECT 'sortmerna' AS library, 'v' || i AS version FROM range({n}) t(i)"
-        )
-        with pytest.raises(RuntimeError, match=f"{n} sortmerna row"):
-            _sortmerna_index.linked_sortmerna_version(conn)
-
-
 def test_an_empty_reference_refuses(stubbed, tmp_path, monkeypatch):
     empty = tmp_path / "empty.parquet"
     with duckdb.connect(":memory:") as conn:

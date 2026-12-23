@@ -44,7 +44,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from typing import TYPE_CHECKING
 
 import duckdb
-from qiita_common import krepp
+from qiita_common import krepp, sortmerna_constants
 from qiita_common.duckdb_miint import (
     miint_connect_config,
     miint_install_sql,
@@ -207,6 +207,15 @@ def linked_krepp_version() -> str:
     the two), and it changes only with a deploy, which restarts the process."""
     with connect_with_miint_staged() as conn:
         return krepp.linked_krepp_version(conn)
+
+
+@functools.cache
+def linked_sortmerna_version() -> str:
+    """The SortMeRNA linked into the staged miint
+    (`qiita_common.sortmerna_constants.linked_sortmerna_version`), read once per process
+    for the reason `linked_krepp_version` gives."""
+    with connect_with_miint_staged() as conn:
+        return sortmerna_constants.linked_sortmerna_version(conn)
 
 
 def connect_with_miint_staged() -> duckdb.DuckDBPyConnection:

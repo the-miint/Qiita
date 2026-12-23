@@ -33,6 +33,7 @@ from qiita_common.sortmerna_constants import (
     SORTMERNA_REFERENCE_LABEL_BINDING,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
+    SORTMERNA_VERSION_PARAM,
 )
 
 import qiita_control_plane.runner as _runner_pkg
@@ -42,7 +43,7 @@ from ..actions.reference import (
     ReferenceNotFound,
 )
 from ..auth.tickets import run_signed_flight_call, sign_ticket
-from ..miint import connect_with_miint_staged
+from ..miint import connect_with_miint_staged, linked_sortmerna_version
 from ..problem_list import MAX_REPORTED_IDS
 from ..repositories.reference_exclusion import resolve_excluded_features
 from ..repositories.reference_handle import reference_label
@@ -801,9 +802,10 @@ async def _resolve_sortmerna_index(
     run before the step loop when a step threads `SORTMERNA_INDEX_PATH_BINDING`. Refused
     as a SUBMISSION BAD_INPUT when the reference is not an ACTIVE `sequence_reference`,
     has no index, or its current index was built at a seed length other than
-    `SORTMERNA_SEED_WIN_LEN`. The index is not part of the processing identity: it is
-    built from the reference the identity names, and SortMeRNA finds the same reads with
-    it as without (duckdb-miint docs, "Index creation with SortMeRNA"). Measured with
+    `SORTMERNA_SEED_WIN_LEN` or by a SortMeRNA other than the staged miint's (the step
+    refuses the same at load, `_sortmerna_index.loadable_index`, which says why). The
+    index is not part of the processing identity: it is built from the reference the
+    identity names, and SortMeRNA finds the same reads with it as without. Measured with
     the miint of duckdb-miint#599 (SortMeRNA of sortmerna#2): on a pool of 181 prep_samples and
     16.2M reads, amplicon 1.2.0's denoise counted the same 56,938 (prep_sample,
     sequence_hash, count) rows with the index as with the reference's FASTA."""
@@ -815,8 +817,8 @@ async def _resolve_sortmerna_index(
     row = await current_index_by_build_ticket(pool, reference_idx, INDEX_TYPE_SORTMERNA)
     if row is None:
         raise _submission_bad_input(
-            f"reference {label} has no SortMeRNA index; build one with the"
-            " build-sortmerna-index workflow"
+            f"reference {label} has no SortMeRNA index; ask a system_admin to run"
+            " build-sortmerna-index on it"
         )
     params = json.loads(row["params"])
     missing = {
@@ -825,6 +827,7 @@ async def _resolve_sortmerna_index(
             (INDEX_BUILD_TICKET_PARAM, "the work ticket that built it"),
             (SHA256SUMS_SHA256_PARAM, "its folder's SHA256SUMS hash"),
             (SORTMERNA_SEED_WIN_LEN_PARAM, "its seed length"),
+            (SORTMERNA_VERSION_PARAM, "the SortMeRNA that built it"),
         )
         if key not in params
     }
@@ -839,12 +842,14 @@ async def _resolve_sortmerna_index(
             f"the current SortMeRNA index of reference {label} does not record"
             f" {' or '.join(missing.values())}"
         )
-    if params[SORTMERNA_SEED_WIN_LEN_PARAM] != SORTMERNA_SEED_WIN_LEN:
+    built = (params[SORTMERNA_VERSION_PARAM], params[SORTMERNA_SEED_WIN_LEN_PARAM])
+    wanted = (await asyncio.to_thread(linked_sortmerna_version), SORTMERNA_SEED_WIN_LEN)
+    if built != wanted:
         raise _submission_bad_input(
-            f"the SortMeRNA index of reference {label} was built at seed length"
-            f" {params[SORTMERNA_SEED_WIN_LEN_PARAM]}; denoise aligns at"
-            f" {SORTMERNA_SEED_WIN_LEN}. Build it again with the build-sortmerna-index"
-            " workflow."
+            f"the SortMeRNA index of reference {label} was built by SortMeRNA {built[0]}"
+            f" at seed length {built[1]}; denoise runs SortMeRNA {wanted[0]} at seed"
+            f" length {wanted[1]}. Ask a system_admin to run build-sortmerna-index on it"
+            " again."
         )
     return {
         SORTMERNA_INDEX_PATH_BINDING: row["fs_path"],

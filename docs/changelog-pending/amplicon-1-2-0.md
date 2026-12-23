@@ -6,9 +6,10 @@
   loads the filter reference's SortMeRNA index, and deblurs without MAFFT: deblur aligns
   pairs of the equal-length trimmed reads itself. The context and the outputs are
   1.1.0's. 1.2.0 runs are new processing identities, and the action sync leaves 1.1.0
-  disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA index is refused
-  before any step runs, and the step refuses an index another SortMeRNA version built;
-  either refusal says to run `build-sortmerna-index`. A prep_sample holding a sequence
+  disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA index, or whose
+  index another SortMeRNA version or seed length built, is refused before any step runs,
+  and the step checks the index again when it loads it; each refusal says to ask a
+  system_admin to run `build-sortmerna-index`. A prep_sample holding a sequence
   and its reverse complement fails the step, since the canonical hash would count them
   as one feature.
   The step asks for 12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB):

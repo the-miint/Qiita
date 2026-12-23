@@ -14,22 +14,10 @@ from qiita_common.sortmerna_constants import (
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
+    linked_sortmerna_version,
 )
 
 from ..node_cache import MANIFEST, materialize_for
-
-_SORTMERNA_VERSION_SQL = "SELECT version FROM miint_versions() WHERE library = 'sortmerna'"
-
-
-def linked_sortmerna_version(conn: duckdb.DuckDBPyConnection) -> str:
-    """The SortMeRNA linked into the miint loaded on `conn`. Raises unless
-    `miint_versions()` reports exactly one."""
-    rows = conn.execute(_SORTMERNA_VERSION_SQL).fetchall()
-    if len(rows) != 1:
-        raise RuntimeError(
-            f"the loaded miint reports {len(rows)} sortmerna row(s) in miint_versions(), expected 1"
-        )
-    return rows[0][0]
 
 
 def build_fields(conn: duckdb.DuckDBPyConnection) -> dict:
@@ -71,7 +59,7 @@ def loadable_index(
             f" {built[SORTMERNA_VERSION_PARAM]} at seed length"
             f" {built[SORTMERNA_SEED_WIN_LEN_PARAM]}; this step runs SortMeRNA"
             f" {wanted[SORTMERNA_VERSION_PARAM]} at seed length"
-            f" {wanted[SORTMERNA_SEED_WIN_LEN_PARAM]}. Build it again with the"
-            " build-sortmerna-index workflow."
+            f" {wanted[SORTMERNA_SEED_WIN_LEN_PARAM]}. Ask a system_admin to run"
+            " build-sortmerna-index on it again."
         )
     return folder / SORTMERNA_INDEX_SUBDIR

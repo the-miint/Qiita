@@ -32,6 +32,16 @@ from qiita_control_plane.runner._reference import (
 
 pytestmark = pytest.mark.db
 
+# The SortMeRNA the staged miint links, stood in for so these run without miint.
+_LINKED = "4.3.7"
+
+
+@pytest.fixture(autouse=True)
+def _linked_sortmerna(monkeypatch):
+    monkeypatch.setattr(
+        "qiita_control_plane.runner._reference.linked_sortmerna_version", lambda: _LINKED
+    )
+
 
 @pytest.fixture
 async def reference(postgres_pool, human_admin_session):
@@ -51,10 +61,12 @@ async def reference(postgres_pool, human_admin_session):
         await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", ref)
 
 
-def _params(build_ticket: int, seed_win_len: int = SORTMERNA_SEED_WIN_LEN) -> dict:
+def _params(
+    build_ticket: int, seed_win_len: int = SORTMERNA_SEED_WIN_LEN, version: str = _LINKED
+) -> dict:
     return {
         SORTMERNA_SEED_WIN_LEN_PARAM: seed_win_len,
-        SORTMERNA_VERSION_PARAM: "4.3.7",
+        SORTMERNA_VERSION_PARAM: version,
         SHA256SUMS_SHA256_PARAM: f"{build_ticket:064x}",
         INDEX_BUILD_TICKET_PARAM: build_ticket,
     }
@@ -128,7 +140,7 @@ async def test_a_reference_without_an_index_is_refused(postgres_pool, reference)
     assert f"reference {await _label(postgres_pool, reference)} has no SortMeRNA index" in (
         failure.reason
     )
-    assert "build-sortmerna-index" in failure.reason
+    assert "ask a system_admin to run build-sortmerna-index" in failure.reason
 
 
 async def test_a_current_index_at_another_seed_length_is_refused(postgres_pool, reference):
@@ -138,12 +150,33 @@ async def test_a_current_index_at_another_seed_length_is_refused(postgres_pool, 
     assert "seed length 20" in failure.reason
 
 
+async def test_a_current_index_another_sortmerna_built_is_refused(postgres_pool, reference):
+    """The staged miint's SortMeRNA is checked at submit, so a ticket on a stale index
+    fails before any step; the refusal names the reference, not the folder."""
+    await _register(postgres_pool, reference, 5)
+    await _register(postgres_pool, reference, 12, _params(12, version="4.3.6"))
+    failure = await _refusal(postgres_pool, reference)
+    assert f"reference {await _label(postgres_pool, reference)}" in failure.reason
+    assert f"built by SortMeRNA 4.3.6 at seed length {SORTMERNA_SEED_WIN_LEN}" in (failure.reason)
+    assert f"denoise runs SortMeRNA {_LINKED}" in failure.reason
+    assert "Ask a system_admin to run build-sortmerna-index" in failure.reason
+    assert _relpath(reference, 12) not in failure.reason
+
+
+async def test_a_current_index_the_staged_sortmerna_built_is_bound(postgres_pool, reference):
+    await _register(postgres_pool, reference, 5, _params(5, version="4.3.6"))
+    await _register(postgres_pool, reference, 12)
+    bound = await _resolve(postgres_pool, reference)
+    assert bound[SORTMERNA_INDEX_PATH_BINDING] == _relpath(reference, 12)
+
+
 @pytest.mark.parametrize(
     ("key", "what"),
     [
         (INDEX_BUILD_TICKET_PARAM, "the work ticket that built it"),
         (SHA256SUMS_SHA256_PARAM, "its folder's SHA256SUMS hash"),
         (SORTMERNA_SEED_WIN_LEN_PARAM, "its seed length"),
+        (SORTMERNA_VERSION_PARAM, "the SortMeRNA that built it"),
     ],
 )
 async def test_a_row_missing_a_param_is_refused_not_ranked(postgres_pool, reference, key, what):
