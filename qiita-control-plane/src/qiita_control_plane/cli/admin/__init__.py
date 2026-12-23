@@ -191,7 +191,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=TokenOrigin,
         choices=list(TokenOrigin),
         help="Revoke only these tokens; omit to revoke every token. cli: the tokens"
-        " `qiita login` / `qiita-admin login` saved (and any minted by POST /auth/pat);"
+        " `qiita login` / `qiita-admin login` saved, the token the web sign-in page"
+        " shows to save to ~/.qiita/token, and any minted by POST /auth/pat;"
         " browser: web sign-ins; service: a service account's tokens",
     )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)

@@ -14,11 +14,11 @@ COMMENT ON COLUMN qiita.api_token.origin IS
 
 -- The origin a token gets when nothing names one, from the kind of principal
 -- that holds it: a service account's token is `service`, a user's is `cli`
--- (the only user tokens minted before this column existed were command-line
--- tokens; the browser sign-in of that time showed its token for the user to
--- save to the CLI's token file). A principal that is neither has no origin to
--- assign, so this raises instead of guessing one. The fill trigger and the
--- backfill below both use it.
+-- (every user token a route mints is a `cli` one: `qiita login`'s and
+-- `qiita-admin login`'s, the one the web sign-in page shows to save to
+-- ~/.qiita/token, and POST /auth/pat's; no route mints a `browser` token).
+-- A principal that is neither has no origin to assign, so this raises
+-- instead of guessing one. The fill trigger and the backfill below both use it.
 CREATE FUNCTION qiita.api_token_origin_for_principal(p_principal_idx BIGINT)
 RETURNS TEXT AS $$
 BEGIN
@@ -34,9 +34,11 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql STABLE;
 
--- Migrations run before the restart, and the code running in between inserts
--- tokens without an origin. This fills it, so those inserts succeed under the
--- NOT NULL below.
+-- Fills `origin` on an insert from code that predates the column: the old code
+-- still running between `make migrate` and the restart inserts tokens without
+-- one, which the NOT NULL below would refuse. A later migration drops this
+-- trigger and its function once no such code runs; an insert without `origin`
+-- then fails on the NOT NULL.
 CREATE FUNCTION qiita.tg_api_token_fill_origin() RETURNS trigger AS $$
 BEGIN
     IF NEW.origin IS NULL THEN
