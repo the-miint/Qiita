@@ -19,6 +19,7 @@ from qiita_common.sortmerna_constants import (
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
 )
+from qiita_common.step_log import listed
 
 from qiita_compute_orchestrator import node_cache
 from qiita_compute_orchestrator.jobs import (
@@ -164,9 +165,18 @@ def test_a_prep_sample_holding_a_sequence_and_its_reverse_complement_is_refused(
     with pytest.raises(
         ValueError,
         match=r"1 trimmed sequences appear in one prep sample alongside their reverse"
-        r" complement \(in 1 prep samples\)",
+        r" complement, in 1 prep samples \(prep_sample 1\)",
     ):
         amplicon_denoise._require_one_strand(_both_strands())
+
+
+def test_the_both_strands_refusal_caps_the_prep_samples_it_names():
+    pairs = [(s, seq) for s in range(1, 26) for seq in ("ACGG", "CCGT") for _ in (0, 1)]
+    with pytest.raises(ValueError) as ei:
+        amplicon_denoise._require_one_strand(_derep(pairs))
+    assert "25 trimmed sequences" in str(ei.value)
+    assert f"(prep_sample {listed(list(range(1, 26)))})" in str(ei.value)
+    assert "(5 more)" in str(ei.value)
 
 
 async def test_the_dispatcher_reports_both_strands_as_bad_input(monkeypatch, tmp_path):

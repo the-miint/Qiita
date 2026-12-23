@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from qiita_common.backend_failure import StepNoData
 from qiita_common.chunking import canonical_sequence_hash_expr
 from qiita_common.sortmerna_constants import SORTMERNA_SEED_WIN_LEN
-from qiita_common.step_log import summarize
+from qiita_common.step_log import listed, summarize
 
 from ..miint import apply_duckdb_settings, duckdb_tmp_dir, open_miint_conn
 from ._amplicon import (
@@ -94,9 +94,10 @@ SELECT sequence_hash AS read_id, min(sequence1) AS sequence1 FROM derep GROUP BY
 # holding both strands would hold two rows of one sequence_hash, and the steps after
 # denoise count one feature per (prep_sample, sequence_hash).
 _BOTH_STRANDS_SQL = """
-SELECT count(*), count(DISTINCT prep_sample_idx)
+SELECT prep_sample_idx, count(*)
 FROM (SELECT prep_sample_idx FROM derep
       GROUP BY prep_sample_idx, sequence_hash HAVING count(*) > 1)
+GROUP BY prep_sample_idx ORDER BY prep_sample_idx
 """
 
 # 16S filter, then drop prep_samples left with too few sequences.
@@ -150,12 +151,13 @@ FROM deblurred ORDER BY read_id, sequence;
 def _require_one_strand(conn) -> None:
     """Refuse a prep_sample holding a sequence and its reverse complement
     (`_BOTH_STRANDS_SQL`): the reads are bad input, so a ValueError."""
-    sequences, prep_samples = conn.execute(_BOTH_STRANDS_SQL).fetchone()
-    if sequences:
+    rows = conn.execute(_BOTH_STRANDS_SQL).fetchall()
+    if rows:
         raise ValueError(
-            f"{sequences} trimmed sequences appear in one prep sample alongside their"
-            f" reverse complement (in {prep_samples} prep samples), and a sequence and its"
-            " reverse complement are counted as one feature"
+            f"{sum(n for _, n in rows)} trimmed sequences appear in one prep sample alongside"
+            f" their reverse complement, in {len(rows)} prep samples (prep_sample"
+            f" {listed([idx for idx, _ in rows])}), and a sequence and its reverse"
+            " complement are counted as one feature"
         )
 
 

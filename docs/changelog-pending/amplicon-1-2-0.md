@@ -9,9 +9,10 @@
   disabled once 1.2.0 loads. A ticket whose reference has no SortMeRNA index, or whose
   index another SortMeRNA version or seed length built, is refused before any step runs,
   and the step checks the index again when it loads it; each refusal says to ask a
-  system_admin to run `build-sortmerna-index`. A prep_sample holding a sequence
-  and its reverse complement fails the step, since the canonical hash would count them
-  as one feature.
+  system_admin to run `build-sortmerna-index`. For now, a prep_sample holding a
+  sequence and its reverse complement fails the step, which names the prep_samples,
+  since the canonical hash would count them as one feature; how such reads should be
+  counted is open for maintainer input.
   The step asks for 12 GB rather than 1.1.0's 64 GB (ceiling 48 GB rather than 128 GB):
   on a pool of 16.2M reads it ran in 19 s and peaked at 1.4 GB, against 342 s and 2.3 GB
   for 1.1.0's denoise.
