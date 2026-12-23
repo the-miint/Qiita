@@ -1,11 +1,11 @@
 """Rapid 16S deblur as a native miint job: the `denoise` step of amplicon 1.2.0.
 
-Reference-agnostic. A dereplicated sequence is named by the hash of its bytes as read
-(`oriented_sequence_hash_expr`); only the ASVs take the canonical hash that mints their
-features (`_ASV_SQL`). SortMeRNA 16S-filters each distinct sequence of the
-pool once, loading the reference's index (`_sortmerna_index`), and deblur aligns pairs
-of the equal-length trimmed reads itself (miint's `deblur`, `alignment`), so there is
-no MSA step.
+Reference-agnostic. A dereplicated sequence is named by the hash of the upper-cased
+sequence on the strand it was read (`oriented_sequence_hash_expr`); only the ASVs take
+the canonical hash that mints their features (`_ASV_SQL`). SortMeRNA 16S-filters each
+distinct sequence of the pool once, loading the reference's index (`_sortmerna_index`),
+and deblur aligns pairs of the equal-length trimmed reads itself (miint's `deblur`,
+`alignment`), so there is no MSA step.
 
 Outputs are those that `_amplicon.write_outputs` writes, which the steps after denoise
 read.

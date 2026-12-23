@@ -127,7 +127,7 @@ def _build_processing_params(
     # here, and primer is hashed ONLY when orienting — otherwise it's a no-op knob
     # (`_set_session_vars` ignores it) and an omitted-vs-explicit primer must not
     # split the identity. The SortMeRNA index is not here: it is a cache of the
-    # reference, and the output is the same with it as with the reference's FASTA.
+    # reference (`align_sortmerna` in docs/duckdb-miint.md).
     if bound.get(TRIM_BINDING) is not None:
         orient = bool(bound.get(ORIENT_PRIMER_BINDING))
         candidates[TRIM_BINDING] = bound.get(TRIM_BINDING)
