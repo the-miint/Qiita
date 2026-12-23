@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 # The folder's index directory, as `save_sortmerna_index` writes it: it holds the
-# reference FASTA too, so a load names only the directory.
+# reference FASTA too (duckdb-miint#599), so a load names only the directory.
 SORTMERNA_INDEX_SUBDIR = "idx"
 # SortMeRNA's default seed window length, passed to both the build and the alignment.
 SORTMERNA_SEED_WIN_LEN = 18

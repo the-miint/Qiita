@@ -24,9 +24,9 @@ see [`getting-started.md`](getting-started.md).
 - That reference's SortMeRNA index, built by a system_admin:
   `qiita ticket submit --action-id build-sortmerna-index --action-version 1.0.0
   --scope-target-json '{"kind": "reference", "reference": {"name": "<name>", "version": "<version>"}}'`.
-  An amplicon ticket whose reference has none is refused, and denoise refuses an index
-  another SortMeRNA version built; build it again after a miint update that changes
-  SortMeRNA's version.
+  An amplicon ticket is refused at submit when its reference has no index, or has an
+  index that another SortMeRNA version or seed length built; build it again after a
+  miint update that changes SortMeRNA's version.
 - _(TODO)_ For the derived ASV-reference-match feature table: the reference (e.g. GG2)
   loaded so its `reference_membership` can be intersected with the ASV features.
   **The feature-table reader itself is not part of these workflows** — see the

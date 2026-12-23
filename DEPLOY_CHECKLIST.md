@@ -27,12 +27,12 @@ _None yet._
 
 ### 4. Deploy
 
-- `[admin]` (#1122) **The staged miint must be a build with the-miint/duckdb-miint#599 merged** (which links the SortMeRNA of the-miint/sortmerna#2): it exposes `save_sortmerna_index` (copying the FASTA into the index directory), `align_sortmerna_rrna(…, index := …)` and `deblur(…, alignment := …)`. The redeploy stages miint from the team mirror, so the mirror must carry such a build; the Verify section's `miint-amplicon-1-2-fns` readiness row confirms it. The action sync enables `amplicon` 1.2.0 and disables 1.1.0, and neither `build-sortmerna-index` nor a 1.2.0 denoise step runs on a miint without them.
-- `[operator]` (#1122) **Before the restart, let amplicon 1.1.0 tickets finish.** The action sync disables 1.1.0, and a 1.1.0 ticket still pending, queued or processing then, or one that fails, cannot be redriven. Wait until this prints 0:
+- `[operator]` (#1122) **Before starting `sudo make redeploy`, let amplicon 1.1.0 tickets finish.** The redeploy runs the migration, the deploy and the restart in one go, so the wait comes before it. The restart's action sync disables 1.1.0, and a 1.1.0 ticket still pending, queued or processing then, or one that fails, cannot be redriven. New 1.1.0 tickets can still be submitted while you wait, so run this right before starting the redeploy, and start it only when it prints 0:
   ```
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
       "SELECT count(*) FROM qiita.work_ticket WHERE action_id = 'amplicon' AND action_version = '1.1.0' AND state IN ('pending', 'queued', 'processing')"
   ```
+- `[admin]` (#1122) **The staged miint must be a build with the-miint/duckdb-miint#599 merged** (which links the SortMeRNA of the-miint/sortmerna#2): it exposes `save_sortmerna_index` (copying the FASTA into the index directory), `align_sortmerna_rrna(…, index := …)` and `deblur(…, alignment := …)`. The redeploy stages miint from the team mirror, so the mirror must carry such a build; the Verify section's `miint-amplicon-1-2-fns` readiness row confirms it. The action sync enables `amplicon` 1.2.0 and disables 1.1.0, and neither `build-sortmerna-index` nor a 1.2.0 denoise step runs on a miint without them.
 - `[operator]` (#1122) **Right after the restart, build the SortMeRNA index of each reference that amplicon tickets name.** 1.1.0 is disabled from the restart, and 1.2.0 refuses a ticket whose reference has no index, so amplicon runs are refused until the builds complete (the build step's resources in `workflows/build-sortmerna-index/1.0.0.yaml` give a measured build time). With `DATABASE_URL` in the shell (see `docs/runbooks/redeploy.md`), submit one build per reference:
   ```
   for idx in $(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
