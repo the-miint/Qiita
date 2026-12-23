@@ -4920,6 +4920,93 @@ async def test_build_sortmerna_index_refuses_its_reference_before_any_step(
         )
 
 
+_AMPLICON_INDEX_STEPS = [
+    {
+        "step": "denoise",
+        "step_type": "singleton",
+        "module": "qiita_compute_orchestrator.jobs.amplicon_denoise",
+        "params": {
+            "trim": "trim",
+            "sortmerna_index_path": "sortmerna_index_path",
+            "sortmerna_index_sums_sha256": "sortmerna_index_sums_sha256",
+            "sortmerna_reference_label": "sortmerna_reference_label",
+        },
+        "outputs": ["asv_counts", "manifest", "asv_sequences"],
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    },
+]
+
+
+async def test_amplicon_refuses_a_reference_without_a_sortmerna_index_before_any_step(
+    postgres_pool, reference_idx, human_admin_session, tmp_path
+):
+    """A pool ticket whose denoise step loads the SortMeRNA index, on an ACTIVE
+    reference with none, fails at submission, and no step is dispatched."""
+    await postgres_pool.execute(
+        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+    )
+    owner = human_admin_session["principal_idx"]
+    version = f"runner-test-{uuid.uuid4()}"
+    await postgres_pool.execute(
+        "INSERT INTO qiita.action ("
+        "  action_id, version, target_kind, scopes, audience,"
+        "  context_schema, steps, cpu_ceiling, mem_ceiling_gb, walltime_ceiling"
+        ") VALUES ('amplicon', $1, 'sequenced_pool', $2::text[], $3::jsonb,"
+        "  '{}'::jsonb, $4::jsonb, 1, 1, '1 minute')",
+        version,
+        [],
+        json.dumps({"service": False, "human_roles": ["user"]}),
+        json.dumps(_AMPLICON_INDEX_STEPS),
+    )
+    run_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        f"runner-test-{uuid.uuid4()}",
+        owner,
+    )
+    pool_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.sequenced_pool (sequencing_run_idx, created_by_idx)"
+        " VALUES ($1, $2) RETURNING idx",
+        run_idx,
+        owner,
+    )
+    wt_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket ("
+        "  action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, sequenced_pool_idx, action_context"
+        ") VALUES ('amplicon', $1, $2, 'sequenced_pool', $3, $4::jsonb)"
+        " RETURNING work_ticket_idx",
+        version,
+        owner,
+        pool_idx,
+        json.dumps({"sortmerna_reference_idx": reference_idx, "trim": 150}),
+    )
+    backend = FakeBackendClient()
+    try:
+        with pytest.raises(BackendFailure, match="has no SortMeRNA index"):
+            await _run(wt_idx, postgres_pool, backend, tmp_path / "ws")
+        row = await postgres_pool.fetchrow(
+            "SELECT state, failure_stage, failure_reason"
+            " FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            wt_idx,
+        )
+        assert (row["state"], row["failure_stage"]) == (
+            WorkTicketState.FAILED,
+            WorkTicketFailureStage.SUBMISSION,
+        )
+        assert "has no SortMeRNA index" in row["failure_reason"]
+        assert backend.calls == []
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
+        )
+        await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
+        await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.action WHERE action_id = 'amplicon' AND version = $1", version
+        )
+
+
 async def test_resolve_qc_adapters_empty_set(postgres_pool, reference_idx, tmp_path, monkeypatch):
     """An adapter reference that DoGets zero sequences is a misconfiguration →
     BAD_INPUT, and no partial adapters.parquet is left behind."""
