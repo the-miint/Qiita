@@ -7,9 +7,8 @@ folder's `SORTMERNA_INDEX_SUBDIR`. The folder (`derived_store.sortmerna_index_re
 is sealed (`node_cache.seal`) with what `_sortmerna_index.build_fields` records, written
 beside its final path and renamed onto it once whole, and made read-only.
 
-An index is built on the platform that loads it (duckdb-miint's docs/alignment_reference.md,
-`save_sortmerna_index`, says why): this job runs on the compute nodes, as the denoise
-step does.
+An index is built on the platform that loads it (duckdb-miint#599,
+`save_sortmerna_index`): this job runs on the compute nodes, as the denoise step does.
 """
 
 from __future__ import annotations
