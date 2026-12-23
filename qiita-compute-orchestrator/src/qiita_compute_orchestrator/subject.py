@@ -3,8 +3,7 @@ subject table.
 
 One row per feature: the whole reference sequence reassembled from its chunks, as a
 TABLE, since a miint function reads its input by table name on a separate bind/execute
-connection. Every index builder stages its subject here, so their subjects are
-byte-identical.
+connection. Builders that stage their subject here get byte-identical subjects.
 
 Lives OUTSIDE `jobs/` on purpose: the boot scan (`scan_native_jobs`) validates
 every non-dunder module under `jobs/` as a native job (exactly `Inputs` +
