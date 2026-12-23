@@ -42,7 +42,7 @@ from ..miint import (
 )
 from ..node_cache import default_threads, make_read_only, seal
 from ..publish import published
-from ._sortmerna_index import build_fields, recorded_build
+from ._sortmerna_index import build_fields, build_mismatch
 
 YAML_STEP_NAME = "build_sortmerna_index"
 
@@ -74,11 +74,11 @@ def _sealed_earlier(folder: Path, fields: dict, threads: int) -> str:
     """The SHA256SUMS hash of the folder an earlier attempt of this ticket sealed, which
     register-index may already have recorded, so it is kept rather than rebuilt. Sealing
     it again hashes every file, and raises if one changed."""
-    built = recorded_build(folder, fields)
-    if built is not None:
+    mismatch = build_mismatch(folder, fields)
+    if mismatch is not None:
         raise ValueError(
-            f"an earlier attempt of this ticket built its SortMeRNA index with {built};"
-            f" this attempt's miint has {fields}. Submit a new build-sortmerna-index ticket."
+            f"the SortMeRNA index an earlier attempt of this ticket sealed was {mismatch}."
+            " Submit a new build-sortmerna-index ticket."
         )
     sums_sha256, _ = seal(folder, fields, threads=threads)
     return sums_sha256

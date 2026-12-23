@@ -15,6 +15,7 @@ from qiita_common.sortmerna_constants import (
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
     linked_sortmerna_version,
+    sortmerna_build_mismatch,
 )
 
 from ..node_cache import MANIFEST, materialize_for
@@ -29,12 +30,10 @@ def build_fields(conn: duckdb.DuckDBPyConnection) -> dict:
     }
 
 
-def recorded_build(folder: Path, wanted: dict) -> dict | None:
-    """What the manifest of `folder` records of each key of `wanted`, or None when it
-    records `wanted` exactly."""
-    manifest = json.loads((folder / MANIFEST).read_text())
-    built = {key: manifest.get(key) for key in wanted}
-    return None if built == wanted else built
+def build_mismatch(folder: Path, wanted: dict) -> str | None:
+    """`sortmerna_build_mismatch` of what the manifest of `folder` records against
+    `wanted`."""
+    return sortmerna_build_mismatch(json.loads((folder / MANIFEST).read_text()), wanted)
 
 
 def loadable_index(
@@ -51,15 +50,10 @@ def loadable_index(
     folder = materialize_for(
         index_path, index_sums_sha256, what=f"the SortMeRNA index of reference {reference}"
     )
-    wanted = build_fields(conn)
-    built = recorded_build(folder, wanted)
-    if built is not None:
+    mismatch = build_mismatch(folder, build_fields(conn))
+    if mismatch is not None:
         raise ValueError(
-            f"the SortMeRNA index of reference {reference} was built by SortMeRNA"
-            f" {built[SORTMERNA_VERSION_PARAM]} at seed length"
-            f" {built[SORTMERNA_SEED_WIN_LEN_PARAM]}; this step runs SortMeRNA"
-            f" {wanted[SORTMERNA_VERSION_PARAM]} at seed length"
-            f" {wanted[SORTMERNA_SEED_WIN_LEN_PARAM]}. Ask a system_admin to run"
-            " build-sortmerna-index on it again."
+            f"the SortMeRNA index of reference {reference} was {mismatch}. Ask a"
+            " system_admin to run build-sortmerna-index on it again."
         )
     return folder / SORTMERNA_INDEX_SUBDIR

@@ -158,7 +158,7 @@ async def test_a_current_index_another_sortmerna_built_is_refused(postgres_pool,
     failure = await _refusal(postgres_pool, reference)
     assert f"reference {await _label(postgres_pool, reference)}" in failure.reason
     assert f"built by SortMeRNA 4.3.6 at seed length {SORTMERNA_SEED_WIN_LEN}" in (failure.reason)
-    assert f"denoise runs SortMeRNA {_LINKED}" in failure.reason
+    assert f"runs SortMeRNA {_LINKED}" in failure.reason
     assert "Ask a system_admin to run build-sortmerna-index" in failure.reason
     assert _relpath(reference, 12) not in failure.reason
 

@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import duckdb
 
 # The folder's index directory, as `save_sortmerna_index` writes it: it holds the
@@ -34,6 +36,21 @@ SORTMERNA_INDEX_META_BINDING = "sortmerna_index_meta"
 # (`INDEX_BUILD_TICKET_PARAM`).
 SORTMERNA_SEED_WIN_LEN_PARAM = "seed_win_len"
 SORTMERNA_VERSION_PARAM = "sortmerna_version"
+
+
+def sortmerna_build_mismatch(built: Mapping, wanted: Mapping) -> str | None:
+    """None when `built` (what an index records of its build) records the SortMeRNA
+    version and seed length of `wanted`; otherwise what differs, as a clause a refusal
+    completes ("the SortMeRNA index of … was <clause>")."""
+    keys = (SORTMERNA_VERSION_PARAM, SORTMERNA_SEED_WIN_LEN_PARAM)
+    if all(built.get(key) == wanted[key] for key in keys):
+        return None
+    return (
+        f"built by SortMeRNA {built.get(SORTMERNA_VERSION_PARAM)} at seed length"
+        f" {built.get(SORTMERNA_SEED_WIN_LEN_PARAM)}; the loaded miint runs SortMeRNA"
+        f" {wanted[SORTMERNA_VERSION_PARAM]} at seed length"
+        f" {wanted[SORTMERNA_SEED_WIN_LEN_PARAM]}"
+    )
 
 
 _SORTMERNA_VERSION_SQL = "SELECT version FROM miint_versions() WHERE library = 'sortmerna'"

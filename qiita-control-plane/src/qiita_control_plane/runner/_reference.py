@@ -34,6 +34,7 @@ from qiita_common.sortmerna_constants import (
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
+    sortmerna_build_mismatch,
 )
 
 import qiita_control_plane.runner as _runner_pkg
@@ -799,16 +800,10 @@ async def _resolve_sortmerna_index(
     (`current_index_by_build_ticket`) for a step that loads it: its folder, its
     SHA256SUMS hash and the reference's label.
 
-    run before the step loop when a step threads `SORTMERNA_INDEX_PATH_BINDING`. Refused
-    as a SUBMISSION BAD_INPUT when the reference is not an ACTIVE `sequence_reference`,
-    has no index, or its current index was built at a seed length other than
-    `SORTMERNA_SEED_WIN_LEN` or by a SortMeRNA other than the staged miint's (the step
-    refuses the same at load, `_sortmerna_index.loadable_index`, which says why). The
-    index is not part of the processing identity: it is built from the reference the
-    identity names, and SortMeRNA finds the same reads with it as without. Measured with
-    the miint of duckdb-miint#599 (SortMeRNA of sortmerna#2): on a pool of 181 prep_samples and
-    16.2M reads, amplicon 1.2.0's denoise counted the same 56,938 (prep_sample,
-    sequence_hash, count) rows with the index as with the reference's FASTA."""
+    Refused as a SUBMISSION BAD_INPUT when the reference is not an ACTIVE
+    `sequence_reference`, has no index, or its current index was built by another
+    SortMeRNA or at another seed length than the staged miint's (see
+    `_sortmerna_index.loadable_index`)."""
     reference_idx = action_context.get(SORTMERNA_REFERENCE_IDX_BINDING)
     if reference_idx is None:
         raise _submission_bad_input("amplicon requires sortmerna_reference_idx")
@@ -842,14 +837,14 @@ async def _resolve_sortmerna_index(
             f"the current SortMeRNA index of reference {label} does not record"
             f" {' or '.join(missing.values())}"
         )
-    built = (params[SORTMERNA_VERSION_PARAM], params[SORTMERNA_SEED_WIN_LEN_PARAM])
-    wanted = (await asyncio.to_thread(linked_sortmerna_version), SORTMERNA_SEED_WIN_LEN)
-    if built != wanted:
+    wanted = {
+        SORTMERNA_VERSION_PARAM: await asyncio.to_thread(linked_sortmerna_version),
+        SORTMERNA_SEED_WIN_LEN_PARAM: SORTMERNA_SEED_WIN_LEN,
+    }
+    if (mismatch := sortmerna_build_mismatch(params, wanted)) is not None:
         raise _submission_bad_input(
-            f"the SortMeRNA index of reference {label} was built by SortMeRNA {built[0]}"
-            f" at seed length {built[1]}; denoise runs SortMeRNA {wanted[0]} at seed"
-            f" length {wanted[1]}. Ask a system_admin to run build-sortmerna-index on it"
-            " again."
+            f"the SortMeRNA index of reference {label} was {mismatch}. Ask a system_admin"
+            " to run build-sortmerna-index on it again."
         )
     return {
         SORTMERNA_INDEX_PATH_BINDING: row["fs_path"],
