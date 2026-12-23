@@ -351,6 +351,7 @@ def test_golay_demux_cpu_pins_duckdb_threads(workflow):
     ("workflow", "field"),
     [
         ("golay-demux", "golay_error_threshold"),
+        ("golay-demux", "index_reads_are_rc"),
         ("golay-demux-fastq", "golay_error_threshold"),
         ("golay-demux-fastq", "index_reads_are_rc"),
     ],
@@ -372,6 +373,21 @@ def test_golay_demux_param_default_matches_the_job(workflow, field):
         assert declared == job_default, (
             f"{yaml_path.relative_to(_REPO_ROOT)} declares {field} default "
             f"{declared!r} but golay_demux.Inputs' default is {job_default!r}"
+        )
+
+
+@pytest.mark.parametrize("workflow", ["golay-demux", "golay-demux-fastq"])
+def test_golay_demux_step_maps_index_reads_are_rc(workflow):
+    """Every version's `golay_demux` step passes the context's `index_reads_are_rc` to
+    the job: a schema field the step does not map is accepted and then ignored, and the
+    job reverse-complements every index read."""
+    yaml_paths = sorted(_WORKFLOWS_DIR.glob(f"{workflow}/*.yaml"))
+    assert yaml_paths, f"no workflow YAML under workflows/{workflow}/"
+    for yaml_path in yaml_paths:
+        data = yaml.safe_load(yaml_path.read_text())
+        (step,) = [s for s in data["steps"] if s.get("step") == "golay_demux"]
+        assert step.get("params", {}).get("index_reads_are_rc") == "index_reads_are_rc", (
+            f"{yaml_path.relative_to(_REPO_ROOT)}: golay_demux does not map index_reads_are_rc"
         )
 
 

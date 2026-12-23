@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from qiita_common.actions import GOLAY_DEMUX_FASTQ_ACTION_ID
+from qiita_common.actions import GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_FASTQ_ACTION_ID
 from qiita_common.auth_constants import SystemRole
 
 from qiita_control_plane.cli import _common
@@ -375,6 +375,7 @@ def test_submit_golay_demux_fastq_mode_submits_golay_demux_fastq(
         "index_reads_path": _FASTQ["--index-reads"],
         "forward_reads_path": _FASTQ["--forward-reads"],
         "reverse_reads_path": _FASTQ["--reverse-reads"],
+        "index_reads_are_rc": True,
     }
     assert len(ctx["barcode_map"]) == 181
 
@@ -391,8 +392,7 @@ def test_submit_golay_demux_fastq_mode_index_reads_not_rc(
     monkeypatch, build_amplicon_preflight, capsys
 ):
     """--index-reads-not-rc sets the ticket's index_reads_are_rc to false and the
-    answer echoes it; without the flag the context leaves the key to the job's
-    default and the answer reports true."""
+    answer echoes it; without the flag the ticket says true, and so does the answer."""
     captured: dict = {}
     _stub_submit_flow(monkeypatch, captured)
     assert main(_fastq_argv(build_amplicon_preflight()) + ["--index-reads-not-rc"]) == 0
@@ -402,22 +402,22 @@ def test_submit_golay_demux_fastq_mode_index_reads_not_rc(
     captured = {}
     _stub_submit_flow(monkeypatch, captured)
     assert main(_fastq_argv(build_amplicon_preflight())) == 0
-    assert "index_reads_are_rc" not in _golay_ticket_body(captured)["action_context"]
+    assert _golay_ticket_body(captured)["action_context"]["index_reads_are_rc"] is True
     assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is True
 
 
-def test_submit_golay_demux_refuses_index_reads_not_rc_without_index_reads(
+def test_submit_golay_demux_index_reads_not_rc_in_run_folder_mode(
     monkeypatch, build_amplicon_preflight, capsys
 ):
-    """--index-reads-not-rc is FASTQ mode only: a run-folder submission refuses it
-    before any network call."""
+    """--index-reads-not-rc applies to a run-folder submission too: its golay-demux
+    ticket carries index_reads_are_rc false and the answer echoes it."""
     captured: dict = {}
     _stub_submit_flow(monkeypatch, captured)
-    with pytest.raises(SystemExit) as exc:
-        main(_golay_argv(build_amplicon_preflight(), "--index-reads-not-rc"))
-    assert exc.value.code == 2
-    assert "--index-reads-not-rc requires --index-reads" in capsys.readouterr().err
-    assert captured["requests"] == []
+    assert main(_golay_argv(build_amplicon_preflight(), "--index-reads-not-rc")) == 0
+    body = _golay_ticket_body(captured)
+    assert body["action_id"] == GOLAY_DEMUX_ACTION_ID
+    assert body["action_context"]["index_reads_are_rc"] is False
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is False
 
 
 def test_submit_golay_demux_sends_the_explicit_pool_idx(monkeypatch, build_amplicon_preflight):

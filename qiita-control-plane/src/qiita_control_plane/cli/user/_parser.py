@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from qiita_common.actions import GOLAY_INDEX_READS_FLAG, GOLAY_INDEX_READS_NOT_RC_FLAG
+from qiita_common.actions import GOLAY_INDEX_READS_NOT_RC_FLAG
 from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_PARAMETER
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
@@ -3085,6 +3085,18 @@ def _build_parser() -> argparse.ArgumentParser:
             " Qiita. system_admin only. Omitted: a new pool's idx is minted."
         ),
     )
+    p_submit_golay.add_argument(
+        GOLAY_INDEX_READS_NOT_RC_FLAG,
+        action="store_true",
+        help=(
+            "The run's index reads are the Golay codeword itself, not its reverse"
+            " complement, so the demux matches each one as read instead of"
+            " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
+            " Some legacy Qiita runs read the index this way; the demux refuses a run"
+            " submitted in the wrong orientation and says which way to resubmit."
+            " Omitted: index reads are reverse-complemented."
+        ),
+    )
     fastq = p_submit_golay.add_argument_group(
         "FASTQ mode",
         "For a run whose multiplexed FASTQs already exist and that has no BCL folder"
@@ -3093,9 +3105,7 @@ def _build_parser() -> argparse.ArgumentParser:
         " golay-demux-fastq. The paths are absolute host paths, inside the directories"
         " that the deploy allows ingest from (PATH_INGEST_ROOTS).",
     )
-    fastq.add_argument(
-        GOLAY_INDEX_READS_FLAG, default=None, help="The Golay index-read (I1) FASTQ."
-    )
+    fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
     fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
     fastq.add_argument(
         "--reverse-reads", default=None, help="The reverse-read (R2) FASTQ, if the run has one."
@@ -3104,17 +3114,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "--instrument-model",
         default=None,
         help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
-    )
-    fastq.add_argument(
-        GOLAY_INDEX_READS_NOT_RC_FLAG,
-        action="store_true",
-        help=(
-            "The run's index reads are the Golay codeword itself, not its reverse"
-            " complement, so the demux matches each one as read instead of"
-            " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
-            " Some legacy Qiita runs read the index this way. Omitted: index reads are"
-            " reverse-complemented."
-        ),
     )
     _add_follow_on_args(p_submit_golay)
     p_submit_golay.set_defaults(handler=_handle_submit_golay_demux)

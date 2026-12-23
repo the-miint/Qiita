@@ -31,7 +31,6 @@ from pydantic import BaseModel, model_validator
 from qiita_common.actions import (
     GOLAY_INDEX_READS_ARE_RC_DEFAULT,
     GOLAY_INDEX_READS_ARE_RC_KEY,
-    GOLAY_INDEX_READS_FLAG,
     GOLAY_INDEX_READS_NOT_RC_FLAG,
 )
 from qiita_common.api_paths import compute_reads_staging_path
@@ -140,11 +139,17 @@ _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 # runs, one in each orientation, exact matches to the run's roster were 139,763 against
 # 1 and 77,792 against 3 (2026-12-16). On the first 3,000,000 I1 records of one of them
 # (distinct reads; this job's `apply_duckdb_settings`, so `preserve_insertion_order`
-# off, at 8 threads and `memory_limit` 2 GB; DuckDB 2.0.0, macOS, 2026-12-22), with a
-# roster in the wrong orientation, the check counted 3 against 685,350 in each of five
-# runs, taking 0.31-0.34 s; with the head ordered by `sequence_index` it gave the same
-# counts in 1.02-1.09 s, so the head is unordered.
+# off, at 8 threads and `memory_limit` 2 GB; DuckDB 2.0.0, macOS, 2026-12-22), exact
+# matches with a roster in the wrong orientation were 3 against 685,350 in each of five
+# runs, taking 0.31-0.34 s; with the head ordered by `sequence_index` the same counts
+# took 1.02-1.09 s, so the head is unordered. Counted through `golay_codes` at the
+# default threshold, as the check does (2026-12-23), the same reads gave 728,728 in
+# codeword orientation against 25,529, in each of three runs, in 0.27-0.29 s.
 _ORIENTATION_CHECK_READS = 1_000_000
+# Exact matches in the other orientation below which the check does not refuse, so a
+# few stray reads cannot fail a small pool; a choice, not a measured threshold. Every
+# run measured above is far from it on both sides.
+_ORIENTATION_REFUSAL_MIN_MATCHES = 100
 
 
 def _golay_codeword(message: int) -> int:
@@ -360,11 +365,7 @@ def _run_demux(
             f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
             f"AS index_read FROM read_fastx('{i1}')"
         )
-        _check_index_orientation(
-            conn,
-            index_reads_are_rc=inputs.index_reads_are_rc,
-            fastq_mode=inputs.convert_dir is None,
-        )
+        _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
         # per-record R1(+R2), keyed by record order (matches I1's order).
         conn.execute(
             "CREATE OR REPLACE VIEW fr_reads AS "
@@ -399,42 +400,36 @@ def _run_demux(
     return sorted((idx, rows) for idx, (_, rows) in split.items())
 
 
-def _check_index_orientation(conn, *, index_reads_are_rc: bool, fastq_mode: bool) -> None:
+def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
     """Refuse a run whose index reads match the roster's barcodes more often in the
     other orientation.
 
-    Counts, over up to `_ORIENTATION_CHECK_READS` index reads, those equal to a
-    roster barcode as the demux will match them (`idx_reads.index_read`) and those
-    equal to one once reverse-complemented. A wrong orientation does not otherwise
-    fail: most reads decode to no barcode, and the few within the correctable
-    distance of another prep_sample's barcode are assigned to it. A run with no exact
-    match either way passes, and ends `no_data` if nothing is assigned.
-
-    The refusal names what to resubmit with: in FASTQ mode (`golay-demux-fastq`), the
-    `qiita submit-golay-demux` flag; from a bcl_convert output (`golay-demux`), which
-    always reverse-complements the index read, the FASTQ-mode submission."""
+    Counts, over up to `_ORIENTATION_CHECK_READS` index reads, those the demux would
+    assign as it matches them (`idx_reads.index_read` in `golay_codes`, the roster's
+    barcodes within the error threshold) and those it would assign reverse-complemented
+    the other way, and refuses when the other orientation has more and at least
+    `_ORIENTATION_REFUSAL_MIN_MATCHES`. Counting through the same cloud the assignment
+    uses keeps a lane whose correctly oriented reads carry correctable errors from
+    being judged on its exact matches alone. A wrong orientation does not otherwise
+    fail: most reads decode to no barcode, and the few within the correctable distance
+    of another prep_sample's barcode are assigned to it. A run that is not refused ends
+    `no_data` if nothing is assigned. The refusal names the `qiita submit-golay-demux`
+    flag to resubmit with or without."""
     chosen, opposite = conn.execute(
-        "WITH bc AS (SELECT DISTINCT barcode FROM prep_bc), "
-        f"head AS (SELECT index_read FROM idx_reads LIMIT {_ORIENTATION_CHECK_READS}) "
-        "SELECT count(a.barcode), count(b.barcode) FROM head "
-        "LEFT JOIN bc a ON a.barcode = head.index_read "
-        "LEFT JOIN bc b ON b.barcode = sequence_dna_reverse_complement(head.index_read)"
+        f"WITH head AS (SELECT index_read FROM idx_reads LIMIT {_ORIENTATION_CHECK_READS}) "
+        "SELECT count(a.raw), count(b.raw) FROM head "
+        "LEFT JOIN golay_codes a ON a.raw = head.index_read "
+        "LEFT JOIN golay_codes b ON b.raw = sequence_dna_reverse_complement(head.index_read)"
     ).fetchone()
-    if opposite <= chosen:
+    if opposite <= chosen or opposite < _ORIENTATION_REFUSAL_MIN_MATCHES:
         return
     counts = (
         f"index reads match the roster's barcodes in the other orientation: of up to"
-        f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} match exactly when"
+        f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} decode to a roster barcode when"
         f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
         " this ticket matches them"
     )
-    if not fastq_mode:
-        fix = (
-            "golay-demux reverse-complements every index read; submit the run's"
-            f" multiplexed FASTQs with `qiita submit-golay-demux {GOLAY_INDEX_READS_FLAG} ..."
-            f" {GOLAY_INDEX_READS_NOT_RC_FLAG}` (golay-demux-fastq) instead"
-        )
-    elif index_reads_are_rc:
+    if index_reads_are_rc:
         fix = (
             f"resubmit with {GOLAY_INDEX_READS_NOT_RC_FLAG} ({GOLAY_INDEX_READS_ARE_RC_KEY} false)"
         )

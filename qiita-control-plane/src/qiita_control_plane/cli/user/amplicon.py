@@ -37,9 +37,7 @@ from qiita_common.actions import (
     GOLAY_DEMUX_ACTION_ID,
     GOLAY_DEMUX_BARCODE_MAP_KEY,
     GOLAY_DEMUX_FASTQ_ACTION_ID,
-    GOLAY_INDEX_READS_ARE_RC_DEFAULT,
     GOLAY_INDEX_READS_ARE_RC_KEY,
-    GOLAY_INDEX_READS_NOT_RC_FLAG,
 )
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
 from qiita_common.auth_constants import SystemRole, role_at_least
@@ -68,11 +66,10 @@ _GOLAY_DEMUX_ACTION_VERSION = "1.0.0"
 _GOLAY_DEMUX_FASTQ_ACTION_VERSION = "1.0.0"
 
 
-def _fastq_mode_context(
+def _fastq_mode_paths(
     args: argparse.Namespace, parser: argparse.ArgumentParser
-) -> dict[str, str | bool] | None:
-    """The FASTQ-mode action_context entries, or None for a run-folder submission:
-    the paths, and `index_reads_are_rc: false` when --index-reads-not-rc is given.
+) -> dict[str, str] | None:
+    """The FASTQ-mode action_context paths, or None for a run-folder submission.
 
     Refuses a partial FASTQ set, a relative path, and FASTQ-only flags without
     --index-reads (parser.error, exit 2, before any network call). The paths are
@@ -82,7 +79,6 @@ def _fastq_mode_context(
         "--forward-reads": args.forward_reads,
         "--reverse-reads": args.reverse_reads,
         "--instrument-model": args.instrument_model,
-        GOLAY_INDEX_READS_NOT_RC_FLAG: args.index_reads_not_rc or None,
     }
     if args.index_reads is None:
         given = [flag for flag, value in fastq_only.items() if value is not None]
@@ -98,17 +94,15 @@ def _fastq_mode_context(
         "forward_reads_path": args.forward_reads,
         "reverse_reads_path": args.reverse_reads,
     }
-    context: dict[str, str | bool] = {}
+    paths: dict[str, str] = {}
     for key, value in named.items():
         if value is None:
             continue
         if not value.startswith("/"):
             flag = "--" + key.removesuffix("_path").replace("_", "-")
             parser.error(f"{flag} must be absolute: {value}")
-        context[key] = value
-    if args.index_reads_not_rc:
-        context[GOLAY_INDEX_READS_ARE_RC_KEY] = False
-    return context
+        paths[key] = value
+    return paths
 
 
 class _AmpliconPreflightRow(NamedTuple):
@@ -192,7 +186,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     # Open the preflight locally and pull the per-prep_sample rows before any network
     # call. Errors here are operator-actionable (parser.error, exit 2).
     preflight_rows = _read_amplicon_preflight_rows(blob_bytes, args.preflight_blob, parser)
-    fastq_context = _fastq_mode_context(args, parser)
+    fastq_paths = _fastq_mode_paths(args, parser)
 
     pool_fields: dict[str, Any] = {}
     if args.sequenced_pool_idx is not None:
@@ -219,7 +213,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
                     file=sys.stderr,
                 )
                 sys.exit(1)
-        if fastq_context is None:
+        if fastq_paths is None:
             # Resolve the run folder from its run id on the control plane, and read
             # the instrument identity from its RunInfo.xml — the same server-side
             # read submit-bcl-convert does, so the gesture needs no cluster mount and
@@ -239,7 +233,7 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             # No run folder: the run identity is what the submitter names.
             instrument_run_id = args.instrument_run_id
             instrument_model = args.instrument_model
-            read_source = dict(fastq_context)
+            read_source = dict(fastq_paths)
             action_id = GOLAY_DEMUX_FASTQ_ACTION_ID
             action_version = _GOLAY_DEMUX_FASTQ_ACTION_VERSION
         run_body = SequencingRunCreateRequest(
@@ -288,7 +282,11 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             for s in provision.samples
         ]
 
-        action_context: dict[str, Any] = {**read_source, GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map}
+        action_context: dict[str, Any] = {
+            **read_source,
+            GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map,
+            GOLAY_INDEX_READS_ARE_RC_KEY: not args.index_reads_not_rc,
+        }
 
         ticket_body = WorkTicketCreateRequest(
             action_id=action_id,
@@ -325,11 +323,8 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             "instrument_run_id": instrument_run_id,
             "instrument_model": instrument_model,
             "prep_protocol_idx": args.prep_protocol_idx,
-            # Whether the demux reverse-complements each index read (the job's
-            # default when the ticket does not set it).
-            GOLAY_INDEX_READS_ARE_RC_KEY: read_source.get(
-                GOLAY_INDEX_READS_ARE_RC_KEY, GOLAY_INDEX_READS_ARE_RC_DEFAULT
-            ),
+            # Whether the demux reverse-complements each index read, as sent.
+            GOLAY_INDEX_READS_ARE_RC_KEY: action_context[GOLAY_INDEX_READS_ARE_RC_KEY],
         }
 
     return _common.run_http_subcommand(_run)

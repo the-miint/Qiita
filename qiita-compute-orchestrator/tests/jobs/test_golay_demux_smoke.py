@@ -67,22 +67,15 @@ def _demux(
     *,
     threshold: float | None = 1.5,
     index_reads_are_rc: bool | None = None,
-    fastq_mode: bool = False,
 ):
     """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
-    (the reads are located from it in execute), so any dir stands in here;
-    `fastq_mode` names the read paths in the inputs instead, as golay-demux-fastq does.
+    (the reads are located from it in execute), so any dir stands in here.
     `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
     chosen: dict[str, object] = {} if threshold is None else {"golay_error_threshold": threshold}
     if index_reads_are_rc is not None:
         chosen["index_reads_are_rc"] = index_reads_are_rc
-    source = (
-        {"index_reads_path": i1, "forward_reads_path": r1, "reverse_reads_path": r2}
-        if fastq_mode
-        else {"convert_dir": tmp_path}
-    )
     inputs = Inputs(
-        **source,
+        convert_dir=tmp_path,
         barcode_map=bc_map,
         reads_staging_root=tmp_path / "staging",
         sequenced_pool_idx=1,
@@ -303,103 +296,113 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
 _WORDS = [_bits_to_dna(_golay_codeword(m)) for m in (1, 2, 3, 4)]
 
 
-def _four_reads(tmp_path, *, codeword_orientation: bool):
-    """(barcode_map, I1, R1) for four prep_samples 11..14, one read each, whose I1
-    read is its barcode as written (`codeword_orientation`) or its reverse complement;
-    one I1 read is lower case."""
+# One base substitution, 1 or 2 Golay bit-errors (see the cloud's comment in the job).
+_SUBSTITUTE = {"A": "C", "C": "A", "G": "T", "T": "G"}
+
+
+def _orientation_reads(tmp_path, *, n_rc: int, n_codeword: int, n_rc_errored: int = 0):
+    """(barcode_map, I1, R1) for prep_samples 11..14 (`_WORDS`), with `n_rc` index reads
+    that are a barcode's reverse complement, `n_rc_errored` that are one with its last
+    base substituted, and `n_codeword` that are a barcode as written, cycling through
+    the four barcodes; the first index read is lower case."""
     assert all(w != _rc(w) for w in _WORDS)
+    rc_words = [_rc(w) for w in _WORDS]
+    errored = [w[:-1] + _SUBSTITUTE[w[-1]] for w in rc_words]
+    index = (
+        [rc_words[i % 4] for i in range(n_rc)]
+        + [errored[i % 4] for i in range(n_rc_errored)]
+        + [_WORDS[i % 4] for i in range(n_codeword)]
+    )
+    index[0] = index[0].lower()
     i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
-    index = [w if codeword_orientation else _rc(w) for w in _WORDS]
-    _write_fastq(i1, [(f"read{i}", s.lower() if i == 0 else s) for i, s in enumerate(index)])
-    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(_WORDS))])
+    _write_fastq(i1, [(f"read{i}", seq) for i, seq in enumerate(index)])
+    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(index))])
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(_WORDS)])
     return bc_map, i1, r1
 
 
+def _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc):
+    demuxed = tmp_path / "_demuxed"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        inputs, reads = _demux(
+            tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=index_reads_are_rc
+        )
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    return demuxed
+
+
 def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(tmp_path):
     """A run whose I1 reads are the codeword itself, not its reverse complement:
     with `index_reads_are_rc=False` every read lands under its own prep_sample."""
-    bc_map, i1, r1 = _four_reads(tmp_path, codeword_orientation=True)
-    demuxed = tmp_path / "_demuxed"
-    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
-        inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=False)
-        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    bc_map, i1, r1 = _orientation_reads(tmp_path, n_rc=0, n_codeword=120)
+    demuxed = _demux_orientation(tmp_path, bc_map, i1, r1, False)
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
             f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
         ).fetchall()
-    assert dict(rows) == {f"read{i}": 11 + i for i in range(len(_WORDS))}
+    assert dict(rows) == {f"read{i}": 11 + i % 4 for i in range(120)}
+
+
+_DEFAULT_REFUSED = r"decode to a roster barcode when not reverse-complemented and"
 
 
 @pytest.mark.parametrize(
-    ("codeword_orientation", "index_reads_are_rc", "fastq_mode", "fix"),
+    ("n_rc", "n_rc_errored", "n_codeword", "index_reads_are_rc", "refusal"),
     [
-        (True, None, True, r"resubmit with --index-reads-not-rc \(index_reads_are_rc false\)"),
-        (False, False, True, r"resubmit without --index-reads-not-rc \(index_reads_are_rc true\)"),
         (
-            True,
+            0,
+            0,
+            120,
             None,
-            False,
-            r"golay-demux reverse-complements every index read; .* \(golay-demux-fastq\) instead",
+            r"120 decode to a roster barcode when not reverse-complemented and 0 as"
+            r" .*; resubmit with --index-reads-not-rc \(index_reads_are_rc false\)$",
         ),
+        (
+            120,
+            0,
+            0,
+            False,
+            r"120 decode to a roster barcode when reverse-complemented and 0 as"
+            r" .*; resubmit without --index-reads-not-rc \(index_reads_are_rc true\)$",
+        ),
+        (0, 0, 100, None, rf"100 {_DEFAULT_REFUSED} 0 as"),
+        (0, 0, 99, None, None),
+        (150, 0, 50, None, None),
+        (50, 0, 150, None, rf"150 {_DEFAULT_REFUSED} 50 as"),
+        (100, 0, 101, None, rf"101 {_DEFAULT_REFUSED} 100 as"),
+        (120, 0, 120, None, None),
+        (0, 150, 120, None, None),
     ],
-    ids=["fastq-codeword-reads-at-default", "fastq-rc-reads-matched-as-read", "bcl-codeword-reads"],
+    ids=[
+        "codeword-reads-at-default",
+        "rc-reads-matched-as-read",
+        "at-the-floor",
+        "below-the-floor",
+        "more-in-chosen",
+        "more-in-opposite",
+        "one-more-in-opposite",
+        "tie",
+        "chosen-reads-with-correctable-errors",
+    ],
 )
 def test_run_demux_refuses_index_reads_in_the_other_orientation(
-    tmp_path, codeword_orientation, index_reads_are_rc, fastq_mode, fix
+    tmp_path, n_rc, n_rc_errored, n_codeword, index_reads_are_rc, refusal
 ):
-    """Index reads that match the roster exactly only in the orientation the ticket
-    does not use fail the demux, in both directions, naming what to resubmit with:
-    the flag in FASTQ mode, the FASTQ-mode submission from a bcl_convert output."""
-    bc_map, i1, r1 = _four_reads(tmp_path, codeword_orientation=codeword_orientation)
-    with (
-        duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
-        pytest.raises(
-            ValueError,
-            match=rf"4 match exactly .* and 0 as .*; {fix}$",
-        ) as refused,
-    ):
-        inputs, reads = _demux(
-            tmp_path,
-            bc_map,
-            i1,
-            r1,
-            threshold=None,
-            index_reads_are_rc=index_reads_are_rc,
-            fastq_mode=fastq_mode,
-        )
-        _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
-    # The golay-demux workflow takes no index_reads_are_rc input, so its refusal names none.
-    assert ("index_reads_are_rc" in str(refused.value)) is fastq_mode
-
-
-@pytest.mark.parametrize(
-    ("n_chosen", "n_opposite", "refused"),
-    [(3, 1, False), (1, 3, True), (2, 2, False)],
-    ids=["more-in-chosen", "more-in-opposite", "tie"],
-)
-def test_run_demux_refuses_only_when_the_other_orientation_matches_more(
-    tmp_path, n_chosen, n_opposite, refused
-):
-    """With exact matches in both orientations, the demux refuses only when the other
-    orientation has more; a tie runs."""
-    words = [_bits_to_dna(_golay_codeword(m)) for m in range(1, n_chosen + n_opposite + 1)]
-    assert all(w != _rc(w) for w in words)
-    # At the default, a read matches as the ticket does when it is RC(barcode).
-    index = [_rc(w) for w in words[:n_chosen]] + words[n_chosen:]
-    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
-    _write_fastq(i1, [(f"read{i}", s) for i, s in enumerate(index)])
-    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(index))])
-    bc_map = tmp_path / "barcode_map.parquet"
-    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(words)])
-    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
-        inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=None, fastq_mode=True)
-        if refused:
-            with pytest.raises(ValueError, match=rf"{n_opposite} match exactly .* {n_chosen} as"):
-                _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
-        else:
-            _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+    """The demux refuses when the orientation the ticket does not use has more reads
+    that decode to a roster barcode and at least `_ORIENTATION_REFUSAL_MIN_MATCHES`, in
+    both directions, naming the orientation and whether to resubmit with or without
+    the flag; otherwise it runs. Reads in the chosen orientation that carry a
+    correctable error count for it, as the assignment does."""
+    assert golay._ORIENTATION_REFUSAL_MIN_MATCHES == 100
+    bc_map, i1, r1 = _orientation_reads(
+        tmp_path, n_rc=n_rc, n_codeword=n_codeword, n_rc_errored=n_rc_errored
+    )
+    if refusal is None:
+        _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc)
+    else:
+        with pytest.raises(ValueError, match=refusal):
+            _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc)
 
 
 def test_run_demux_carries_r2(tmp_path):

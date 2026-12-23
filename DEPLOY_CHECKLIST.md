@@ -31,13 +31,13 @@ _None yet._
 
 ### 5. Verify
 
-- (#1123) `golay-demux-fastq` is edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key:
+- (#1123) `golay-demux` and `golay-demux-fastq` are edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key in both:
 
   ```bash
-  psql "$DATABASE_URL" -tAc "SELECT context_schema->'properties' ? 'index_reads_are_rc' FROM qiita.action WHERE action_id='golay-demux-fastq' AND version='1.0.0'"
+  psql "$DATABASE_URL" -tAc "SELECT action_id, context_schema->'properties' ? 'index_reads_are_rc' FROM qiita.action WHERE action_id IN ('golay-demux','golay-demux-fastq') AND version='1.0.0' ORDER BY action_id"
   ```
 
-  Expect `t`. An `f` means `qiita-admin actions sync` did not pick the edited YAML up, and a ticket carrying `index_reads_are_rc: false` still runs with its index reads reverse-complemented.
+  Expect `golay-demux|t` and `golay-demux-fastq|t`. An `f` means `qiita-admin actions sync` did not pick the edited YAML up, and a ticket carrying `index_reads_are_rc: false` still runs with its index reads reverse-complemented.
 
 ### 6. After the deploy verifies green
 
@@ -54,7 +54,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#1123) `golay-demux-fastq` 1.0.0 gains an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. Before the deploy's action sync, the running 1.0.0 accepts the field and maps it to nothing, so a ticket carrying it runs with index reads reverse-complemented. Both workflows' `golay_demux` step now fails a ticket whose index reads match the roster's barcodes more often in the other orientation, and both 1.0.0 descriptions say so, synced in place; a ticket redriven after the deploy runs the check too.
+- (#1123) `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 each gain an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. Before the deploy's action sync, the running 1.0.0s accept the field and map it to nothing, so a ticket carrying it runs with index reads reverse-complemented. Both workflows' `golay_demux` step now fails a ticket whose index reads match the roster's barcodes more often in the other orientation, and both 1.0.0 descriptions say so, synced in place; a ticket redriven after the deploy runs the check too.
 
 ## Deployed history
 

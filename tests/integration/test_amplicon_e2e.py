@@ -157,12 +157,17 @@ context_schema:
     golay_error_threshold:
       type: number
       minimum: 0
+    index_reads_are_rc:
+      type: boolean
+      default: true
 steps:
   - step: golay_demux
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.golay_demux
     inputs: [convert_dir, barcode_map, reads_staging_root]
-    params: {golay_error_threshold: golay_error_threshold}
+    params:
+      golay_error_threshold: golay_error_threshold
+      index_reads_are_rc: index_reads_are_rc
     outputs: [read_staging_dir]
     baseline_resources:
       cpu: 8
