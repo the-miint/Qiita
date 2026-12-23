@@ -19,7 +19,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 from qiita_common.backend_failure import StepNoData
-from qiita_common.chunking import canonical_sequence_hash_expr, oriented_sequence_hash_expr
+from qiita_common.chunking import (
+    canonical_sequence_hash_expr,
+    normalized_sequence_expr,
+    oriented_sequence_hash_expr,
+)
 from qiita_common.sortmerna_constants import SORTMERNA_SEED_WIN_LEN
 from qiita_common.step_log import summarize
 
@@ -86,7 +90,8 @@ class Inputs(BaseModel):
 # since a CTE does not resolve inside one (docs/duckdb-miint.md, "Reading tables/views
 # inside table functions"); everything else is a CTE.
 
-# One row per (prep_sample, trimmed sequence) seen at least MIN_COPIES times. `uniq`
+# One row per (prep_sample, trimmed sequence) seen at least MIN_COPIES times, upper-cased
+# as `oriented_sequence_hash_expr` hashes it, so one hash names one row. `uniq`
 # holds one row per distinct sequence of the pool, so SortMeRNA aligns each once however
 # many prep_samples hold it; its id column is `read_id` (docs/duckdb-miint.md,
 # `align_sortmerna`).
@@ -94,7 +99,8 @@ _DEREPLICATE_SQL = f"""
 CREATE OR REPLACE TABLE derep AS
 SELECT prep_sample_idx, {oriented_sequence_hash_expr("sequence1")} AS sequence_hash,
        sequence1, abundance
-FROM (SELECT prep_sample_idx, sequence1[:getvariable('trim')] AS sequence1,
+FROM (SELECT prep_sample_idx,
+             {normalized_sequence_expr("sequence1")}[:getvariable('trim')] AS sequence1,
              count(*) AS abundance
       FROM _inputs
       WHERE length(sequence1) >= getvariable('trim')

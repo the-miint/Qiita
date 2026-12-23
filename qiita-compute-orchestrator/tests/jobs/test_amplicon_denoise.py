@@ -148,6 +148,14 @@ def test_a_sequence_hash_names_one_sequence_however_many_prep_samples_hold_it():
     assert len(hashes) == 1 and uniq == [(hashes[0][0], "ACGG")]
 
 
+def test_case_variants_of_a_sequence_are_one_row_and_aligned_once():
+    conn = _derep([(1, "ACGG"), (1, "acgg"), (1, "AcGg"), (2, "acgg"), (2, "ACGG")])
+    assert conn.execute(
+        "SELECT prep_sample_idx, sequence1, abundance FROM derep ORDER BY ALL"
+    ).fetchall() == [(1, "ACGG", 3), (2, "ACGG", 2)]
+    assert conn.execute("SELECT sequence1 FROM uniq").fetchall() == [("ACGG",)]
+
+
 def test_the_strands_are_dereplicated_apart_and_aligned_once_each():
     """ACGG and CCGT are reverse complements: each is its own sequence until deblur."""
     conn = _derep([(1, "ACGG"), (1, "ACGG"), (1, "CCGT"), (1, "CCGT"), (2, "CCGT"), (2, "CCGT")])
