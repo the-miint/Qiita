@@ -18,7 +18,6 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.chunking import reassemble_chunks_expr
 from qiita_common.models import (
     INDEX_BUILD_TICKET_PARAM,
     INDEX_TYPE_SORTMERNA,
@@ -42,6 +41,7 @@ from ..miint import (
 )
 from ..node_cache import default_threads, make_read_only, seal
 from ..publish import published
+from ..subject import stage_subject
 from ._sortmerna_index import build_fields, build_mismatch
 
 YAML_STEP_NAME = "build_sortmerna_index"
@@ -50,6 +50,7 @@ YAML_STEP_NAME = "build_sortmerna_index"
 # process (the step's resources in workflows/build-sortmerna-index say what it takes).
 _DUCKDB_FALLBACK_MEMORY_GB = 2
 _SORTMERNA_RESERVE_GB = 1
+_SUBJECT_TABLE = "reference_subject"
 
 
 class Inputs(BaseModel):
@@ -94,18 +95,17 @@ async def _build(
     threads: int,
 ) -> str:
     """Build and seal the folder at `out_dir`; return its SHA256SUMS hash."""
-    # One record per feature, its chunks reassembled, in feature order, so a build of
-    # one reference writes the same FASTA bytes.
     async with open_reference_chunk_stream(
         conn, reference_idx=reference_idx, feature_idx=None
     ) as rel:
-        ((n,),) = conn.execute(
-            f"COPY (SELECT feature_idx AS read_id, {reassemble_chunks_expr()} AS sequence1"
-            f" FROM {rel} GROUP BY feature_idx ORDER BY read_id)"
-            f" TO '{validate_parquet_path(fasta)}' (FORMAT FASTA)"
-        ).fetchall()
+        n = stage_subject(conn, rel, subject_table=_SUBJECT_TABLE)
     if n == 0:
         raise ValueError("the reference has no sequence chunks to index")
+    # In feature order, so a build of one reference writes the same FASTA bytes.
+    conn.execute(
+        f"COPY (SELECT read_id, sequence1 FROM {_SUBJECT_TABLE} ORDER BY read_id)"
+        f" TO '{validate_parquet_path(fasta)}' (FORMAT FASTA)"
+    )
     with published(out_dir) as (partial,):
         partial.mkdir()
         _run_sortmerna_build(conn, fasta, partial / SORTMERNA_INDEX_SUBDIR)
