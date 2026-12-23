@@ -38,6 +38,9 @@ from ..miint import (
 from ._amplicon import (
     MIN_COPIES,
     MIN_SEQUENCES_PER_PREP_SAMPLE,
+    NO_16S_REASON,
+    NO_ASV_REASON,
+    NO_NONCHIMERIC_REASON,
     RRNA_HIT_SQL,
     UCHIME_DENOVO_SETTINGS,
     kept,
@@ -115,12 +118,10 @@ SELECT DISTINCT read_id FROM align_sortmerna_rrna('derep',
     ref_paths := [getvariable('sortmerna_ref')]) WHERE {RRNA_HIT_SQL};
 
 CREATE OR REPLACE TABLE alignable AS
-WITH joined AS (SELECT d.sample_id, d.read_id, d.sequence1, d.abundance
-                FROM derep d JOIN is_rrna USING (read_id))
-SELECT * FROM joined WHERE sample_id IN (
-    -- keep samples with enough distinct ASVs (MIN_SEQUENCES_PER_PREP_SAMPLE).
-    SELECT sample_id FROM joined GROUP BY sample_id
-    HAVING COUNT(DISTINCT sequence1) >= {MIN_SEQUENCES_PER_PREP_SAMPLE});
+SELECT d.sample_id, d.read_id, d.sequence1, d.abundance
+FROM derep d JOIN is_rrna USING (read_id)
+QUALIFY count(DISTINCT d.sequence1) OVER (PARTITION BY d.sample_id)
+        >= {MIN_SEQUENCES_PER_PREP_SAMPLE};
 """
 
 # chimera filter before the MSA, then drop samples left with too few ASVs.
@@ -128,14 +129,11 @@ _CHIMERA_SQL = f"""
 CREATE OR REPLACE TABLE chimera_calls AS
 SELECT * FROM detect_chimera_uchime_denovo('alignable', sample_id := 'sample_id',
     {UCHIME_DENOVO_SETTINGS}, count_col := 'abundance');
-CREATE OR REPLACE TABLE nonchim AS
-SELECT a.sample_id, a.read_id, a.sequence1, a.abundance
-FROM alignable a JOIN (SELECT read_id FROM chimera_calls WHERE flag='N') USING (read_id);
 CREATE OR REPLACE TABLE alignable2 AS
-SELECT * FROM nonchim WHERE sample_id IN (
-    -- keep samples with enough distinct ASVs (MIN_SEQUENCES_PER_PREP_SAMPLE).
-    SELECT sample_id FROM nonchim GROUP BY sample_id
-    HAVING COUNT(DISTINCT sequence1) >= {MIN_SEQUENCES_PER_PREP_SAMPLE});
+SELECT a.sample_id, a.read_id, a.sequence1, a.abundance
+FROM alignable a JOIN (SELECT read_id FROM chimera_calls WHERE flag='N') USING (read_id)
+QUALIFY count(DISTINCT a.sequence1) OVER (PARTITION BY a.sample_id)
+        >= {MIN_SEQUENCES_PER_PREP_SAMPLE};
 """
 
 # per-sample MAFFT MSA, then deblur denoise.
@@ -208,11 +206,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             _LOG.info("filtered in %.0fs", time.monotonic() - started)
             if not alignable:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason=f"no prep_sample retained >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique"
-                    " 16S-matching dereplicated sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_16S_REASON)
             started = time.monotonic()
             conn.execute(_CHIMERA_SQL)
             nonchimeric = kept(
@@ -220,11 +214,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
             _LOG.info("chimera filter took %.0fs", time.monotonic() - started)
             if not nonchimeric:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason=f"no non-chimeric prep_sample retained"
-                    f" >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_NONCHIMERIC_REASON)
             started = time.monotonic()
             conn.execute(_DENOISE_SQL)
             denoised = kept(
@@ -240,7 +230,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f"FROM deblurred GROUP BY prep_sample_idx, sequence_hash"
             )
             if not denoised:
-                raise StepNoData(step_name=YAML_STEP_NAME, reason="no ASV survived denoising")
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_ASV_REASON)
 
             # one representative sequence per canonical hash, so the ASV bytes are
             # stored (recovering them means re-running deblur). a sequence and its
