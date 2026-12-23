@@ -15,7 +15,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.api_paths import URL_ENA_IMPORT_BATCH_BY_IDX, URL_ENA_IMPORT_BATCH_PREFIX
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import (
     BatchItemState,
     FailureType,
@@ -204,6 +204,7 @@ async def admin_token(postgres_pool, eib_client):
         principal_idx=pidx,
         label="eib-admin",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -231,6 +232,7 @@ async def regular_token(postgres_pool, eib_client):
         principal_idx=pidx,
         label="eib-user",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 

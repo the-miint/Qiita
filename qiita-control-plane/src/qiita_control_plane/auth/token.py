@@ -15,9 +15,15 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import asyncpg
-from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
+from qiita_common.auth_constants import (
+    LAST_USED_AT_COALESCE_INTERVAL,
+    AuthEventType,
+    TokenOrigin,
+)
+from qiita_common.models import RevokeAllTokensResponse
 
 from . import TOKEN_BODY_BYTES, TOKEN_HASH_BYTES, TOKEN_PREFIX, TOKEN_TOTAL_LEN
+from .audit import AuthEvent, record_event_bulk
 from .scopes import VALID_SCOPES
 
 log = logging.getLogger(__name__)
@@ -60,9 +66,10 @@ async def mint_api_token(
     principal_idx: int,
     label: str,
     scopes: list[str],
+    origin: TokenOrigin,
     expires_at: datetime | None = None,
 ) -> tuple[str, int]:
-    """Mint a new opaque API token.
+    """Mint a new opaque API token, recording the mint path in `origin`.
 
     Returns (plaintext, token_idx). Plaintext must be returned to the caller
     exactly once and never logged. Raises ValueError on unknown scopes;
@@ -83,13 +90,14 @@ async def mint_api_token(
     try:
         token_idx = await pool_or_conn.fetchval(
             "INSERT INTO qiita.api_token"
-            "  (principal_idx, token_hash, label, scopes, expires_at)"
-            " VALUES ($1, $2, $3, $4, $5)"
+            "  (principal_idx, token_hash, label, scopes, origin, expires_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6)"
             " RETURNING token_idx",
             principal_idx,
             token_hash,
             label,
             list(scopes),
+            TokenOrigin(origin),
             expires_at,
         )
     except asyncpg.UniqueViolationError as exc:
@@ -99,6 +107,82 @@ async def mint_api_token(
         raise TokenHashCollision("token_hash collision — refusing to shadow") from exc
 
     return plaintext, token_idx
+
+
+async def revoke_principal_tokens(
+    conn: asyncpg.Connection,
+    *,
+    principal_idx: int,
+    origin: TokenOrigin | None,
+    actor_principal_idx: int | None,
+    reason: str,
+) -> RevokeAllTokensResponse:
+    """Revoke the principal's active tokens of one `origin`, or of every origin
+    when `origin` is None, and record one `token_revoke` event per token revoked.
+
+    `already_revoked_count` counts the principal's tokens of the same selection
+    that were revoked before this call. `actor_principal_idx` is None when no
+    principal performed the action. Runs on the caller's connection, inside its
+    transaction.
+    """
+    rows = await conn.fetch(
+        "UPDATE qiita.api_token SET revoked_at = now()"
+        " WHERE principal_idx = $1 AND revoked_at IS NULL"
+        "   AND ($2::text IS NULL OR origin = $2)"
+        " RETURNING token_idx",
+        principal_idx,
+        origin,
+    )
+    revoked_idxs = sorted(r["token_idx"] for r in rows)
+    already_revoked = await conn.fetchval(
+        "SELECT count(*) FROM qiita.api_token"
+        " WHERE principal_idx = $1 AND revoked_at IS NOT NULL"
+        "   AND ($2::text IS NULL OR origin = $2)"
+        "   AND token_idx <> ALL($3::bigint[])",
+        principal_idx,
+        origin,
+        revoked_idxs,
+    )
+    await record_event_bulk(
+        conn,
+        events=[
+            AuthEvent(
+                event_type=AuthEventType.TOKEN_REVOKE,
+                principal_idx=principal_idx,
+                actor_principal_idx=actor_principal_idx,
+                detail={"token_idx": tidx, "reason": reason},
+            )
+            for tidx in revoked_idxs
+        ],
+    )
+    return RevokeAllTokensResponse(
+        revoked_token_idxs=revoked_idxs, already_revoked_count=already_revoked
+    )
+
+
+# The `reason` of the token_revoke events a role change writes.
+ROLE_CHANGE_REVOKE_REASON = "system_role_change"
+
+
+async def revoke_browser_tokens_on_role_change(
+    conn: asyncpg.Connection, *, principal_idx: int, actor_principal_idx: int | None
+) -> RevokeAllTokensResponse:
+    """Revoke the principal's `browser` tokens after its system role changed.
+
+    OWASP's Session Management Cheat Sheet has a session renewed after any
+    privilege level change; revoking the browser tokens makes the user sign in
+    again in the browser under the new role. `cli` and `service` tokens
+    are left as they are. Every writer of `qiita.principal.system_role` calls
+    this in the transaction that changes the role; `actor_principal_idx` is None
+    for a writer with no authenticated principal.
+    """
+    return await revoke_principal_tokens(
+        conn,
+        principal_idx=principal_idx,
+        origin=TokenOrigin.BROWSER,
+        actor_principal_idx=actor_principal_idx,
+        reason=ROLE_CHANGE_REVOKE_REASON,
+    )
 
 
 async def verify_api_token(pool: asyncpg.Pool, plaintext: str) -> VerifiedToken | None:

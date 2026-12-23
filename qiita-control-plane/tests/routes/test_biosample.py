@@ -35,7 +35,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LIST,
     URL_SEQUENCED_SAMPLE_FROM_RUN,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
@@ -2834,6 +2834,7 @@ async def test_patch_biosample_service_account_403_pending_restructure(ctx):
         principal_idx=svc_principal_idx,
         label=f"svc-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE],
+        origin=TokenOrigin.SERVICE,
     )
 
     bs_idx = await _seed_biosample_for_patch(ctx)
@@ -3032,6 +3033,7 @@ async def test_patch_biosample_owner_self_incomplete_profile_422(ctx):
         principal_idx=caller_idx,
         label=f"incomplete-wet-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE],
+        origin=TokenOrigin.CLI,
     )
 
     # Seed a biosample owned by the session-scoped wet_lab_admin so the
@@ -4074,6 +4076,7 @@ async def test_presubmit_preflight_route_incomplete_profile_422(ctx):
         principal_idx=caller_idx,
         label=f"presubmit-incomplete-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE],
+        origin=TokenOrigin.CLI,
     )
 
     async with AsyncClient(

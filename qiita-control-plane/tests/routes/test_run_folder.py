@@ -16,7 +16,7 @@ import pwd
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_RUN_FOLDER_INSPECT
-from qiita_common.auth_constants import SystemRole
+from qiita_common.auth_constants import SystemRole, TokenOrigin
 
 pytestmark = pytest.mark.db
 
@@ -55,7 +55,7 @@ async def role_token(postgres_pool):
         )
         created.append(pidx)
         plaintext, _ = await mint_api_token(
-            postgres_pool, principal_idx=pidx, label="rf-test", scopes=[]
+            postgres_pool, principal_idx=pidx, label="rf-test", scopes=[], origin=TokenOrigin.CLI
         )
         return plaintext, pidx
 

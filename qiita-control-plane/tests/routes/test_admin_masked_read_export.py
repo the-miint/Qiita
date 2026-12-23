@@ -27,7 +27,7 @@ from qiita_common.api_paths import (
     URL_ADMIN_MASKED_READ_EXPORT_TICKET,
     URL_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 from qiita_control_plane.auth.tickets import token_expiry
 from qiita_control_plane.auth.token import mint_api_token
@@ -219,6 +219,7 @@ async def test_manifest_admin_missing_scope_403(ctx, seeded):
         principal_idx=ctx["admin_session"]["principal_idx"],
         label="admin-without-export-scope",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await ctx["admin"].get(
         _manifest_url(seeded["pool_idx"]),
@@ -317,6 +318,7 @@ async def test_ticket_admin_missing_scope_403(ctx):
         principal_idx=ctx["admin_session"]["principal_idx"],
         label="admin-without-ticket-scope",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await ctx["admin"].post(
         URL_ADMIN_MASKED_READ_EXPORT_TICKET,

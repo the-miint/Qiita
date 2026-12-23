@@ -12,8 +12,10 @@ For the conceptual reference (verifier, principal model, login flow), see
 AuthRocket offers four integration methods on its Integration page:
 
 - **LoginRocket Web** — hosted login UI; AuthRocket emits a JWT and
-  redirects the browser to your `redirect_uri?token=<JWT>`. No OAuth2
-  client setup. Available on the standard plan tier.
+  redirects the browser to your `redirect_uri` with `token=<JWT>` added
+  to its query (`redirect_uri?token=<JWT>`, or `…?n=<value>&token=<JWT>`
+  when the `redirect_uri` already carries a query, as qiita's does). No
+  OAuth2 client setup. Available on the standard plan tier.
 - **LoginRocket API** — frontend-embedded login form. Designed for SPAs.
   Qiita has no SPA in scope; skip.
 - **AuthRocket API** — server-side admin API for managing the realm
@@ -60,6 +62,17 @@ Qiita's `/auth/login` flow passes `redirect_uri` explicitly on every
 request, so this value is functionally a fallback for direct
 AuthRocket-side login attempts that bypass `/auth/login`. You can leave
 it blank.
+
+The `redirect_uri` that `/auth/login` passes is
+`https://<qiita-host>/api/v1/auth/handoff?n=<value>`, where `n` is the
+random value that `/auth/login` also signs into the login cookie; the
+handoff refuses a sign-in whose `n` does not match the cookie's
+([`docs/auth.md`](../auth.md#login-flow)). This relies on LoginRocket
+keeping the query of `redirect_uri` and appending `&token=<JWT>` to it,
+which a live test on the realm showed on 2026-12-22 (the return was
+`…/auth/handoff?n=probe123&token=…`). The smoke test below re-checks it.
+If LoginRocket drops the query, every sign-in fails with a 401 and the
+control-plane log shows `login handoff refused: refusal=missing_n`.
 
 **Ordering caveat.** The validator does a live HTTP probe of the URL
 before accepting it. If the qiita host isn't serving cleanly yet —
@@ -139,12 +152,14 @@ Verify the realm is wired correctly without any qiita code:
 
 ```bash
 # Open in your browser:
-echo "https://<realm>.loginrocket.com/login?redirect_uri=$(python3 -c "import urllib.parse; print(urllib.parse.quote('https://httpbin.org/get', safe=''))")"
+echo "https://<realm>.loginrocket.com/login?redirect_uri=$(python3 -c "import urllib.parse; print(urllib.parse.quote('https://httpbin.org/get?n=probe123', safe=''))")"
 ```
 
 Log in with your test user. After successful auth, AuthRocket redirects
-to `https://httpbin.org/get?token=<JWT>` and httpbin echoes the request
-back as JSON. Copy the `token` value.
+to `https://httpbin.org/get?n=probe123&token=<JWT>` and httpbin echoes the
+request back as JSON. Check that `args` holds both `n` (`probe123`; qiita's
+handoff needs it, see "App or login URL" above) and `token`, then copy the
+`token` value.
 
 Decode the JWT (no signature check — just inspect the payload):
 

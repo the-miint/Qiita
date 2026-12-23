@@ -24,7 +24,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_PREFIX,
     URL_USER_ME,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
 pytestmark = pytest.mark.db
 
@@ -116,6 +116,7 @@ async def _seed_human_with_token(
         label="boundary-test",
         scopes=scopes,
         expires_at=expires_at,
+        origin=TokenOrigin.CLI,
     )
     if disabled:
         await postgres_pool.execute(
@@ -164,6 +165,7 @@ async def _seed_service_with_token(
         principal_idx=pidx,
         label="boundary-svc",
         scopes=scopes,
+        origin=TokenOrigin.SERVICE,
     )
     return plaintext, pidx
 

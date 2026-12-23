@@ -42,7 +42,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCED_SAMPLE_METADATA_BY_STUDY,
     URL_WORK_TICKET_RUN,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
@@ -2972,6 +2972,7 @@ async def test_patch_sequenced_sample_service_account_403_pending_restructure(ct
         principal_idx=svc_principal_idx,
         label=f"svc-{suffix}",
         scopes=[Scope.PREP_SAMPLE_WRITE],
+        origin=TokenOrigin.SERVICE,
     )
 
     seeded = await _seed_one_sequenced_sample(ctx, "patch-svc")

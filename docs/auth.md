@@ -68,6 +68,16 @@ Auth-layer behavior: login and token-use are rejected when **either** flag is tr
 
 Single FK to `principal(idx)` — there's no separate user/service token table. The principal's subtype determines the token kind. `token_hash BYTEA UNIQUE` stores SHA-256 of the plaintext; the partial index `api_tokens_hash_active` (where `revoked_at IS NULL`) keeps the active-token lookup hot. `scopes TEXT[]` carries per-token capability.
 
+`origin TEXT` (CHECK `api_token_origin_check`; Python twin `TokenOrigin` in `qiita_common.auth_constants`) records which mint path produced the token, so a revocation can take one kind (`?kind=` on the revoke-all routes below):
+
+| `origin` | Minted by |
+|---|---|
+| `cli` | `/auth/handoff` (both `qiita login` / `qiita-admin login` and the browser page that shows a token to save to `~/.qiita/token`), and `POST /auth/pat` |
+| `browser` | a browser session (no route mints one) |
+| `service` | `POST /admin/service-account` |
+
+The column is nullable: a token minted by code deployed before the column existed, between `make migrate` and the restart, has no origin, and `?kind=` does not select it. The migration that added it set every existing token of a service account to `service` and every existing token of a user to `cli`; it refuses to run while a token belongs to a principal that is neither. A change of `system_role` revokes the principal's `browser` tokens, through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin set-system-role` alike, with one `token_revoke` event each (`reason: system_role_change`).
+
 ### `auth_event`
 
 Append-only audit log. BEFORE UPDATE and BEFORE DELETE triggers raise on any mutation attempt — the only legal write is INSERT. `event_type` is a discriminator string (no ENUM, so new values can be added without a migration). `principal_idx` and `actor_principal_idx` (admin-on-behalf-of) both FK to `principal(idx)`; `detail JSONB` carries event-specific context.
@@ -146,11 +156,12 @@ plaintext, token_idx = await mint_api_token(
     principal_idx=...,
     label="my-laptop",
     scopes=["self:profile", "self:token", "reference:read"],
+    origin=TokenOrigin.CLI,  # the mint path; see `api_token` above
     expires_at=None,  # or a tz-aware datetime
 )
 ```
 
-Validates every requested scope against `auth.scopes.VALID_SCOPES` (raises `ValueError` on unknown). Surfaces a token-hash collision as `RuntimeError` rather than silently shadowing — collision is astronomically unlikely with 256 bits of entropy, but the principle is "fail loudly."
+Validates every requested scope against `auth.scopes.VALID_SCOPES` and `origin` against `TokenOrigin` (raises `ValueError` on either unknown). Surfaces a token-hash collision as `RuntimeError` rather than silently shadowing — collision is astronomically unlikely with 256 bits of entropy, but the principle is "fail loudly."
 
 ### Verify (`auth.tokens.verify_api_token`)
 
@@ -213,17 +224,18 @@ These fields are *optional* on `Settings` so non-auth tests don't have to set ev
 
 ## Login flow
 
-Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The user-facing entry point is `GET /auth/login`, which sets a signed login cookie and redirects to the realm's hosted login UI. After successful authentication, AuthRocket bounces back to `GET /auth/handoff?token=<JWT>`. The handoff route verifies cookie freshness, verifies the JWT, runs the standard OIDC resolver upsert, and mints a PAT.
+Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The user-facing entry point is `GET /auth/login`, which sets a signed login cookie (`__Host-qiita_login_state`) and redirects to the realm's hosted login UI with the return address `/auth/handoff?n=<value>`. After successful authentication, AuthRocket bounces back to `GET /auth/handoff?n=<value>&token=<JWT>`. The handoff route verifies the cookie (signature, freshness, `n`), verifies the JWT, runs the standard OIDC resolver upsert, and mints a PAT of origin `cli`.
 
 ```
-                  GET /auth/login (sets signed cookie)
+                  GET /auth/login (sets signed cookie carrying n)
    user ─────────────────────────────► qiita ─────► 302 to AuthRocket
    user ──── login UI on AuthRocket ───────────► (interactive auth)
                                                       │
-                  GET /auth/handoff?token=<JWT>       │
+              GET /auth/handoff?n=<value>&token=<JWT> │
    user ◄────────────────────────────── AuthRocket  ◄─┘
                        │
-   user ──────────────►│ qiita: verify cookie (freshness),
+   user ──────────────►│ qiita: verify cookie (signature, freshness,
+                       │        n matches the query's),
                        │        verify JWT (sig/iss/exp),
                        │        upsert principal/user/identity,
                        │        mint PAT
@@ -234,6 +246,12 @@ Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The u
 ```
 
 **Why a server-side cookie for freshness, not `auth_time`.** AuthRocket's LoginRocket Web emits the same JWT across cached browser sessions — the JWT's `iat`/`auth_time` reflect the *first* interactive login on that session, not the most recent. To make sure each `/auth/handoff` is anchored to a fresh interactive event, qiita sets a signed cookie carrying a millisecond timestamp at `/auth/login`, then enforces `now - cookie.timestamp < AUTH_HANDOFF_FRESHNESS_SECONDS` at `/auth/handoff`. The cookie is HMAC-signed with `LOGIN_COOKIE_SECRET_KEY` (a control-plane-only secret, distinct from the Flight-ticket signing key), `HttpOnly; Secure; SameSite=Lax; Path=/`, and consumed (set with `Max-Age=0`) on first read so a replayed redirect URL doesn't re-trigger the flow. See `auth.handoff` for the helpers.
+
+**Binding the JWT to the browser that started the sign-in (`n`).** Nothing in the JWT says which browser asked for it, so without a binding a handoff would accept any valid JWT beside any fresh login cookie: a page could send a victim's browser to `/auth/handoff` with a JWT for the attacker's own account. `/auth/login` therefore puts a random value (`n`) both in the signed cookie and in the return address it hands AuthRocket, which keeps the query and appends `&token=` (`docs/runbooks/authrocket-realm-setup.md`). When a login cookie is present, the handoff refuses unless the address's `n` equals the cookie's (constant-time compare), before it reads the JWT. An attacker cannot read the victim's HttpOnly cookie, so cannot supply its `n`. With no login cookie the handoff takes the no-cookie path below (a 302 to `/auth/login` that mints nothing), which also covers a remembered return address with an old `n`.
+
+**Cookie name.** A browser that implements cookie name prefixes (RFC 6265bis) accepts a `__Host-` cookie only when it is `Secure`, has `Path=/` and no `Domain`, so a sibling host under the parent domain cannot set `__Host-qiita_login_state` (with a `Domain=<parent>` cookie of its own, under the plain name, it could otherwise plant a genuine login cookie and the matching `n`). The handoff reads only the prefixed name; a cookie under the plain name `qiita_login_state` is ignored.
+
+**Refusals.** Every refusal of a cookie-carrying handoff answers the same static `401 {"detail": "login session invalid or expired"}`, on the browser and CLI branches alike. The control plane's log line `login handoff refused: refusal=<r> reason=<text>` names the check: `forged` (bad signature, or a malformed cookie or payload), `stale` (genuine, older than `AUTH_HANDOFF_FRESHNESS_SECONDS`), `future_dated` (genuine, dated after the server's clock), `missing_n` (the return address carries no `n`) or `mismatched_n`. The signature is checked first, so `stale` and `future_dated` are reported only for a cookie this server signed. A `missing_n` on every sign-in means the return address lost its query on the way back from AuthRocket.
 
 `/auth/login` always appends `&prompt=login` to the AuthRocket URL. AuthRocket honors it (shows the login form) even when a session is cached — this is independent of the JWT-reuse behavior above and is what blocks "logged-in browser walked away → attacker pivots."
 
@@ -328,6 +346,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 | `/api/v1/auth/whoami` | GET | Public. Returns `{kind: anonymous}` for unauthenticated callers; otherwise the resolved principal's profile / scopes. |
 | `/api/v1/auth/pat` | POST | **Requires a fresh OIDC JWT** — the `auth_time` claim must be present, ≥ now − `AUTHROCKET_PAT_MAX_AUTH_AGE_SECONDS`, and ≤ now + `AUTHROCKET_JWT_LEEWAY_SECONDS` (the upper bound rejects forward IdP clock skew, the lower bound enforces interactive freshness). PAT-via-PAT (`Bearer qk_...`) is rejected. Body: `{label, scopes?, ttl_days?}`. Returns plaintext + metadata exactly once. |
 | `/api/v1/auth/token` | GET | Lists the caller's own tokens. Metadata only — no plaintext, no hash. Requires `self:token` scope. |
+| `/api/v1/auth/token/revoke-all?kind=K` | POST | Revokes every active token of the caller's whose `origin` is `K` (`cli`, `browser` or `service`), with one `token_revoke` event each (`reason: self_bulk`), and returns `{revoked_token_idxs, already_revoked_count}` (the count covers the same origin). `kind` is required: without it the route answers 422 and revokes nothing. `kind=cli` revokes the token that sends the request too. Requires `self:token`. |
 | `/api/v1/auth/token/{idx}` | DELETE | Revokes the caller's token. Requires `self:token`. Returns 404 for both "no such token" and "exists but owned by someone else" so probing `token_idx` values cannot enumerate the table. |
 
 **PAT mint validation:**
@@ -348,9 +367,9 @@ All routes require `system_role >= system_admin` AND the scope the row names, so
 | `/api/v1/admin/principal/lookup-by-email` | POST | Resolve a human user's email (case-insensitive) to `{principal_idx, system_role, disabled, retired}` — the handle the `/principal/{idx}/...` mutations below take. The email travels in the body `{email}` so it stays out of access logs. 404 when no user has that email (they have not logged in yet); 422 on a malformed one. Requires `admin:user`. |
 | `/api/v1/admin/principal/{idx}/disabled` | PATCH | Toggle disabled. `disabled=true` requires `reason`; `false` is the round-trip back to active. Cannot transition retired→disabled (DB CHECK). Requires `admin:user`. |
 | `/api/v1/admin/principal/{idx}/retired` | PATCH | Retire (terminal). DB trigger auto-revokes all the principal's active tokens. Refuses if the actor is the target (no zero-active-admins). Requires `admin:user`. |
-| `/api/v1/admin/principal/{idx}/system-role` | PATCH | Set `system_role`. Audit event records `from`/`to`/`reason`. Refuses if the actor is the target, as retire does. Requires `admin:user`. |
+| `/api/v1/admin/principal/{idx}/system-role` | PATCH | Set `system_role`. Audit event records `from`/`to`/`reason`. A change of role revokes the principal's `browser` tokens in the same transaction, one `token_revoke` event each (`reason: system_role_change`). Refuses if the actor is the target, as retire does. Requires `admin:user`. |
 | `/api/v1/admin/audit` | GET | List audit events (newest first). Optional filters `principal_idx` and `event_type`; `limit ∈ [1, 1000]`. Requires `admin:audit_read`. |
-| `/api/v1/admin/principal/{idx}/revoke-all-tokens` | POST | Bulk-revoke all the principal's active tokens. Idempotent on already-revoked tokens (counted separately). Emits one `token_revoke` audit event per newly-revoked token. Requires `admin:user`. |
+| `/api/v1/admin/principal/{idx}/revoke-all-tokens[?kind=K]` | POST | Bulk-revoke all the principal's active tokens, or with `?kind=` only those whose `origin` is `K`. Idempotent on already-revoked tokens (counted separately, over the same selection). Emits one `token_revoke` audit event per newly-revoked token. Requires `admin:user`. |
 | `/api/v1/admin/study/{idx}/owner-biosample-id` | GET | Re-identification export: maps the study's `biosample_idx` + `biosample_accession` back to the owner-submitted original name (the PII-pinned `biosample_metadata` value flagged `is_owner_biosample_id`, kept off the general `biosample:read` paths and returned elsewhere only by the study-scoped biosample reads, under the owner-biosample-id floor in [Metadata visibility tiers](architecture/data-model.md#metadata-visibility-tiers)). Optional `?sequenced_pool_idx=` restricts to that pool's `sequenced_sample`s in the study and adds `prep_sample_idx` + ENA experiment/run accessions. 404 on unknown study or pool. Requires `admin:biosample_owner_id_read`. |
 | `/api/v1/admin/biosample/{idx}/retired` | PATCH | Retire a biosample made by mistake, or un-retire it. Body `{retired, reason}`; `reason` is required, non-blank, when `retired=true` and is stored as `retire_reason`; `retired=false` clears the retirement fields. Setting the state it already has is a no-op 204 (a re-retire keeps the first reason). The biosample's study links are left as they are. 409 on retiring one that has any prep_sample (retired ones included), a BioSample or ENA sample accession, or a recorded submission attempt; 404 on an unknown biosample. A retired biosample takes no new prep_sample (409 from the sequenced-sample create). Requires `biosample:write`. |
 | `/api/v1/study/{study_idx}` | DELETE | Delete a study: every sequenced pool holding a prep_sample of its biosamples (as the pool DELETE deletes one, including the DuckLake `read` and `read_mask` rows of its prep_samples and their staged read copies; other DuckLake tables keep their rows for those prep_samples, as after a pool DELETE), every biosample linked to it, and the study's own rows; its `QS<n>` handle and its biosamples' `QB<n>` handles are deleted with them, and the sequencing runs stay. Answers what it removed. 409 naming every reason, `force=true` or not, when a biosample is also linked to another study, a pool also holds prep_samples of biosamples not linked to it, a prep_sample of its biosamples is in no pool, a child study names it, the study or a biosample has a recorded submission attempt (`last_submission_at`, which Qiita's submission subsystem sets; a biosample PATCH can also set it), an ENA import naming it is still pending, resolving or registered, a work ticket on the study or its pools is in flight, or a reference claims a genome assembled from one of its prep_samples; 409 without `force=true` on terminal work tickets, an accession on the study or a biosample, and a pool's own soft blocks. An ENA import item that named the study is left failed with no study. 404 on an unknown study; 502 when the data-plane purge fails, with nothing removed. A refusal found after the purge (a block written meanwhile, a changed set of biosamples, prep_samples or pools, or a teardown deadlock or RESTRICT) is a 409 that says the study's `read` and `read_mask` rows are already deleted; nothing else is. A re-issued delete retries it, and finishes it once nothing refuses it. Requires `study:delete` (system_admin). |
@@ -531,10 +550,10 @@ Installed as the `qiita-admin` console script via `qiita-control-plane`'s pyproj
 
 | Subcommand | Path | Notes |
 |---|---|---|
-| `set-system-role --email X --role Y` | direct DB | Bootstrap path — sets `qiita.principal.system_role` by email lookup against `qiita.user`. Refuses to operate on `idx=1`. The user must have logged in via AuthRocket at least once (which is what creates their `principal+user` rows). |
-| `principal set-role --email X --role Y --reason R` | HTTP | Resolves the email via `POST /api/v1/admin/principal/lookup-by-email`, then calls `PATCH /api/v1/admin/principal/{idx}/system-role`, so the change is audited with its reason (which must not be blank). Refuses a disabled or retired user, and sends nothing when the user already holds the role. Requires a PAT carrying `admin:user`. `--help` says when the change reaches the user's existing tokens. Prefer this over `set-system-role` once a `system_admin` exists. |
+| `set-system-role --email X --role Y` | direct DB | Bootstrap path — sets `qiita.principal.system_role` by email lookup against `qiita.user`. A change of role revokes the user's `browser` tokens in the same transaction, one `token_revoke` event each with no actor; the role change itself writes no event. Refuses to operate on `idx=1`. The user must have logged in via AuthRocket at least once (which is what creates their `principal+user` rows). |
+| `principal set-role --email X --role Y --reason R` | HTTP | Resolves the email via `POST /api/v1/admin/principal/lookup-by-email`, then calls `PATCH /api/v1/admin/principal/{idx}/system-role`, so the change is audited with its reason (which must not be blank). Refuses a disabled or retired user, and sends nothing when the user already holds the role. Requires a PAT carrying `admin:user`. `--help` says when the change reaches the user's existing tokens and that it revokes the user's browser tokens. Prefer this over `set-system-role` once a `system_admin` exists. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. PAT read from `QIITA_TOKEN` env or `~/.qiita/token` (mode 0600 expected). |
-| `token revoke-all --principal-idx N` | HTTP | Calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`. |
+| `token revoke-all --principal-idx N [--kind K]` | HTTP | Calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`, with `?kind=K` when `--kind` is given (`cli`, `browser` or `service`); without it, every token of the principal is revoked. |
 | `login` | HTTP | Drives the LoginRocket Web flow end-to-end. Spawns a localhost loopback HTTP server, opens the browser to `/api/v1/auth/login?cli=1&port=N`, captures the one-time code from the redirect, exchanges it at `/api/v1/auth/cli-exchange`, and writes the PAT to `--token-file` (default `~/.qiita/token`, mode 0600). On timeout or error, prints an actionable message and exits non-zero. |
 | `actions sync [--workflows-dir DIR]` | direct DB | Loads every action YAML under `--workflows-dir` (default `./workflows`) and upserts the YAML-authoritative columns into `qiita.action` in one transaction. Idempotent — re-runs converge to YAML state without touching operational columns (`enabled` / `first_seen_at` / `disabled_*`). Reads `DATABASE_URL` from env. |
 | `ticket force-fail --idx N --reason R --stage S [--step-name …]` | direct DB | Transitions a non-terminal `work_ticket` to `state=failed` with captured `failure_type` (`permanent`) / `failure_stage` / `failure_step_name` / `failure_reason`. Mirrors the schema CHECK (`--step-name` required iff `--stage=step_run`); refuses already-terminal tickets. Replaces the hand-written `UPDATE qiita.work_ticket` recovery pattern. Reads `DATABASE_URL` from env. |
@@ -567,6 +586,7 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 |---|---|---|
 | `login` | HTTP | Same LoginRocket loopback flow as `qiita-admin login`; defaults to writing the PAT to `~/.qiita/token`. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. |
+| `token revoke-all --kind K` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?kind=K`: revokes every one of your own tokens of origin `K`. `--kind browser` signs you out of every browser; `--kind cli` revokes the token the command uses too, so run `qiita login` afterwards. `--kind` is required. |
 | `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
 | `study list [--query Q] [--min-tier T] [--limit N] [--after-study-idx C] [--all]` | HTTP | Calls `GET /api/v1/study`. Defaults to your own and shared studies (`--min-tier viewer`); `--min-tier public` lists every study you can read (for wet_lab_admin+, every study); `--all` follows the cursor to the end. |

@@ -1,8 +1,7 @@
 """Unit tests for qiita-admin CLI helpers (no DB, no live HTTP).
 
-set-system-role tests use a real DB and live in tests/integration/test_admin_cli.py
-(deferred — for now, set-system-role is exercised manually during the
-first-deploy flow). The HTTP subcommand helpers are tested here against
+set-system-role's database path needs a real DB and is tested with the DB tier
+beside the admin routes. The HTTP subcommand helpers are tested here against
 a stubbed httpx response.
 
 Shared helpers (token I/O, loopback login, whoami) live in
@@ -110,7 +109,13 @@ def test_whoami_calls_correct_url(monkeypatch):
     assert body == {"kind": "human", "principal_idx": 7}
 
 
-def test_token_revoke_all_calls_correct_url(monkeypatch):
+@pytest.mark.parametrize(
+    ("argv_kind", "expected_params"),
+    [([], {}), (["--kind", "browser"], {"kind": "browser"})],
+)
+def test_token_revoke_all_calls_correct_url(monkeypatch, argv_kind, expected_params):
+    """`--kind` reaches the route as `?kind=`; without it no `kind` is sent, so
+    the route revokes every token."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
@@ -120,6 +125,7 @@ def test_token_revoke_all_calls_correct_url(monkeypatch):
         captured["method"] = method
         captured["url"] = url
         captured["auth"] = headers["Authorization"]
+        captured["params"] = params
         return httpx.Response(
             200,
             json={"revoked_token_idxs": [1, 2], "already_revoked_count": 0},
@@ -127,13 +133,26 @@ def test_token_revoke_all_calls_correct_url(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    body = cli._token_revoke_all("http://localhost:8080", "qk_admin", 42)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+    rc = cli.main(
+        ["--base-url", "http://localhost:8080", "token", "revoke-all", "--principal-idx", "42"]
+        + argv_kind
+    )
+    assert rc == 0
     assert captured["method"] == "POST"
     assert captured["url"] == (
         f"http://localhost:8080{URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=42)}"
     )
     assert captured["auth"] == f"{BEARER_PREFIX}qk_admin"
-    assert body["revoked_token_idxs"] == [1, 2]
+    assert captured["params"] == expected_params
+
+
+def test_token_revoke_all_refuses_unknown_kind():
+    from qiita_control_plane.cli import admin as cli
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["token", "revoke-all", "--principal-idx", "42", "--kind", "pat"])
+    assert exc.value.code == 2
 
 
 def _fake_lookup_then_patch(calls, *, system_role="user", disabled=False, retired=False):

@@ -15,7 +15,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_EXPORTED_IDENTIFIER_MASK, URL_EXPORTED_PROCESSING_MASK
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 from qiita_common.models import MaskDefinitionStatus
 
 from qiita_control_plane.auth.token import mint_api_token
@@ -125,6 +125,7 @@ async def test_a_system_admin_without_the_export_scope_is_refused(
         principal_idx=seeded["owner"],
         label="admin-without-masked-export-scope",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await role_keyed_clients["admin"].post(
         url, json=body(seeded), headers={"Authorization": f"Bearer {token}"}

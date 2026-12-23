@@ -34,6 +34,7 @@ from qiita_common.auth_constants import (
     AuthEventType,
     Scope,
     SystemRole,
+    TokenOrigin,
 )
 from qiita_common.models import (
     AS_OF_SCOPE,
@@ -57,7 +58,7 @@ from qiita_common.models import (
     ServiceAccountCreateResponse,
 )
 
-from ..auth.audit import AuthEvent, record_event, record_event_bulk
+from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
@@ -66,7 +67,11 @@ from ..auth.scopes import (
     validate_scopes_against_ceiling,
 )
 from ..auth.tickets import sign_ticket
-from ..auth.token import mint_api_token
+from ..auth.token import (
+    mint_api_token,
+    revoke_browser_tokens_on_role_change,
+    revoke_principal_tokens,
+)
 from ..block_read import READ_MASKED_TABLE
 from ..definition_resolver import cohort_refusal, resolve_exact, resolve_group
 from ..deps import (
@@ -161,6 +166,7 @@ async def create_service_account(
                 principal_idx=principal_idx,
                 label=body.label,
                 scopes=body.scopes,
+                origin=TokenOrigin.SERVICE,
                 expires_at=expires_at,
             )
             await record_event(
@@ -172,6 +178,7 @@ async def create_service_account(
                     "token_idx": token_idx,
                     "scopes": body.scopes,
                     "kind": "service_account_initial",
+                    "origin": TokenOrigin.SERVICE,
                 },
             )
         except asyncpg.UniqueViolationError as exc:
@@ -374,7 +381,10 @@ async def set_principal_system_role(
     _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
 ) -> None:
     """Set the principal's system_role. The DB enum validates the value;
-    Pydantic's SystemRole StrEnum narrows it before we hit the DB."""
+    Pydantic's SystemRole StrEnum narrows it before we hit the DB.
+
+    A change of role revokes the principal's browser tokens in the same
+    transaction (`revoke_browser_tokens_on_role_change`)."""
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot modify system principal's role")
 
@@ -401,6 +411,10 @@ async def set_principal_system_role(
             actor_principal_idx=actor.principal_idx,
             detail={"from": old_role, "to": body.system_role, "reason": body.reason},
         )
+        if old_role != body.system_role:
+            await revoke_browser_tokens_on_role_change(
+                conn, principal_idx=principal_idx, actor_principal_idx=actor.principal_idx
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -457,8 +471,13 @@ async def revoke_all_principal_tokens(
     principal_idx: int,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    kind: TokenOrigin | None = Query(
+        default=None,
+        description="Revoke only the tokens of this origin; omitted, every token.",
+    ),
 ) -> RevokeAllTokensResponse:
-    """Bulk-revoke every active token belonging to the target principal.
+    """Bulk-revoke the target principal's active tokens: every one, or with
+    `?kind=` only those whose `origin` is that kind.
 
     Scope policy: targeting a user-kind principal requires `admin:users`;
     targeting a service-kind principal requires `admin:service_accounts`.
@@ -467,12 +486,12 @@ async def revoke_all_principal_tokens(
     a workflow that only manages workers) and have the route layer enforce
     the boundary.
 
-    Idempotent on already-revoked tokens (counted separately). Emits one
-    token_revoke audit event per newly-revoked token so the audit trail
-    records the bulk action atomically per token.
+    Idempotent on already-revoked tokens (counted separately, over the same
+    selection). Emits one token_revoke audit event per newly-revoked token so
+    the audit trail records the bulk action atomically per token.
     """
     async with tx() as conn:
-        kind = await conn.fetchval(
+        principal_kind = await conn.fetchval(
             "SELECT CASE"
             " WHEN EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1) THEN 'user'"
             " WHEN EXISTS (SELECT 1 FROM qiita.service_account WHERE principal_idx = $1)"
@@ -480,8 +499,10 @@ async def revoke_all_principal_tokens(
             " ELSE 'bare' END",
             principal_idx,
         )
-        required_scope = Scope.ADMIN_USER if kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
-        if kind == "bare":
+        required_scope = (
+            Scope.ADMIN_USER if principal_kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
+        )
+        if principal_kind == "bare":
             # No subtype row, so no tokens either — but still surface 404 instead
             # of silently succeeding so the caller's intent is verified.
             principal_exists = await conn.fetchval(
@@ -493,43 +514,18 @@ async def revoke_all_principal_tokens(
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"missing required scope {str(required_scope)!r} for {kind}-kind principal"
+                    f"missing required scope {str(required_scope)!r}"
+                    f" for {principal_kind}-kind principal"
                 ),
             )
 
-        rows = await conn.fetch(
-            "UPDATE qiita.api_token SET revoked_at = now()"
-            " WHERE principal_idx = $1 AND revoked_at IS NULL"
-            " RETURNING token_idx",
-            principal_idx,
-        )
-        revoked_idxs = [r["token_idx"] for r in rows]
-
-        already_revoked = await conn.fetchval(
-            "SELECT count(*) FROM qiita.api_token"
-            " WHERE principal_idx = $1 AND revoked_at IS NOT NULL"
-            "   AND token_idx <> ALL($2::bigint[])",
-            principal_idx,
-            revoked_idxs,
-        )
-
-        await record_event_bulk(
+        return await revoke_principal_tokens(
             conn,
-            events=[
-                AuthEvent(
-                    event_type=AuthEventType.TOKEN_REVOKE,
-                    principal_idx=principal_idx,
-                    actor_principal_idx=actor.principal_idx,
-                    detail={"token_idx": tidx, "reason": "admin_bulk"},
-                )
-                for tidx in revoked_idxs
-            ],
+            principal_idx=principal_idx,
+            origin=kind,
+            actor_principal_idx=actor.principal_idx,
+            reason="admin_bulk",
         )
-
-    return RevokeAllTokensResponse(
-        revoked_token_idxs=revoked_idxs,
-        already_revoked_count=already_revoked or 0,
-    )
 
 
 # ---------------------------------------------------------------------------

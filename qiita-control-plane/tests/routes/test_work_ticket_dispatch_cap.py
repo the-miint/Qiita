@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_WORK_TICKET_DISPATCH_CAP
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import DISPATCH_MAX_INFLIGHT_CHOICES
 
 pytestmark = pytest.mark.db
@@ -51,7 +51,9 @@ async def ctx(postgres_pool, monkeypatch):
             idx,
             f"{label}-{suffix}@example.com",
         )
-        tok, _ = await mint_api_token(postgres_pool, principal_idx=idx, label=label, scopes=scopes)
+        tok, _ = await mint_api_token(
+            postgres_pool, principal_idx=idx, label=label, scopes=scopes, origin=TokenOrigin.CLI
+        )
         return idx, tok
 
     admin_idx, admin_tok = await _principal(

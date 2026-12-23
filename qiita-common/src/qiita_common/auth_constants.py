@@ -233,6 +233,23 @@ class Scope(StrEnum):
     SELF_TOKEN = "self:token"
 
 
+class TokenOrigin(StrEnum):
+    """Which mint path produced an `api_token` row: `qiita.api_token.origin`.
+
+    The column is TEXT with the CHECK `api_token_origin_check`, which lists
+    these values. Revocation by kind (`?kind=` on the revoke-all routes)
+    selects on it.
+    """
+
+    # Minted for a token file a command-line client reads: `qiita login` /
+    # `qiita-admin login` through /auth/handoff, and POST /auth/pat.
+    CLI = "cli"
+    # Minted for a browser session.
+    BROWSER = "browser"
+    # A service account's token, minted by POST /admin/service-account.
+    SERVICE = "service"
+
+
 class AuthEventType(StrEnum):
     """Closed set of event_type values written to qiita.auth_event.
 

@@ -19,7 +19,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_CANCEL,
     URL_WORK_TICKET_LIST,
 )
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import WorkTicketState
 
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
@@ -85,6 +85,7 @@ async def ctx(postgres_pool):
         principal_idx=admin_idx,
         label="wtc-admin",
         scopes=[Scope.WORK_TICKET_CANCEL],
+        origin=TokenOrigin.CLI,
     )
     # A user-role principal WITHOUT the cancel scope, for the 403 test.
     user_idx = await postgres_pool.fetchval(
@@ -100,7 +101,11 @@ async def ctx(postgres_pool):
         f"wtc-user-{suffix}@example.com",
     )
     user_tok, _ = await mint_api_token(
-        postgres_pool, principal_idx=user_idx, label="wtc-user", scopes=[Scope.SELF_PROFILE]
+        postgres_pool,
+        principal_idx=user_idx,
+        label="wtc-user",
+        scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
 
     action_id = "read-mask"

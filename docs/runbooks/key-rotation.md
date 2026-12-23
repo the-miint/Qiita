@@ -117,7 +117,13 @@ sudo systemctl restart qiita-control-plane
 
 Verify with a fresh `qiita-admin login` (or `qiita login`) round-trip — the
 handoff must complete. In-flight login cookies from before the restart are
-invalidated (users re-click login); nothing else is affected.
+invalidated (users re-click login); nothing else is affected. Such a sign-in
+fails its signature check under the new key and answers 401, so the
+control-plane log records it as forged
+(`login handoff refused: refusal=forged reason=bad signature`). Such lines
+logged within the login cookie's lifetime after the restart
+(`LOGIN_COOKIE_MAX_AGE_SECONDS`, `qiita_control_plane/auth/handoff.py`) can be
+sign-ins begun before it.
 
 ## If it doesn't work — rollback
 

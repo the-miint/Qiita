@@ -19,7 +19,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_FANOUT_COHORT,
     URL_WORK_TICKET_FANOUT_COHORT_PUMP,
 )
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import MAX_FANOUT_OVERRIDE, FanoutCohortKind
 
 pytestmark = pytest.mark.db
@@ -87,7 +87,9 @@ async def ctx(postgres_pool, monkeypatch):
             idx,
             f"{label}-{suffix}@example.com",
         )
-        tok, _ = await mint_api_token(postgres_pool, principal_idx=idx, label=label, scopes=scopes)
+        tok, _ = await mint_api_token(
+            postgres_pool, principal_idx=idx, label=label, scopes=scopes, origin=TokenOrigin.CLI
+        )
         return idx, tok
 
     admin_idx, admin_tok = await _principal(

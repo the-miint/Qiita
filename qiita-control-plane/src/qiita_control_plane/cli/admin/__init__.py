@@ -40,7 +40,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, TokenOrigin
 from qiita_common.models import INCLUDE_DEPRECATED_FLAG
 
 from ...backfill.assembly_genome import BackfillPlan as GenomeBackfillPlan
@@ -147,7 +147,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_role = sub.add_parser(
         "set-system-role",
-        help="Direct-DB role update, unaudited (bootstrap path; prefer `principal set-role`)",
+        help="Direct-DB role update, unaudited (bootstrap path; prefer `principal set-role`)."
+        " A change of role revokes the user's browser tokens (each revocation is"
+        " audited), so the user signs in again in the browser.",
     )
     p_role.add_argument("--email", required=True)
     p_role.add_argument(
@@ -164,7 +166,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Change a user's system role via PATCH /admin/principal/{idx}/system-role"
         " (system_admin, admin:user; audited). A demotion applies to the user's"
         " existing tokens at once; a promotion reaches them only on a token minted"
-        " after it, so the user must `qiita login` again.",
+        " after it, so the user must `qiita login` again. A change of role revokes"
+        " the user's browser tokens, so the user signs in again in the browser.",
     )
     p_set_role.add_argument("--email", required=True, type=_common.lookup_email_arg)
     p_set_role.add_argument("--role", required=True, choices=list(_VALID_ROLE_VALUES))
@@ -178,8 +181,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_token = sub.add_parser("token", help="Token operations")
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
-    p_revoke = p_token_sub.add_parser("revoke-all", help="Bulk-revoke all of a principal's tokens")
+    p_revoke = p_token_sub.add_parser(
+        "revoke-all",
+        help="Bulk-revoke a principal's tokens: every one, or with --kind those of one origin",
+    )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
+    p_revoke.add_argument(
+        "--kind",
+        type=TokenOrigin,
+        choices=list(TokenOrigin),
+        help="Revoke only the tokens of this origin; omit to revoke every token",
+    )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 
     p_login = sub.add_parser(

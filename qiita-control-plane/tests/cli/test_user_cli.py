@@ -20,6 +20,7 @@ import pytest
 from qiita_common.api_paths import (
     URL_ADMIN_BIOSAMPLE_RETIRED,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
+    URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_WHOAMI,
     URL_BIOSAMPLE_BY_IDX,
     URL_BIOSAMPLE_BY_STUDY,
@@ -226,6 +227,61 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
     assert captured["url"] == f"{_BASE}{URL_USER_ME}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
     assert captured["json"] == {"affiliation": "UCSD", "phone": "+1-555-0100"}
+
+
+# ---------------------------------------------------------------------------
+# token revoke-all
+# ---------------------------------------------------------------------------
+
+
+def test_token_revoke_all_sends_kind(monkeypatch):
+    """`qiita token revoke-all --kind browser` POSTs to the self-service route
+    with `?kind=browser`."""
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+
+    captured: dict = {}
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        captured["method"] = method
+        captured["url"] = url
+        captured["auth"] = headers["Authorization"]
+        captured["params"] = params
+        return _httpx.Response(
+            200,
+            json={"revoked_token_idxs": [3], "already_revoked_count": 0},
+            request=_httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+
+    from qiita_control_plane.cli.user import main
+
+    rc = main(["--base-url", _BASE, "token", "revoke-all", "--kind", "browser"])
+    assert rc == 0
+    assert captured["method"] == "POST"
+    assert captured["url"] == f"{_BASE}{URL_AUTH_TOKEN_REVOKE_ALL}"
+    assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
+    assert captured["params"] == {"kind": "browser"}
+
+
+@pytest.mark.parametrize("argv_kind", [[], ["--kind", "pat"]])
+def test_token_revoke_all_requires_a_known_kind(monkeypatch, argv_kind):
+    """Without `--kind`, or with a value that is not an origin, argparse exits 2
+    and nothing is sent."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.user import main
+
+    def fail_request(*args, **kwargs):
+        raise AssertionError("no request may be sent")
+
+    monkeypatch.setattr(_common.httpx, "request", fail_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+    with pytest.raises(SystemExit) as exc:
+        main(["--base-url", _BASE, "token", "revoke-all", *argv_kind])
+    assert exc.value.code == 2
 
 
 def test_ticket_submit_mem_gb_sets_resource_override(monkeypatch):

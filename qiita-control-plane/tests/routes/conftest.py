@@ -34,7 +34,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import FieldDataType, StudyRecordView
 from qiita_common.models.reference import Tier
@@ -239,6 +239,7 @@ async def make_pat_client(postgres_pool, regular_user_session):
             principal_idx=regular_user_session["principal_idx"],
             label=label,
             scopes=scopes,
+            origin=TokenOrigin.CLI,
         )
         # Open the client and remember it for teardown.
         client = AsyncClient(

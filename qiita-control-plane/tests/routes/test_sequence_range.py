@@ -15,7 +15,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCE_RANGE_BY_PREP_SAMPLE,
     URL_SEQUENCE_RANGE_PREFIX,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 from qiita_common.models import Tier
 
 from qiita_control_plane.auth.token import mint_api_token
@@ -202,6 +202,7 @@ async def sa_no_mint_client(postgres_pool, compute_worker_service_account):
         # missing the specific scope," so a future retirement of
         # FEATURE_MINT just means swapping in another worker scope.
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(
@@ -244,6 +245,7 @@ async def test_post_human_user_403_even_with_scope(ctx, postgres_pool, regular_u
         principal_idx=regular_user_session["principal_idx"],
         label=f"human-with-mint-{secrets.token_hex(4)}",
         scopes=[Scope.SELF_PROFILE, Scope.SEQUENCE_RANGE_MINT],
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),

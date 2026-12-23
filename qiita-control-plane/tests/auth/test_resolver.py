@@ -13,7 +13,7 @@ import time
 import pytest
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
 pytestmark = pytest.mark.db
 
@@ -228,6 +228,7 @@ async def test_resolver_dispatches_qk_prefix_to_token_path(resolver_client, post
         principal_idx=pidx,
         label="resolver-test",
         scopes=[Scope.SELF_PROFILE, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
     assert resp.status_code == 200, resp.text
@@ -257,6 +258,7 @@ async def test_resolver_token_path_for_service_account(resolver_client, postgres
         principal_idx=pidx,
         label="svc-resolver",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
     assert resp.status_code == 200
@@ -290,6 +292,7 @@ async def test_resolver_intersects_scopes_with_current_role_ceiling(resolver_cli
         principal_idx=pidx,
         label="downgrade-test",
         scopes=[Scope.ADMIN_USER, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     # While SYSTEM_ADMIN, both scopes resolve.
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
@@ -328,6 +331,7 @@ async def test_resolver_rejects_revoked_token(resolver_client, postgres_pool):
         principal_idx=pidx,
         label="will-revoke",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     await postgres_pool.execute(
         "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1",

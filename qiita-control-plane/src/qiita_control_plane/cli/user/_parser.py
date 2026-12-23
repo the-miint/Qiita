@@ -43,6 +43,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
 )
+from qiita_common.auth_constants import TokenOrigin
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
@@ -110,7 +111,12 @@ from ._helpers import (
 from .alignment import _handle_alignment_cohort, _handle_alignment_list
 from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
-from .auth import _handle_login, _handle_profile_set, _handle_whoami
+from .auth import (
+    _handle_login,
+    _handle_profile_set,
+    _handle_token_revoke_all,
+    _handle_whoami,
+)
 from .biosample import (
     _APPROVAL_CODE_FLAG,
     _BIOSAMPLE_KEY_CHOICES,
@@ -534,6 +540,23 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_profile_set.set_defaults(handler=_handle_profile_set)
+
+    p_token = sub.add_parser("token", help="Operations on your own API tokens")
+    p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
+    p_token_revoke_all = p_token_sub.add_parser(
+        "revoke-all",
+        help="Revoke every one of your tokens of one origin: --kind browser signs you out"
+        " of every browser; --kind cli revokes your command-line tokens, the one this"
+        " command uses included, so run `qiita login` again afterwards",
+    )
+    p_token_revoke_all.add_argument(
+        "--kind",
+        required=True,
+        type=TokenOrigin,
+        choices=list(TokenOrigin),
+        help="Origin of the tokens to revoke",
+    )
+    p_token_revoke_all.set_defaults(handler=_handle_token_revoke_all)
 
     p_study = sub.add_parser("study", help="Study operations")
     p_study_sub = p_study.add_subparsers(dest="study_cmd", required=True)

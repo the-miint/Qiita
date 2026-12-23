@@ -27,7 +27,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_RUN,
     URL_WORK_TICKET_STEP_LOGS,
 )
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     ComputeTarget,
@@ -193,6 +193,7 @@ async def admin_token(postgres_pool, wt_client):
             Scope.REFERENCE_WRITE,
             Scope.ADMIN_USER,
         ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -221,6 +222,7 @@ async def regular_token(postgres_pool, wt_client):
         principal_idx=pidx,
         label="wt-user",
         scopes=[Scope.SELF_PROFILE, Scope.SELF_TOKEN, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -2775,6 +2777,7 @@ async def _seed_wet_lab_admin_token(postgres_pool, wt_client) -> tuple[str, int]
         principal_idx=pidx,
         label="wt-wla",
         scopes=[Scope.SELF_PROFILE, Scope.SELF_TOKEN, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 

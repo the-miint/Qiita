@@ -12,6 +12,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
 
+from ...auth.token import revoke_browser_tokens_on_role_change
 from .. import _common
 from ._helpers import open_admin_connection, requires_database_url
 
@@ -25,13 +26,15 @@ _VALID_ROLE_VALUES = tuple(r.value for r in SystemRole)
 # ---------------------------------------------------------------------------
 
 
-async def _set_system_role(database_url: str, email: str, role: str) -> int:
+async def _set_system_role(database_url: str, email: str, role: str) -> tuple[int, list[int]]:
     """Update the principal's system_role by email lookup.
 
-    Returns the principal_idx that was updated. Refuses to operate on
-    idx=1 (the system principal). Raises with a clear message if the
-    email is not found (the operator probably hasn't logged in via OIDC
-    yet, which is what creates the principal+user pair).
+    Returns the principal_idx that was updated and the token_idxs of the
+    browser tokens that a change of role revoked (empty when the principal
+    already held `role`). Refuses to operate on idx=1 (the system principal).
+    Raises with a clear message if the email is not found (the operator
+    probably hasn't logged in via OIDC yet, which is what creates the
+    principal+user pair).
     """
     if role not in _VALID_ROLE_VALUES:
         raise ValueError(f"role must be one of {' / '.join(_VALID_ROLE_VALUES)} (got {role!r})")
@@ -51,12 +54,22 @@ async def _set_system_role(database_url: str, email: str, role: str) -> int:
             raise RuntimeError(
                 f"refusing to modify the system principal (idx={SYSTEM_PRINCIPAL_IDX})"
             )
-        await conn.execute(
-            "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
-            role,
-            idx,
-        )
-        return idx
+        async with conn.transaction():
+            old_role = await conn.fetchval(
+                "SELECT system_role FROM qiita.principal WHERE idx = $1", idx
+            )
+            await conn.execute(
+                "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
+                role,
+                idx,
+            )
+            revoked: list[int] = []
+            if old_role != role:
+                result = await revoke_browser_tokens_on_role_change(
+                    conn, principal_idx=idx, actor_principal_idx=None
+                )
+                revoked = result.revoked_token_idxs
+        return idx, revoked
     finally:
         await conn.close()
 
@@ -108,11 +121,13 @@ def _handle_set_system_role(
     args: argparse.Namespace, parser: argparse.ArgumentParser, database_url: str
 ) -> int:
     try:
-        idx = asyncio.run(_set_system_role(database_url, args.email, args.role))
+        idx, revoked = asyncio.run(_set_system_role(database_url, args.email, args.role))
     except (RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"updated principal idx={idx} system_role={args.role}")
+    print(
+        f"updated principal idx={idx} system_role={args.role} revoked_browser_tokens={len(revoked)}"
+    )
     return 0
 
 

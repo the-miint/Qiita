@@ -13,7 +13,13 @@ from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     URL_ADMIN_SERVICE_ACCOUNT,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import (
+    SYSTEM_PRINCIPAL_IDX,
+    AuthEventType,
+    Scope,
+    SystemRole,
+    TokenOrigin,
+)
 
 pytestmark = pytest.mark.db
 
@@ -120,6 +126,7 @@ async def _admin_token(postgres_pool, admin_client) -> str:
             Scope.ADMIN_SERVICE_ACCOUNT,
             Scope.ADMIN_AUDIT_READ,
         ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, admin_idx
 
@@ -149,6 +156,7 @@ async def test_post_service_accounts_admin_only(admin_client, postgres_pool):
         principal_idx=pidx,
         label="non-admin",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await admin_client.post(
         URL_ADMIN_SERVICE_ACCOUNT,
@@ -173,6 +181,20 @@ async def test_post_service_accounts_returns_token_once(admin_client, postgres_p
     assert body["token"].startswith("qk_")
     assert body["principal_idx"] > 0
     _track(admin_client, body["principal_idx"])
+
+    origin = await postgres_pool.fetchval(
+        "SELECT origin FROM qiita.api_token WHERE token_idx = $1", body["token_idx"]
+    )
+    assert origin == TokenOrigin.SERVICE
+    mint_detail = _detail(
+        await postgres_pool.fetchrow(
+            "SELECT detail FROM qiita.auth_event WHERE event_type = $1 AND principal_idx = $2",
+            AuthEventType.TOKEN_MINT,
+            body["principal_idx"],
+        )
+    )
+    assert mint_detail["origin"] == TokenOrigin.SERVICE
+    assert mint_detail["kind"] == "service_account_initial"
 
 
 async def test_post_service_accounts_requires_explicit_scopes(admin_client, postgres_pool):
@@ -238,6 +260,7 @@ async def test_patch_principal_disabled_admin_only(admin_client, postgres_pool):
         principal_idx=pidx,
         label="x",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     target = await _seed_human(postgres_pool, email="target@example.com")
     _track(admin_client, target)
@@ -321,6 +344,7 @@ async def test_patch_principal_retired_revokes_all_tokens(admin_client, postgres
             principal_idx=target,
             label=f"t{i}",
             scopes=[Scope.SELF_PROFILE],
+            origin=TokenOrigin.CLI,
         )
     resp = await admin_client.patch(
         URL_ADMIN_PRINCIPAL_RETIRED.format(principal_idx=target),
@@ -399,6 +423,125 @@ async def test_patch_principal_system_role_writes_audit_event(admin_client, post
     assert rows[-1]["actor_principal_idx"] == admin_idx
 
 
+async def _mint_one_of_each_origin(postgres_pool, principal_idx: int) -> dict[TokenOrigin, int]:
+    """One active token of every origin for `principal_idx`, keyed by origin."""
+    from qiita_control_plane.auth.token import mint_api_token
+
+    out = {}
+    for origin in TokenOrigin:
+        _, out[origin] = await mint_api_token(
+            postgres_pool,
+            principal_idx=principal_idx,
+            label=f"each-{origin}",
+            scopes=[],
+            origin=origin,
+        )
+    return out
+
+
+async def _revoked_token_idxs(postgres_pool, principal_idx: int) -> set[int]:
+    rows = await postgres_pool.fetch(
+        "SELECT token_idx FROM qiita.api_token WHERE principal_idx = $1 AND revoked_at IS NOT NULL",
+        principal_idx,
+    )
+    return {r["token_idx"] for r in rows}
+
+
+async def _revoke_events(postgres_pool, principal_idx: int) -> list:
+    return await postgres_pool.fetch(
+        "SELECT detail, actor_principal_idx FROM qiita.auth_event"
+        " WHERE event_type = $1 AND principal_idx = $2 ORDER BY event_idx",
+        AuthEventType.TOKEN_REVOKE,
+        principal_idx,
+    )
+
+
+async def test_patch_principal_system_role_change_revokes_browser_tokens_only(
+    admin_client, postgres_pool
+):
+    """A change of role revokes the user's browser tokens, one token_revoke event
+    each with the admin as actor; the cli and service tokens stay active."""
+    admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email="role-revoke@example.com")
+    _track(admin_client, target)
+    tokens = await _mint_one_of_each_origin(postgres_pool, target)
+
+    resp = await admin_client.patch(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE.format(principal_idx=target),
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"system_role": SystemRole.WET_LAB_ADMIN, "reason": "promo"},
+    )
+    assert resp.status_code == 204
+
+    assert await _revoked_token_idxs(postgres_pool, target) == {tokens[TokenOrigin.BROWSER]}
+    events = await _revoke_events(postgres_pool, target)
+    assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
+        (
+            {"token_idx": tokens[TokenOrigin.BROWSER], "reason": "system_role_change"},
+            admin_idx,
+        )
+    ]
+
+
+async def test_patch_principal_system_role_unchanged_revokes_nothing(admin_client, postgres_pool):
+    """Setting the role the user already holds leaves every token active."""
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email="role-same@example.com")
+    _track(admin_client, target)
+    await _mint_one_of_each_origin(postgres_pool, target)
+
+    resp = await admin_client.patch(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE.format(principal_idx=target),
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"system_role": SystemRole.USER, "reason": "no-op"},
+    )
+    assert resp.status_code == 204
+    assert await _revoked_token_idxs(postgres_pool, target) == set()
+    assert await _revoke_events(postgres_pool, target) == []
+
+
+async def test_set_system_role_direct_db_change_revokes_browser_tokens_only(
+    admin_client, postgres_pool, postgres_url
+):
+    """`qiita-admin set-system-role`'s direct-database path revokes the user's
+    browser tokens on a change of role, one token_revoke event each with no
+    actor; its cli and service tokens stay active."""
+    from qiita_control_plane.cli.admin.role import _set_system_role
+
+    email = "direct-role-revoke@example.com"
+    target = await _seed_human(postgres_pool, email=email)
+    _track(admin_client, target)
+    tokens = await _mint_one_of_each_origin(postgres_pool, target)
+
+    idx, revoked = await _set_system_role(postgres_url, email, SystemRole.WET_LAB_ADMIN)
+
+    assert (idx, revoked) == (target, [tokens[TokenOrigin.BROWSER]])
+    role = await postgres_pool.fetchval(
+        "SELECT system_role FROM qiita.principal WHERE idx = $1", target
+    )
+    assert role == SystemRole.WET_LAB_ADMIN
+    assert await _revoked_token_idxs(postgres_pool, target) == {tokens[TokenOrigin.BROWSER]}
+    events = await _revoke_events(postgres_pool, target)
+    assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
+        ({"token_idx": tokens[TokenOrigin.BROWSER], "reason": "system_role_change"}, None)
+    ]
+
+
+async def test_set_system_role_direct_db_unchanged_revokes_nothing(
+    admin_client, postgres_pool, postgres_url
+):
+    from qiita_control_plane.cli.admin.role import _set_system_role
+
+    email = "direct-role-same@example.com"
+    target = await _seed_human(postgres_pool, email=email)
+    _track(admin_client, target)
+    await _mint_one_of_each_origin(postgres_pool, target)
+
+    assert await _set_system_role(postgres_url, email, SystemRole.USER) == (target, [])
+    assert await _revoked_token_idxs(postgres_pool, target) == set()
+    assert await _revoke_events(postgres_pool, target) == []
+
+
 async def test_patch_principal_system_role_refuses_self(admin_client, postgres_pool):
     admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
     resp = await admin_client.patch(
@@ -423,6 +566,7 @@ async def test_patch_principal_system_role_admin_only(admin_client, postgres_poo
         principal_idx=pidx,
         label="x",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     target = await _seed_human(postgres_pool, email="rt2@example.com")
     _track(admin_client, target)
@@ -482,7 +626,11 @@ async def test_lookup_principal_by_email_requires_admin_user_scope(admin_client,
     )
     _track(admin_client, pidx)
     plaintext, _ = await mint_api_token(
-        postgres_pool, principal_idx=pidx, label="x", scopes=[Scope.SELF_PROFILE]
+        postgres_pool,
+        principal_idx=pidx,
+        label="x",
+        scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await _lookup(admin_client, plaintext, "narrow-admin@example.com")
     assert resp.status_code == 403
@@ -502,7 +650,11 @@ async def test_lookup_principal_by_email_requires_system_admin_role(admin_client
     )
     _track(admin_client, pidx)
     plaintext, _ = await mint_api_token(
-        postgres_pool, principal_idx=pidx, label="x", scopes=[Scope.ADMIN_USER]
+        postgres_pool,
+        principal_idx=pidx,
+        label="x",
+        scopes=[Scope.ADMIN_USER],
+        origin=TokenOrigin.CLI,
     )
     resp = await _lookup(admin_client, plaintext, "wla-lookup@example.com")
     assert resp.status_code == 403
@@ -526,6 +678,7 @@ async def test_get_audit_log_admin_only(admin_client, postgres_pool):
         principal_idx=pidx,
         label="x",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await admin_client.get(
         URL_ADMIN_AUDIT,
@@ -576,6 +729,7 @@ async def test_revoke_all_tokens_admin_only(admin_client, postgres_pool):
         principal_idx=pidx,
         label="x",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     target = await _seed_human(postgres_pool, email="rt-target@example.com")
     _track(admin_client, target)
@@ -613,6 +767,7 @@ async def test_revoke_all_tokens_requires_admin_service_accounts_for_service_tar
             # admin:service_accounts intentionally absent
             Scope.ADMIN_AUDIT_READ,
         ],
+        origin=TokenOrigin.CLI,
     )
 
     # Service-account target.
@@ -658,6 +813,7 @@ async def test_revoke_all_tokens_requires_admin_users_for_user_target(admin_clie
             # admin:users intentionally absent
             Scope.ADMIN_SERVICE_ACCOUNT,
         ],
+        origin=TokenOrigin.CLI,
     )
 
     user_target = await _seed_human(
@@ -680,11 +836,17 @@ async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_clie
     admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
     target = await _seed_human(postgres_pool, email="bulk-revoke@example.com")
     _track(admin_client, target)
-    # Two active tokens.
-    _, t1 = await mint_api_token(postgres_pool, principal_idx=target, label="a", scopes=[])
-    _, t2 = await mint_api_token(postgres_pool, principal_idx=target, label="b", scopes=[])
-    # One pre-revoked token.
-    _, t3 = await mint_api_token(postgres_pool, principal_idx=target, label="pre", scopes=[])
+    # Two active tokens, of two origins: without `?kind=` every origin is revoked.
+    _, t1 = await mint_api_token(
+        postgres_pool, principal_idx=target, label="a", scopes=[], origin=TokenOrigin.CLI
+    )
+    _, t2 = await mint_api_token(
+        postgres_pool, principal_idx=target, label="b", scopes=[], origin=TokenOrigin.BROWSER
+    )
+    # One pre-revoked token, of a third origin: counted without `?kind=`.
+    _, t3 = await mint_api_token(
+        postgres_pool, principal_idx=target, label="pre", scopes=[], origin=TokenOrigin.SERVICE
+    )
     await postgres_pool.execute(
         "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1",
         t3,
@@ -716,6 +878,62 @@ async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_clie
     )
     revoked_in_audit = [_detail(r)["token_idx"] for r in rows]
     assert set(revoked_in_audit) == {t1, t2}
+
+
+@pytest.mark.parametrize("kind", list(TokenOrigin))
+async def test_revoke_all_tokens_with_kind_revokes_only_that_origin(
+    admin_client, postgres_pool, kind
+):
+    """`?kind=` revokes only the target's active tokens of that origin, and
+    `already_revoked_count` counts only that origin's earlier revocations."""
+    from qiita_control_plane.auth.token import mint_api_token
+
+    admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email=f"kind-revoke-{kind}@example.com")
+    _track(admin_client, target)
+    active = await _mint_one_of_each_origin(postgres_pool, target)
+    # One earlier-revoked token of every origin, so a count over every origin
+    # (3) differs from the count over one (1).
+    for origin in TokenOrigin:
+        _, pre = await mint_api_token(
+            postgres_pool,
+            principal_idx=target,
+            label=f"pre-{origin}",
+            scopes=[],
+            origin=origin,
+        )
+        await postgres_pool.execute(
+            "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1", pre
+        )
+    revoked_before = await _revoked_token_idxs(postgres_pool, target)
+
+    resp = await admin_client.post(
+        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+        params={"kind": kind},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"revoked_token_idxs": [active[kind]], "already_revoked_count": 1}
+    assert await _revoked_token_idxs(postgres_pool, target) == revoked_before | {active[kind]}
+    events = await _revoke_events(postgres_pool, target)
+    assert [(_detail(e), e["actor_principal_idx"]) for e in events] == [
+        ({"token_idx": active[kind], "reason": "admin_bulk"}, admin_idx)
+    ]
+
+
+async def test_revoke_all_tokens_refuses_unknown_kind(admin_client, postgres_pool):
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email="kind-unknown@example.com")
+    _track(admin_client, target)
+    await _mint_one_of_each_origin(postgres_pool, target)
+
+    resp = await admin_client.post(
+        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+        params={"kind": "pat"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 422
+    assert await _revoked_token_idxs(postgres_pool, target) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -816,9 +1034,10 @@ async def test_revoke_all_tokens_rolls_back_when_audit_fails(
             principal_idx=target,
             label=f"t{i}",
             scopes=[Scope.SELF_PROFILE],
+            origin=TokenOrigin.CLI,
         )
 
-    monkeypatch.setattr("qiita_control_plane.routes.admin.record_event_bulk", audit_failure)
+    monkeypatch.setattr("qiita_control_plane.auth.token.record_event_bulk", audit_failure)
 
     resp = await fail_safe_client.post(
         URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),

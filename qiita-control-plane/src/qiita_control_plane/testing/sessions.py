@@ -14,7 +14,7 @@ row when absent.
 """
 
 import pytest_asyncio
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
 # Scopes the `compute_worker_service_account` fixture grants. Module-level
 # so a pure-unit test can assert this set is a subset of
@@ -106,6 +106,7 @@ async def human_admin_session(postgres_pool):
         principal_idx=idx,
         label="session-admin",
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -172,6 +173,7 @@ async def wet_lab_admin_session(postgres_pool):
         # above; the hand-listed form here was byte-identical to
         # ROLE_IMPLIED_SCOPES[WET_LAB_ADMIN] until ALIGNMENT_DOGET was added.
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.WET_LAB_ADMIN]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -222,6 +224,7 @@ async def regular_user_session(postgres_pool):
         # brand-new route that looks like a bug in the route. It was
         # hand-listed and did exactly that when ALIGNMENT_DOGET was added.
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.USER]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -275,6 +278,7 @@ async def compute_worker_service_account(postgres_pool, tmp_path_factory):
         principal_idx=pidx,
         label="orchestrator-fixture",
         scopes=list(COMPUTE_WORKER_FIXTURE_SCOPES),
+        origin=TokenOrigin.SERVICE,
     )
     token_path = tmp_path_factory.mktemp("orchestrator-token") / "token"
     token_path.write_text(plaintext)

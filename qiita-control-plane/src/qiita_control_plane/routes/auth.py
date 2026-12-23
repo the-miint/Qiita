@@ -6,11 +6,13 @@ bearer; the AuthRocket-driven login flow uses cookie-anchored freshness
 instead and bypasses the resolver:
 
   GET  /auth/login        — Set signed cookie, 302 to AuthRocket with
-                            prompt=login. Optional cli=1&port=N branches
-                            the handoff into the CLI loopback flow.
-  GET  /auth/handoff      — Receive ?token=<JWT> from AuthRocket.
-                            Verify cookie freshness + JWT, run resolver
-                            upsert, mint a PAT.
+                            prompt=login and a return address carrying
+                            ?n=<the cookie's random value>. Optional
+                            cli=1&port=N branches the handoff into the CLI
+                            loopback flow.
+  GET  /auth/handoff      — Receive ?n=…&token=<JWT> from AuthRocket.
+                            Verify the cookie, its freshness and its `n`,
+                            then the JWT; run resolver upsert, mint a PAT.
   POST /auth/cli-exchange — CLI redeems a one-time code captured from
                             the loopback redirect; we return the PAT
                             plaintext exactly once.
@@ -21,11 +23,13 @@ above is the supported route forward.
 """
 
 import html
+import logging
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Annotated, NoReturn
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from qiita_common.api_paths import (
     LOOPBACK_HOST,
@@ -36,6 +40,7 @@ from qiita_common.api_paths import (
     PATH_AUTH_PREFIX,
     PATH_AUTH_TOKEN,
     PATH_AUTH_TOKEN_BY_IDX,
+    PATH_AUTH_TOKEN_REVOKE_ALL,
     PATH_AUTH_WHOAMI,
     URL_AUTH_HANDOFF,
     URL_AUTH_LOGIN,
@@ -45,12 +50,14 @@ from qiita_common.auth_constants import (
     MSG_PRINCIPAL_DISABLED_OR_RETIRED,
     AuthEventType,
     Scope,
+    TokenOrigin,
 )
 from qiita_common.models import (
     ApiTokenMintRequest,
     ApiTokenMintResponse,
     ApiTokenSummary,
     CliLoginExchangeRequest,
+    RevokeAllTokensResponse,
     WhoAmIAnonymousResponse,
     WhoAmIHumanResponse,
     WhoAmIResponse,
@@ -64,10 +71,14 @@ from ..auth.guards import require_scope
 from ..auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
     LOGIN_COOKIE_NAME,
+    LOGIN_NONCE_KEY,
     CookieInvalid,
+    LoginRefusal,
     build_authrocket_login_url,
+    generate_login_nonce,
     generate_ot_code,
     hash_ot_code,
+    login_nonce_matches,
     sign_login_cookie,
     verify_login_cookie,
 )
@@ -85,9 +96,11 @@ from ..auth.scopes import (
     role_ceiling,
     validate_scopes_against_ceiling,
 )
-from ..auth.token import mint_api_token
+from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"])
 
@@ -279,6 +292,7 @@ async def mint_pat(
                 principal_idx=user_row["principal_idx"],
                 label=body.label,
                 scopes=scopes,
+                origin=TokenOrigin.CLI,
                 expires_at=expires_at,
             )
 
@@ -287,7 +301,12 @@ async def mint_pat(
                 event_type=AuthEventType.TOKEN_MINT,
                 principal_idx=user_row["principal_idx"],
                 actor_principal_idx=user_row["principal_idx"],  # self-mint
-                detail={"token_idx": token_idx, "scopes": scopes, "kind": "pat"},
+                detail={
+                    "token_idx": token_idx,
+                    "scopes": scopes,
+                    "kind": "pat",
+                    "origin": TokenOrigin.CLI,
+                },
             )
 
     return ApiTokenMintResponse(
@@ -372,15 +391,45 @@ async def revoke_own_token(
 
 
 # ---------------------------------------------------------------------------
+# POST /auth/token/revoke-all?kind= — revoke own tokens of one origin
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_AUTH_TOKEN_REVOKE_ALL)
+async def revoke_own_tokens_of_kind(
+    kind: Annotated[
+        TokenOrigin,
+        Query(description="The origin of the tokens to revoke. Required."),
+    ],
+    p: Principal = Depends(require_scope(Scope.SELF_TOKEN)),
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+) -> RevokeAllTokensResponse:
+    """Revoke every active token of the caller's whose `origin` is `kind`, with
+    one `token_revoke` event each. `kind` is required: a request without it is
+    refused with 422 rather than revoking every token. Revoking the kind of the
+    token that sends the request revokes that token too.
+    """
+    async with tx() as conn:
+        return await revoke_principal_tokens(
+            conn,
+            principal_idx=p.principal_idx,
+            origin=kind,
+            actor_principal_idx=p.principal_idx,
+            reason="self_bulk",
+        )
+
+
+# ---------------------------------------------------------------------------
 # GET /auth/login — start the AuthRocket LoginRocket Web round-trip
 # ---------------------------------------------------------------------------
 
 
 # Single source of truth for the login cookie's transport attributes —
 # `begin_login` sets it with these, `_scrub_login_cookie` clears it with the
-# same set so a future tweak (Domain, SameSite=Strict if cross-origin redirect
-# rules change, etc.) lands in one place. SameSite=Strict would block the
-# AuthRocket → /auth/handoff cross-origin redirect from carrying it.
+# same set, so a change lands in one place. SameSite=Strict would block the
+# AuthRocket → /auth/handoff cross-origin redirect from carrying it. The
+# cookie's `__Host-` name requires `secure`, `path="/"` and no `domain`
+# (`auth.handoff.LOGIN_COOKIE_NAME`).
 _LOGIN_COOKIE_TRANSPORT = {
     "httponly": True,
     "secure": True,
@@ -397,9 +446,13 @@ async def begin_login(
 ) -> RedirectResponse:
     """Start the LoginRocket Web flow.
 
-    Sets a signed cookie carrying the timestamp (and CLI loopback port if
-    `cli=1`), then 302s the browser to AuthRocket's hosted login UI with
-    `prompt=login` appended so AuthRocket forces interactive re-auth.
+    Sets a signed cookie carrying the timestamp, a fresh random value `n`
+    (and the CLI loopback port if `cli=1`), then 302s the browser to
+    AuthRocket's hosted login UI with `prompt=login` appended so AuthRocket
+    forces interactive re-auth. The return address handed to AuthRocket is
+    `/auth/handoff?n=<the same value>`; AuthRocket appends `&token=<JWT>` to
+    it, and the handoff refuses a cookie whose value differs from the
+    address's.
 
     The cookie is the freshness anchor for /auth/handoff — qiita doesn't
     rely on the JWT's `iat`/`auth_time` because LoginRocket Web re-emits
@@ -425,8 +478,10 @@ async def begin_login(
             detail="cli=1 requires port=<1-65535>",
         )
 
+    nonce = generate_login_nonce()
     cookie_payload: dict = {
         "timestamp_ms": int(time.time() * 1000),
+        LOGIN_NONCE_KEY: nonce,
         "cli": cli == 1,
     }
     if cli == 1:
@@ -434,7 +489,10 @@ async def begin_login(
 
     cookie_value = sign_login_cookie(cookie_payload, settings.login_cookie_secret_key)
 
-    redirect_uri = f"{settings.qiita_endpoint_url.rstrip('/')}{URL_AUTH_HANDOFF}"
+    # `nonce` is url-safe base64, so it needs no escaping in the query.
+    redirect_uri = (
+        f"{settings.qiita_endpoint_url.rstrip('/')}{URL_AUTH_HANDOFF}?{LOGIN_NONCE_KEY}={nonce}"
+    )
     authrocket_url = build_authrocket_login_url(
         loginrocket_base_url=settings.authrocket_loginrocket_url,
         redirect_uri=redirect_uri,
@@ -501,9 +559,15 @@ _VIA_BROWSER = "browser_login"
 async def handoff(
     request: Request,
     token: str | None = None,
+    nonce: Annotated[str | None, Query(alias=LOGIN_NONCE_KEY)] = None,
     pool: asyncpg.Pool = Depends(get_db_pool),
 ) -> Response:
-    """Receive `?token=<JWT>` from AuthRocket and mint a PAT for the user.
+    """Receive `?n=<value>&token=<JWT>` from AuthRocket and mint a PAT for the user.
+
+    With a login cookie present, checks it before the JWT is read: its
+    signature, its age against `auth_handoff_freshness_seconds`, and that the
+    return address's `n` is the cookie's (constant-time). Any failure is the
+    same 401; the log line names the check (`LoginRefusal`).
 
     Verifies the JWT through the configured AuthRocketVerifier, runs the
     standard OIDC resolver upsert (first-login, email drift, race
@@ -518,6 +582,8 @@ async def handoff(
 
     Three flows, discriminated by the presence and contents of the login
     cookie set by `/auth/login`:
+
+    Both cookie-anchored flows mint a token of origin `cli`.
 
     - **CLI flow** (cookie present, `cli=true`): store PAT under a
       one-time code in `qiita.cli_login_code`, redirect browser to
@@ -551,6 +617,12 @@ async def handoff(
     cookie = request.cookies.get(LOGIN_COOKIE_NAME)
     cookie_payload: dict | None = None
     if cookie:
+        # A *present-but-invalid* cookie is refused rather than treated as
+        # absent: an attacker cannot forge "no cookie" but can plant a
+        # malformed one. Every refusal answers the same static 401, so the
+        # response does not say which check failed; the log line does, for the
+        # operator (a missing `n` on every sign-in would mean the IdP stopped
+        # keeping the return address's query).
         try:
             cookie_payload = verify_login_cookie(
                 cookie,
@@ -558,14 +630,11 @@ async def handoff(
                 max_age_seconds=settings.auth_handoff_freshness_seconds,
             )
         except CookieInvalid as exc:
-            # Static-text 401 to avoid leaking which check failed. A
-            # *present-but-invalid* cookie is rejected rather than treated
-            # as absent — the difference matters because an attacker
-            # cannot forge "no cookie" but can plant a malformed one.
-            raise HTTPException(
-                status_code=401,
-                detail="login session invalid or expired",
-            ) from exc
+            _refuse_login(exc.refusal, str(exc), exc)
+        if nonce is None:
+            _refuse_login(LoginRefusal.MISSING_N, "return address carries no n")
+        if not login_nonce_matches(cookie_payload[LOGIN_NONCE_KEY], nonce):
+            _refuse_login(LoginRefusal.MISMATCHED_N, "return address n differs from the cookie's")
 
     if not token:
         raise HTTPException(status_code=400, detail="missing token query parameter")
@@ -631,6 +700,7 @@ async def handoff(
                 principal_idx=principal.principal_idx,
                 label=label,
                 scopes=scopes,
+                origin=TokenOrigin.CLI,
                 expires_at=expires_at,
             )
             await record_event(
@@ -641,6 +711,7 @@ async def handoff(
                 detail={
                     "token_idx": token_idx,
                     "kind": "pat",
+                    "origin": TokenOrigin.CLI,
                     "via": via,
                 },
             )
@@ -680,6 +751,15 @@ async def handoff(
     response = HTMLResponse(content=page, status_code=200)
     _scrub_login_cookie(response)
     return response
+
+
+def _refuse_login(refusal: LoginRefusal, reason: str, cause: Exception | None = None) -> NoReturn:
+    """Log which check refused a cookie-carrying handoff, then raise the static 401."""
+    log.warning("login handoff refused: refusal=%s reason=%s", refusal, reason)
+    raise HTTPException(
+        status_code=401,
+        detail="login session invalid or expired",
+    ) from cause
 
 
 def _scrub_login_cookie(response: Response) -> None:
