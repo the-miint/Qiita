@@ -239,16 +239,10 @@ async def test_auth_whoami_human_returns_profile_and_role_and_scopes(
 async def test_auth_whoami_service_returns_service_summary(auth_client, postgres_pool):
     from qiita_control_plane.auth.token import mint_api_token
 
-    pidx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ('whoami-svc', $1, $2) RETURNING idx",
-        SystemRole.USER,
-        SYSTEM_PRINCIPAL_IDX,
-    )
+    pidx = await seed_service_principal(postgres_pool, prefix="whoami", suffix="svc")
     _track(auth_client, pidx)
-    await postgres_pool.execute(
-        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, 'whoami-svc-name')",
-        pidx,
+    name = await postgres_pool.fetchval(
+        "SELECT name FROM qiita.service_account WHERE principal_idx = $1", pidx
     )
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -265,7 +259,7 @@ async def test_auth_whoami_service_returns_service_summary(auth_client, postgres
     body = resp.json()
     assert body["kind"] == "service"
     assert body["principal_idx"] == pidx
-    assert body["name"] == "whoami-svc-name"
+    assert body["name"] == name
     assert body["scopes"] == [Scope.FEATURE_MINT]
 
 

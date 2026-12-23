@@ -15,6 +15,7 @@ from qiita_common.api_paths import (
     URL_ADMIN_SERVICE_ACCOUNT,
 )
 from qiita_common.auth_constants import (
+    MSG_PRINCIPAL_NOT_FOUND,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
     Scope,
@@ -544,6 +545,21 @@ async def test_set_system_role_refuses_outside_a_transaction(admin_client, postg
     assert role == SystemRole.USER
 
 
+async def test_patch_principal_system_role_unknown_principal_is_404(admin_client, postgres_pool):
+    """A PATCH naming no principal answers 404."""
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    missing = await postgres_pool.fetchval(
+        "SELECT coalesce(max(idx), 0) + 1000 FROM qiita.principal"
+    )
+
+    resp = await admin_client.patch(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE.format(principal_idx=missing),
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"system_role": SystemRole.WET_LAB_ADMIN, "reason": "ghost"},
+    )
+    assert (resp.status_code, resp.json()["detail"]) == (404, MSG_PRINCIPAL_NOT_FOUND)
+
+
 async def test_set_system_role_direct_db_change_revokes_browser_tokens_only(
     admin_client, postgres_pool, postgres_url
 ):
@@ -903,18 +919,8 @@ async def test_revoke_all_tokens_requires_admin_service_accounts_for_service_tar
     )
 
     # Service-account target.
-    svc_idx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal"
-        "  (display_name, system_role, created_by_idx)"
-        " VALUES ('narrow-svc-target', $1, $2) RETURNING idx",
-        SystemRole.USER,
-        SYSTEM_PRINCIPAL_IDX,
-    )
+    svc_idx = await seed_service_principal(postgres_pool, prefix="narrow-svc", suffix="target")
     _track(admin_client, svc_idx)
-    await postgres_pool.execute(
-        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, 'narrow-svc-target')",
-        svc_idx,
-    )
 
     resp = await admin_client.post(
         URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=svc_idx),
