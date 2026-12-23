@@ -31,9 +31,10 @@ _None yet._
 
 ### 5. Verify
 
-- (#1123) `golay-demux` and `golay-demux-fastq` are edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key in both:
+- `[operator]` (#1123) `golay-demux` and `golay-demux-fastq` are edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key in both:
 
   ```bash
+  set -a; . /etc/qiita/control-plane.env; set +a
   psql "$DATABASE_URL" -tAc "SELECT action_id, context_schema->'properties' ? 'index_reads_are_rc' FROM qiita.action WHERE action_id IN ('golay-demux','golay-demux-fastq') AND version='1.0.0' ORDER BY action_id"
   ```
 

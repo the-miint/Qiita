@@ -13,7 +13,7 @@
 
 - **A golay demux whose index reads match the roster in the other orientation fails
   (#1123).** `golay-demux` and `golay-demux-fastq` count, on up to 1,000,000 index
-  reads, exact matches to the roster's barcodes in the orientation the ticket uses and
+  reads, the reads decoding to a roster barcode in the orientation the ticket uses and
   in the other one, and fail the ticket (bad input) when the other one has more and at
   least 100, saying whether to resubmit with or without `--index-reads-not-rc`. Before,
   such a ticket completed with a few reads assigned to the wrong prep_samples (5,208 of

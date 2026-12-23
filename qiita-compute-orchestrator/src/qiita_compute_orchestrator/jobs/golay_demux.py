@@ -146,9 +146,9 @@ _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 # default threshold, as the check does (2026-12-23), the same reads gave 728,728 in
 # codeword orientation against 25,529, in each of three runs, in 0.27-0.29 s.
 _ORIENTATION_CHECK_READS = 1_000_000
-# Exact matches in the other orientation below which the check does not refuse, so a
-# few stray reads cannot fail a small pool; a choice, not a measured threshold. Every
-# run measured above is far from it on both sides.
+# Index reads decoding to a roster barcode in the other orientation below which the
+# check does not refuse, so a few stray reads cannot fail a small pool; a choice, not a
+# measured threshold.
 _ORIENTATION_REFUSAL_MIN_MATCHES = 100
 
 
@@ -406,11 +406,11 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
 
     Counts, over up to `_ORIENTATION_CHECK_READS` index reads, those the demux would
     assign as it matches them (`idx_reads.index_read` in `golay_codes`, the roster's
-    barcodes within the error threshold) and those it would assign reverse-complemented
-    the other way, and refuses when the other orientation has more and at least
-    `_ORIENTATION_REFUSAL_MIN_MATCHES`. Counting through the same cloud the assignment
-    uses keeps a lane whose correctly oriented reads carry correctable errors from
-    being judged on its exact matches alone. A wrong orientation does not otherwise
+    barcodes within the error threshold) and those it would assign if each index read
+    were reverse-complemented once more, and refuses when the other orientation has more
+    and at least `_ORIENTATION_REFUSAL_MIN_MATCHES`. Counting through the same cloud the
+    assignment uses keeps a lane whose correctly oriented reads carry correctable errors
+    from being judged on its exact matches alone. A wrong orientation does not otherwise
     fail: most reads decode to no barcode, and the few within the correctable distance
     of another prep_sample's barcode are assigned to it. A run that is not refused ends
     `no_data` if nothing is assigned. The refusal names the `qiita submit-golay-demux`

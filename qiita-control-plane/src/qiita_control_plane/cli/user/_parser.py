@@ -3093,7 +3093,8 @@ def _build_parser() -> argparse.ArgumentParser:
             " complement, so the demux matches each one as read instead of"
             " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
             " Some legacy Qiita runs read the index this way; the demux refuses a run"
-            " submitted in the wrong orientation and says which way to resubmit."
+            " whose index reads mostly decode in the other orientation and says which"
+            " way to resubmit."
             " Omitted: index reads are reverse-complemented."
         ),
     )

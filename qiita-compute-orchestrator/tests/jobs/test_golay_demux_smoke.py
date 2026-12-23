@@ -368,7 +368,7 @@ _DEFAULT_REFUSED = r"decode to a roster barcode when not reverse-complemented an
         ),
         (0, 0, 100, None, rf"100 {_DEFAULT_REFUSED} 0 as"),
         (0, 0, 99, None, None),
-        (150, 0, 50, None, None),
+        (200, 0, 150, None, None),
         (50, 0, 150, None, rf"150 {_DEFAULT_REFUSED} 50 as"),
         (100, 0, 101, None, rf"101 {_DEFAULT_REFUSED} 100 as"),
         (120, 0, 120, None, None),

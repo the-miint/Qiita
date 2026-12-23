@@ -89,10 +89,10 @@ Both `golay-demux` and `golay-demux-fastq`:
   demux matches each I1 read as read. The `index_reads_are_rc` docstring in
   `jobs/golay_demux.py` says why `barcodes_are_rc` cannot carry this.
 - A ticket in the wrong orientation fails (bad input: "index reads match the roster's
-  barcodes in the other orientation"), with the exact-match counts in each
-  orientation and whether to resubmit with or without `--index-reads-not-rc`. The
-  demux counts them before it assigns any read, on a bounded number of I1 reads, and
-  refuses only above a floor of matches in the other orientation
+  barcodes in the other orientation"), with the count of reads decoding to a roster
+  barcode in each orientation and whether to resubmit with or without
+  `--index-reads-not-rc`. The demux counts them before it assigns any read, on a bounded number of I1 reads, and
+  refuses only at or above a floor of reads in the other orientation
   (`_ORIENTATION_CHECK_READS` and `_ORIENTATION_REFUSAL_MIN_MATCHES` in
   `jobs/golay_demux.py`). Without the check, index reads in the wrong orientation
   decode to no barcode or, within the correctable distance, to another prep_sample's
