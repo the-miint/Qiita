@@ -75,20 +75,20 @@ see [`getting-started.md`](getting-started.md).
   are the codeword itself rather than its reverse complement, pass
   `--index-reads-not-rc` (FASTQ mode only), and the demux matches each I1 read as
   read. The `index_reads_are_rc` docstring in `jobs/golay_demux.py` says why
-  `barcodes_are_rc` cannot carry this. Check a run's orientation before submitting: count the first 12 nt of its
-  I1 reads that equal a prep barcode as the pre-flight holds it, against those that
-  equal its reverse complement. In legacy Qiita AGP, the runs whose split-libraries
-  parameters set exactly one of `rev_comp_mapping_barcodes` and `rev_comp_barcode`
-  read the index this way: that count, on the first 20,000 I1 reads of each of the
-  115 AGP amplicon runs imported, put every run of the 20 such preps (runs from 2013
-  to 2015) in codeword orientation and every other run in the reverse-complement
+  `barcodes_are_rc` cannot carry this.
+- A ticket in the wrong orientation fails ("index reads match the roster's barcodes
+  in the other orientation"), with the exact-match counts in each orientation and the
+  `index_reads_are_rc` value to resubmit with. The demux counts them on up to
+  1,000,000 I1 reads before it assigns any; a run with no exact match either way is
+  not refused. Before that check, a wrong orientation assigned a few reads instead of
+  none: on the first 200,000 reads of legacy AGP prep 1115 (448 prep_samples), at the
+  default `golay_error_threshold` of 3.5, 5,208 reads went to 407 of them.
+- In legacy Qiita AGP, the runs whose split-libraries parameters set exactly one of
+  `rev_comp_mapping_barcodes` and `rev_comp_barcode` have I1 reads in codeword
+  orientation: counting exact matches on the first 20,000 I1 reads of each of the 115
+  AGP amplicon runs imported put every run of the 20 such preps (runs from 2013 to
+  2015) in codeword orientation and every other run in the reverse-complement
   orientation.
-- A wrong orientation does not fail the ticket. Index reads matched in the wrong
-  orientation mostly decode to no prep_sample's barcode, but some fall within the
-  correctable distance of one: on the first 200,000 reads of legacy AGP prep 1115
-  (448 prep_samples), at the default `golay_error_threshold` of 3.5, 5,208 were
-  assigned, to 407 of them. Read the per-prep_sample counts against the run's
-  expected yield.
 - The roster check and the `--then-*` follow-on behave as for `golay-demux`.
 - A pool takes one demux. A `bcl-convert`, `golay-demux` or `golay-demux-fastq`
   ticket on the pool (any version) refuses another of the three (409) while it is in

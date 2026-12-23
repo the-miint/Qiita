@@ -129,6 +129,11 @@ _GOLAY_PARITY = (
 _BITS_TO_NT = ("C", "G", "T", "A")  # 2-bit value: 00->C 01->G 10->T 11->A
 _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 
+# Index reads the orientation check counts (`_check_index_orientation`). On the first
+# 200,000 index reads of two legacy AGP runs, one in each orientation, exact matches to
+# the run's roster were 139,763 against 1 and 77,792 against 3 (2026-12-16).
+_ORIENTATION_CHECK_READS = 1_000_000
+
 
 def _golay_codeword(message: int) -> int:
     """the 24-bit codeword for a 12-bit message (systematic)."""
@@ -343,6 +348,7 @@ def _run_demux(
             f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
             f"AS index_read FROM read_fastx('{i1}')"
         )
+        _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
         # per-record R1(+R2), keyed by record order (matches I1's order).
         conn.execute(
             "CREATE OR REPLACE VIEW fr_reads AS "
@@ -375,6 +381,33 @@ def _run_demux(
                 keep_key=True,
             )
     return sorted((idx, rows) for idx, (_, rows) in split.items())
+
+
+def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
+    """Refuse a run whose index reads match the roster's barcodes more often in the
+    other orientation.
+
+    Counts, over up to `_ORIENTATION_CHECK_READS` index reads, those equal to a
+    roster barcode as the demux will match them (`idx_reads.index_read`) and those
+    equal to one once reverse-complemented. A wrong orientation does not otherwise
+    fail: most reads decode to no barcode, and the few within the correctable
+    distance of another prep_sample's barcode are assigned to it. A run with no exact
+    match either way passes, and ends `no_data` if nothing is assigned."""
+    chosen, opposite = conn.execute(
+        "WITH bc AS (SELECT DISTINCT barcode FROM prep_bc), "
+        f"head AS (SELECT index_read FROM idx_reads LIMIT {_ORIENTATION_CHECK_READS}) "
+        "SELECT count(a.barcode), count(b.barcode) FROM head "
+        "LEFT JOIN bc a ON a.barcode = head.index_read "
+        "LEFT JOIN bc b ON b.barcode = sequence_dna_reverse_complement(head.index_read)"
+    ).fetchone()
+    if opposite > chosen:
+        raise ValueError(
+            f"index reads match the roster's barcodes in the other orientation: of up to"
+            f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} match exactly when"
+            f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
+            f" this ticket matches them (index_reads_are_rc {str(index_reads_are_rc).lower()});"
+            f" resubmit with index_reads_are_rc {str(not index_reads_are_rc).lower()}"
+        )
 
 
 def _log_cleanup_failure(_function, path, exc: BaseException) -> None:

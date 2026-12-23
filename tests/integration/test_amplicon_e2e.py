@@ -752,7 +752,7 @@ def _codeword_orientation_index_reads(dest: Path) -> Path:
     [(False, True), (None, False)],
     ids=["index-reads-not-rc", "default"],
 )
-async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
+async def test_golay_demux_fastq_index_reads_in_codeword_orientation(
     postgres_pool,
     data_plane,
     synced_golay_demux_fastq,
@@ -765,8 +765,9 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
 ):
     """The shipped golay-demux-fastq over index reads in codeword orientation: with
     `index_reads_are_rc: false` every prep_sample gets its 500 reads, as the
-    fixture's own orientation gives at the default; at the default the same reads
-    do not."""
+    fixture's own orientation gives at the default; at the default the ticket fails,
+    naming the setting that matches them, and no read lands."""
+    from qiita_common.backend_failure import BackendFailure
     from qiita_common.models import WorkTicketState
 
     owner = human_admin_session["principal_idx"]
@@ -782,7 +783,7 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
     }
     if index_reads_are_rc is not None:
         context["index_reads_are_rc"] = index_reads_are_rc
-    ticket = await _run(
+    run = _run(
         postgres_pool,
         data_plane,
         action_id="golay-demux-fastq",
@@ -790,7 +791,16 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
         owner=owner,
         action_context=context,
     )
-    state = await _ticket_state(postgres_pool, ticket)
+    if all_reads_land:
+        await run
+    else:
+        with pytest.raises(BackendFailure, match="in the other orientation"):
+            await run
+    state, reason = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason FROM qiita.work_ticket"
+        " WHERE action_id = 'golay-demux-fastq' AND sequenced_pool_idx = $1",
+        seeded_pool["pool_idx"],
+    )
 
     lake = ducklake_connect(data_plane["data_path"])
     try:
@@ -807,7 +817,6 @@ async def test_golay_demux_fastq_matches_index_reads_in_codeword_orientation(
         assert state == WorkTicketState.COMPLETED
         assert per_sample == {p: _READS_PER_SAMPLE for p in prep_idxs}
     else:
-        # Ends without failing: no read lands (no_data), or a few within the
-        # correctable distance of another barcode do (completed).
-        assert state in {WorkTicketState.COMPLETED, WorkTicketState.NO_DATA}
-        assert all(n < _READS_PER_SAMPLE for n in per_sample.values())
+        assert state == WorkTicketState.FAILED
+        assert "resubmit with index_reads_are_rc false" in reason
+        assert per_sample == {}

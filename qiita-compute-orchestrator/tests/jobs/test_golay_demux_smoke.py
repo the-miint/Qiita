@@ -293,41 +293,61 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
 
 
-@pytest.mark.parametrize(
-    ("index_reads_are_rc", "own_sample"), [(False, True), (None, False)], ids=["as-read", "default"]
-)
-def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(
-    tmp_path, index_reads_are_rc, own_sample
-):
-    """A run whose I1 reads are the codeword itself, not its reverse complement:
-    with `index_reads_are_rc=False` every read lands under its own prep_sample; at the
-    default the same reads are reverse-complemented first, and none of them does."""
-    words = [_bits_to_dna(_golay_codeword(m)) for m in (1, 2, 3, 4)]
-    assert all(w != _rc(w) for w in words)
+_WORDS = [_bits_to_dna(_golay_codeword(m)) for m in (1, 2, 3, 4)]
+
+
+def _four_reads(tmp_path, *, codeword_orientation: bool):
+    """(barcode_map, I1, R1) for four prep_samples 11..14, one read each, whose I1
+    read is its barcode as written (`codeword_orientation`) or its reverse complement;
+    one I1 read is lower case."""
+    assert all(w != _rc(w) for w in _WORDS)
     i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
-    _write_fastq(i1, [(f"read{i}", w.lower() if i == 0 else w) for i, w in enumerate(words)])
-    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(words))])
+    index = [w if codeword_orientation else _rc(w) for w in _WORDS]
+    _write_fastq(i1, [(f"read{i}", s.lower() if i == 0 else s) for i, s in enumerate(index)])
+    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(_WORDS))])
     bc_map = tmp_path / "barcode_map.parquet"
-    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(words)])
+    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(_WORDS)])
+    return bc_map, i1, r1
+
+
+def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(tmp_path):
+    """A run whose I1 reads are the codeword itself, not its reverse complement:
+    with `index_reads_are_rc=False` every read lands under its own prep_sample."""
+    bc_map, i1, r1 = _four_reads(tmp_path, codeword_orientation=True)
     demuxed = tmp_path / "_demuxed"
     with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=False)
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
+        ).fetchall()
+    assert dict(rows) == {f"read{i}": 11 + i for i in range(len(_WORDS))}
+
+
+@pytest.mark.parametrize(
+    ("codeword_orientation", "index_reads_are_rc", "resubmit_with"),
+    [(True, None, "false"), (False, False, "true")],
+    ids=["codeword-reads-at-default", "rc-reads-matched-as-read"],
+)
+def test_run_demux_refuses_index_reads_in_the_other_orientation(
+    tmp_path, codeword_orientation, index_reads_are_rc, resubmit_with
+):
+    """Index reads that match the roster exactly only in the orientation the ticket
+    does not use fail the demux, naming the setting that matches them, in both
+    directions."""
+    bc_map, i1, r1 = _four_reads(tmp_path, codeword_orientation=codeword_orientation)
+    with (
+        duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
+        pytest.raises(
+            ValueError,
+            match=rf"4 match exactly .* and 0 as .* index_reads_are_rc {resubmit_with}$",
+        ),
+    ):
         inputs, reads = _demux(
             tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=index_reads_are_rc
         )
-        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
-    with duckdb.connect(":memory:") as conn:
-        rows = (
-            conn.execute(
-                f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
-            ).fetchall()
-            if demuxed.exists() and any(demuxed.iterdir())
-            else []
-        )
-    own = {f"read{i}": 11 + i for i in range(len(words))}
-    if own_sample:
-        assert dict(rows) == own
-    else:
-        assert not any(own[read_id] == idx for read_id, idx in rows)
+        _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
 
 
 def test_run_demux_carries_r2(tmp_path):
