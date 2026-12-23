@@ -14,8 +14,9 @@ import pyarrow as pa
 import pytest
 from helpers import krepp_genomes, write_jest_nulls
 from qiita_common.assembly_constants import KIND_LCG, KIND_MAG, KIND_UNBINNED
+from qiita_common.duckdb_miint import linked_library_version
 from qiita_common.duckdb_relation import registered
-from qiita_common.krepp import linked_krepp_version
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.placement_constants import (
     JEST_POST_ALPHA,
     JEST_PRE_ALPHA,
@@ -54,7 +55,7 @@ _CONTIGS = {
 def placer_version() -> str:
     """The krepp the staged miint links, as the control plane would mint it."""
     with open_miint_conn() as conn:
-        return linked_krepp_version(conn)
+        return linked_library_version(conn, KREPP_LIBRARY)
 
 
 @pytest.fixture

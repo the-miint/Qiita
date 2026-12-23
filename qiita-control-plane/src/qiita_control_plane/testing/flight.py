@@ -120,6 +120,6 @@ def fake_placement(monkeypatch) -> dict:
         return real_sign(**kwargs)
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
-    monkeypatch.setattr(denovo_placement, "linked_krepp_version", lambda: state["krepp"])
+    monkeypatch.setattr(denovo_placement, "staged_library_version", lambda library: state["krepp"])
     monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
     return state

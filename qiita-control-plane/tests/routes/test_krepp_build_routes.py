@@ -211,7 +211,7 @@ async def test_current_placement_runs_answers_502_when_the_data_plane_refuses(
         return [1]
 
     monkeypatch.setattr(_REF + ".processing_idxs_containing", placements)
-    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+    monkeypatch.setattr(_REF + ".staged_library_version", lambda library: "v0.12.3")
     monkeypatch.setattr(
         lib._flight,
         "FlightClient",
@@ -243,7 +243,7 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
         ]
 
     monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
-    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+    monkeypatch.setattr(_REF + ".staged_library_version", lambda library: "v0.12.3")
 
     resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 404, "the only build is retired"

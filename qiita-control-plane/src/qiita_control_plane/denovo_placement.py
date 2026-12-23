@@ -15,6 +15,7 @@ import base64
 
 import asyncpg
 from qiita_common.hashing import canonical_params_hash
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.models import AssemblyPlacementTicketResponse, ProcessingStatus
 from qiita_common.placement_constants import (
     PLACEMENT_GENOME_CANDIDATE_TABLE,
@@ -22,7 +23,7 @@ from qiita_common.placement_constants import (
 )
 
 from .auth.tickets import sign_ticket
-from .miint import linked_krepp_version
+from .miint import staged_library_version
 from .repositories.processing import processing_idxs_containing
 from .repositories.reference_index import active_krepp_build
 from .runner import placement_processing_params
@@ -42,7 +43,7 @@ async def _current_placement(
         placement_processing_params(
             assembly_processing_idx=assembly_processing_idx,
             reference_index_idx=reference_index_idx,
-            placer_version=await asyncio.to_thread(linked_krepp_version),
+            placer_version=await asyncio.to_thread(staged_library_version, KREPP_LIBRARY),
             cap_fraction=cap_fraction,
         )
     )

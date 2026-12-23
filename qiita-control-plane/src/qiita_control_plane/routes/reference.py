@@ -59,6 +59,7 @@ from qiita_common.assembly_constants import (
 from qiita_common.auth_constants import Scope
 from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.models import (
     INDEX_BUILD_TICKET_PARAM,
     CurrentPlacementRuns,
@@ -129,7 +130,7 @@ from ..deps import (
     get_tx_conn_factory,
 )
 from ..error_responses import error_responses
-from ..miint import linked_krepp_version
+from ..miint import staged_library_version
 from ..repositories.processing import processing_idxs_containing
 from ..repositories.reference_exclusion import (
     add_exclusion,
@@ -370,7 +371,7 @@ async def get_current_placement_runs(
             status_code=404, detail=f"reference {reference_idx} has no active krepp build"
         )
     build = active["reference_index_idx"]
-    krepp = await asyncio.to_thread(linked_krepp_version)
+    krepp = await asyncio.to_thread(staged_library_version, KREPP_LIBRARY)
     settings = placement_settings_params(
         reference_index_idx=build, placer_version=krepp, cap_fraction=cap_fraction
     )

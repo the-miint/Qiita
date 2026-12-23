@@ -565,7 +565,8 @@ async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world, monke
     another build is activated, still binds the first. The placer version is the
     control plane's linked krepp."""
     monkeypatch.setattr(
-        "qiita_control_plane.runner._placement.linked_krepp_version", lambda: "v0.12.3"
+        "qiita_control_plane.runner._placement.staged_library_version",
+        lambda library: "v0.12.3",
     )
     pool = world["pool"]
     a = await _register(world, "a", "a" * 64)

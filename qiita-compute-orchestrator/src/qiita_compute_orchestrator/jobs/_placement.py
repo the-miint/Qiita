@@ -15,7 +15,8 @@ from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
-from qiita_common.krepp import linked_krepp_version
+from qiita_common.duckdb_miint import linked_library_version
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.placement_constants import (
     JEST_POST_ALPHA_BINDING,
     JEST_PRE_ALPHA_BINDING,
@@ -93,10 +94,10 @@ def open_build(reference_index_idx: str, relpath: str, sums_sha256: str) -> Buil
 
 
 def require_placer_version(conn: duckdb.DuckDBPyConnection, minted: str) -> None:
-    """Refuse unless the loaded miint's krepp (`linked_krepp_version`) is `minted`, the
+    """Refuse unless the loaded miint's krepp (`linked_library_version`) is `minted`, the
     placer version the placement's processing was minted for (`runner._placement` in
     the control plane, which reads the control plane's staged miint)."""
-    linked = linked_krepp_version(conn)
+    linked = linked_library_version(conn, KREPP_LIBRARY)
     if linked != minted:
         raise RuntimeError(
             f"the placement was minted for krepp {minted!r}; the miint loaded here links"
