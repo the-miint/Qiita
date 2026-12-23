@@ -358,7 +358,7 @@ def test_run_demux_refuses_index_reads_in_the_other_orientation(
         pytest.raises(
             ValueError,
             match=rf"4 match exactly .* and 0 as .*; {fix}$",
-        ),
+        ) as refused,
     ):
         inputs, reads = _demux(
             tmp_path,
@@ -370,6 +370,8 @@ def test_run_demux_refuses_index_reads_in_the_other_orientation(
             fastq_mode=fastq_mode,
         )
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+    # golay-demux has no index_reads_are_rc field, so its refusal does not name one.
+    assert ("index_reads_are_rc" in str(refused.value)) is fastq_mode
 
 
 def test_run_demux_carries_r2(tmp_path):

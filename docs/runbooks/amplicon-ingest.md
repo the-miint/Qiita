@@ -46,7 +46,7 @@ see [`getting-started.md`](getting-started.md).
   preflight to check against; it then materializes it to a parquet (the
   orchestrator has no DB access). Loads per-prep_sample reads into `read`.
 - `golay_demux` fails the ticket (bad input) when the I1 reads match the roster's
-  barcodes more often reverse-complemented the other way, which golay-demux cannot
+  barcodes more often as read than reverse-complemented, which golay-demux cannot
   match: it always reverse-complements the I1 read. The failure says to submit the
   run's multiplexed FASTQs in FASTQ mode with `--index-reads-not-rc` (below).
 

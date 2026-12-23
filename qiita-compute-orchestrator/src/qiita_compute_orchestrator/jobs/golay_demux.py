@@ -132,10 +132,12 @@ _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 # Index reads the orientation check counts (`_check_index_orientation`), a bound on
 # its cost, not a measured optimum. On the first 200,000 index reads of two legacy AGP
 # runs, one in each orientation, exact matches to the run's roster were 139,763 against
-# 1 and 77,792 against 3 (2026-12-16). On a 3M-record I1 (DuckDB 2.0.0, 8 threads,
-# `memory_limit` 2 GB, macOS, 2026-12-22) the check took 0.24 s, against 0.75 s for a
-# full count of the file, and gave the same counts in three runs; ordering the head by
-# `sequence_index` took 0.75 s, the cost of reading all of I1, so the head is unordered.
+# 1 and 77,792 against 3 (2026-12-16). On the first 3,000,000 I1 records of one of them
+# (distinct reads; this job's `apply_duckdb_settings`, so `preserve_insertion_order`
+# off, at 8 threads and `memory_limit` 2 GB; DuckDB 2.0.0, macOS, 2026-12-22), with a
+# roster in the wrong orientation, the check counted 3 against 685,350 in each of five
+# runs, taking 0.31-0.34 s; with the head ordered by `sequence_index` it gave the same
+# counts in 1.02-1.09 s, so the head is unordered.
 _ORIENTATION_CHECK_READS = 1_000_000
 
 
@@ -418,8 +420,10 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool, fastq_mode: bool
         f"index reads match the roster's barcodes in the other orientation: of up to"
         f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} match exactly when"
         f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
-        f" this ticket matches them (index_reads_are_rc {str(index_reads_are_rc).lower()})"
+        " this ticket matches them"
     )
+    if fastq_mode:
+        counts += f" (index_reads_are_rc {str(index_reads_are_rc).lower()})"
     if not fastq_mode:
         fix = (
             "golay-demux reverse-complements every index read; submit the run's"
