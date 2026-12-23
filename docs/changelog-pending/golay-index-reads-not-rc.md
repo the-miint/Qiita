@@ -1,6 +1,6 @@
 ### Added
 
-- **`golay-demux-fastq` can match index reads that are the Golay codeword itself (#TBD).**
+- **`golay-demux-fastq` can match index reads that are the Golay codeword itself (#1123).**
   `qiita submit-golay-demux --index-reads-not-rc` (FASTQ mode) sets the ticket's new
   `index_reads_are_rc` to false, and the `golay_demux` job then matches each index read as
   read instead of reverse-complementing it first. Some legacy Qiita runs read the index in
@@ -11,7 +11,7 @@
 ### Changed
 
 - **A golay demux whose index reads match the roster in the other orientation fails
-  (#TBD).** `golay-demux` and `golay-demux-fastq` count, on up to 1,000,000 index
+  (#1123).** `golay-demux` and `golay-demux-fastq` count, on up to 1,000,000 index
   reads, exact matches to the roster's barcodes in the orientation the ticket uses and
   in the other one, and fail the ticket when the other one matches more. The failure
   says what to resubmit with: for `golay-demux-fastq`, with or without
