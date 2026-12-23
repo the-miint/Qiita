@@ -23,12 +23,11 @@ from qiita_common.step_log import listed
 
 from qiita_compute_orchestrator import node_cache
 from qiita_compute_orchestrator.jobs import (
-    _amplicon,
     _sortmerna_index,
     amplicon_denoise,
     run_native_job,
 )
-from qiita_compute_orchestrator.jobs.amplicon_denoise import Inputs
+from qiita_compute_orchestrator.jobs.amplicon_denoise import TRIM_MIN, Inputs
 from qiita_compute_orchestrator.miint import open_miint_conn
 
 _WORKFLOWS = Path(__file__).resolve().parents[3] / "workflows" / "amplicon"
@@ -52,15 +51,15 @@ def test_inputs_require_the_index(missing):
 
 
 def test_trim_takes_the_workflows_minimum_and_nothing_below():
-    Inputs(trim=_amplicon.TRIM_MIN, **_INDEX, **_SCOPE)
+    Inputs(trim=TRIM_MIN, **_INDEX, **_SCOPE)
     with pytest.raises(ValidationError, match="greater than or equal"):
-        Inputs(trim=_amplicon.TRIM_MIN - 1, **_INDEX, **_SCOPE)
+        Inputs(trim=TRIM_MIN - 1, **_INDEX, **_SCOPE)
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "1.1.0", "1.2.0"])
 def test_every_amplicon_workflow_bounds_trim_at_the_steps_minimum(version):
     spec = yaml.safe_load((_WORKFLOWS / f"{version}.yaml").read_text())
-    assert spec["context_schema"]["properties"]["trim"]["minimum"] == _amplicon.TRIM_MIN
+    assert spec["context_schema"]["properties"]["trim"]["minimum"] == TRIM_MIN
 
 
 # --- which index the step loads ------------------------------------------------

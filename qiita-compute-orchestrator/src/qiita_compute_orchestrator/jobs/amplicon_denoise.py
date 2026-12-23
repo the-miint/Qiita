@@ -22,14 +22,21 @@ from qiita_common.chunking import canonical_sequence_hash_expr
 from qiita_common.sortmerna_constants import SORTMERNA_SEED_WIN_LEN
 from qiita_common.step_log import listed, summarize
 
-from ..miint import apply_duckdb_settings, duckdb_tmp_dir, open_miint_conn
+from ..miint import (
+    apply_duckdb_settings,
+    duckdb_tmp_dir,
+    open_miint_conn,
+    resolve_duckdb_memory_gb,
+)
+from ..node_cache import default_threads
 from ._amplicon import (
     MIN_COPIES,
     MIN_SEQUENCES_PER_PREP_SAMPLE,
+    NO_16S_REASON,
+    NO_ASV_REASON,
+    NO_NONCHIMERIC_REASON,
     RRNA_HIT_SQL,
-    TRIM_MIN,
     UCHIME_DENOVO_SETTINGS,
-    duckdb_resources,
     kept,
     pool_reads,
     set_session_vars,
@@ -41,10 +48,16 @@ YAML_STEP_NAME = "denoise"
 
 _LOG = logging.getLogger(__name__)
 
+# The shortest `trim` this step takes; every amplicon workflow's context_schema
+# `trim.minimum` matches it.
+TRIM_MIN = 6
+
+_DUCKDB_FALLBACK_MEMORY_GB = 8
 # GB kept outside DuckDB for SortMeRNA's loaded index and deblur, which run in this
-# process. Measured: the whole step peaked at 1.4 GB RSS (8 threads, Apple M4 Max) on a
-# pool of 181 prep_samples and 16.2M reads, with Greengenes 13_5's 88% OTU index
-# (~0.5 GB loaded). The YAML's 12 GB leaves DuckDB 5 GB under `resolve_duckdb_memory_gb`.
+# process (docs/duckdb-miint.md, "GPL boundary"), and whose memory DuckDB's limit does
+# not cover. Measured: the whole step peaked at 1.4 GB RSS (8 threads, Apple M4 Max) on a
+# pool of 181 prep_samples and 16.2M reads, with Greengenes 13_5's 88% OTU index (~0.5 GB
+# loaded).
 _IN_PROCESS_RESERVE_GB = 1
 
 
@@ -167,10 +180,6 @@ def _timed(conn, sql: str, what: str) -> None:
     _LOG.info("%s took %.1fs", what, time.monotonic() - started)
 
 
-def _kept(conn, table: str, stage: str, before: list[int], **columns: str) -> list[int]:
-    return kept(conn, table, stage, before, sample_col="prep_sample_idx", **columns)
-
-
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     """denoise the pool's reads into ASVs; emit the manifest and counts.
     StepNoData when nothing survives."""
@@ -179,7 +188,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     counts_out = workspace / "asv_counts.parquet"
     manifest_out = workspace / "manifest.parquet"
     sequences_out = workspace / "asv_sequences.parquet"
-    threads, memory_gb = duckdb_resources(_IN_PROCESS_RESERVE_GB)
+    # Every allocated CPU: SortMeRNA's thread pool and deblur's per-sample workers are
+    # sized from DuckDB's thread count (duckdb-miint docs: `align_sortmerna`
+    # `num_threads`, `deblur` `sample_id`).
+    threads = default_threads()
+    memory_gb = resolve_duckdb_memory_gb(
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=threads, reserve_gb=_IN_PROCESS_RESERVE_GB
+    )
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
@@ -208,39 +223,31 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         ) as (reads_in, prep_samples_in):
             _timed(conn, _DEREPLICATE_SQL, "trim and dereplicate")
             _require_one_strand(conn)
-            derep = _kept(
+            derep = kept(
                 conn, "derep", f"trim and dereplicate (>={MIN_COPIES} copies)", prep_samples_in
             )
             (distinct,) = conn.execute("SELECT count(*) FROM uniq").fetchone()
             _LOG.info("%d distinct sequences for the 16S filter", distinct)
 
             _timed(conn, _FILTER_SQL, "16S filter")
-            alignable = _kept(
+            alignable = kept(
                 conn,
                 "alignable",
                 f"16S filter (>={MIN_SEQUENCES_PER_PREP_SAMPLE} sequences)",
                 derep,
             )
             if not alignable:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason=f"no prep_sample retained >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique"
-                    " 16S-matching dereplicated sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_16S_REASON)
 
             _timed(conn, _CHIMERA_SQL, "chimera filter")
-            nonchimeric = _kept(conn, "nonchimeric", "chimera filter", alignable)
+            nonchimeric = kept(conn, "nonchimeric", "chimera filter", alignable)
             if not nonchimeric:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason=f"no non-chimeric prep_sample retained"
-                    f" >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_NONCHIMERIC_REASON)
 
             _timed(conn, _DEBLUR_SQL, "deblur")
-            denoised = _kept(conn, "deblurred", "deblur", nonchimeric, sequence_col="sequence")
+            denoised = kept(conn, "deblurred", "deblur", nonchimeric, sequence_col="sequence")
             if not denoised:
-                raise StepNoData(step_name=YAML_STEP_NAME, reason="no ASV survived denoising")
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_ASV_REASON)
 
             conn.execute(_ASV_SQL)
             write_outputs(

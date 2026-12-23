@@ -1,6 +1,6 @@
-"""What the amplicon denoise jobs share: DuckDB's resources around miint's in-process
-tools, the pool's reads, the UCHIME settings, each stage's log line, and the three
-outputs the steps after denoise read.
+"""What the amplicon denoise jobs share: the pool's reads, the filters' settings, each
+stage's log line and its no-data reasons, and the three outputs the steps after denoise
+read.
 
 A private helper, not a native job: it exports neither `Inputs` nor `execute`.
 """
@@ -16,18 +16,11 @@ import duckdb
 from qiita_common.parquet import validate_parquet_path
 from qiita_common.step_log import listed
 
-from ..miint import PARQUET_OPTS_TRANSFER, resolve_duckdb_memory_gb
-from ..node_cache import default_threads
+from ..miint import PARQUET_OPTS_TRANSFER
 from ..publish import published
 from ..read_source import bind_step_reads
 
 _LOG = logging.getLogger(__name__)
-
-_DUCKDB_FALLBACK_MEMORY_GB = 8
-
-# The shortest `trim` amplicon 1.2.0's denoise step takes; each amplicon workflow's
-# context_schema `trim.minimum` matches it.
-TRIM_MIN = 6
 
 # The 16S filter keeps a dereplicated sequence that SortMeRNA aligns over at least this
 # percent of its length (`align_sortmerna_rrna`'s `coverage`, 0..100).
@@ -37,26 +30,24 @@ RRNA_HIT_SQL = f"aligned = 1 AND coverage >= {RRNA_MIN_COVERAGE_PCT}"
 # many copies of it.
 MIN_COPIES = 2
 # A prep_sample is kept only while at least this many distinct sequences survive each
-# filter: MAFFT (`amplicon_deblur`) aligns no fewer, and 1.2.0 keeps the floor so the
-# same prep_samples survive as under 1.0.0 and 1.1.0.
+# filter: MAFFT (`amplicon_deblur`) aligns no fewer, and 1.2.0 applies the floor 1.0.0
+# and 1.1.0 apply.
 MIN_SEQUENCES_PER_PREP_SAMPLE = 2
+
+# Why a denoise step has no data, after the 16S filter, the chimera filter or deblur.
+NO_16S_REASON = (
+    f"no prep_sample retained >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique 16S-matching"
+    " dereplicated sequences"
+)
+NO_NONCHIMERIC_REASON = (
+    f"no non-chimeric prep_sample retained >={MIN_SEQUENCES_PER_PREP_SAMPLE} unique sequences"
+)
+NO_ASV_REASON = "no ASV survived denoising"
 
 # UCHIME de novo settings of the biocore/deblur port (deblur/workflow.py): 1 mismatch
 # in the A/B region cancels a chimera call, ~3 unique reads per region without
 # mismatches makes one.
 UCHIME_DENOVO_SETTINGS = "dn := 0.000001, xn := 1000, minh := 10000000, mindiffs := 5"
-
-
-def duckdb_resources(reserve_gb: int) -> tuple[int, int]:
-    """(threads, memory_gb) for amplicon 1.2.0's denoise DuckDB. Every allocated CPU:
-    SortMeRNA's thread pool and deblur's per-sample workers are sized from DuckDB's
-    thread count (duckdb-miint docs: `align_sortmerna` `num_threads`, `deblur`
-    `sample_id`). `reserve_gb` is kept for the tools miint runs inside this process
-    (docs/duckdb-miint.md, "GPL boundary"), whose memory DuckDB's limit does not cover."""
-    threads = default_threads()
-    return threads, resolve_duckdb_memory_gb(
-        _DUCKDB_FALLBACK_MEMORY_GB, threads=threads, reserve_gb=reserve_gb
-    )
 
 
 def set_session_vars(conn: duckdb.DuckDBPyConnection, *, trim: int, **paths: Path) -> None:
@@ -96,7 +87,7 @@ def kept(
     stage: str,
     before: list[int],
     *,
-    sample_col: str,
+    sample_col: str = "prep_sample_idx",
     sequence_col: str = "sequence1",
 ) -> list[int]:
     """Log what a stage left in `table` (`sample_col`, `sequence_col`, abundance), warn
