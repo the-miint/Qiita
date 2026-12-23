@@ -2334,22 +2334,30 @@ def test_mask_export_refuses_a_malformed_handle(tmp_path, capsys, flag, value):
     assert value in capsys.readouterr().err
 
 
-def test_mask_export_a_missing_name_fails_before_any_ticket(monkeypatch, tmp_path, capsys):
-    """A name the roster reports missing (unknown, or one the caller cannot read; the
-    roster does not say which) ends the export with exit 1, naming it, before any ticket
-    is minted or anything streamed."""
+@pytest.mark.parametrize(("flag", "name"), [("--study", "QS9"), ("--run", "RUN9")])
+def test_mask_export_a_missing_name_fails_before_any_ticket(
+    monkeypatch, tmp_path, capsys, flag, name
+):
+    """A name the roster reports missing (unknown, one the caller cannot read, or a run
+    with nothing they may read but retired or ENA-flagged prep_samples; the roster does
+    not say which) ends the export with exit 1, naming it and saying what a missing name
+    covers, before any ticket is minted or anything streamed."""
     from qiita_control_plane.cli import user as cli
 
     _, served = _patch_roster_params(
-        monkeypatch, {**_ONE_SAMPLE_ROSTER, "samples": [], "missing": ["QS9"]}
+        monkeypatch, {**_ONE_SAMPLE_ROSTER, "samples": [], "missing": [name]}
     )
     fake_cls = _fake_flight_client_class({})
     monkeypatch.setattr("pyarrow.flight.FlightClient", fake_cls)
     out_dir = tmp_path / "exp"
 
-    assert cli.main(_names_argv(out_dir, "--study", "QS9")) == 1
-    err = capsys.readouterr().err
-    assert "QS9" in err and "not found" in err
+    assert cli.main(_names_argv(out_dir, flag, name)) == 1
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"not found: {name}." in err
+    assert "A name that you may not read" in err
+    assert (
+        "a run with no prep_sample that you may read other than retired or ENA-flagged ones" in err
+    )
     assert served.tickets == [] and fake_cls.instances == []
     assert not out_dir.exists() or list(out_dir.iterdir()) == []
 
