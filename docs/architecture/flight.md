@@ -244,7 +244,7 @@ biosample's accession and public handle on the row.
 `20261121000000_exported_identifier_processing.sql` adds the processing kind
 (amplicon) to `exported_identifier`, a handle keyed on the processing run that
 produced the sample; unlike the mask kind it adds no `exported_processing` arm.
-`20261218120000_exported_prep_sample.sql` adds `exported_prep_sample`, a
+`20261221120000_exported_prep_sample.sql` adds `exported_prep_sample`, a
 prep_sample's own `QL<n>`, which tells apart the prep_samples of one biosample: minted
 when the prep_sample is inserted, and retired, with the biosample's accession and `QB`
 kept on the row, when it is deleted.
