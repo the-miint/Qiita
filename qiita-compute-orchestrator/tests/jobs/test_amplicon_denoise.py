@@ -168,6 +168,7 @@ def test_the_strands_are_dereplicated_apart_and_aligned_once_each():
         (1, "CCGT"),
         (2, "CCGT"),
     ]
+    assert conn.execute("SELECT count(DISTINCT sequence_hash) FROM derep").fetchone() == (2,)
     assert conn.execute("SELECT sequence1 FROM uniq ORDER BY ALL").fetchall() == [
         ("ACGG",),
         ("CCGT",),
