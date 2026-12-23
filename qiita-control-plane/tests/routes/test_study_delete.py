@@ -530,12 +530,12 @@ async def test_an_accession_blocks_unless_forced(
 async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
     admin_client, postgres_pool, human_admin_session
 ):
-    """A QM<n> naming one of the study's prep_samples is retired by the pool
-    teardown while the biosample and its QB<n> still exist, so the retired row
-    records both."""
+    """A QM<n> and the QL<n> naming one of the study's prep_samples are retired by
+    the pool teardown while the biosample and its QB<n> still exist, so each retired
+    row records both, though the delete then removes that QB<n>."""
     owner = human_admin_session["principal_idx"]
     graph = _Graph()
-    mask_idx = handle_idx = None
+    mask_idx = handle_idx = ql_idx = None
     try:
         seeded = await _seed_two_sample_study(postgres_pool, graph, owner)
         first = seeded["samples"][0]
@@ -566,6 +566,11 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
             first["prep_sample_idx"],
             owner,
         )
+        ql_idx = await postgres_pool.fetchval(
+            "SELECT idx FROM qiita.exported_prep_sample WHERE prep_sample_idx = $1 AND NOT retired",
+            first["prep_sample_idx"],
+        )
+        assert ql_idx is not None
 
         resp = await admin_client.delete(
             URL_STUDY_BY_IDX.format(study_idx=seeded["study_idx"]), params={"force": "true"}
@@ -585,7 +590,24 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
             "named_biosample_accession": accession,
             "named_biosample_export_entity_id": qb,
         }
+        ql_row = await postgres_pool.fetchrow(
+            "SELECT retired, prep_sample_idx, named_biosample_accession,"
+            "       named_biosample_export_entity_id"
+            "  FROM qiita.exported_prep_sample WHERE idx = $1",
+            ql_idx,
+        )
+        assert dict(ql_row) == dict(row)
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT count(*) FROM qiita.exported_entity WHERE export_entity_id = $1", qb
+            )
+            == 0
+        )
     finally:
+        if ql_idx is not None:
+            await postgres_pool.execute(
+                "DELETE FROM qiita.exported_prep_sample WHERE idx = $1", ql_idx
+            )
         if handle_idx is not None:
             # The delete nulled its prep_sample_idx, the key the entity sweep matches on.
             await postgres_pool.execute(
