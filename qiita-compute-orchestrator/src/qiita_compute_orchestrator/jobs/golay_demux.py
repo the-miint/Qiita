@@ -5,22 +5,25 @@ sheet sent every decodable read to Undetermined and emitted the Golay I1 index, 
 three FASTQ paths named in the inputs.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
-I1 reverse-complemented, assign each read to its prep_sample) and ingest (mint a
-sequence_idx range per prep_sample, write its reads as sorted parts). The I1 index keys the
-record, so R1 and R2 land under the same prep_sample; R2 is persisted as
-sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
+I1 reverse-complemented, assign each read to its prep_sample, and write each
+prep_sample's reads to its own intermediate file) and ingest (mint a sequence_idx range
+per prep_sample, write its reads as sorted parts). The I1 index keys the record, so R1
+and R2 land under the same prep_sample; R2 is persisted as sequence2/qual2 in `read`
+(deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
-and `ingest_ena_reads` use. golay passes `pooled=True`: its intermediate holds every
-prep_sample's reads, so each prep_sample's rows are filtered and renumbered (see
-`write_read_parts`).
+and `ingest_ena_reads` use. golay passes `numbered_across_prep_samples=True`: a
+prep_sample's intermediate keeps the lane-wide record numbers, so its rows are
+renumbered (see `write_read_parts`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 import math
+import shutil
 import stat
 from pathlib import Path
 
@@ -31,11 +34,10 @@ from qiita_common.illumina import GOLAY_BARCODE_LENGTH
 from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
+from ..key_split import split_by_key
 from ..miint import (
-    PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
-    open_conn,
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
@@ -44,12 +46,61 @@ from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 YAML_STEP_NAME = "golay_demux"
 
+_LOG = logging.getLogger(__name__)
+
 # per-prep_sample writes run one at a time, so each gets the full budget. 8 threads, the
 # step's whole cpu allocation, for the writes' at-rest compression (see the option-set
 # comment in `qiita_common.parquet`; the measurement is on fastq_to_parquet's
 # _DUCKDB_THREADS).
 _DUCKDB_THREADS = 8
 _DUCKDB_FALLBACK_MEMORY_GB = 8
+
+# The demux writes each prep_sample's reads to its own file (`key_split.split_by_key`),
+# not one file under `ORDER BY prep_sample_idx`, which ran out of memory at 32M pairs on
+# macOS and on Linux; the split finished at 32M on both (one run each). Peak RSS of
+# `_run_demux` alone, on DuckDB 2.0.0 at `memory_limit` 2 GB and 8 threads, over
+# synthetic lanes of 150-nt read pairs with 12-nt Golay index reads and 476
+# prep_samples (2026-12-22), one run each:
+#
+#   pairs                     platform  ORDER BY prep_sample_idx  this split
+#   16M                       macOS     6.1 GiB peak RSS          5.5 GiB
+#   32M                       macOS     out of memory             5.8 GiB
+#   16M, 90% one prep_sample  macOS     -                         5.5 GiB
+#   16M                       Linux     5.2 GiB                   3.9 GiB
+#   32M                       Linux     out of memory             4.4 GiB
+#   64M                       Linux     -                         6.6 GiB
+#   16M, 90% one prep_sample  Linux     -                         4.2 GiB
+#
+# The split's peak is not below the sort's at every size. A second set of runs (macOS,
+# `_run_demux` alone, `memory_limit` 2 GB, 8 threads; the 8M lane had 476 prep_samples
+# and 30% of its reads in one; the other lanes' make-up was not recorded) measured
+# 4.24 / 5.78 / 6.34 GiB for the split and 5.68 / 6.02 / 5.69 GiB for the sort at
+# 2M / 8M / 16M pairs. The split's peak also grows with the lane. Neither was measured
+# above 32M pairs on macOS, above 64M on Linux, at the live step's 46 GB DuckDB limit,
+# or on the live lane.
+#
+# The ORDER BY alone (no I1 join, rows read from Parquet) ran out of memory on Linux at
+# 48M pairs. DuckDB's `COPY … (PARTITION_BY (prep_sample_idx))` of the
+# 90%-one-prep_sample lane ran out of memory on macOS and on Linux went past 7.7 GB
+# resident and was killed.
+# A `COPY` of the joins into one unsorted Parquet (no ORDER BY) ran out of memory on
+# Linux at 64M pairs. What still grows with the lane is the join on
+# `sequence_index`, whose build side (EXPLAIN) is the index reads that matched a
+# barcode, one row per read; the split does not change it.
+#
+# `_SPLIT_RESERVE_GB` is held back from DuckDB's limit during the demux for the split.
+# With `_SPLIT_BUFFER_BYTES` of 0.5 GB the pyarrow pool (`pa.total_allocated_bytes()`,
+# sampled) peaked at 1.9-2.4 GiB in the split's runs in the table, one each; with 2 GB,
+# at 6.3 GiB (16M pairs, macOS), so its peak is not the buffer alone. In the second set,
+# `pa.default_memory_pool().max_memory()` was 1.31 GiB in two runs at 2M pairs (476
+# prep_samples, 60% in one); the pool was not recorded in its other runs.
+_SPLIT_RESERVE_GB = 4
+_SPLIT_BUFFER_BYTES = 500_000_000
+# Rows per record batch read from the demux join (about 170 MB of the pairs above). A
+# batch holds reads of every prep_sample, in no fixed order (`preserve_insertion_order`
+# is off); the split writes one slice per prep_sample in it, and `write_read_parts`
+# renumbers each prep_sample's reads by `sequence_index`.
+_SPLIT_BATCH_ROWS = 262_144
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
 # 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01), so one base substitution is 1 or 2
@@ -229,17 +280,19 @@ def _find_undetermined(convert_dir: Path) -> _MultiplexedReads:
 def _run_demux(
     inputs: Inputs,
     reads: _MultiplexedReads,
-    demuxed_out: Path,
+    demuxed_dir: Path,
     duckdb_tmp: Path,
     *,
     memory_gb: int,
-) -> None:
-    """demux the FASTQ to an intermediate parquet keyed by prep_sample_idx.
+) -> list[tuple[int, int]]:
+    """demux the FASTQ into `demuxed_dir`, one Parquet file per prep_sample
+    (`_prep_sample_file`) holding its reads with their lane-wide `sequence_index`, and
+    return (prep_sample_idx, read_count) per prep_sample, ascending; empty if no read
+    matched a barcode. A read that matches none is dropped.
     paths are inlined (sanitized); DuckDB rejects bound params in CREATE VIEW/SET."""
     i1 = validate_parquet_path(reads.index_reads_path)
     r1 = validate_parquet_path(reads.forward_reads_path)
     bc = validate_parquet_path(inputs.barcode_map)
-    out = validate_parquet_path(demuxed_out)
     threshold = float(inputs.golay_error_threshold)
     fr_clause = f"read_fastx('{r1}')"
     if reads.reverse_reads_path is not None:
@@ -294,28 +347,39 @@ def _run_demux(
         ).fetchone()
         if n_i1 != n_fr:
             raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
-        # assign prep_sample_idx by the Golay match; non-matching reads drop. sorted by
-        # prep_sample_idx so each per-prep_sample write prunes instead of full-scanning.
-        conn.execute(
-            "COPY (SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
-            "             fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
-            "      FROM idx_reads ir JOIN golay_codes gc ON gc.raw = ir.index_read "
-            "      JOIN fr_reads fr USING (sequence_index) "
-            "      ORDER BY gc.prep_sample_idx) "
-            f"TO '{out}' ({PARQUET_OPTS_INTERMEDIATE})"
-        )
+        [(n_prep_samples,)] = conn.execute("SELECT count(*) FROM prep_bc").fetchall()
+        # assign prep_sample_idx by the Golay match; non-matching reads drop. Each
+        # prep_sample's reads go to its own file, so its write reads only them.
+        demuxed_dir.mkdir()
+        with conn.sql(
+            "SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
+            "       fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
+            "FROM idx_reads ir JOIN golay_codes gc ON gc.raw = ir.index_read "
+            "JOIN fr_reads fr USING (sequence_index)"
+        ).to_arrow_reader(_SPLIT_BATCH_ROWS) as reader:
+            split = split_by_key(
+                reader,
+                "prep_sample_idx",
+                lambda idx: _prep_sample_file(demuxed_dir, idx),
+                max_keys=n_prep_samples,
+                buffer_bytes=_SPLIT_BUFFER_BYTES,
+                keep_key=True,
+            )
+    return sorted((idx, rows) for idx, (_, rows) in split.items())
 
 
-def _sample_counts(demuxed_out: Path, duckdb_tmp: Path, *, memory_gb: int) -> list[tuple[int, int]]:
-    """(prep_sample_idx, read_count) per prep_sample, ascending; empty if no match."""
-    with open_conn() as conn:
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
-        rows = conn.execute(
-            "SELECT prep_sample_idx, COUNT(*) FROM read_parquet(?) "
-            "GROUP BY prep_sample_idx ORDER BY prep_sample_idx",
-            [str(demuxed_out)],
-        ).fetchall()
-    return [(int(r[0]), int(r[1])) for r in rows]
+def _log_cleanup_failure(_function, path, exc: BaseException) -> None:
+    """`shutil.rmtree`'s `onexc` for the demux intermediate on a failed step: log what
+    could not be removed rather than raise, so the step's own error is not replaced.
+    An intermediate that is already gone, or was never made, is not a failure."""
+    if isinstance(exc, FileNotFoundError):
+        return
+    _LOG.warning("could not remove the demux intermediate at %s: %s", path, exc)
+
+
+def _prep_sample_file(demuxed_dir: Path, prep_sample_idx: int) -> Path:
+    """The file `_run_demux` writes a prep_sample's reads to."""
+    return demuxed_dir / f"{prep_sample_idx}.parquet"
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
@@ -360,22 +424,30 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     register_dir = workspace / "read"
     register_dir.mkdir(parents=True, exist_ok=True)
     memory_gb = resolve_duckdb_memory_gb(_DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS)
+    demux_memory_gb = resolve_duckdb_memory_gb(
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=_SPLIT_RESERVE_GB
+    )
 
     with duckdb_tmp_dir(workspace) as duckdb_tmp:
         # the demux intermediate is a full read copy; always remove it, including on
-        # StepNoData and any mid-loop failure, so failed attempts don't strand it.
-        demuxed = workspace / "_demuxed.parquet"
+        # StepNoData and any mid-loop failure, so failed attempts don't strand it. On
+        # a failed step a removal that fails is logged (`_log_cleanup_failure`).
+        demuxed = workspace / "_demuxed"
         try:
-            _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=memory_gb)
-            counts = _sample_counts(demuxed, duckdb_tmp, memory_gb=memory_gb)
+            counts = _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=demux_memory_gb)
             if not counts:
                 raise StepNoData(
                     step_name=YAML_STEP_NAME,
                     reason=f"pool {inputs.sequenced_pool_idx}: no read matched a barcode",
                 )
+            _LOG.info(
+                "demultiplexed %d reads to %d prep_samples",
+                sum(count for _, count in counts),
+                len(counts),
+            )
 
             async with make_cp_client() as http:
-                for prep_sample_idx, count in counts:
+                for n, (prep_sample_idx, count) in enumerate(counts, start=1):
                     durable = compute_reads_staging_path(inputs.reads_staging_root, prep_sample_idx)
                     durable.parent.mkdir(parents=True, exist_ok=True)
                     start = await mint_or_reuse_sequence_range(
@@ -391,19 +463,31 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     if durable.exists():
                         await asyncio.to_thread(check_durable_start, durable, start)
                     else:
+                        _LOG.info(
+                            "writing prep_sample %d (%d of %d): %d reads",
+                            prep_sample_idx,
+                            n,
+                            len(counts),
+                            count,
+                        )
                         await asyncio.to_thread(
                             write_read_parts,
-                            demuxed,
+                            _prep_sample_file(demuxed, prep_sample_idx),
                             prep_sample_idx=prep_sample_idx,
                             sequence_idx_start=start,
                             out_dir=durable,
                             duckdb_tmp=duckdb_tmp,
                             memory_gb=memory_gb,
                             threads=_DUCKDB_THREADS,
-                            pooled=True,
+                            numbered_across_prep_samples=True,
                         )
                     link_read_parts(durable, register_dir, prep_sample_idx)
-        finally:
-            demuxed.unlink(missing_ok=True)
+        except BaseException:
+            shutil.rmtree(demuxed, onexc=_log_cleanup_failure)
+            raise
+        # On success the removal raises: register-files registers each top-level
+        # directory of Parquet files in this workspace as a table, so a step that left
+        # the intermediate behind would register a full read copy as `_demuxed`.
+        shutil.rmtree(demuxed)
 
     return {"read_staging_dir": workspace}
