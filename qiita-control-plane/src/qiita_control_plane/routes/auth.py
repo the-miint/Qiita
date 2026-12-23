@@ -387,7 +387,7 @@ async def revoke_own_token(
             event_type=AuthEventType.TOKEN_REVOKE,
             principal_idx=p.principal_idx,
             actor_principal_idx=p.principal_idx,
-            detail={"token_idx": token_idx, "reason": "self_revoke"},
+            detail={"token_idx": token_idx, "reason": TokenRevokeReason.SELF_REVOKE},
         )
 
 

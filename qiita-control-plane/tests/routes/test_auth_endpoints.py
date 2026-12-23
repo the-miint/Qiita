@@ -770,9 +770,9 @@ async def test_delete_own_token_revokes_and_writes_audit_event(
         " WHERE event_type = 'token_revoke' AND principal_idx = $1",
         pidx,
     )
-    assert rows
-    detail = _detail(rows[-1])
-    assert detail["token_idx"] == target_idx
+    assert [_detail(r) for r in rows] == [
+        {"token_idx": target_idx, "reason": TokenRevokeReason.SELF_REVOKE}
+    ]
 
 
 async def test_delete_others_token_returns_404_not_403(auth_client, postgres_pool, jwks_harness):

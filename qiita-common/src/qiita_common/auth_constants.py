@@ -259,6 +259,8 @@ class TokenRevokeReason(StrEnum):
     but names why a token was revoked, not an event.
     """
 
+    # DELETE /auth/token/{idx}: the holder revokes one of its own tokens.
+    SELF_REVOKE = "self_revoke"
     # POST /admin/principal/{idx}/revoke-all-tokens.
     ADMIN_BULK = "admin_bulk"
     # POST /auth/token/revoke-all.
