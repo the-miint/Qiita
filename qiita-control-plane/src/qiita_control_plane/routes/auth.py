@@ -730,17 +730,19 @@ async def handoff(
                     ot_expires,
                 )
 
+    # The login cookie is single-use: both branches below clear it, so a
+    # replay of the redirect URL (by a network observer, say) finds no cookie
+    # and cannot repeat the flow.
     if is_cli:
         # Redirect the browser to the CLI's loopback so the CLI can redeem
-        # the ot_code. The cookie is scrubbed (max-age=0) so a network
-        # observer who replays the URL can't repeat the flow.
+        # the ot_code.
         port = cookie_payload["port"]
         loopback_url = f"http://{LOOPBACK_HOST}:{port}/?ot_code={ot_plaintext}"
         response = RedirectResponse(loopback_url, status_code=302)
         _scrub_login_cookie(response)
         return response
 
-    # Browser flow — render the PAT plaintext once, scrub the cookie. Email
+    # Browser flow — render the PAT plaintext once, clear the cookie. Email
     # and PAT both come from trusted sources (verifier-extracted email,
     # server-minted PAT) but escape anyway so a future change that pipes
     # user-controlled data through this template can't introduce XSS.
@@ -781,11 +783,8 @@ def _refuse_login(refusal: LoginRefusal, reason: str, cause: Exception | None = 
 
 
 def _scrub_login_cookie(response: Response) -> None:
-    """Delete the login cookie by re-setting it with max_age=0.
-
-    Single-use cookie semantics: once /auth/handoff consumes it, a replay
-    of the redirect URL must not re-trigger the flow.
-    """
+    """Delete the login cookie by re-setting it with max_age=0 and the
+    transport attributes it was set with."""
     response.set_cookie(
         key=LOGIN_COOKIE_NAME,
         value="",

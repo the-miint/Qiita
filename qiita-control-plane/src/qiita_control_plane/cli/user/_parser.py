@@ -547,8 +547,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "revoke-all",
         help="Revoke every one of your tokens of one origin: --origin browser signs you"
         " out of every browser session; --origin cli revokes the tokens `qiita login`"
-        " saved and the token the web sign-in page showed you to save, the one this"
-        " command uses included, so run `qiita login` again afterwards",
+        " saved, the token the web sign-in page showed you to save and any minted by"
+        " POST /auth/pat, the one this command uses included, so run `qiita login`"
+        " again afterwards",
     )
     p_token_revoke_all.add_argument(
         "--origin",

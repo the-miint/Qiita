@@ -30,6 +30,8 @@ from qiita_common.auth_constants import (
     TokenRevokeReason,
 )
 
+from qiita_control_plane.testing.db_seeds import seed_service_principal
+
 pytestmark = pytest.mark.db
 
 
@@ -2016,19 +2018,8 @@ async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
 
     pidx = await _seed_user(postgres_pool, email=email)
     _track(auth_client, pidx)
-    service_account = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ($1, $2, $3) RETURNING idx",
-        f"svc-{email}",
-        SystemRole.USER,
-        SYSTEM_PRINCIPAL_IDX,
-    )
+    service_account = await seed_service_principal(postgres_pool, prefix="svc", suffix=email)
     _track(auth_client, service_account)
-    await postgres_pool.execute(
-        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, $2)",
-        service_account,
-        f"svc-{email}",
-    )
     holder = {
         TokenOrigin.CLI: pidx,
         TokenOrigin.BROWSER: pidx,

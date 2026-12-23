@@ -1,12 +1,12 @@
-"""A change of a principal's `qiita.principal.system_role`, shared by every writer
-of the column: `PATCH /admin/principal/{idx}/system-role` and
-`qiita-admin set-system-role`.
+"""A change of a principal's `qiita.principal.system_role`, with the revocation
+of browser tokens that a change of role takes.
 """
 
 from dataclasses import dataclass
 
 import asyncpg
 
+from ..repositories import require_transaction
 from .token import revoke_browser_tokens_on_role_change
 
 
@@ -36,10 +36,11 @@ async def set_system_role(
     row is read `FOR UPDATE`: a concurrent change waits until this one commits,
     then reads the role it wrote, so `old_role` and the decision to revoke rest
     on the current role. Writes no `system_role_change` event; a writer that
-    audits the change records one itself from `old_role`.
+    audits the change records one itself from `old_role`, and since the
+    `token_revoke` events of the revocation are written here, that event comes
+    after them in the audit log.
     """
-    if not conn.is_in_transaction():
-        raise RuntimeError("set_system_role must run inside the caller's transaction")
+    require_transaction(conn)
     old_role = await conn.fetchval(
         "SELECT system_role FROM qiita.principal WHERE idx = $1 FOR UPDATE", principal_idx
     )

@@ -23,6 +23,7 @@ from qiita_common.auth_constants import (
     TokenRevokeReason,
 )
 
+from qiita_control_plane.testing.db_seeds import seed_service_principal
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
@@ -427,21 +428,6 @@ async def test_patch_principal_system_role_writes_audit_event(admin_client, post
     assert rows[-1]["actor_principal_idx"] == admin_idx
 
 
-async def _seed_service_account(postgres_pool, client, name: str) -> int:
-    pidx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ($1, $2, $3) RETURNING idx",
-        name,
-        SystemRole.USER,
-        SYSTEM_PRINCIPAL_IDX,
-    )
-    _track(client, pidx)
-    await postgres_pool.execute(
-        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, $2)", pidx, name
-    )
-    return pidx
-
-
 async def _mint_one_of_each_origin(
     postgres_pool, client, user_idx: int
 ) -> tuple[dict[TokenOrigin, int], dict[TokenOrigin, int]]:
@@ -451,9 +437,10 @@ async def _mint_one_of_each_origin(
     origin."""
     from qiita_control_plane.auth.token import mint_api_token
 
-    service_account = await _seed_service_account(
-        postgres_pool, client, f"each-origin-svc-{user_idx}"
+    service_account = await seed_service_principal(
+        postgres_pool, prefix="each-origin-svc", suffix=str(user_idx)
     )
+    _track(client, service_account)
     holder = {
         TokenOrigin.CLI: user_idx,
         TokenOrigin.BROWSER: user_idx,
@@ -533,6 +520,28 @@ async def test_patch_principal_system_role_unchanged_revokes_nothing(admin_clien
     assert resp.status_code == 204
     assert await _revoked_token_idxs(postgres_pool, target) == set()
     assert await _revoke_events(postgres_pool, target) == []
+
+
+async def test_set_system_role_refuses_outside_a_transaction(admin_client, postgres_pool):
+    """`set_system_role` raises before it writes when its connection is not in
+    a transaction: its role change and revocation must commit together."""
+    from qiita_control_plane.auth.system_role import set_system_role
+
+    target = await _seed_human(postgres_pool, email="role-no-tx@example.com")
+    _track(admin_client, target)
+
+    async with postgres_pool.acquire() as conn:
+        with pytest.raises(RuntimeError, match="called outside a transaction"):
+            await set_system_role(
+                conn,
+                principal_idx=target,
+                role=SystemRole.WET_LAB_ADMIN,
+                actor_principal_idx=None,
+            )
+    role = await postgres_pool.fetchval(
+        "SELECT system_role FROM qiita.principal WHERE idx = $1", target
+    )
+    assert role == SystemRole.USER
 
 
 async def test_set_system_role_direct_db_change_revokes_browser_tokens_only(
@@ -966,9 +975,9 @@ async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_clie
     _, t2 = await mint_api_token(
         postgres_pool, principal_idx=target, label="b", scopes=[], origin=TokenOrigin.BROWSER
     )
-    # One pre-revoked token, of a third origin: counted without `?origin=`.
+    # One pre-revoked token: counted without `?origin=`.
     _, t3 = await mint_api_token(
-        postgres_pool, principal_idx=target, label="pre", scopes=[], origin=TokenOrigin.SERVICE
+        postgres_pool, principal_idx=target, label="pre", scopes=[], origin=TokenOrigin.CLI
     )
     await postgres_pool.execute(
         "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1",
@@ -1130,10 +1139,21 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
     admin_client, postgres_pool, monkeypatch, audit_failure, fail_safe_client
 ):
     """If the audit insert fails, the UPDATE that changed system_role must
-    roll back so the recorded role and the audit detail never disagree."""
+    roll back so the recorded role and the audit detail never disagree, and so
+    must the revocation of the user's browser token, which precedes the failing
+    audit write."""
+    from qiita_control_plane.auth.token import mint_api_token
+
     admin_token, _ = await _admin_token(postgres_pool, admin_client)
     target = await _seed_human(postgres_pool, email="rollback-role@example.com")
     _track(admin_client, target)
+    _, browser_token = await mint_api_token(
+        postgres_pool,
+        principal_idx=target,
+        label="rollback-role-browser",
+        scopes=[],
+        origin=TokenOrigin.BROWSER,
+    )
 
     monkeypatch.setattr("qiita_control_plane.routes.admin.record_event", audit_failure)
 
@@ -1147,8 +1167,11 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
         "SELECT system_role FROM qiita.principal WHERE idx = $1",
         target,
     )
-    actual = (resp.status_code, role)
-    expected = (500, SystemRole.USER)
+    browser_revoked_at = await postgres_pool.fetchval(
+        "SELECT revoked_at FROM qiita.api_token WHERE token_idx = $1", browser_token
+    )
+    actual = (resp.status_code, role, browser_revoked_at)
+    expected = (500, SystemRole.USER, None)
     assert actual == expected
 
 
