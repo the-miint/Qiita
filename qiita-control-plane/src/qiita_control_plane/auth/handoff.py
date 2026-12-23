@@ -42,9 +42,8 @@ from qiita_common.hashing import canonical_json
 # ---------------------------------------------------------------------------
 
 
-# Cookie set on /auth/login, read + scrubbed on /auth/handoff. SameSite=Lax
-# is correct here — the AuthRocket → /auth/handoff redirect is cross-origin
-# and Strict would block the cookie from accompanying it. A browser accepts a
+# Cookie set on /auth/login, read + scrubbed on /auth/handoff; its transport
+# attributes are `routes.auth._LOGIN_COOKIE_TRANSPORT`. A browser accepts a
 # `__Host-` cookie only when it is Secure, has Path=/ and no Domain (RFC 6265bis,
 # "Cookie Name Prefixes"), so a sibling host under the parent domain cannot
 # set one. Under a plain name, such a host could set a `Domain=<parent>` cookie

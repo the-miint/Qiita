@@ -457,9 +457,8 @@ async def begin_login(
 
     The cookie is the freshness anchor for /auth/handoff — qiita doesn't
     rely on the JWT's `iat`/`auth_time` because LoginRocket Web re-emits
-    the same JWT across cached sessions. The cookie is HttpOnly, Secure,
-    SameSite=Lax. SameSite=Strict would break the AuthRocket-driven
-    cross-origin redirect back to /auth/handoff.
+    the same JWT across cached sessions. Its transport attributes and their
+    reasons are at `_LOGIN_COOKIE_TRANSPORT`.
     """
     settings = get_settings(request)
     if not settings.authrocket_loginrocket_url:
