@@ -44,8 +44,8 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from typing import TYPE_CHECKING
 
 import duckdb
-from qiita_common import krepp
 from qiita_common.duckdb_miint import (
+    linked_library_version,
     miint_connect_config,
     miint_install_sql,
     miint_load_sql,
@@ -200,13 +200,14 @@ def connect_with_miint() -> duckdb.DuckDBPyConnection:
 
 
 @functools.cache
-def linked_krepp_version() -> str:
-    """krepp's own version string as the staged miint reports it
-    (`qiita_common.krepp.linked_krepp_version`), read once per process: the staged
-    directory is the one that the compute orchestrator's jobs load (`make preflight` compares
-    the two), and it changes only with a deploy, which restarts the process."""
+def staged_library_version(library: str) -> str:
+    """The version of `library` linked into the staged miint
+    (`qiita_common.duckdb_miint.linked_library_version`), read once per process and
+    library: the staged directory is the one that the compute orchestrator's jobs load
+    (`make preflight` compares the two), and it changes only with a deploy, which
+    restarts the process."""
     with connect_with_miint_staged() as conn:
-        return krepp.linked_krepp_version(conn)
+        return linked_library_version(conn, library)
 
 
 def connect_with_miint_staged() -> duckdb.DuckDBPyConnection:

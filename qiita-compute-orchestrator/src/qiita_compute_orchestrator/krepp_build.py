@@ -36,9 +36,15 @@ from pathlib import Path
 import duckdb
 
 from .derived_store import KREPP_INDEX_SUBDIR
-from .node_cache import MANIFEST, SHA256SUMS, SealedFolderInvalid, all_files, seal
+from .node_cache import (
+    MANIFEST,
+    SHA256SUMS,
+    SealedFolderInvalid,
+    all_files,
+    make_read_only,
+    seal,
+)
 from .publish import published
-from .slurm.contract import EXPECTED_FILE_MODE
 
 JEST_SUBDIR = "jest"
 JEST_LABELLED_TREE = f"{JEST_SUBDIR}/labelled.nwk"
@@ -285,6 +291,5 @@ def write_build_files(
     # Every file read-only, at the mode a native step's outputs get (EXPECTED_FILE_MODE):
     # contig_place hard-links the JEST files into its outputs, and the launcher sets
     # those to that mode, so a placement leaves the build's modes as they are.
-    for rel in all_files(folder):
-        (folder / rel).chmod(EXPECTED_FILE_MODE)
+    make_read_only(folder)
     return sealed

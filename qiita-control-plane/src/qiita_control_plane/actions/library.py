@@ -53,6 +53,7 @@ from qiita_common.models import (
     HOST_CONTIG_EXCLUSION,
     INDEX_TYPE_KREPP,
     INDEX_TYPE_RYPE_ROUTER,
+    NODE_CACHED_INDEX_TYPES,
     FeatureHashEntry,
     GenomeSource,
     PlacementRunKey,
@@ -2479,11 +2480,11 @@ async def register_index(
     truly concurrent registrations of the same reference are not expected (one
     workflow runs per reference at a time).
 
-    For krepp the existing row is returned only when it is the same build: its
-    `params` equal these (they carry the build's `SHA256SUMS` hash) and it is
-    still `registered` or `active`. A folder edited after registration, or one
-    registered again after its build was retired or removed, raises ValueError —
-    a rebuild takes a new folder name.
+    For a NODE_CACHED_INDEX_TYPES row the existing row is returned only when it is
+    the same build: its `params` equal these (they carry the build's `SHA256SUMS`
+    hash), and for krepp it is still `registered` or `active`. A folder edited after
+    registration, or a krepp build registered again after it was retired or removed,
+    raises ValueError — a rebuild takes a new folder.
     """
     if index_type == INDEX_TYPE_KREPP and state != ReferenceIndexState.REGISTERED:
         raise ValueError(
@@ -2514,14 +2515,14 @@ async def register_index(
         index_type,
         fs_path,
     )
+    if index_type in NODE_CACHED_INDEX_TYPES and json.loads(existing["params"]) != params:
+        raise ValueError(
+            f"reference {reference_idx} already has a {index_type} build at {fs_path!r}"
+            f" (reference_index_idx {existing['reference_index_idx']}) with different"
+            " params; the folder changed after it was registered. A rebuild is"
+            " registered at a new folder."
+        )
     if index_type == INDEX_TYPE_KREPP:
-        if json.loads(existing["params"]) != params:
-            raise ValueError(
-                f"reference {reference_idx} already has a krepp build at {fs_path!r}"
-                f" (reference_index_idx {existing['reference_index_idx']}) with different"
-                " params; the folder changed after it was registered. Register the new"
-                " build under a new folder name."
-            )
         if existing["state"] not in (ReferenceIndexState.REGISTERED, ReferenceIndexState.ACTIVE):
             raise ValueError(
                 f"the krepp build at {fs_path!r} (reference_index_idx"

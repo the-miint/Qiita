@@ -104,6 +104,9 @@ def fake_placement(monkeypatch) -> dict:
     reference has none); `state["krepp"]` the linked krepp version. `state["filters"]`
     collects `(table, filter)` per `sign_ticket` call.
     """
+    from qiita_common.krepp import KREPP_LIBRARY
+    from qiita_common.testing.library_version import library_version_stub
+
     from .. import denovo_placement
 
     state: dict = {"build": None, "krepp": "test-krepp", "filters": []}
@@ -120,6 +123,11 @@ def fake_placement(monkeypatch) -> dict:
         return real_sign(**kwargs)
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _fake_build)
-    monkeypatch.setattr(denovo_placement, "linked_krepp_version", lambda: state["krepp"])
+
+    monkeypatch.setattr(
+        denovo_placement,
+        "staged_library_version",
+        library_version_stub(KREPP_LIBRARY, lambda: state["krepp"]),
+    )
     monkeypatch.setattr(denovo_placement, "sign_ticket", _recording_sign)
     return state

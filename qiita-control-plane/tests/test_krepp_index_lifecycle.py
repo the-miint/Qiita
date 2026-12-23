@@ -10,15 +10,16 @@ import asyncpg
 import pytest
 from qiita_common.backend_failure import BackendFailure
 from qiita_common.krepp import (
+    KREPP_LIBRARY,
     PLACEMENT_BUILD_IDX_BINDING,
     PLACEMENT_BUILD_PATH_BINDING,
     PLACEMENT_BUILD_SUMS_SHA256_BINDING,
     PLACEMENT_REFERENCE_IDX_BINDING,
-    SHA256SUMS_SHA256_PARAM,
 )
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NODE_CACHED_INDEX_TYPES,
+    SHA256SUMS_SHA256_PARAM,
     ReferenceIndexState,
     ScopeTargetKind,
     WorkTicketState,
@@ -31,6 +32,7 @@ from qiita_common.placement_constants import (
     PLACEMENT_SETTING_BINDINGS,
     PLACER_VERSION_BINDING,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_control_plane.actions.library import register_index
 from qiita_control_plane.actions.reference import (
@@ -192,15 +194,21 @@ async def test_two_krepp_rows_cannot_name_one_folder(world):
 @pytest.mark.parametrize("index_type", sorted(NODE_CACHED_INDEX_TYPES))
 async def test_a_node_cached_path_is_relative(world, index_type):
     """Every NODE_CACHED_INDEX_TYPES row's fs_path is relative to PATH_DERIVED; the
-    CHECK must cover each type listed there."""
-    with pytest.raises(asyncpg.CheckViolationError):
+    CHECK must cover each type listed there. The row is otherwise valid (only krepp
+    takes a lifecycle state), so the path CHECK is the one that refuses it."""
+    state = (
+        ReferenceIndexState.REGISTERED
+        if index_type == INDEX_TYPE_KREPP
+        else ReferenceIndexState.ACTIVE
+    )
+    with pytest.raises(asyncpg.CheckViolationError, match="path_is_relative"):
         await world["pool"].execute(
             "INSERT INTO qiita.reference_index"
             " (reference_idx, index_type, fs_path, params, state)"
             " VALUES ($1, $2, '/srv/x/a', '{}'::jsonb, $3)",
             world["reference_idx"],
             index_type,
-            ReferenceIndexState.REGISTERED,
+            state,
         )
 
 
@@ -559,7 +567,8 @@ async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world, monke
     another build is activated, still binds the first. The placer version is the
     control plane's linked krepp."""
     monkeypatch.setattr(
-        "qiita_control_plane.runner._placement.linked_krepp_version", lambda: "v0.12.3"
+        "qiita_control_plane.runner._placement.staged_library_version",
+        library_version_stub(KREPP_LIBRARY, "v0.12.3"),
     )
     pool = world["pool"]
     a = await _register(world, "a", "a" * 64)

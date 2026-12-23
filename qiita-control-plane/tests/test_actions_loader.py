@@ -357,6 +357,69 @@ def test_amplicon_1_1_0_drops_the_primer_knobs():
     assert [s.name for s in new.steps][: len(old.steps)] == [s.name for s in old.steps]
 
 
+def test_amplicon_1_2_0_changes_only_the_denoise_step():
+    """1.2.0 keeps 1.1.0's context, steps and outputs; its denoise step runs the new
+    module, takes the reference's SortMeRNA index, and asks for less memory."""
+    from pathlib import Path
+
+    from qiita_common.sortmerna_constants import (
+        SORTMERNA_INDEX_PATH_BINDING,
+        SORTMERNA_INDEX_SUMS_SHA256_BINDING,
+        SORTMERNA_REFERENCE_LABEL_BINDING,
+    )
+
+    from qiita_control_plane.actions import load_actions
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    by_version = {(a.action_id, a.version): a for a in actions}
+    old, new = by_version[("amplicon", "1.1.0")], by_version[("amplicon", "1.2.0")]
+
+    assert new.context_schema == old.context_schema
+    assert new.action_ceiling.cpu == old.action_ceiling.cpu
+    assert new.action_ceiling.mem_gb < old.action_ceiling.mem_gb
+    old_steps = [s.model_dump() for s in old.steps]
+    new_steps = [s.model_dump() for s in new.steps]
+    assert [s for s in new_steps if s["name"] != "denoise"] == [
+        s for s in old_steps if s["name"] != "denoise"
+    ]
+    old_denoise = next(s for s in old.steps if s.name == "denoise")
+    denoise = next(s for s in new.steps if s.name == "denoise")
+    assert old_denoise.module == "qiita_compute_orchestrator.jobs.amplicon_deblur"
+    assert denoise.module == "qiita_compute_orchestrator.jobs.amplicon_denoise"
+    assert denoise.inputs == []
+    assert denoise.optional_inputs == []
+    assert denoise.params == {
+        "trim": "trim",
+        SORTMERNA_INDEX_PATH_BINDING: SORTMERNA_INDEX_PATH_BINDING,
+        SORTMERNA_INDEX_SUMS_SHA256_BINDING: SORTMERNA_INDEX_SUMS_SHA256_BINDING,
+        SORTMERNA_REFERENCE_LABEL_BINDING: SORTMERNA_REFERENCE_LABEL_BINDING,
+    }
+    assert denoise.outputs == old_denoise.outputs
+
+
+def test_load_actions_loads_build_sortmerna_index_yaml():
+    """build-sortmerna-index is reference-scoped and system_admin-only: one native build
+    step whose meta `register-index` reads, with no context."""
+    from pathlib import Path
+
+    from qiita_common.models import ScopeTargetKind
+    from qiita_common.sortmerna_constants import SORTMERNA_INDEX_META_BINDING
+
+    from qiita_control_plane.actions import load_actions
+
+    actions = load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    by_version = {(a.action_id, a.version): a for a in actions}
+    build = by_version[("build-sortmerna-index", "1.0.0")]
+    assert build.target_kind == ScopeTargetKind.REFERENCE
+    assert build.audience.human_roles == ["system_admin"]
+    assert build.context_schema["properties"] == {}
+    assert [s.name for s in build.steps] == ["build_sortmerna_index", "register-index"]
+    step, register = build.steps
+    assert step.module == "qiita_compute_orchestrator.jobs.build_sortmerna_index"
+    assert step.outputs == [SORTMERNA_INDEX_META_BINDING]
+    assert register.inputs == [SORTMERNA_INDEX_META_BINDING]
+
+
 def test_every_mint_features_entry_binds_manifest():
     """The dispatcher pins mint-features to `inputs == ["manifest"]`
     (_reconstruct.py); a workflow naming the binding anything else fails at submit,

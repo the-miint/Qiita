@@ -347,12 +347,26 @@ INDEX_TYPE_KREPP = "krepp"
 # `build_sylph_index` native job.
 INDEX_TYPE_SYLPH = "sylph"
 
+# A SortMeRNA index of a 16S `sequence_reference` (`qiita_common.sortmerna_constants`
+# says what the folder holds). Whole-reference (shard_id NULL); mirrors the index_type
+# CHECK allow-list.
+INDEX_TYPE_SORTMERNA = "sortmerna"
+
 # Index types whose `fs_path` is relative to PATH_DERIVED and names a sealed folder
 # (SHA256SUMS + manifest.json) that jobs read through the orchestrator's node cache
 # (qiita_compute_orchestrator.node_cache). Every other type's `fs_path` is a host path.
-# The reference_index_krepp_path_is_relative CHECK enforces the relative path; a type
-# added here needs that CHECK extended (a test checks every type here).
-NODE_CACHED_INDEX_TYPES = frozenset({INDEX_TYPE_KREPP})
+# A `reference_index_<type>_path_is_relative` CHECK enforces the relative path; a type
+# added here needs one (a test checks every type here).
+NODE_CACHED_INDEX_TYPES = frozenset({INDEX_TYPE_KREPP, INDEX_TYPE_SORTMERNA})
+# The key in a NODE_CACHED_INDEX_TYPES row's `params` holding the sha256 of its
+# folder's SHA256SUMS file.
+SHA256SUMS_SHA256_PARAM = "sha256sums_sha256"
+# The `params` key holding the work ticket that built a `sylph` or `sortmerna` row. Of a
+# reference's rows of one of those types, the one built by the newest ticket is read
+# (`repositories.reference_index.current_index_by_build_ticket`): a redrive of an older
+# build ticket registers later, and a sylph build's exclusion set is the one its first
+# dispatch took, so registration order does not say which build is current.
+INDEX_BUILD_TICKET_PARAM = "work_ticket_idx"
 
 
 class ReferenceIndexState(StrEnum):

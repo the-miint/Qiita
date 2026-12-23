@@ -10,7 +10,7 @@ a build that has since been retired still runs on it; `/run` refuses one whose b
 was removed (`repositories.reference_index.removed_build_of_ticket`).
 
 The placer version is the krepp the control plane's staged miint links
-(`miint.linked_krepp_version` says why that is the jobs' krepp); each step that loads
+(`miint.staged_library_version` says why that is the jobs' krepp); each step that loads
 krepp refuses another.
 
 The placement is then a `qiita.processing` row of its own, minted on every dispatch
@@ -29,13 +29,13 @@ from typing import Any
 import asyncpg
 from qiita_common.actions import WorkflowStep, context_schema_default
 from qiita_common.krepp import (
+    KREPP_LIBRARY,
     PLACEMENT_BUILD_IDX_BINDING,
     PLACEMENT_BUILD_PATH_BINDING,
     PLACEMENT_BUILD_SUMS_SHA256_BINDING,
     PLACEMENT_REFERENCE_IDX_BINDING,
-    SHA256SUMS_SHA256_PARAM,
 )
-from qiita_common.models import ReferenceIndexState
+from qiita_common.models import SHA256SUMS_SHA256_PARAM, ReferenceIndexState
 from qiita_common.placement_constants import (
     CAP_FRACTION_BINDING,
     JEST_POST_ALPHA,
@@ -56,7 +56,7 @@ from qiita_common.placement_constants import (
     require_cap_fraction,
 )
 
-from ..miint import linked_krepp_version
+from ..miint import staged_library_version
 from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import (
     KREPP_BUILD_COLUMNS,
@@ -216,7 +216,7 @@ async def _resolve_placement_build(
         PLACEMENT_BUILD_IDX_BINDING: str(row["reference_index_idx"]),
         PLACEMENT_BUILD_PATH_BINDING: row["fs_path"],
         PLACEMENT_BUILD_SUMS_SHA256_BINDING: params[SHA256SUMS_SHA256_PARAM],
-        PLACER_VERSION_BINDING: await asyncio.to_thread(linked_krepp_version),
+        PLACER_VERSION_BINDING: await asyncio.to_thread(staged_library_version, KREPP_LIBRARY),
     }
 
 

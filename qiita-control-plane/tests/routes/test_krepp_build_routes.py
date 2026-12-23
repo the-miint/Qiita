@@ -13,6 +13,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_PLACEMENT_RUN_CURRENT,
     URL_WORK_TICKET_RUN,
 )
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.models import (
     INDEX_TYPE_KREPP,
     PlacementRunKey,
@@ -23,6 +24,7 @@ from qiita_common.placement_constants import (
     PLACEMENT_PROCESSING_VERSION,
     PLACEMENT_PROCESSING_WORKFLOW,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.runner import placement_processing_params
@@ -211,7 +213,9 @@ async def test_current_placement_runs_answers_502_when_the_data_plane_refuses(
         return [1]
 
     monkeypatch.setattr(_REF + ".processing_idxs_containing", placements)
-    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+    monkeypatch.setattr(
+        _REF + ".staged_library_version", library_version_stub(KREPP_LIBRARY, "v0.12.3")
+    )
     monkeypatch.setattr(
         lib._flight,
         "FlightClient",
@@ -243,7 +247,9 @@ async def test_current_placement_runs_asks_the_data_plane_about_the_active_build
         ]
 
     monkeypatch.setattr(_REF + ".current_placement_runs", fake_runs)
-    monkeypatch.setattr(_REF + ".linked_krepp_version", lambda: "v0.12.3")
+    monkeypatch.setattr(
+        _REF + ".staged_library_version", library_version_stub(KREPP_LIBRARY, "v0.12.3")
+    )
 
     resp = await client.get(url, params={"cap_fraction": 0.5})
     assert resp.status_code == 404, "the only build is retired"
