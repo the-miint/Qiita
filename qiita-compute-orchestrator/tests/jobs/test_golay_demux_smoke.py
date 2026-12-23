@@ -67,15 +67,22 @@ def _demux(
     *,
     threshold: float | None = 1.5,
     index_reads_are_rc: bool | None = None,
+    fastq_mode: bool = False,
 ):
     """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
-    (the reads are located from it in execute), so any dir stands in here.
+    (the reads are located from it in execute), so any dir stands in here;
+    `fastq_mode` names the read paths in the inputs instead, as golay-demux-fastq does.
     `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
     chosen: dict[str, object] = {} if threshold is None else {"golay_error_threshold": threshold}
     if index_reads_are_rc is not None:
         chosen["index_reads_are_rc"] = index_reads_are_rc
+    source = (
+        {"index_reads_path": i1, "forward_reads_path": r1, "reverse_reads_path": r2}
+        if fastq_mode
+        else {"convert_dir": tmp_path}
+    )
     inputs = Inputs(
-        convert_dir=tmp_path,
+        **source,
         barcode_map=bc_map,
         reads_staging_root=tmp_path / "staging",
         sequenced_pool_idx=1,
@@ -326,26 +333,41 @@ def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(tmp_pa
 
 
 @pytest.mark.parametrize(
-    ("codeword_orientation", "index_reads_are_rc", "resubmit_with"),
-    [(True, None, "false"), (False, False, "true")],
-    ids=["codeword-reads-at-default", "rc-reads-matched-as-read"],
+    ("codeword_orientation", "index_reads_are_rc", "fastq_mode", "fix"),
+    [
+        (True, None, True, r"resubmit with --index-reads-not-rc \(index_reads_are_rc false\)"),
+        (False, False, True, r"resubmit without --index-reads-not-rc \(index_reads_are_rc true\)"),
+        (
+            True,
+            None,
+            False,
+            r"golay-demux reverse-complements every index read; .* \(golay-demux-fastq\) instead",
+        ),
+    ],
+    ids=["fastq-codeword-reads-at-default", "fastq-rc-reads-matched-as-read", "bcl-codeword-reads"],
 )
 def test_run_demux_refuses_index_reads_in_the_other_orientation(
-    tmp_path, codeword_orientation, index_reads_are_rc, resubmit_with
+    tmp_path, codeword_orientation, index_reads_are_rc, fastq_mode, fix
 ):
     """Index reads that match the roster exactly only in the orientation the ticket
-    does not use fail the demux, naming the setting that matches them, in both
-    directions."""
+    does not use fail the demux, in both directions, naming what to resubmit with:
+    the flag in FASTQ mode, the FASTQ-mode submission from a bcl_convert output."""
     bc_map, i1, r1 = _four_reads(tmp_path, codeword_orientation=codeword_orientation)
     with (
         duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
         pytest.raises(
             ValueError,
-            match=rf"4 match exactly .* and 0 as .* index_reads_are_rc {resubmit_with}$",
+            match=rf"4 match exactly .* and 0 as .*; {fix}$",
         ),
     ):
         inputs, reads = _demux(
-            tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=index_reads_are_rc
+            tmp_path,
+            bc_map,
+            i1,
+            r1,
+            threshold=None,
+            index_reads_are_rc=index_reads_are_rc,
+            fastq_mode=fastq_mode,
         )
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
 

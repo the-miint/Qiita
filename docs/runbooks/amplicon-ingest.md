@@ -45,6 +45,10 @@ see [`getting-started.md`](getting-started.md).
   one differs in any prep_sample, barcode or orientation, or if the pool stores no
   preflight to check against; it then materializes it to a parquet (the
   orchestrator has no DB access). Loads per-prep_sample reads into `read`.
+- `golay_demux` fails the ticket (bad input) when the I1 reads match the roster's
+  barcodes more often reverse-complemented the other way, which golay-demux cannot
+  match: it always reverse-complements the I1 read. The failure says to submit the
+  run's multiplexed FASTQs in FASTQ mode with `--index-reads-not-rc` (below).
 
 - To take the run straight on to ASV counts, chain the amplicon run:
   `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
@@ -77,12 +81,12 @@ see [`getting-started.md`](getting-started.md).
   read. The `index_reads_are_rc` docstring in `jobs/golay_demux.py` says why
   `barcodes_are_rc` cannot carry this.
 - A ticket in the wrong orientation fails ("index reads match the roster's barcodes
-  in the other orientation"), with the exact-match counts in each orientation and the
-  `index_reads_are_rc` value to resubmit with. The demux counts them on up to
-  1,000,000 I1 reads before it assigns any; a run with no exact match either way is
-  not refused. Before that check, a wrong orientation assigned a few reads instead of
-  none: on the first 200,000 reads of legacy AGP prep 1115 (448 prep_samples), at the
-  default `golay_error_threshold` of 3.5, 5,208 reads went to 407 of them.
+  in the other orientation"), with the exact-match counts in each orientation and
+  whether to resubmit with or without `--index-reads-not-rc`. The demux counts them on
+  up to 1,000,000 I1 reads before it assigns any; a run with no exact match either
+  way is not refused. Without the check, index reads in the wrong orientation decode
+  to no barcode or, within the correctable distance, to another prep_sample's
+  barcode.
 - In legacy Qiita AGP, the runs whose split-libraries parameters set exactly one of
   `rev_comp_mapping_barcodes` and `rev_comp_barcode` have I1 reads in codeword
   orientation: counting exact matches on the first 20,000 I1 reads of each of the 115

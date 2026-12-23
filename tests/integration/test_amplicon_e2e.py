@@ -818,5 +818,5 @@ async def test_golay_demux_fastq_index_reads_in_codeword_orientation(
         assert per_sample == {p: _READS_PER_SAMPLE for p in prep_idxs}
     else:
         assert state == WorkTicketState.FAILED
-        assert "resubmit with index_reads_are_rc false" in reason
+        assert "resubmit with --index-reads-not-rc" in reason
         assert per_sample == {}

@@ -129,9 +129,13 @@ _GOLAY_PARITY = (
 _BITS_TO_NT = ("C", "G", "T", "A")  # 2-bit value: 00->C 01->G 10->T 11->A
 _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 
-# Index reads the orientation check counts (`_check_index_orientation`). On the first
-# 200,000 index reads of two legacy AGP runs, one in each orientation, exact matches to
-# the run's roster were 139,763 against 1 and 77,792 against 3 (2026-12-16).
+# Index reads the orientation check counts (`_check_index_orientation`), a bound on
+# its cost, not a measured optimum. On the first 200,000 index reads of two legacy AGP
+# runs, one in each orientation, exact matches to the run's roster were 139,763 against
+# 1 and 77,792 against 3 (2026-12-16). On a 3M-record I1 (DuckDB 2.0.0, 8 threads,
+# `memory_limit` 2 GB, macOS, 2026-12-22) the check took 0.24 s, against 0.75 s for a
+# full count of the file, and gave the same counts in three runs; ordering the head by
+# `sequence_index` took 0.75 s, the cost of reading all of I1, so the head is unordered.
 _ORIENTATION_CHECK_READS = 1_000_000
 
 
@@ -348,7 +352,11 @@ def _run_demux(
             f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
             f"AS index_read FROM read_fastx('{i1}')"
         )
-        _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
+        _check_index_orientation(
+            conn,
+            index_reads_are_rc=inputs.index_reads_are_rc,
+            fastq_mode=inputs.convert_dir is None,
+        )
         # per-record R1(+R2), keyed by record order (matches I1's order).
         conn.execute(
             "CREATE OR REPLACE VIEW fr_reads AS "
@@ -383,7 +391,7 @@ def _run_demux(
     return sorted((idx, rows) for idx, (_, rows) in split.items())
 
 
-def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
+def _check_index_orientation(conn, *, index_reads_are_rc: bool, fastq_mode: bool) -> None:
     """Refuse a run whose index reads match the roster's barcodes more often in the
     other orientation.
 
@@ -392,7 +400,11 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
     equal to one once reverse-complemented. A wrong orientation does not otherwise
     fail: most reads decode to no barcode, and the few within the correctable
     distance of another prep_sample's barcode are assigned to it. A run with no exact
-    match either way passes, and ends `no_data` if nothing is assigned."""
+    match either way passes, and ends `no_data` if nothing is assigned.
+
+    The refusal names what to resubmit with: in FASTQ mode (`golay-demux-fastq`), the
+    `qiita submit-golay-demux` flag; from a bcl_convert output (`golay-demux`), which
+    always reverse-complements the index read, the FASTQ-mode submission."""
     chosen, opposite = conn.execute(
         "WITH bc AS (SELECT DISTINCT barcode FROM prep_bc), "
         f"head AS (SELECT index_read FROM idx_reads LIMIT {_ORIENTATION_CHECK_READS}) "
@@ -400,14 +412,25 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
         "LEFT JOIN bc a ON a.barcode = head.index_read "
         "LEFT JOIN bc b ON b.barcode = sequence_dna_reverse_complement(head.index_read)"
     ).fetchone()
-    if opposite > chosen:
-        raise ValueError(
-            f"index reads match the roster's barcodes in the other orientation: of up to"
-            f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} match exactly when"
-            f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
-            f" this ticket matches them (index_reads_are_rc {str(index_reads_are_rc).lower()});"
-            f" resubmit with index_reads_are_rc {str(not index_reads_are_rc).lower()}"
+    if opposite <= chosen:
+        return
+    counts = (
+        f"index reads match the roster's barcodes in the other orientation: of up to"
+        f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} match exactly when"
+        f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
+        f" this ticket matches them (index_reads_are_rc {str(index_reads_are_rc).lower()})"
+    )
+    if not fastq_mode:
+        fix = (
+            "golay-demux reverse-complements every index read; submit the run's"
+            " multiplexed FASTQs with `qiita submit-golay-demux --index-reads ..."
+            " --index-reads-not-rc` (golay-demux-fastq) instead"
         )
+    elif index_reads_are_rc:
+        fix = "resubmit with --index-reads-not-rc (index_reads_are_rc false)"
+    else:
+        fix = "resubmit without --index-reads-not-rc (index_reads_are_rc true)"
+    raise ValueError(f"{counts}; {fix}")
 
 
 def _log_cleanup_failure(_function, path, exc: BaseException) -> None:
