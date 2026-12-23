@@ -1,12 +1,10 @@
 """Reassemble feature-keyed sequence chunks into an aligner `(read_id, sequence1)`
 subject table.
 
-Shared by the index builders (`jobs/build_minimap2_index`, `jobs/build_bowtie2_index`,
-and `jobs/build_sortmerna_index`, which writes it to the FASTA SortMeRNA indexes):
-minimap2 and bowtie2 index the SAME per-feature subject — the whole reference contig
-reassembled from its 64 KB chunks — and both miint save functions read it by TABLE NAME
-on a separate bind/execute connection. Single-sourcing the reassembly here keeps the
-builders' subjects byte-identical.
+One row per feature: the whole reference sequence reassembled from its chunks, as a
+TABLE, since a miint function reads its input by table name on a separate bind/execute
+connection. Every index builder stages its subject here, so their subjects are
+byte-identical.
 
 Lives OUTSIDE `jobs/` on purpose: the boot scan (`scan_native_jobs`) validates
 every non-dunder module under `jobs/` as a native job (exactly `Inputs` +
