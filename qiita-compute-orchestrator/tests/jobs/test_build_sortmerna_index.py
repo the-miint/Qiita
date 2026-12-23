@@ -24,10 +24,12 @@ from qiita_common.models import (
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_META_BINDING,
     SORTMERNA_INDEX_SUBDIR,
+    SORTMERNA_LIBRARY,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_compute_orchestrator import node_cache
 from qiita_compute_orchestrator.jobs import _sortmerna_index, build_sortmerna_index
@@ -68,7 +70,11 @@ def stubbed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(build_sortmerna_index, "open_reference_chunk_stream", fake_stream)
     monkeypatch.setattr(build_sortmerna_index, "_run_sortmerna_build", fake_build)
-    monkeypatch.setattr(_sortmerna_index, "linked_library_version", lambda conn, library: "v4.3.7")
+    monkeypatch.setattr(
+        _sortmerna_index,
+        "linked_library_version",
+        library_version_stub(SORTMERNA_LIBRARY, "v4.3.7"),
+    )
     return captured
 
 
@@ -132,7 +138,11 @@ def test_a_retry_refuses_a_folder_changed_since_it_was_sealed(stubbed, tmp_path)
 
 def test_a_retry_on_another_sortmerna_refuses_the_earlier_folder(stubbed, tmp_path, monkeypatch):
     _run(tmp_path)
-    monkeypatch.setattr(_sortmerna_index, "linked_library_version", lambda conn, library: "v4.3.8")
+    monkeypatch.setattr(
+        _sortmerna_index,
+        "linked_library_version",
+        library_version_stub(SORTMERNA_LIBRARY, "v4.3.8"),
+    )
     with pytest.raises(ValueError, match="Submit a new build-sortmerna-index ticket"):
         _run(tmp_path)
 

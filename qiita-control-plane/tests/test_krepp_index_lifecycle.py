@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 from qiita_common.backend_failure import BackendFailure
 from qiita_common.krepp import (
+    KREPP_LIBRARY,
     PLACEMENT_BUILD_IDX_BINDING,
     PLACEMENT_BUILD_PATH_BINDING,
     PLACEMENT_BUILD_SUMS_SHA256_BINDING,
@@ -31,6 +32,7 @@ from qiita_common.placement_constants import (
     PLACEMENT_SETTING_BINDINGS,
     PLACER_VERSION_BINDING,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_control_plane.actions.library import register_index
 from qiita_control_plane.actions.reference import (
@@ -566,7 +568,7 @@ async def test_a_placement_ticket_is_fixed_to_the_active_build_once(world, monke
     control plane's linked krepp."""
     monkeypatch.setattr(
         "qiita_control_plane.runner._placement.staged_library_version",
-        lambda library: "v0.12.3",
+        library_version_stub(KREPP_LIBRARY, "v0.12.3"),
     )
     pool = world["pool"]
     a = await _register(world, "a", "a" * 64)

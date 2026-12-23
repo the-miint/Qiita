@@ -18,11 +18,13 @@ from qiita_common.models import (
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_PATH_BINDING,
     SORTMERNA_INDEX_SUMS_SHA256_BINDING,
+    SORTMERNA_LIBRARY,
     SORTMERNA_REFERENCE_LABEL_BINDING,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_control_plane.actions.library import register_index
 from qiita_control_plane.runner._reference import (
@@ -39,7 +41,8 @@ _LINKED = "4.3.7"
 @pytest.fixture(autouse=True)
 def _linked_sortmerna(monkeypatch):
     monkeypatch.setattr(
-        "qiita_control_plane.runner._reference.staged_library_version", lambda library: _LINKED
+        "qiita_control_plane.runner._reference.staged_library_version",
+        library_version_stub(SORTMERNA_LIBRARY, _LINKED),
     )
 
 

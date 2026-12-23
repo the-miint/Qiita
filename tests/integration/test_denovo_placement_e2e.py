@@ -21,11 +21,13 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.analytic import placement_candidate_arrow_schema
 from qiita_common.api_paths import LOOPBACK_HOST, URL_ASSEMBLY_PLACEMENT_DOGET
+from qiita_common.krepp import KREPP_LIBRARY
 from qiita_common.placement_constants import (
     MEMBERSHIP_FINGERPRINT_SQL,
     PLACEMENT_PROCESSING_VERSION,
     PLACEMENT_PROCESSING_WORKFLOW,
 )
+from qiita_common.testing.library_version import library_version_stub
 from qiita_control_plane.config import Settings as CPSettings
 from qiita_control_plane.main import app as cp_app
 from qiita_control_plane.repositories.processing import mint_processing
@@ -143,7 +145,9 @@ async def seeded(postgres_pool, human_admin_session, data_plane, signing_key, mo
         return {"reference_index_idx": _BUILD, "reference_idx": idx}
 
     monkeypatch.setattr(denovo_placement, "active_krepp_build", _build)
-    monkeypatch.setattr(denovo_placement, "staged_library_version", lambda library: _KREPP)
+    monkeypatch.setattr(
+        denovo_placement, "staged_library_version", library_version_stub(KREPP_LIBRARY, _KREPP)
+    )
     cp_app.state.pool = db
     cp_app.state.settings = CPSettings(
         database_url="unused-in-test",

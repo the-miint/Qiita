@@ -14,10 +14,12 @@ import yaml
 from pydantic import ValidationError
 from qiita_common.sortmerna_constants import (
     SORTMERNA_INDEX_SUBDIR,
+    SORTMERNA_LIBRARY,
     SORTMERNA_SEED_WIN_LEN,
     SORTMERNA_SEED_WIN_LEN_PARAM,
     SORTMERNA_VERSION_PARAM,
 )
+from qiita_common.testing.library_version import library_version_stub
 
 from qiita_compute_orchestrator import node_cache
 from qiita_compute_orchestrator.jobs import _sortmerna_index, amplicon_denoise
@@ -66,7 +68,9 @@ def sealed_index(tmp_path, monkeypatch):
     step's seed length unless told otherwise; the loaded miint links 4.3.7."""
     monkeypatch.setenv("PATH_DERIVED", str(tmp_path / "derived"))
     monkeypatch.delenv("PATH_NODE_LOCAL", raising=False)
-    monkeypatch.setattr(_sortmerna_index, "linked_library_version", lambda conn, library: "4.3.7")
+    monkeypatch.setattr(
+        _sortmerna_index, "linked_library_version", library_version_stub(SORTMERNA_LIBRARY, "4.3.7")
+    )
 
     def make(build: int, *, version="4.3.7", seed=SORTMERNA_SEED_WIN_LEN) -> tuple[str, str]:
         relpath = f"references/7/sortmerna/{build}"
