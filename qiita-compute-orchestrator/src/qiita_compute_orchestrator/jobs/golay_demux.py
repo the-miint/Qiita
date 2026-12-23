@@ -422,8 +422,6 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool, fastq_mode: bool
         f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
         " this ticket matches them"
     )
-    if fastq_mode:
-        counts += f" (index_reads_are_rc {str(index_reads_are_rc).lower()})"
     if not fastq_mode:
         fix = (
             "golay-demux reverse-complements every index read; submit the run's"

@@ -370,7 +370,7 @@ def test_run_demux_refuses_index_reads_in_the_other_orientation(
             fastq_mode=fastq_mode,
         )
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
-    # golay-demux has no index_reads_are_rc field, so its refusal does not name one.
+    # The golay-demux workflow takes no index_reads_are_rc input, so its refusal names none.
     assert ("index_reads_are_rc" in str(refused.value)) is fastq_mode
 
 
