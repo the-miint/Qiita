@@ -9,8 +9,9 @@
 -- biosample apart, and a 'QM<n>' (exported_identifier) exists only for a
 -- processed (processing, prep_sample) pair.
 --
--- Not an exported_entity kind: that table admits only entities that nothing
--- hard-deletes, and a prep_sample is deleted with its sequenced pool. So this
+-- Not an exported_entity kind: that table deletes a handle with its entity (the
+-- study delete deletes the QS and QB handles), while a published 'QL<n>' must keep
+-- resolving after its prep_sample is deleted with its sequenced pool. So this
 -- table keeps the retire-on-delete shape of exported_identifier: the FK is
 -- ON DELETE SET NULL, a BEFORE DELETE trigger on prep_sample writes the deleted
 -- prep_sample's biosample accession and 'QB<n>' onto the row, and
@@ -79,7 +80,8 @@ COMMENT ON COLUMN qiita.exported_prep_sample.named_biosample_accession IS
     'while the prep_sample exists, and when its biosample had no accession.';
 COMMENT ON COLUMN qiita.exported_prep_sample.named_biosample_export_entity_id IS
     'The public handle (exported_entity.export_entity_id, ''QB<n>'') of that '
-    'biosample; written with named_biosample_accession.';
+    'biosample, as it was; written with named_biosample_accession. It no longer '
+    'resolves once the study delete has deleted that biosample''s handle.';
 
 -- One live handle per prep_sample: the trigger mints one, and nothing mints a
 -- second.
