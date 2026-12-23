@@ -25,8 +25,8 @@ _LOG = logging.getLogger(__name__)
 
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 
-# The shortest `trim` a denoise step takes; each amplicon workflow's context_schema
-# `trim.minimum` matches it.
+# The shortest `trim` amplicon 1.2.0's denoise step takes; each amplicon workflow's
+# context_schema `trim.minimum` matches it.
 TRIM_MIN = 6
 
 # The 16S filter keeps a dereplicated sequence that SortMeRNA aligns over at least this
@@ -47,7 +47,7 @@ UCHIME_DENOVO_SETTINGS = "dn := 0.000001, xn := 1000, minh := 10000000, mindiffs
 
 
 def duckdb_resources(reserve_gb: int) -> tuple[int, int]:
-    """(threads, memory_gb) for a denoise step's DuckDB. Every allocated CPU:
+    """(threads, memory_gb) for amplicon 1.2.0's denoise DuckDB. Every allocated CPU:
     SortMeRNA's thread pool and deblur's per-sample workers are sized from DuckDB's
     thread count (duckdb-miint docs: `align_sortmerna` `num_threads`, `deblur`
     `sample_id`). `reserve_gb` is kept for the tools miint runs inside this process

@@ -23,19 +23,23 @@ import logging
 import time
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, field_validator
 from qiita_common.backend_failure import StepNoData
 from qiita_common.chunking import canonical_sequence_hash_expr
 from qiita_common.step_log import summarize
 
-from ..miint import apply_duckdb_settings, duckdb_tmp_dir, mafft_scratch_cwd, open_miint_conn
+from ..miint import (
+    apply_duckdb_settings,
+    duckdb_tmp_dir,
+    mafft_scratch_cwd,
+    open_miint_conn,
+    resolve_duckdb_memory_gb,
+)
 from ._amplicon import (
     MIN_COPIES,
     MIN_SEQUENCES_PER_PREP_SAMPLE,
     RRNA_HIT_SQL,
-    TRIM_MIN,
     UCHIME_DENOVO_SETTINGS,
-    duckdb_resources,
     kept,
     pool_reads,
     set_session_vars,
@@ -46,8 +50,11 @@ YAML_STEP_NAME = "denoise"
 
 _LOG = logging.getLogger(__name__)
 
-# GB kept outside DuckDB for SortMeRNA and MAFFT, which run in this process.
-_IN_PROCESS_RESERVE_GB = 32
+# reserve headroom for miint's in-process co-consumers (SortMeRNA/MAFFT/deblur
+# link statically and share this process's memory), so DuckDB stays modest.
+_DUCKDB_THREADS = 4
+_DUCKDB_FALLBACK_MEMORY_GB = 8
+_DUCKDB_RESERVE_GB = 32
 
 
 class Inputs(BaseModel):
@@ -66,7 +73,7 @@ class Inputs(BaseModel):
 
     reads: Path | None = None
     sortmerna_ref: Path
-    trim: int = Field(ge=TRIM_MIN)
+    trim: int
     orient_primer: bool = False
     primer: str | None = None
     sequenced_pool_idx: int
@@ -154,7 +161,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     counts_out = workspace / "asv_counts.parquet"
     manifest_out = workspace / "manifest.parquet"
     sequences_out = workspace / "asv_sequences.parquet"
-    threads, memory_gb = duckdb_resources(_IN_PROCESS_RESERVE_GB)
+    memory_gb = resolve_duckdb_memory_gb(
+        _DUCKDB_FALLBACK_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=_DUCKDB_RESERVE_GB
+    )
     _LOG.info(
         "pool %d (run %d): trim %d, rRNA reference %s; duckdb %d GB, %d threads",
         inputs.sequenced_pool_idx,
@@ -162,7 +171,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         inputs.trim,
         inputs.sortmerna_ref.name,
         memory_gb,
-        threads,
+        _DUCKDB_THREADS,
     )
 
     with (
@@ -170,7 +179,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         mafft_scratch_cwd(workspace),
         open_miint_conn() as conn,
     ):
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
+        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
         set_session_vars(conn, trim=inputs.trim, sortmerna_ref=inputs.sortmerna_ref)
         # prep_sample_idx is aliased to `sample_id`, the column that the per-sample miint
         # calls below name, and aliased back in the asv table.

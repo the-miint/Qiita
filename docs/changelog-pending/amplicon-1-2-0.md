@@ -23,8 +23,3 @@
   registers it as a `reference_index` row of the new index_type `sortmerna`, recording
   the SortMeRNA version and seed length it was built with. amplicon 1.2.0 reads the one
   that the newest build ticket made, through the node cache.
-
-### Changed
-
-- **amplicon's denoise step runs DuckDB on every CPU it is allocated (#1122)**, rather
-  than 4 of its 8.
