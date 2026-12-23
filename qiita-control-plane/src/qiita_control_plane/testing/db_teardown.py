@@ -293,7 +293,9 @@ async def _delete_detached_handles(pool: _Executor, biosample_idxs: list[int]) -
     sweep (a pool delete, a cascade) that were of these biosamples. Such a row has no
     prep_sample_idx left to sweep by; it names its biosample by the `QB`
     (`named_biosample_export_entity_id`), so this runs before the tier that deletes
-    `exported_entity`."""
+    `exported_entity`. A handle whose `QB` is already deleted (the `exported_entity`
+    table comment names the paths that delete one) is out of its reach: the caller
+    deletes it by idx."""
     for table in DETACHING_HANDLE_TABLES:
         await pool.execute(
             f"DELETE FROM qiita.{table} h"

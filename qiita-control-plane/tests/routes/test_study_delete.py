@@ -123,13 +123,29 @@ class _Graph:
         self.study_idxs: list[int] = []
         self.biosample_idxs: list[int] = []
         self.prep_sample_idxs: list[int] = []
+        self.ql_idxs: list[int] = []
         self.pools: list[tuple[int, int]] = []
         self.batch_idxs: list[int] = []
         self.features: list[int] = []
         self.tags: list[int] = []
 
+    async def add_prep_sample(self, pool, prep_sample_idx: int) -> None:
+        """Record a seeded prep_sample and its `QL`. A study delete retires the `QL`
+        and deletes the `QB` that it then names, which leaves the entity sweep no key
+        to find it by, so cleanup deletes it by idx."""
+        self.prep_sample_idxs.append(prep_sample_idx)
+        ql_idx = await pool.fetchval(
+            "SELECT idx FROM qiita.exported_prep_sample WHERE prep_sample_idx = $1 AND NOT retired",
+            prep_sample_idx,
+        )
+        assert ql_idx is not None, prep_sample_idx
+        self.ql_idxs.append(ql_idx)
+
     async def cleanup(self, pool) -> None:
         await teardown_ena_import_batch(pool, self.batch_idxs)
+        await pool.execute(
+            "DELETE FROM qiita.exported_prep_sample WHERE idx = ANY($1::bigint[])", self.ql_idxs
+        )
         for _run_idx, pool_idx in self.pools:
             await pool.execute(
                 "DELETE FROM qiita.work_ticket WHERE sequenced_pool_idx = $1", pool_idx
@@ -177,7 +193,7 @@ async def _add_sample(
         pool, owner_idx=owner
     )
     graph.biosample_idxs.append(biosample_idx)
-    graph.prep_sample_idxs.append(prep_sample_idx)
+    await graph.add_prep_sample(pool, prep_sample_idx)
     await seed_biosample_to_study_link(
         pool, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=owner
     )
@@ -535,7 +551,7 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
     row records both, though the delete then removes that QB<n>."""
     owner = human_admin_session["principal_idx"]
     graph = _Graph()
-    mask_idx = handle_idx = ql_idx = None
+    mask_idx = handle_idx = None
     try:
         seeded = await _seed_two_sample_study(postgres_pool, graph, owner)
         first = seeded["samples"][0]
@@ -604,12 +620,9 @@ async def test_deleted_prep_samples_handles_are_retired_naming_the_biosample(
             == 0
         )
     finally:
-        if ql_idx is not None:
-            await postgres_pool.execute(
-                "DELETE FROM qiita.exported_prep_sample WHERE idx = $1", ql_idx
-            )
         if handle_idx is not None:
-            # The delete nulled its prep_sample_idx, the key the entity sweep matches on.
+            # The delete nulled its prep_sample_idx and deleted the QB it names, the
+            # two keys the entity sweep finds a handle by.
             await postgres_pool.execute(
                 "DELETE FROM qiita.exported_identifier WHERE idx = $1", handle_idx
             )
@@ -669,7 +682,7 @@ async def _unpooled_prep_sample(pool, graph, owner, seeded):
     prep_sample_idx = await seed_sequenced_prep_sample(
         pool, biosample_idx=seeded["samples"][0]["biosample_idx"], owner_idx=owner
     )
-    graph.prep_sample_idxs.append(prep_sample_idx)
+    await graph.add_prep_sample(pool, prep_sample_idx)
 
 
 async def _child_study(pool, graph, owner, seeded):
@@ -925,7 +938,7 @@ async def test_teardown_waits_for_a_write_made_during_the_purge(
                 postgres_pool, owner_idx=owner
             )
             graph.biosample_idxs.append(biosample_idx)
-            graph.prep_sample_idxs.append(foreign_prep)
+            await graph.add_prep_sample(postgres_pool, foreign_prep)
             await seed_biosample_to_study_link(
                 postgres_pool, biosample_idx=biosample_idx, study_idx=other, created_by_idx=owner
             )
