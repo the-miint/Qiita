@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from qiita_common.actions import GOLAY_INDEX_READS_FLAG, GOLAY_INDEX_READS_NOT_RC_FLAG
 from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_PARAMETER
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
@@ -3092,7 +3093,9 @@ def _build_parser() -> argparse.ArgumentParser:
         " golay-demux-fastq. The paths are absolute host paths, inside the directories"
         " that the deploy allows ingest from (PATH_INGEST_ROOTS).",
     )
-    fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
+    fastq.add_argument(
+        GOLAY_INDEX_READS_FLAG, default=None, help="The Golay index-read (I1) FASTQ."
+    )
     fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
     fastq.add_argument(
         "--reverse-reads", default=None, help="The reverse-read (R2) FASTQ, if the run has one."
@@ -3103,7 +3106,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
     )
     fastq.add_argument(
-        "--index-reads-not-rc",
+        GOLAY_INDEX_READS_NOT_RC_FLAG,
         action="store_true",
         help=(
             "The run's index reads are the Golay codeword itself, not its reverse"

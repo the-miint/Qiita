@@ -43,6 +43,7 @@ import json
 import shutil
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -237,38 +238,42 @@ async def _sync_workflow_yaml(postgres_pool, tmp_dir: Path, name: str, content: 
         await sync_actions(conn, actions)
 
 
+@asynccontextmanager
+async def _synced_actions(postgres_pool, tmp_dir: Path, workflows: dict[str, str]):
+    """Sync each `{action_id: yaml}` workflow into qiita.action for the block; delete
+    its work tickets and its action row after."""
+    for action_id, content in workflows.items():
+        await _sync_workflow_yaml(postgres_pool, tmp_dir / action_id, action_id, content)
+    try:
+        yield
+    finally:
+        for action_id in workflows:
+            await postgres_pool.execute(
+                "DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id
+            )
+            await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+
+
 @pytest.fixture
 async def synced_amplicon_actions(postgres_pool, tmp_path):
-    """Sync the trimmed golay-demux (native tail) + the real amplicon workflow into
-    qiita.action; clean both up after."""
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
-    )
-    await _sync_workflow_yaml(
-        postgres_pool,
-        tmp_path / "amp",
-        "amplicon",
-        (_WORKFLOWS / "amplicon" / "1.0.0.yaml").read_text(),
-    )
-    yield
-    for action_id in ("golay-demux", "amplicon"):
-        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
-        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+    """The trimmed golay-demux (native tail) and the real amplicon workflow."""
+    workflows = {
+        "golay-demux": _GOLAY_DEMUX_E2E_YAML,
+        "amplicon": (_WORKFLOWS / "amplicon" / "1.0.0.yaml").read_text(),
+    }
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 @pytest.fixture
 async def synced_verify_data_type_actions(postgres_pool, tmp_path):
-    """Sync the trimmed golay-demux and verify-data-type; clean both up."""
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
-    )
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "vdt", "verify-data-type", _VERIFY_DATA_TYPE_E2E_YAML
-    )
-    yield
-    for action_id in ("golay-demux", "verify-data-type"):
-        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
-        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+    """The trimmed golay-demux and verify-data-type."""
+    workflows = {
+        "golay-demux": _GOLAY_DEMUX_E2E_YAML,
+        "verify-data-type": _VERIFY_DATA_TYPE_E2E_YAML,
+    }
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 @pytest.fixture
@@ -716,19 +721,11 @@ async def test_golay_demux_then_verify_data_type(
 
 @pytest.fixture
 async def synced_golay_demux_fastq(postgres_pool, tmp_path):
-    """Sync the shipped golay-demux-fastq workflow (native steps only, so LocalBackend
-    runs it as shipped); clean it up after."""
-    await _sync_workflow_yaml(
-        postgres_pool,
-        tmp_path / "golay-fastq",
-        "golay-demux-fastq",
-        (_WORKFLOWS / "golay-demux-fastq" / "1.0.0.yaml").read_text(),
-    )
-    yield
-    await postgres_pool.execute(
-        "DELETE FROM qiita.work_ticket WHERE action_id = 'golay-demux-fastq'"
-    )
-    await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = 'golay-demux-fastq'")
+    """The shipped golay-demux-fastq workflow (native steps only, so LocalBackend runs
+    it as shipped)."""
+    workflows = {"golay-demux-fastq": (_WORKFLOWS / "golay-demux-fastq" / "1.0.0.yaml").read_text()}
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 def _codeword_orientation_index_reads(dest: Path) -> Path:

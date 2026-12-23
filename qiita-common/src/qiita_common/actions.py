@@ -190,6 +190,15 @@ GOLAY_DEMUX_BARCODE_MAP_KEY = "barcode_map"
 # index / forward / reverse FASTQs named in action_context. Same roster key.
 GOLAY_DEMUX_FASTQ_ACTION_ID = "golay-demux-fastq"
 
+# The golay-demux-fastq action_context key saying whether the run's index reads are the
+# reverse complement of the Golay codeword, its default (what golay_demux does when a
+# ticket omits it), and the `qiita submit-golay-demux` flags that set it, which the
+# job's orientation refusal names. golay-demux takes no such key.
+GOLAY_INDEX_READS_ARE_RC_KEY = "index_reads_are_rc"
+GOLAY_INDEX_READS_ARE_RC_DEFAULT = True
+GOLAY_INDEX_READS_FLAG = "--index-reads"
+GOLAY_INDEX_READS_NOT_RC_FLAG = "--index-reads-not-rc"
+
 # The ENA download (workflows/download-ena-study/<version>.yaml): one
 # sequenced_pool-scoped ticket stores the pool's runs, read from its live membership.
 DOWNLOAD_ENA_STUDY_ACTION_ID = "download-ena-study"

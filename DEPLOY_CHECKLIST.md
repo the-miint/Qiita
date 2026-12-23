@@ -31,7 +31,13 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- (#1123) `golay-demux-fastq` is edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key:
+
+  ```bash
+  psql "$DATABASE_URL" -tAc "SELECT context_schema->'properties' ? 'index_reads_are_rc' FROM qiita.action WHERE action_id='golay-demux-fastq' AND version='1.0.0'"
+  ```
+
+  Expect `t`. An `f` means `qiita-admin actions sync` did not pick the edited YAML up, and a ticket carrying `index_reads_are_rc: false` still runs with its index reads reverse-complemented.
 
 ### 6. After the deploy verifies green
 

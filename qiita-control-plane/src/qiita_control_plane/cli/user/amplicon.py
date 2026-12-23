@@ -37,6 +37,9 @@ from qiita_common.actions import (
     GOLAY_DEMUX_ACTION_ID,
     GOLAY_DEMUX_BARCODE_MAP_KEY,
     GOLAY_DEMUX_FASTQ_ACTION_ID,
+    GOLAY_INDEX_READS_ARE_RC_DEFAULT,
+    GOLAY_INDEX_READS_ARE_RC_KEY,
+    GOLAY_INDEX_READS_NOT_RC_FLAG,
 )
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
 from qiita_common.auth_constants import SystemRole, role_at_least
@@ -79,7 +82,7 @@ def _fastq_mode_context(
         "--forward-reads": args.forward_reads,
         "--reverse-reads": args.reverse_reads,
         "--instrument-model": args.instrument_model,
-        "--index-reads-not-rc": args.index_reads_not_rc or None,
+        GOLAY_INDEX_READS_NOT_RC_FLAG: args.index_reads_not_rc or None,
     }
     if args.index_reads is None:
         given = [flag for flag, value in fastq_only.items() if value is not None]
@@ -104,7 +107,7 @@ def _fastq_mode_context(
             parser.error(f"{flag} must be absolute: {value}")
         context[key] = value
     if args.index_reads_not_rc:
-        context["index_reads_are_rc"] = False
+        context[GOLAY_INDEX_READS_ARE_RC_KEY] = False
     return context
 
 
@@ -324,7 +327,9 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             "prep_protocol_idx": args.prep_protocol_idx,
             # Whether the demux reverse-complements each index read (the job's
             # default when the ticket does not set it).
-            "index_reads_are_rc": read_source.get("index_reads_are_rc", True),
+            GOLAY_INDEX_READS_ARE_RC_KEY: read_source.get(
+                GOLAY_INDEX_READS_ARE_RC_KEY, GOLAY_INDEX_READS_ARE_RC_DEFAULT
+            ),
         }
 
     return _common.run_http_subcommand(_run)

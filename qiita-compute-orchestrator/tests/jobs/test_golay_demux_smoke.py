@@ -374,6 +374,34 @@ def test_run_demux_refuses_index_reads_in_the_other_orientation(
     assert ("index_reads_are_rc" in str(refused.value)) is fastq_mode
 
 
+@pytest.mark.parametrize(
+    ("n_chosen", "n_opposite", "refused"),
+    [(3, 1, False), (1, 3, True), (2, 2, False)],
+    ids=["more-in-chosen", "more-in-opposite", "tie"],
+)
+def test_run_demux_refuses_only_when_the_other_orientation_matches_more(
+    tmp_path, n_chosen, n_opposite, refused
+):
+    """With exact matches in both orientations, the demux refuses only when the other
+    orientation has more; a tie runs."""
+    words = [_bits_to_dna(_golay_codeword(m)) for m in range(1, n_chosen + n_opposite + 1)]
+    assert all(w != _rc(w) for w in words)
+    # At the default, a read matches as the ticket does when it is RC(barcode).
+    index = [_rc(w) for w in words[:n_chosen]] + words[n_chosen:]
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [(f"read{i}", s) for i, s in enumerate(index)])
+    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(index))])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(words)])
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        inputs, reads = _demux(tmp_path, bc_map, i1, r1, threshold=None, fastq_mode=True)
+        if refused:
+            with pytest.raises(ValueError, match=rf"{n_opposite} match exactly .* {n_chosen} as"):
+                _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+        else:
+            _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+
+
 def test_run_demux_carries_r2(tmp_path):
     """R2 rides through as sequence2 when reverse_reads_path is set."""
     bc0 = _bits_to_dna(_golay_codeword(0))

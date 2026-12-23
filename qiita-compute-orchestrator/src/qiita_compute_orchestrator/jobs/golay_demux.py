@@ -28,6 +28,12 @@ import stat
 from pathlib import Path
 
 from pydantic import BaseModel, model_validator
+from qiita_common.actions import (
+    GOLAY_INDEX_READS_ARE_RC_DEFAULT,
+    GOLAY_INDEX_READS_ARE_RC_KEY,
+    GOLAY_INDEX_READS_FLAG,
+    GOLAY_INDEX_READS_NOT_RC_FLAG,
+)
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import StepNoData
 from qiita_common.illumina import GOLAY_BARCODE_LENGTH
@@ -237,7 +243,7 @@ class Inputs(BaseModel):
     reverse_reads_path: Path | None = None
     barcode_map: Path
     golay_error_threshold: float = 3.5
-    index_reads_are_rc: bool = True
+    index_reads_are_rc: bool = GOLAY_INDEX_READS_ARE_RC_DEFAULT
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int
@@ -425,13 +431,18 @@ def _check_index_orientation(conn, *, index_reads_are_rc: bool, fastq_mode: bool
     if not fastq_mode:
         fix = (
             "golay-demux reverse-complements every index read; submit the run's"
-            " multiplexed FASTQs with `qiita submit-golay-demux --index-reads ..."
-            " --index-reads-not-rc` (golay-demux-fastq) instead"
+            f" multiplexed FASTQs with `qiita submit-golay-demux {GOLAY_INDEX_READS_FLAG} ..."
+            f" {GOLAY_INDEX_READS_NOT_RC_FLAG}` (golay-demux-fastq) instead"
         )
     elif index_reads_are_rc:
-        fix = "resubmit with --index-reads-not-rc (index_reads_are_rc false)"
+        fix = (
+            f"resubmit with {GOLAY_INDEX_READS_NOT_RC_FLAG} ({GOLAY_INDEX_READS_ARE_RC_KEY} false)"
+        )
     else:
-        fix = "resubmit without --index-reads-not-rc (index_reads_are_rc true)"
+        fix = (
+            f"resubmit without {GOLAY_INDEX_READS_NOT_RC_FLAG}"
+            f" ({GOLAY_INDEX_READS_ARE_RC_KEY} true)"
+        )
     raise ValueError(f"{counts}; {fix}")
 
 
