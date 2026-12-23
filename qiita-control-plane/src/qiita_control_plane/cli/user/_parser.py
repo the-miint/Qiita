@@ -3092,9 +3092,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "The run's index reads are the Golay codeword itself, not its reverse"
             " complement, so the demux matches each one as read instead of"
             " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
-            " Some legacy Qiita runs read the index this way; the demux refuses a run"
-            " whose index reads mostly decode in the other orientation and says which"
-            " way to resubmit."
+            " Some legacy Qiita runs read the index this way. With or without this flag,"
+            " the demux first checks up to a fixed number of the run's index reads, and"
+            " refuses the run when more of them decode to a roster barcode in the other"
+            " orientation than in the one the ticket uses, and the other orientation's"
+            " count reaches a fixed minimum. The refusal says which way to resubmit."
             " Omitted: index reads are reverse-complemented."
         ),
     )
