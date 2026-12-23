@@ -30,8 +30,8 @@ RRNA_HIT_SQL = f"aligned = 1 AND coverage >= {RRNA_MIN_COVERAGE_PCT}"
 # many copies of it.
 MIN_COPIES = 2
 # A prep_sample is kept only while at least this many distinct sequences survive each
-# filter: MAFFT (`amplicon_deblur`) aligns no fewer, and 1.2.0 applies the floor 1.0.0
-# and 1.1.0 apply.
+# filter: MAFFT (`amplicon_deblur`) aligns no fewer, and 1.2.0 applies the floor that
+# 1.0.0 and 1.1.0 apply.
 MIN_SEQUENCES_PER_PREP_SAMPLE = 2
 
 # Why a denoise step has no data, after the 16S filter, the chimera filter or deblur.
