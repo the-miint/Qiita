@@ -73,15 +73,16 @@ see [`getting-started.md`](getting-started.md).
   pre-flight sets `barcodes_are_rc`; a flag that turns a barcode into a non-codeword
   fails the ticket ("barcodes decode to no Golay codeword"). For a run whose I1 reads
   are the codeword itself rather than its reverse complement, pass
-  `--index-reads-not-rc` (FASTQ mode only; why `barcodes_are_rc` cannot carry it:
-  `index_reads_are_rc` in `jobs/golay_demux.py`), and the demux matches each I1 read
-  as read. Check a run's orientation before submitting: count the first 12 nt of its
+  `--index-reads-not-rc` (FASTQ mode only), and the demux matches each I1 read as
+  read. The `index_reads_are_rc` docstring in `jobs/golay_demux.py` says why
+  `barcodes_are_rc` cannot carry this. Check a run's orientation before submitting: count the first 12 nt of its
   I1 reads that equal a prep barcode as the pre-flight holds it, against those that
   equal its reverse complement. In legacy Qiita AGP, the runs whose split-libraries
   parameters set exactly one of `rev_comp_mapping_barcodes` and `rev_comp_barcode`
   read the index this way: that count, on the first 20,000 I1 reads of each of the
-  115 AGP amplicon runs imported, put all 20 such preps (runs from 2013 to 2015) in
-  codeword orientation and every other run in the reverse-complement orientation.
+  115 AGP amplicon runs imported, put every run of the 20 such preps (runs from 2013
+  to 2015) in codeword orientation and every other run in the reverse-complement
+  orientation.
 - A wrong orientation does not fail the ticket. Index reads matched in the wrong
   orientation mostly decode to no prep_sample's barcode, but some fall within the
   correctable distance of one: on the first 200,000 reads of legacy AGP prep 1115
