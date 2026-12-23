@@ -1811,6 +1811,51 @@ _REFUSAL_CASES = {
 }
 
 
+# The refusals whose cookie can never pass, which the 401 clears. The two `n`
+# refusals keep the cookie.
+_REFUSALS_THAT_CLEAR_THE_COOKIE = {"stale", "forged", "future_dated"}
+
+
+def _cookie_attributes(set_cookie: str) -> set[str]:
+    """The attributes of one Set-Cookie header, lowercased, without the ones that
+    clearing it changes (`max-age`, `expires`)."""
+    attributes = {a.strip().lower() for a in set_cookie.split(";")[1:]}
+    return {a for a in attributes if not a.startswith(("max-age", "expires"))}
+
+
+@pytest.mark.parametrize("cli", [False, True])
+@pytest.mark.parametrize("case", sorted(_REFUSAL_CASES))
+async def test_handoff_refusal_clears_the_cookie_only_when_it_can_never_pass(
+    auth_client, case, cli
+):
+    """A stale, forged (or malformed) or future-dated cookie is cleared with the
+    attributes /auth/login set it with; a refusal over the return address's `n`
+    leaves the cookie as it is."""
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
+
+    cookie_kwargs, change, nonce, refusal = _REFUSAL_CASES[case]
+    cookie = _make_login_cookie(cli=cli, port=14666 if cli else None, **cookie_kwargs)
+    if change is not None:
+        cookie = change(cookie)
+    resp = await auth_client.get(
+        _handoff_url("not-read", nonce=nonce),
+        cookies=_cookie_jar(cookie),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 401
+    set_cookie = resp.headers.get("set-cookie")
+    if refusal not in _REFUSALS_THAT_CLEAR_THE_COOKIE:
+        assert set_cookie is None
+        return
+    assert set_cookie is not None
+    assert set_cookie.startswith(f'{LOGIN_COOKIE_NAME}="";') or set_cookie.startswith(
+        f"{LOGIN_COOKIE_NAME}=;"
+    )
+    assert "max-age=0" in set_cookie.lower()
+    login = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    assert _cookie_attributes(set_cookie) == _cookie_attributes(login.headers["set-cookie"])
+
+
 @pytest.mark.parametrize("cli", [False, True])
 @pytest.mark.parametrize("case", sorted(_REFUSAL_CASES))
 async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
@@ -1957,17 +2002,38 @@ async def test_handoff_ignores_a_login_cookie_without_the_host_prefix(
 
 
 # ---------------------------------------------------------------------------
-# POST /auth/token/revoke-all?kind=
+# POST /auth/token/revoke-all?origin=
 # ---------------------------------------------------------------------------
 
 
 async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
-    """A user, a cli token carrying self:token to call with, and one active token
-    of every origin plus one earlier-revoked token of every origin."""
+    """A user and a cli token carrying self:token to call with, plus one active
+    and one earlier-revoked token of every origin, each on the kind of principal
+    its mint sites give it to: `cli` and `browser` on the user, `service` on a
+    fresh service account. Returns the user, the calling token and its idx, the
+    active token_idxs keyed by origin, and their holders keyed by origin."""
     from qiita_control_plane.auth.token import mint_api_token
 
     pidx = await _seed_user(postgres_pool, email=email)
     _track(auth_client, pidx)
+    service_account = await postgres_pool.fetchval(
+        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
+        " VALUES ($1, $2, $3) RETURNING idx",
+        f"svc-{email}",
+        SystemRole.USER,
+        SYSTEM_PRINCIPAL_IDX,
+    )
+    _track(auth_client, service_account)
+    await postgres_pool.execute(
+        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, $2)",
+        service_account,
+        f"svc-{email}",
+    )
+    holder = {
+        TokenOrigin.CLI: pidx,
+        TokenOrigin.BROWSER: pidx,
+        TokenOrigin.SERVICE: service_account,
+    }
     caller, caller_idx = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
@@ -1978,15 +2044,23 @@ async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
     active = {}
     for origin in TokenOrigin:
         _, active[origin] = await mint_api_token(
-            postgres_pool, principal_idx=pidx, label=f"a-{origin}", scopes=[], origin=origin
+            postgres_pool,
+            principal_idx=holder[origin],
+            label=f"a-{origin}",
+            scopes=[],
+            origin=origin,
         )
         _, pre = await mint_api_token(
-            postgres_pool, principal_idx=pidx, label=f"p-{origin}", scopes=[], origin=origin
+            postgres_pool,
+            principal_idx=holder[origin],
+            label=f"p-{origin}",
+            scopes=[],
+            origin=origin,
         )
         await postgres_pool.execute(
             "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1", pre
         )
-    return pidx, caller, caller_idx, active
+    return pidx, caller, caller_idx, active, holder
 
 
 async def _active_token_idxs(postgres_pool, pidx: int) -> set[int]:
@@ -1997,40 +2071,40 @@ async def _active_token_idxs(postgres_pool, pidx: int) -> set[int]:
     return {r["token_idx"] for r in rows}
 
 
-async def test_self_revoke_all_requires_kind(auth_client, postgres_pool):
-    """Without `kind` the route refuses (422) and revokes nothing."""
-    pidx, caller, caller_idx, active = await _seed_user_with_each_origin(
-        postgres_pool, auth_client, "self-revoke-nokind@example.com"
+async def _active_token_idxs_by_holder(postgres_pool, holder) -> dict[int, set[int]]:
+    return {pidx: await _active_token_idxs(postgres_pool, pidx) for pidx in set(holder.values())}
+
+
+async def test_self_revoke_all_requires_origin(auth_client, postgres_pool):
+    """Without `origin` the route refuses (422) and revokes nothing."""
+    pidx, caller, caller_idx, active, holder = await _seed_user_with_each_origin(
+        postgres_pool, auth_client, "self-revoke-noorigin@example.com"
     )
-    before = await _active_token_idxs(postgres_pool, pidx)
+    before = await _active_token_idxs_by_holder(postgres_pool, holder)
+    assert before[pidx] == {caller_idx, active[TokenOrigin.CLI], active[TokenOrigin.BROWSER]}
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL, headers={"Authorization": f"Bearer {caller}"}
     )
     assert resp.status_code == 422
-    assert (
-        await _active_token_idxs(postgres_pool, pidx)
-        == before
-        == {
-            caller_idx,
-            *active.values(),
-        }
-    )
+    assert await _active_token_idxs_by_holder(postgres_pool, holder) == before
 
 
 async def test_self_revoke_all_browser_revokes_only_own_browser_tokens(auth_client, postgres_pool):
-    """`kind=browser` revokes the caller's browser tokens, one token_revoke event
-    each with the caller as actor, and leaves its other tokens and another
-    user's browser tokens active."""
-    pidx, caller, caller_idx, active = await _seed_user_with_each_origin(
+    """`origin=browser` revokes the caller's browser tokens, one token_revoke
+    event each with the caller as actor, and leaves its cli tokens, another
+    user's browser tokens and the service accounts' tokens active."""
+    pidx, caller, caller_idx, active, holder = await _seed_user_with_each_origin(
         postgres_pool, auth_client, "self-revoke-browser@example.com"
     )
-    other_pidx, _, other_caller_idx, other_active = await _seed_user_with_each_origin(
+    _, _, _, _, other_holder = await _seed_user_with_each_origin(
         postgres_pool, auth_client, "self-revoke-bystander@example.com"
     )
+    service_account = holder[TokenOrigin.SERVICE]
+    other_before = await _active_token_idxs_by_holder(postgres_pool, other_holder)
 
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
-        params={"kind": TokenOrigin.BROWSER},
+        params={"origin": TokenOrigin.BROWSER},
         headers={"Authorization": f"Bearer {caller}"},
     )
     assert resp.status_code == 200, resp.text
@@ -2038,15 +2112,9 @@ async def test_self_revoke_all_browser_revokes_only_own_browser_tokens(auth_clie
         "revoked_token_idxs": [active[TokenOrigin.BROWSER]],
         "already_revoked_count": 1,
     }
-    assert await _active_token_idxs(postgres_pool, pidx) == {
-        caller_idx,
-        active[TokenOrigin.CLI],
-        active[TokenOrigin.SERVICE],
-    }
-    assert await _active_token_idxs(postgres_pool, other_pidx) == {
-        other_caller_idx,
-        *other_active.values(),
-    }
+    assert await _active_token_idxs(postgres_pool, pidx) == {caller_idx, active[TokenOrigin.CLI]}
+    assert await _active_token_idxs(postgres_pool, service_account) == {active[TokenOrigin.SERVICE]}
+    assert await _active_token_idxs_by_holder(postgres_pool, other_holder) == other_before
     rows = await postgres_pool.fetch(
         "SELECT detail, actor_principal_idx FROM qiita.auth_event"
         " WHERE event_type = $1 AND principal_idx = $2",
@@ -2059,14 +2127,14 @@ async def test_self_revoke_all_browser_revokes_only_own_browser_tokens(auth_clie
 
 
 async def test_self_revoke_all_cli_revokes_the_calling_token_too(auth_client, postgres_pool):
-    """`kind=cli` includes the cli token that sends the request; the next
+    """`origin=cli` includes the cli token that sends the request; the next
     request with it is anonymous."""
-    pidx, caller, caller_idx, active = await _seed_user_with_each_origin(
+    _, caller, caller_idx, active, _ = await _seed_user_with_each_origin(
         postgres_pool, auth_client, "self-revoke-cli@example.com"
     )
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
-        params={"kind": TokenOrigin.CLI},
+        params={"origin": TokenOrigin.CLI},
         headers={"Authorization": f"Bearer {caller}"},
     )
     assert resp.status_code == 200, resp.text
@@ -2075,7 +2143,7 @@ async def test_self_revoke_all_cli_revokes_the_calling_token_too(auth_client, po
     )
     again = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
-        params={"kind": TokenOrigin.CLI},
+        params={"origin": TokenOrigin.CLI},
         headers={"Authorization": f"Bearer {caller}"},
     )
     assert again.status_code == 401
@@ -2098,10 +2166,10 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
     )
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
-        params={"kind": TokenOrigin.BROWSER},
+        params={"origin": TokenOrigin.BROWSER},
         headers={"Authorization": f"Bearer {plaintext}"},
     )
     assert resp.status_code == 403
     assert browser_idx in await _active_token_idxs(postgres_pool, pidx)
-    anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"kind": TokenOrigin.BROWSER})
+    anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"origin": TokenOrigin.BROWSER})
     assert anon.status_code == 401

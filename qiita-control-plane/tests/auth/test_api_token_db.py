@@ -148,9 +148,10 @@ async def test_mint_raises_on_hash_collision(postgres_pool, principal_idx, monke
     await postgres_pool.execute(
         "INSERT INTO qiita.api_token"
         "  (principal_idx, token_hash, label, scopes, origin)"
-        " VALUES ($1, $2, 'pre-existing', '{}'::text[], 'cli')",
+        " VALUES ($1, $2, 'pre-existing', '{}'::text[], $3)",
         principal_idx,
         fixed_hash,
+        TokenOrigin.CLI,
     )
 
     monkeypatch.setattr(tokens, "_generate_token", lambda: (fixed_plaintext, fixed_hash))

@@ -237,8 +237,8 @@ class TokenOrigin(StrEnum):
     """Which mint path produced an `api_token` row: `qiita.api_token.origin`.
 
     The column is TEXT with the CHECK `api_token_origin_check`, which lists
-    these values. Revocation by kind (`?kind=` on the revoke-all routes)
-    selects on it.
+    these values. `?origin=` on the revoke-all routes selects on it, so a
+    caller can revoke the tokens of one mint path and keep the others.
     """
 
     # Minted for a token file a command-line client reads: `qiita login` /

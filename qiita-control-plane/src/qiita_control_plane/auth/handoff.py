@@ -9,8 +9,10 @@ The flow has two pieces of crypto:
      /auth/login also puts in the return address it hands AuthRocket; the
      handoff refuses a cookie whose `n` differs from the address's, which binds
      the JWT that arrives there to the browser that started the sign-in.
-     Lives ≤ AUTH_HANDOFF_FRESHNESS_SECONDS to bound how long a user has to
-     complete the AuthRocket round-trip (longer windows expand replay risk).
+     The handoff accepts it for AUTH_HANDOFF_FRESHNESS_SECONDS after
+     /auth/login set it, which bounds how long a user has to complete the
+     AuthRocket round-trip (longer windows expand replay risk); the browser
+     keeps it for LOGIN_COOKIE_MAX_AGE_SECONDS.
      The cookie is qiita's freshness anchor — AuthRocket re-emits the same
      JWT across cached sessions so the JWT's iat/auth_time can't carry
      freshness, and we instead set our own timestamp before the round-trip.
@@ -42,13 +44,12 @@ from qiita_common.hashing import canonical_json
 # ---------------------------------------------------------------------------
 
 
-# Cookie set on /auth/login, read + scrubbed on /auth/handoff; its transport
-# attributes are `routes.auth._LOGIN_COOKIE_TRANSPORT`. A browser accepts a
-# `__Host-` cookie only when it is Secure, has Path=/ and no Domain (RFC 6265bis,
-# "Cookie Name Prefixes"), so a sibling host under the parent domain cannot
-# set one. Under a plain name, such a host could set a `Domain=<parent>` cookie
-# of its own and so plant a genuine login cookie with the matching `n`. The
-# handoff reads only this name.
+# Cookie set on /auth/login, read + scrubbed on /auth/handoff. The `__Host-`
+# prefix binds the cookie to this host, so a sibling host under the parent
+# domain cannot set one (what the prefix requires of the cookie is at
+# `routes.auth._LOGIN_COOKIE_TRANSPORT`). Under a plain name, such a host could
+# set a `Domain=<parent>` cookie of its own and so plant a genuine login cookie
+# with the matching `n`. The handoff reads only this name.
 LOGIN_COOKIE_NAME = "__Host-qiita_login_state"
 
 # A short-lived signed value that proves "qiita just sent this user out the

@@ -12,7 +12,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
 
-from ...auth.token import revoke_browser_tokens_on_role_change
+from ...auth.system_role import set_system_role
 from .. import _common
 from ._helpers import open_admin_connection, requires_database_url
 
@@ -55,23 +55,12 @@ async def _set_system_role(database_url: str, email: str, role: str) -> tuple[in
                 f"refusing to modify the system principal (idx={SYSTEM_PRINCIPAL_IDX})"
             )
         async with conn.transaction():
-            # Locked as `PATCH /admin/principal/{idx}/system-role` locks it
-            # (`routes/admin.py`).
-            old_role = await conn.fetchval(
-                "SELECT system_role FROM qiita.principal WHERE idx = $1 FOR UPDATE", idx
+            change = await set_system_role(
+                conn, principal_idx=idx, role=role, actor_principal_idx=None
             )
-            await conn.execute(
-                "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
-                role,
-                idx,
-            )
-            revoked: list[int] = []
-            if old_role != role:
-                result = await revoke_browser_tokens_on_role_change(
-                    conn, principal_idx=idx, actor_principal_idx=None
-                )
-                revoked = result.revoked_token_idxs
-        return idx, revoked
+        if change is None:
+            raise RuntimeError(f"principal idx={idx} was deleted before its role could be set")
+        return idx, change.revoked_token_idxs
     finally:
         await conn.close()
 

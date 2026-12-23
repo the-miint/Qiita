@@ -392,29 +392,29 @@ async def revoke_own_token(
 
 
 # ---------------------------------------------------------------------------
-# POST /auth/token/revoke-all?kind= — revoke own tokens of one origin
+# POST /auth/token/revoke-all?origin= — revoke own tokens of one origin
 # ---------------------------------------------------------------------------
 
 
 @router.post(PATH_AUTH_TOKEN_REVOKE_ALL)
-async def revoke_own_tokens_of_kind(
-    kind: Annotated[
+async def revoke_own_tokens_of_origin(
+    origin: Annotated[
         TokenOrigin,
         Query(description="The origin of the tokens to revoke. Required."),
     ],
     p: Principal = Depends(require_scope(Scope.SELF_TOKEN)),
     tx: TxConnFactory = Depends(get_tx_conn_factory),
 ) -> RevokeAllTokensResponse:
-    """Revoke every active token of the caller's whose `origin` is `kind`, with
-    one `token_revoke` event each. `kind` is required: a request without it is
-    refused with 422 rather than revoking every token. Revoking the kind of the
-    token that sends the request revokes that token too.
+    """Revoke every active token of the caller's whose `origin` is `origin`,
+    with one `token_revoke` event each. `origin` is required: a request without
+    it is refused with 422 rather than revoking every token. Revoking the origin
+    of the token that sends the request revokes that token too.
     """
     async with tx() as conn:
         return await revoke_principal_tokens(
             conn,
             principal_idx=p.principal_idx,
-            origin=kind,
+            origin=origin,
             actor_principal_idx=p.principal_idx,
             reason=TokenRevokeReason.SELF_BULK,
         )
@@ -428,9 +428,10 @@ async def revoke_own_tokens_of_kind(
 # Single source of truth for the login cookie's transport attributes —
 # `begin_login` sets it with these, `_scrub_login_cookie` clears it with the
 # same set, so a change lands in one place. SameSite=Strict would block the
-# AuthRocket → /auth/handoff cross-origin redirect from carrying it. The
-# cookie's `__Host-` name requires `secure`, `path="/"` and no `domain`
-# (`auth.handoff.LOGIN_COOKIE_NAME`).
+# AuthRocket → /auth/handoff cross-origin redirect from carrying it. A browser
+# accepts the cookie's `__Host-` name (`auth.handoff.LOGIN_COOKIE_NAME`) only
+# with `secure`, `path="/"` and no `domain` (RFC 6265bis, "Cookie Name
+# Prefixes"); a cookie set without them is dropped.
 _LOGIN_COOKIE_TRANSPORT = {
     "httponly": True,
     "secure": True,
@@ -753,12 +754,29 @@ async def handoff(
     return response
 
 
+# The refusals whose 401 also clears the login cookie: a stale, forged or
+# future-dated cookie can never pass, so the browser has no use for it. The two
+# `n` refusals keep it. They turn on the return address, not the cookie, and
+# anyone can send a browser to /auth/handoff with a wrong or no `n`; clearing
+# the cookie there would let a page cancel a genuine sign-in in progress.
+_REFUSALS_THAT_CLEAR_THE_COOKIE = frozenset(
+    {LoginRefusal.STALE, LoginRefusal.FORGED, LoginRefusal.FUTURE_DATED}
+)
+
+
 def _refuse_login(refusal: LoginRefusal, reason: str, cause: Exception | None = None) -> NoReturn:
-    """Log which check refused a cookie-carrying handoff, then raise the static 401."""
+    """Log which check refused a cookie-carrying handoff, then raise the static
+    401, clearing the cookie for the refusals in `_REFUSALS_THAT_CLEAR_THE_COOKIE`."""
     log.warning("login handoff refused: refusal=%s reason=%s", refusal, reason)
+    headers = None
+    if refusal in _REFUSALS_THAT_CLEAR_THE_COOKIE:
+        scrub = Response()
+        _scrub_login_cookie(scrub)
+        headers = {"set-cookie": scrub.headers["set-cookie"]}
     raise HTTPException(
         status_code=401,
         detail="login session invalid or expired",
+        headers=headers,
     ) from cause
 
 

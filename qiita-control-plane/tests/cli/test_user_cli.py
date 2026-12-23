@@ -234,9 +234,9 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_token_revoke_all_sends_kind(monkeypatch):
-    """`qiita token revoke-all --kind browser` POSTs to the self-service route
-    with `?kind=browser`."""
+def test_token_revoke_all_sends_origin(monkeypatch):
+    """`qiita token revoke-all --origin browser` POSTs to the self-service route
+    with `?origin=browser`."""
     import httpx as _httpx
 
     from qiita_control_plane.cli import _common
@@ -259,17 +259,17 @@ def test_token_revoke_all_sends_kind(monkeypatch):
 
     from qiita_control_plane.cli.user import main
 
-    rc = main(["--base-url", _BASE, "token", "revoke-all", "--kind", "browser"])
+    rc = main(["--base-url", _BASE, "token", "revoke-all", "--origin", "browser"])
     assert rc == 0
     assert captured["method"] == "POST"
     assert captured["url"] == f"{_BASE}{URL_AUTH_TOKEN_REVOKE_ALL}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
-    assert captured["params"] == {"kind": "browser"}
+    assert captured["params"] == {"origin": "browser"}
 
 
-@pytest.mark.parametrize("argv_kind", [[], ["--kind", "pat"], ["--kind", "service"]])
-def test_token_revoke_all_requires_a_known_kind(monkeypatch, argv_kind):
-    """Without `--kind`, or with a value other than `cli` or `browser` (a user
+@pytest.mark.parametrize("argv_origin", [[], ["--origin", "pat"], ["--origin", "service"]])
+def test_token_revoke_all_requires_a_known_origin(monkeypatch, argv_origin):
+    """Without `--origin`, or with a value other than `cli` or `browser` (a user
     holds no `service` token), argparse exits 2 and nothing is sent."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli.user import main
@@ -280,7 +280,7 @@ def test_token_revoke_all_requires_a_known_kind(monkeypatch, argv_kind):
     monkeypatch.setattr(_common.httpx, "request", fail_request)
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     with pytest.raises(SystemExit) as exc:
-        main(["--base-url", _BASE, "token", "revoke-all", *argv_kind])
+        main(["--base-url", _BASE, "token", "revoke-all", *argv_origin])
     assert exc.value.code == 2
 
 

@@ -52,8 +52,7 @@ class ApiTokenSummary(BaseModel):
     token_idx: Annotated[int, Field(gt=0)]
     label: str
     scopes: list[str]
-    # The mint path (`qiita.api_token.origin`); `?kind=` on the revoke-all
-    # routes selects on it.
+    # The mint path (`qiita.api_token.origin`; see `TokenOrigin`).
     origin: TokenOrigin
     expires_at: AwareDatetime | None
     revoked_at: AwareDatetime | None

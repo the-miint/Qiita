@@ -1,8 +1,7 @@
 -- migrate:up
 
--- Which mint path produced each token, so a revocation can take only one kind
--- (`?kind=` on the revoke-all routes). The values are `TokenOrigin`'s in
--- `qiita_common.auth_constants`.
+-- Which mint path produced each token. `TokenOrigin` in
+-- `qiita_common.auth_constants` lists the values and says what selects on them.
 ALTER TABLE qiita.api_token
     ADD COLUMN origin TEXT
         CONSTRAINT api_token_origin_check CHECK (origin IN ('cli', 'browser', 'service'));
@@ -13,10 +12,7 @@ COMMENT ON COLUMN qiita.api_token.origin IS
     ' An INSERT that leaves it NULL gets qiita.api_token_origin_for_principal().';
 
 -- The origin a token gets when nothing names one, from the kind of principal
--- that holds it: a service account's token is `service`, a user's is `cli`
--- (every user token a route mints is a `cli` one: `qiita login`'s and
--- `qiita-admin login`'s, the one the web sign-in page shows to save to
--- ~/.qiita/token, and POST /auth/pat's; no route mints a `browser` token).
+-- that holds it: a service account's token is `service`, a user's is `cli`.
 -- A principal that is neither has no origin to assign, so this raises
 -- instead of guessing one. The fill trigger and the backfill below both use it.
 CREATE FUNCTION qiita.api_token_origin_for_principal(p_principal_idx BIGINT)
@@ -34,11 +30,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql STABLE;
 
--- Fills `origin` on an insert from code that predates the column: the old code
--- still running between `make migrate` and the restart inserts tokens without
--- one, which the NOT NULL below would refuse. A later migration drops this
--- trigger and its function once no such code runs; an insert without `origin`
--- then fails on the NOT NULL.
+-- Fills `origin` from qiita.api_token_origin_for_principal() on an insert that
+-- leaves it NULL, as code that predates the column does (the old code still
+-- running between `make migrate` and the restart); the NOT NULL below would
+-- refuse such an insert. An insert that names an origin keeps it.
 CREATE FUNCTION qiita.tg_api_token_fill_origin() RETURNS trigger AS $$
 BEGIN
     IF NEW.origin IS NULL THEN

@@ -110,12 +110,12 @@ def test_whoami_calls_correct_url(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("argv_kind", "expected_params"),
-    [([], {}), (["--kind", "browser"], {"kind": "browser"})],
+    ("argv_origin", "expected_params"),
+    [([], {}), (["--origin", "browser"], {"origin": "browser"})],
 )
-def test_token_revoke_all_calls_correct_url(monkeypatch, argv_kind, expected_params):
-    """`--kind` reaches the route as `?kind=`; without it no `kind` is sent, so
-    the route revokes every token."""
+def test_token_revoke_all_calls_correct_url(monkeypatch, argv_origin, expected_params):
+    """`--origin` reaches the route as `?origin=`; without it no `origin` is
+    sent, so the route revokes every token."""
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
@@ -136,7 +136,7 @@ def test_token_revoke_all_calls_correct_url(monkeypatch, argv_kind, expected_par
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     rc = cli.main(
         ["--base-url", "http://localhost:8080", "token", "revoke-all", "--principal-idx", "42"]
-        + argv_kind
+        + argv_origin
     )
     assert rc == 0
     assert captured["method"] == "POST"
@@ -147,11 +147,11 @@ def test_token_revoke_all_calls_correct_url(monkeypatch, argv_kind, expected_par
     assert captured["params"] == expected_params
 
 
-def test_token_revoke_all_refuses_unknown_kind():
+def test_token_revoke_all_refuses_unknown_origin():
     from qiita_control_plane.cli import admin as cli
 
     with pytest.raises(SystemExit) as exc:
-        cli.main(["token", "revoke-all", "--principal-idx", "42", "--kind", "pat"])
+        cli.main(["token", "revoke-all", "--principal-idx", "42", "--origin", "pat"])
     assert exc.value.code == 2
 
 

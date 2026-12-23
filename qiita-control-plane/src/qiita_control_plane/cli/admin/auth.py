@@ -2,7 +2,7 @@
 
 `login` stores the admin's token, `whoami` prints the principal it resolves to,
 and `token revoke-all` revokes the API tokens of one principal, every one or
-those of one origin (`--kind`), through the admin route.
+those of one origin (`--origin`), through the admin route.
 """
 
 import argparse
@@ -18,7 +18,7 @@ from .. import _common
 
 
 def _token_revoke_all(
-    base_url: str, token: str, principal_idx: int, kind: TokenOrigin | None
+    base_url: str, token: str, principal_idx: int, origin: TokenOrigin | None
 ) -> dict:
     return _common.call(
         "POST",
@@ -26,7 +26,7 @@ def _token_revoke_all(
         token,
         f"{PATH_ADMIN_PREFIX}"
         f"{PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=principal_idx)}",
-        params=_common.filter_params(kind=kind),
+        params=_common.filter_params(origin=origin),
     )
 
 
@@ -36,7 +36,7 @@ def _handle_whoami(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 
 def _handle_token_revoke_all(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return _common.run_http_subcommand(
-        lambda t: _token_revoke_all(args.base_url, t, args.principal_idx, args.kind)
+        lambda t: _token_revoke_all(args.base_url, t, args.principal_idx, args.origin)
     )
 
 

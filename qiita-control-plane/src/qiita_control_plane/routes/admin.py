@@ -67,12 +67,9 @@ from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
     validate_scopes_against_ceiling,
 )
+from ..auth.system_role import set_system_role
 from ..auth.tickets import sign_ticket
-from ..auth.token import (
-    mint_api_token,
-    revoke_browser_tokens_on_role_change,
-    revoke_principal_tokens,
-)
+from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..block_read import READ_MASKED_TABLE
 from ..definition_resolver import cohort_refusal, resolve_exact, resolve_group
 from ..deps import (
@@ -381,11 +378,10 @@ async def set_principal_system_role(
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
 ) -> None:
-    """Set the principal's system_role. The DB enum validates the value;
-    Pydantic's SystemRole StrEnum narrows it before we hit the DB.
-
-    A change of role revokes the principal's browser tokens in the same
-    transaction (`revoke_browser_tokens_on_role_change`)."""
+    """Set the principal's system_role through `auth.system_role.set_system_role`,
+    which also revokes its browser tokens when the role changes, and record a
+    `system_role_change` event. The DB enum validates the value; Pydantic's
+    SystemRole StrEnum narrows it before we hit the DB."""
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot modify system principal's role")
 
@@ -393,32 +389,22 @@ async def set_principal_system_role(
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
     async with tx() as conn:
-        # FOR UPDATE: a concurrent role change waits here until this one
-        # commits, then reads the role it wrote, so `from` and the decision to
-        # revoke rest on the current role.
-        old_role = await conn.fetchval(
-            "SELECT system_role FROM qiita.principal WHERE idx = $1 FOR UPDATE", principal_idx
+        change = await set_system_role(
+            conn,
+            principal_idx=principal_idx,
+            role=body.system_role,
+            actor_principal_idx=actor.principal_idx,
         )
-        if old_role is None:
+        if change is None:
             raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
-
-        await conn.execute(
-            "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
-            body.system_role,
-            principal_idx,
-        )
 
         await record_event(
             conn,
             event_type=AuthEventType.SYSTEM_ROLE_CHANGE,
             principal_idx=principal_idx,
             actor_principal_idx=actor.principal_idx,
-            detail={"from": old_role, "to": body.system_role, "reason": body.reason},
+            detail={"from": change.old_role, "to": body.system_role, "reason": body.reason},
         )
-        if old_role != body.system_role:
-            await revoke_browser_tokens_on_role_change(
-                conn, principal_idx=principal_idx, actor_principal_idx=actor.principal_idx
-            )
 
 
 # ---------------------------------------------------------------------------
@@ -475,13 +461,13 @@ async def revoke_all_principal_tokens(
     principal_idx: int,
     tx: TxConnFactory = Depends(get_tx_conn_factory),
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
-    kind: TokenOrigin | None = Query(
+    origin: TokenOrigin | None = Query(
         default=None,
         description="Revoke only the tokens of this origin; omitted, every token.",
     ),
 ) -> RevokeAllTokensResponse:
     """Bulk-revoke the target principal's active tokens: every one, or with
-    `?kind=` only those whose `origin` is that kind.
+    `?origin=` only those of that origin.
 
     Scope policy: targeting a user-kind principal requires `admin:users`;
     targeting a service-kind principal requires `admin:service_accounts`.
@@ -526,7 +512,7 @@ async def revoke_all_principal_tokens(
         return await revoke_principal_tokens(
             conn,
             principal_idx=principal_idx,
-            origin=kind,
+            origin=origin,
             actor_principal_idx=actor.principal_idx,
             reason=TokenRevokeReason.ADMIN_BULK,
         )

@@ -169,9 +169,9 @@ async def revoke_browser_tokens_on_role_change(
     OWASP's Session Management Cheat Sheet says to renew a session after any
     privilege-level change; revoking the browser tokens makes the user sign in
     again in the browser under the new role. `cli` and `service` tokens
-    are left as they are. Every writer of `qiita.principal.system_role` calls
-    this in the transaction that changes the role; `actor_principal_idx` is None
-    for a writer with no authenticated principal.
+    are left as they are. `auth.system_role.set_system_role`, through which
+    every writer of `qiita.principal.system_role` changes it, calls this in the
+    transaction that changes the role.
     """
     return await revoke_principal_tokens(
         conn,

@@ -147,9 +147,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_role = sub.add_parser(
         "set-system-role",
-        help="Direct-DB role update, unaudited (bootstrap path; prefer `principal set-role`)."
-        " A change of role revokes the user's browser tokens (each revocation is"
-        " audited), so the user signs in again in the browser.",
+        help="Direct-DB role update (bootstrap path; prefer `principal set-role`). The"
+        " role change writes no audit event. A change of role revokes the user's"
+        " browser tokens, each with a `token_revoke` event with no actor, so the user"
+        " signs in again in the browser.",
     )
     p_role.add_argument("--email", required=True)
     p_role.add_argument(
@@ -183,17 +184,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
     p_revoke = p_token_sub.add_parser(
         "revoke-all",
-        help="Bulk-revoke a principal's tokens: every one, or with --kind those of one kind",
+        help="Bulk-revoke a principal's tokens: every one, or with --origin those of one origin",
     )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
     p_revoke.add_argument(
-        "--kind",
+        "--origin",
         type=TokenOrigin,
         choices=list(TokenOrigin),
         help="Revoke only these tokens; omit to revoke every token. cli: the tokens"
         " `qiita login` / `qiita-admin login` saved, the token the web sign-in page"
         " shows to save to ~/.qiita/token, and any minted by POST /auth/pat;"
-        " browser: web sign-ins; service: a service account's tokens",
+        " browser: browser sessions (the token the web sign-in page shows to save"
+        " is a cli token, not one of these); service: a service account's tokens",
     )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 
