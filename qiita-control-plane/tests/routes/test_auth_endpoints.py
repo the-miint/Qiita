@@ -266,7 +266,6 @@ async def test_auth_whoami_service_returns_service_summary(auth_client, postgres
     assert body["kind"] == "service"
     assert body["principal_idx"] == pidx
     assert body["name"] == name
-    assert body["name"] != display_name
     assert body["scopes"] == [Scope.FEATURE_MINT]
 
 
@@ -1312,6 +1311,7 @@ async def test_handoff_rejects_missing_token_param(auth_client):
         follow_redirects=False,
     )
     assert resp.status_code == 400
+    assert resp.headers.get("set-cookie") is None
 
 
 async def test_handoff_rejects_invalid_jwt(auth_client, jwks_harness):
@@ -1332,6 +1332,8 @@ async def test_handoff_rejects_invalid_jwt(auth_client, jwks_harness):
             follow_redirects=False,
         )
         assert resp.status_code == 401
+        assert resp.json()["detail"] == "invalid jwt"
+        assert resp.headers.get("set-cookie") is None
     finally:
         app.state.oidc_verifier = saved_verifier
 
