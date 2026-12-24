@@ -1147,7 +1147,9 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
     """If the audit insert fails, the UPDATE that changed system_role must
     roll back so the recorded role and the audit detail never disagree, and so
     must the revocation of the user's browser token, which precedes the failing
-    audit write."""
+    audit write: the revocation runs and revokes the token, and afterwards the
+    token is active and no `token_revoke` event for it remains."""
+    from qiita_control_plane.auth import system_role
     from qiita_control_plane.auth.token import mint_api_token
 
     admin_token, _ = await _admin_token(postgres_pool, admin_client)
@@ -1161,6 +1163,15 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
         origin=TokenOrigin.BROWSER,
     )
 
+    revoked_in_transaction: list[int] = []
+    revoke = system_role.revoke_browser_tokens_on_role_change
+
+    async def _recording_revoke(conn, **kwargs):
+        result = await revoke(conn, **kwargs)
+        revoked_in_transaction.extend(result.revoked_token_idxs)
+        return result
+
+    monkeypatch.setattr(system_role, "revoke_browser_tokens_on_role_change", _recording_revoke)
     monkeypatch.setattr("qiita_control_plane.routes.admin.record_event", audit_failure)
 
     resp = await fail_safe_client.patch(
@@ -1176,8 +1187,19 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
     browser_revoked_at = await postgres_pool.fetchval(
         "SELECT revoked_at FROM qiita.api_token WHERE token_idx = $1", browser_token
     )
-    actual = (resp.status_code, role, browser_revoked_at)
-    expected = (500, SystemRole.USER, None)
+    browser_revoke_events = [
+        e
+        for e in await _revoke_events(postgres_pool, target)
+        if _detail(e).get("token_idx") == browser_token
+    ]
+    actual = (
+        resp.status_code,
+        revoked_in_transaction,
+        role,
+        browser_revoked_at,
+        browser_revoke_events,
+    )
+    expected = (500, [browser_token], SystemRole.USER, None, [])
     assert actual == expected
 
 
