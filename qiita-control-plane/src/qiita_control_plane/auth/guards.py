@@ -821,6 +821,22 @@ async def filter_prep_samples_caller_can_read(
     return PrepSampleReadAccess(readable=readable, unlinked=unlinked, blocked_by=blocked_by)
 
 
+async def keep_readable_prep_samples[R: Mapping](
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, rows: list[R]
+) -> list[R]:
+    """The `rows` whose `prep_sample_idx` the caller may read at `COHORT_MIN_TIER`
+    (`filter_prep_samples_caller_can_read`), in their order. The others are dropped,
+    not refused."""
+    access = await filter_prep_samples_caller_can_read(
+        pool_or_conn,
+        caller=caller,
+        prep_sample_idxs=[r["prep_sample_idx"] for r in rows],
+        min_tier=COHORT_MIN_TIER,
+    )
+    readable = set(access.readable)
+    return [r for r in rows if r["prep_sample_idx"] in readable]
+
+
 async def require_caller_has_tier_on_all_studies(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,

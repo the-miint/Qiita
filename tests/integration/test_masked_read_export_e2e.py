@@ -1,33 +1,25 @@
-"""End-to-end masked-read export against live components: real Flight wire, real
-Rust streaming DoGet, real ticket signing, and the real `read_masked` redaction —
-all driven through the actual `qiita-admin masked-read-export` CLI `main()`.
+"""End-to-end masked-read export against live components, driven through the real
+`qiita mask export` CLI `main()` as a regular user who holds VIEWER on the study:
+the real control plane (`cp_server`: auth, the roster, ticket signing), the real
+Flight wire and Rust streaming DoGet, and the real `read_masked` redaction.
 
-This is the layer the faked CLI unit tests (qiita-control-plane/tests/cli/
-test_admin_cli.py, which stub both httpx and pyarrow.flight) cannot reach. It
-proves, against the running data-plane process + integration Postgres:
+This is the layer that unit tests faking httpx and pyarrow.flight cannot reach. It
+proves, against the running control plane, data plane and integration Postgres:
 
-  * a REAL signed ticket minted by the REAL CP route (`sign_ticket` over the
-    `{prep_sample_idx, mask_idx}` filter) is accepted by the data plane;
+  * a ticket the control plane signs for a `QM`, after checking the caller's access,
+    is accepted by the data plane;
   * the data plane's `read_masked` macro REDACTS every non-'pass' read (host/QC
-    hits never cross the Flight boundary) — the privacy invariant — while the
+    hits never cross the Flight boundary), the privacy invariant, while the
     'pass' reads stream through;
-  * the real `FlightStreamReader` feeds the CLI's DuckDB+miint writer, producing
-    correct parquet AND paired fastq (R1/R2) on the operator's disk.
+  * the real `FlightStreamReader` feeds the CLI's writers, producing correct parquet
+    AND paired fastq (R1/R2) on the caller's disk;
+  * a caller who may not read the study gets nothing.
 
-The roster, the per-sample tickets and the mask handles are produced by calling
-the REAL route functions in-process (`export_masked_read_manifest`,
-`create_masked_read_export_ticket`, `mint_exported_mask_processing_handle`,
-`mint_exported_mask_identifier_map`) against the integration Postgres and the data
-plane's Ed25519 signing key; the single-pass CLI's synchronous HTTP layer
-(`_common.httpx.request`) is bridged to those precomputed real responses so
-`main()` can run unchanged. `test_masked_read_export_e2e_across_a_mask_group`
-exports a pool whose samples resolve to two masks of one group. The HTTP transport
-+ the system_admin/scope auth gates are covered exhaustively by the ASGI route tests in
-qiita-control-plane/tests/routes/test_admin_masked_read_export.py; here the value
-is everything downstream of a correctly-signed ticket.
+The route-level access rules are the route tests' to cover; here the value is the
+whole path from a person's token to files on their disk.
 
-Shared fixtures (`data_plane`, `signing_key`, `postgres_pool`,
-`human_admin_session`, `ducklake_connect`) live in conftest.py.
+Shared fixtures (`cp_server`, `data_plane`, `postgres_pool`, `human_admin_session`,
+`regular_user_session`, `ducklake_connect`) live in conftest.py.
 """
 
 from __future__ import annotations
@@ -38,20 +30,12 @@ from pathlib import Path
 import duckdb
 import httpx
 import pytest
-from qiita_common.api_paths import (
-    LOOPBACK_HOST,
-    PATH_ADMIN_MASKED_READ_EXPORT_TICKET,
-    PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT,
-    URL_EXPORTED_IDENTIFIER_MASK,
-    URL_EXPORTED_PROCESSING_MASK,
-)
+from qiita_common.api_paths import LOOPBACK_HOST, URL_READ_MASKED_EXPORT
 from qiita_common.models import (
-    ExportedMaskIdentifierRequest,
-    ExportedMaskProcessingRequest,
-    MaskedReadExportTicketRequest,
     ReadMaskReason,
     SampleResolutionReason,
     SampleResolutionState,
+    Tier,
 )
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
@@ -59,7 +43,6 @@ from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
 )
-from qiita_control_plane.testing.postgres import snapshot_factory
 
 from conftest import ducklake_connect
 
@@ -84,90 +67,45 @@ def _parse_fastq(path: Path) -> dict[str, tuple[str, str]]:
     return out
 
 
-async def _real_bridge(postgres_pool, secret: bytes, *, pool_idx: int, mask_idx: int, owner: int):
-    """Call the real routes in-process for the roster, a signed ticket per processed
-    sample under its resolved mask, and the mask handles; return the roster and a
-    synchronous httpx.request stand-in serving those responses."""
-    from types import SimpleNamespace
+def _seed_lake(data_path, *, prep: int, mask_idx: int, reads: list[tuple]) -> None:
+    """Write `reads` into `read` and `read_mask` under `mask_idx`, with zero trims.
+    Each read is `(sequence_idx, read_id, sequence1, sequence2, reason)`, optionally
+    followed by the two mates' PHRED values (Q40 and Q30 when absent).
 
-    from qiita_control_plane.routes.admin import (
-        create_masked_read_export_ticket,
-        export_masked_read_manifest,
-    )
-    from qiita_control_plane.routes.exported_identifier import mint_exported_mask_identifier_map
-    from qiita_control_plane.routes.exported_processing import (
-        mint_exported_mask_processing_handle,
-    )
-
-    caller = SimpleNamespace(principal_idx=owner)
-    roster = (
-        await export_masked_read_manifest(
-            sequenced_pool_idx=pool_idx,
-            snapshot=snapshot_factory(postgres_pool),
-            _role=None,
-            _scope=None,
-            mask_idx=mask_idx,
-            include_deprecated=False,
-            as_of_event=None,
+    These DuckLake rows are intentionally NOT torn down: the `data_plane` catalog is
+    module-scoped and reset on the next module load, and every test gets a freshly
+    minted prep_sample_idx and mask_idx whose DoGet ticket filters to exactly its own
+    rows, so leftover rows cannot reach a sibling test."""
+    rows, masks = [], []
+    for idx, rid, s1, s2, reason, *quals in reads:
+        q1, q2 = quals or ([40] * len(s1), [30] * len(s2))
+        rows.append(f"({prep}, {idx}, '{rid}', '{s1}', {_u8(q1)}, '{s2}', {_u8(q2)})")
+        masks.append(f"({mask_idx}, {prep}, {idx}, '{reason.value}', 0, 0, 0, 0)")
+    conn = ducklake_connect(data_path)
+    try:
+        conn.execute(
+            "INSERT INTO qiita_lake.read"
+            " (prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2)"
+            " VALUES " + ", ".join(rows)
         )
-    ).model_dump(mode="json")
-    tickets: dict[tuple[int, int], str] = {}
-    by_mask: dict[int, list[int]] = {}
-    for sample in roster["samples"]:
-        if sample["resolution"]["state"] != SampleResolutionState.PROCESSED:
-            continue
-        key = (sample["prep_sample_idx"], sample["resolution"]["definition_idx"])
-        resp = await create_masked_read_export_ticket(
-            body=MaskedReadExportTicketRequest(prep_sample_idx=key[0], mask_idx=key[1]),
-            snapshot=snapshot_factory(postgres_pool),
-            signing_key=secret,
-            _role=None,
-            _scope=None,
+        conn.execute(
+            "INSERT INTO qiita_lake.read_mask"
+            " (mask_idx, prep_sample_idx, sequence_idx, reason,"
+            "  left_trim1, right_trim1, left_trim2, right_trim2) VALUES " + ", ".join(masks)
         )
-        tickets[key] = resp.ticket
-        by_mask.setdefault(key[1], []).append(key[0])
-    mask_handles: dict[int, dict] = {}
-    identifiers: dict[int, dict] = {}
-    for mask, preps in by_mask.items():
-        mask_handles[mask] = (
-            await mint_exported_mask_processing_handle(
-                body=ExportedMaskProcessingRequest(mask_idx=mask),
-                pool=postgres_pool,
-                caller=caller,
-                _scope=None,
-            )
-        ).model_dump(mode="json")
-        identifiers[mask] = (
-            await mint_exported_mask_identifier_map(
-                body=ExportedMaskIdentifierRequest(mask_idx=mask, prep_sample_idx=preps),
-                pool=postgres_pool,
-                caller=caller,
-                _scope=None,
-            )
-        ).model_dump(mode="json")
+    finally:
+        conn.close()
 
-    roster_suffix = PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT.format(sequenced_pool_idx=pool_idx)
 
-    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
-        request = httpx.Request(method, url)
-        if method == "GET" and url.endswith(roster_suffix):
-            return httpx.Response(200, json=roster, request=request)
-        if method == "POST" and url.endswith(PATH_ADMIN_MASKED_READ_EXPORT_TICKET):
-            ticket = tickets[(json["prep_sample_idx"], json["mask_idx"])]
-            return httpx.Response(201, json={"ticket": ticket}, request=request)
-        if method == "POST" and url.endswith(URL_EXPORTED_PROCESSING_MASK):
-            return httpx.Response(201, json=mask_handles[json["mask_idx"]], request=request)
-        if method == "POST" and url.endswith(URL_EXPORTED_IDENTIFIER_MASK):
-            assert sorted(json["prep_sample_idx"]) == sorted(by_mask[json["mask_idx"]])
-            return httpx.Response(201, json=identifiers[json["mask_idx"]], request=request)
-        return httpx.Response(404, request=request)
-
-    return roster, fake_request
+async def _export_entity_id(postgres_pool, *, column: str, idx: int) -> str:
+    return await postgres_pool.fetchval(
+        f"SELECT export_entity_id FROM qiita.exported_entity WHERE {column} = $1", idx
+    )
 
 
 async def _export_id(postgres_pool, mask_idx: int, prep_sample_idx: int) -> str:
-    """The prep_sample's live public handle under the mask, which `_real_bridge` minted
-    and the export names its files with."""
+    """The prep_sample's live `QM` under the mask, which the roster minted and the
+    export names its files with."""
     return await postgres_pool.fetchval(
         "SELECT export_id FROM qiita.exported_identifier"
         " WHERE mask_idx = $1 AND prep_sample_idx = $2 AND NOT retired",
@@ -176,182 +114,189 @@ async def _export_id(postgres_pool, mask_idx: int, prep_sample_idx: int) -> str:
     )
 
 
-def _seed_lake(data_path, *, prep: int, mask_idx: int, reads: list[tuple]) -> None:
-    """Write `reads` — `(sequence_idx, read_id, sequence1, sequence2, reason)` — into
-    `read` and `read_mask` under `mask_idx`, with zero trims."""
-    conn = ducklake_connect(data_path)
-    try:
-        conn.execute(
-            "INSERT INTO qiita_lake.read"
-            " (prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2) VALUES "
-            + ", ".join(
-                f"({prep}, {idx}, '{rid}', '{s1}', {_u8([40] * len(s1))},"
-                f" '{s2}', {_u8([30] * len(s2))})"
-                for idx, rid, s1, s2, _ in reads
-            )
-        )
-        conn.execute(
-            "INSERT INTO qiita_lake.read_mask"
-            " (mask_idx, prep_sample_idx, sequence_idx, reason,"
-            "  left_trim1, right_trim1, left_trim2, right_trim2) VALUES "
-            + ", ".join(
-                f"({mask_idx}, {prep}, {idx}, '{reason.value}', 0, 0, 0, 0)"
-                for idx, _, _, _, reason in reads
-            )
-        )
-    finally:
-        conn.close()
-
-
-@pytest.fixture
-async def seeded(postgres_pool, human_admin_session):
-    """One sequenced_pool with a single sequenced sample (accession set) plus a
-    mask_definition, in the integration Postgres. Returns the ids the DuckLake
-    seed + the export need."""
-    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+async def _sequenced_sample(postgres_pool, *, owner: int, study_idx: int, **pool_kw) -> dict:
+    """A biosample with an accession and a sequenced prep_sample, both linked to
+    `study_idx`, on a new run and pool unless `pool_kw` names an existing pair
+    (`sequencing_run_idx`, `sequenced_pool_idx`)."""
     from qiita_control_plane.testing.db_seeds import (
         seed_biosample,
+        seed_biosample_to_study_link,
         seed_sequenced_prep_sample,
         seed_sequenced_sample_subtype,
     )
 
-    owner = human_admin_session["principal_idx"]
-    token = secrets.token_hex(4)
-    accession = f"SAMN{token}"
-
-    bs = await seed_biosample(postgres_pool, owner_idx=owner, created_by_idx=owner)
-    await postgres_pool.execute(
-        "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2",
-        accession,
-        bs,
+    accession = f"SAMN{secrets.token_hex(4)}"
+    bs = await seed_biosample(
+        postgres_pool, owner_idx=owner, created_by_idx=owner, biosample_accession=accession
     )
     ps = await seed_sequenced_prep_sample(postgres_pool, biosample_idx=bs, owner_idx=owner)
-    run_idx, pool_idx, _ss = await seed_sequenced_sample_subtype(
+    await seed_biosample_to_study_link(
+        postgres_pool, biosample_idx=bs, study_idx=study_idx, created_by_idx=owner
+    )
+    await postgres_pool.execute(
+        "INSERT INTO qiita.prep_sample_to_study (prep_sample_idx, study_idx, created_by_idx)"
+        " VALUES ($1, $2, $3)",
+        ps,
+        study_idx,
+        owner,
+    )
+    run_idx, pool_idx, _ = await seed_sequenced_sample_subtype(
         postgres_pool,
         prep_sample_idx=ps,
         owner_idx=owner,
-        sequenced_pool_item_id=f"item-{token}",
+        sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
+        **pool_kw,
     )
+    return {
+        "biosample_idx": bs,
+        "prep_sample_idx": ps,
+        "accession": accession,
+        "qb": await _export_entity_id(postgres_pool, column="biosample_idx", idx=bs),
+        "run_idx": run_idx,
+        "pool_idx": pool_idx,
+    }
+
+
+@pytest.fixture
+async def seeded(postgres_pool, human_admin_session, regular_user_session):
+    """A private study the regular user holds VIEWER on, one sequenced sample linked to
+    it on a new run, and a mask the sample is masked-complete under, in the
+    integration Postgres."""
+    from qiita_control_plane.repositories.mask_definition import mint_mask_definition
+    from qiita_control_plane.testing.db_seeds import seed_study, seed_study_access
+
+    owner = human_admin_session["principal_idx"]
+    study_idx = await seed_study(
+        postgres_pool, owner_idx=owner, title=f"masked-export-e2e-{secrets.token_hex(4)}"
+    )
+    await seed_study_access(
+        postgres_pool,
+        study_idx=study_idx,
+        principal_idx=regular_user_session["principal_idx"],
+        access_tier=Tier.VIEWER,
+        granted_by_idx=owner,
+    )
+    sample = await _sequenced_sample(postgres_pool, owner=owner, study_idx=study_idx)
     async with postgres_pool.acquire() as conn:
         mask = await mint_mask_definition(
             conn,
             filter_workflow="host_filter",
             filter_version="1.0.0",
-            params={"k": token},
+            params={"k": secrets.token_hex(4)},
             principal_idx=owner,
         )
     mask_idx = mask["mask_idx"]
-
-    # First-class mask_sample completion gate: the tightened export route requires a
-    # 'completed' gate row for (mask_idx, prep_sample) — in the real per-sample
-    # read-mask workflow the finalize-mask-sample terminal step writes it. Seed it
-    # directly so the fully-masked e2e sample is not 409'd as masking-incomplete.
+    # The completion gate the per-sample read-mask workflow's terminal step writes; the
+    # export refuses a prep_sample without it.
     await postgres_pool.execute(
         "INSERT INTO qiita.mask_sample (mask_idx, prep_sample_idx, state) VALUES ($1, $2, $3)",
         mask_idx,
-        ps,
+        sample["prep_sample_idx"],
         MASK_SAMPLE_COMPLETED,
     )
-
+    instrument_run_id = await postgres_pool.fetchval(
+        "SELECT instrument_run_id FROM qiita.sequencing_run WHERE idx = $1", sample["run_idx"]
+    )
     yield {
-        "accession": accession,
-        "prep_sample_idx": ps,
-        "run_idx": run_idx,
-        "pool_idx": pool_idx,
+        **sample,
+        "study_idx": study_idx,
+        "instrument_run_id": instrument_run_id,
         "mask_idx": mask_idx,
         "owner": owner,
+        "reader_idx": regular_user_session["principal_idx"],
     }
-
+    await postgres_pool.execute(
+        "DELETE FROM qiita.exported_processing WHERE mask_idx = ANY($1::bigint[])",
+        [mask_idx],
+    )
     await teardown_entity_graph(
         postgres_pool,
-        study_idxs=[],
-        biosample_idxs=[bs],
-        prep_sample_idxs=[ps],
+        study_idxs=[study_idx],
+        biosample_idxs=[sample["biosample_idx"]],
+        prep_sample_idxs=[sample["prep_sample_idx"]],
     )
-    await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
-    await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+    await postgres_pool.execute(
+        "DELETE FROM qiita.sequenced_pool WHERE idx = $1", sample["pool_idx"]
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.sequencing_run WHERE idx = $1", sample["run_idx"]
+    )
     await postgres_pool.execute("DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx)
 
 
-async def test_masked_read_export_e2e_parquet_and_fastq(
-    data_plane, seeded, postgres_pool, tmp_path, monkeypatch
-):
-    """Seed a paired sample with two 'pass' reads and one host-filtered read in
-    DuckLake, then run the real CLI export for both formats against the live data
-    plane. The host read must be absent from both outputs (redaction), and the two
-    pass reads' bytes + phred+33 quals must round-trip into parquet and R1/R2 fastq.
-    """
-    from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import admin as cli
+def _paired_reads() -> list[tuple]:
+    """A paired sample: r1 and r3 pass, r2 is a host hit the data plane must redact.
+    Zero trims, so passing reads stream through unchanged: the trim arithmetic is
+    pinned by the data plane's own Rust tests; here it is the wiring and the
+    redaction."""
+    pass_, host = ReadMaskReason.PASS, ReadMaskReason.HOST_RYPE
+    return [
+        (1, "r1", "ACGTACGT", "TTTTGGGG", pass_, [40] * 8, [30] * 8),
+        (2, "r2", "AAAACCCC", "GGGGCCCC", host, [40] * 8, [40] * 8),
+        (3, "r3", "CCCCAAAA", "TTAATTAA", pass_, [35] * 8, [20] * 8),
+    ]
 
-    prep = seeded["prep_sample_idx"]
-    mask_idx = seeded["mask_idx"]
-    pool_idx = seeded["pool_idx"]
-    accession = seeded["accession"]
-    secret = data_plane["secret"]
 
-    # --- Seed DuckLake: a paired sample. r1/r3 pass; r2 is a host hit (redacted).
-    # Zero trims, so passing reads stream through unchanged — the trim arithmetic
-    # itself is pinned by the data plane's own Rust unit tests; here we prove the
-    # WIRING + reason-redaction, not the substr math.
-    #
-    # These DuckLake rows are intentionally NOT torn down: the `data_plane`
-    # catalog is module-scoped and reset on the next module load, and every test
-    # gets a freshly-minted prep_sample_idx/mask_idx whose DoGet ticket filters to
-    # exactly its own rows — so leftover rows can't contaminate a sibling test. A
-    # second test added to this module must keep relying on that per-id scoping.
-    conn = ducklake_connect(data_plane["data_path"])
-    try:
-        conn.execute(
-            "INSERT INTO qiita_lake.read"
-            " (prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2) VALUES"
-            f" ({prep}, 1, 'r1', 'ACGTACGT', {_u8([40] * 8)}, 'TTTTGGGG', {_u8([30] * 8)}),"
-            f" ({prep}, 2, 'r2', 'AAAACCCC', {_u8([40] * 8)}, 'GGGGCCCC', {_u8([40] * 8)}),"
-            f" ({prep}, 3, 'r3', 'CCCCAAAA', {_u8([35] * 8)}, 'TTAATTAA', {_u8([20] * 8)})"
-        )
-        conn.execute(
-            "INSERT INTO qiita_lake.read_mask"
-            " (mask_idx, prep_sample_idx, sequence_idx, reason,"
-            "  left_trim1, right_trim1, left_trim2, right_trim2) VALUES"
-            f" ({mask_idx}, {prep}, 1, '{ReadMaskReason.PASS.value}', 0, 0, 0, 0),"
-            f" ({mask_idx}, {prep}, 2, '{ReadMaskReason.HOST_RYPE.value}', 0, 0, 0, 0),"
-            f" ({mask_idx}, {prep}, 3, '{ReadMaskReason.PASS.value}', 0, 0, 0, 0)"
-        )
-    finally:
-        conn.close()
+def _cli_export(cp_server, data_plane, *, run: str, mask_idx: int, fmt: str, out_dir, extra=()):
+    from qiita_control_plane.cli import user as cli
 
-    # --- Real CP routes (in-process): roster, a real signed ticket/sample, handles.
-    _roster, bridge = await _real_bridge(
-        postgres_pool, secret, pool_idx=pool_idx, mask_idx=mask_idx, owner=seeded["owner"]
+    return cli.main(
+        [
+            "--base-url",
+            cp_server,
+            "mask",
+            "export",
+            "--run",
+            run,
+            "--mask-idx",
+            str(mask_idx),
+            "--format",
+            fmt,
+            "--output-dir",
+            str(out_dir),
+            "--data-plane-url",
+            f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
+            *extra,
+        ]
     )
-    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
-    monkeypatch.setattr(_common.httpx, "request", bridge)
-    dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
-    stem = f"{accession}.{await _export_id(postgres_pool, mask_idx, prep)}"
 
-    def _run_export(fmt: str, out_dir: Path) -> int:
-        out_dir.mkdir()
-        return cli.main(
-            [
-                "masked-read-export",
-                "--sequenced-pool-idx",
-                str(pool_idx),
-                "--mask-idx",
-                str(mask_idx),
-                "--format",
-                fmt,
-                "--output-dir",
-                str(out_dir),
-                "--data-plane-url",
-                dp_url,
-            ]
+
+async def test_masked_read_export_e2e_parquet_and_fastq(
+    cp_server, data_plane, seeded, regular_user_session, postgres_pool, tmp_path, monkeypatch
+):
+    """The viewer exports the run in both formats from the live planes. The host read
+    is absent from both outputs (redaction), and the two pass reads' bytes and
+    phred+33 quals round-trip into parquet and R1/R2 fastq."""
+    prep, mask_idx = seeded["prep_sample_idx"], seeded["mask_idx"]
+    _seed_lake(data_plane["data_path"], prep=prep, mask_idx=mask_idx, reads=_paired_reads())
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
+
+    def export(fmt: str, out_dir: Path) -> int:
+        return _cli_export(
+            cp_server,
+            data_plane,
+            run=seeded["instrument_run_id"],
+            mask_idx=mask_idx,
+            fmt=fmt,
+            out_dir=out_dir,
         )
 
     # --- parquet: exactly the two pass reads, with their real bytes. ---
     pq_dir = tmp_path / "parquet"
-    assert _run_export("parquet", pq_dir) == 0
+    assert export("parquet", pq_dir) == 0
+    stem = f"{seeded['accession']}.{await _export_id(postgres_pool, mask_idx, prep)}"
     pq = pq_dir / f"{stem}.parquet"
     assert pq.is_file()
+    # The file leaves the system, so it carries no mask_idx, prep_sample_idx or
+    # sequence_idx
+    columns = duckdb.connect(":memory:").execute(f"DESCRIBE SELECT * FROM read_parquet('{pq}')")
+    assert [c[0] for c in columns.fetchall()] == [
+        "read_id",
+        "sequence1",
+        "qual1",
+        "sequence2",
+        "qual2",
+    ]
     rows = (
         duckdb.connect(":memory:")
         .execute(f"SELECT read_id, sequence1, sequence2 FROM read_parquet('{pq}') ORDER BY read_id")
@@ -364,7 +309,7 @@ async def test_masked_read_export_e2e_parquet_and_fastq(
 
     # --- fastq: paired → R1/R2, redaction holds, quals encode phred+33. ---
     fq_dir = tmp_path / "fastq"
-    assert _run_export("fastq", fq_dir) == 0
+    assert export("fastq", fq_dir) == 0
     r1 = _parse_fastq(fq_dir / f"{stem}.R1.fastq.gz")
     r2 = _parse_fastq(fq_dir / f"{stem}.R2.fastq.gz")
     assert set(r1) == {"r1", "r3"} and set(r2) == {"r1", "r3"}  # host read absent
@@ -379,123 +324,116 @@ async def test_masked_read_export_e2e_parquet_and_fastq(
 
 
 async def test_masked_read_export_e2e_parquet_idempotent_recount(
-    data_plane, seeded, postgres_pool, tmp_path, monkeypatch, capsys
+    cp_server,
+    data_plane,
+    seeded,
+    regular_user_session,
+    postgres_pool,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     """Re-export idempotency over the REAL count_doget DoAction: a second run with
     nothing changed skips (the data plane's count of the ticket's rows matches the
     on-disk parquet record count); after a pass read is added, the next run sees the
     higher count and overwrites. Proves the count and the skip/overwrite decision end
-    to end against the live data plane — the piece the faked CLI unit tests can't
-    reach (they stub the count response)."""
-    from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import admin as cli
-
-    prep = seeded["prep_sample_idx"]
-    mask_idx = seeded["mask_idx"]
-    pool_idx = seeded["pool_idx"]
-    accession = seeded["accession"]
-    secret = data_plane["secret"]
-
-    # Two 'pass' reads + one host hit (redacted): the on-disk parquet starts at 2
-    # rows. (Per-id scoped, like the sibling test; left undisturbed on teardown.)
-    conn = ducklake_connect(data_plane["data_path"])
-    try:
-        conn.execute(
-            "INSERT INTO qiita_lake.read"
-            " (prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2) VALUES"
-            f" ({prep}, 1, 'r1', 'ACGTACGT', {_u8([40] * 8)}, 'TTTTGGGG', {_u8([30] * 8)}),"
-            f" ({prep}, 2, 'r2', 'AAAACCCC', {_u8([40] * 8)}, 'GGGGCCCC', {_u8([40] * 8)}),"
-            f" ({prep}, 3, 'r3', 'CCCCAAAA', {_u8([35] * 8)}, 'TTAATTAA', {_u8([20] * 8)})"
-        )
-        conn.execute(
-            "INSERT INTO qiita_lake.read_mask"
-            " (mask_idx, prep_sample_idx, sequence_idx, reason,"
-            "  left_trim1, right_trim1, left_trim2, right_trim2) VALUES"
-            f" ({mask_idx}, {prep}, 1, '{ReadMaskReason.PASS.value}', 0, 0, 0, 0),"
-            f" ({mask_idx}, {prep}, 2, '{ReadMaskReason.HOST_RYPE.value}', 0, 0, 0, 0),"
-            f" ({mask_idx}, {prep}, 3, '{ReadMaskReason.PASS.value}', 0, 0, 0, 0)"
-        )
-    finally:
-        conn.close()
-
-    # --- Real CP routes (in-process): roster, a real signed ticket/sample, handles.
-    _roster, bridge = await _real_bridge(
-        postgres_pool, secret, pool_idx=pool_idx, mask_idx=mask_idx, owner=seeded["owner"]
-    )
-    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
-    monkeypatch.setattr(_common.httpx, "request", bridge)
-    dp_url = f"grpc://{LOOPBACK_HOST}:{data_plane['port']}"
-    stem = f"{accession}.{await _export_id(postgres_pool, mask_idx, prep)}"
-
+    to end against the live data plane, which the faked CLI unit tests cannot reach
+    (they stub the count response)."""
+    prep, mask_idx = seeded["prep_sample_idx"], seeded["mask_idx"]
+    # Two 'pass' reads + one host hit (redacted): the on-disk parquet starts at 2 rows.
+    _seed_lake(data_plane["data_path"], prep=prep, mask_idx=mask_idx, reads=_paired_reads())
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
     # One out_dir reused across runs; the CLI creates it on the first run.
     out_dir = tmp_path / "exp"
-    pq_path = out_dir / f"{stem}.parquet"
-    argv = [
-        "masked-read-export",
-        "--sequenced-pool-idx",
-        str(pool_idx),
-        "--mask-idx",
-        str(mask_idx),
-        "--format",
-        "parquet",
-        "--output-dir",
-        str(out_dir),
-        "--data-plane-url",
-        dp_url,
-    ]
 
-    def _rows() -> int:
+    def export() -> int:
+        return _cli_export(
+            cp_server,
+            data_plane,
+            run=seeded["instrument_run_id"],
+            mask_idx=mask_idx,
+            fmt="parquet",
+            out_dir=out_dir,
+        )
+
+    def rows() -> int:
+        stem_files = list(out_dir.glob(f"{seeded['accession']}.QM*.parquet"))
+        assert len(stem_files) == 1, stem_files
         return (
             duckdb.connect(":memory:")
-            .execute(f"SELECT count(*) FROM read_parquet('{pq_path}')")
+            .execute(f"SELECT count(*) FROM read_parquet('{stem_files[0]}')")
             .fetchone()[0]
         )
 
     # Run 1: first export streams the two pass reads.
-    assert cli.main(argv) == 0
+    assert export() == 0
     assert "exported 1 prep_sample(s)" in capsys.readouterr().out
-    assert _rows() == 2
+    assert rows() == 2
 
     # Run 2: nothing changed → live count matches on disk → skipped, file untouched.
-    assert cli.main(argv) == 0
+    assert export() == 0
     assert "exported 0 prep_sample(s) (skipped 1 already up to date)" in capsys.readouterr().out
-    assert _rows() == 2
+    assert rows() == 2
 
     # Add a third pass read so the live count_doget now returns 3, not 2.
-    conn = ducklake_connect(data_plane["data_path"])
-    try:
-        conn.execute(
-            "INSERT INTO qiita_lake.read"
-            " (prep_sample_idx, sequence_idx, read_id, sequence1, qual1, sequence2, qual2) VALUES"
-            f" ({prep}, 4, 'r4', 'GGGGTTTT', {_u8([40] * 8)}, 'CCCCAAAA', {_u8([30] * 8)})"
-        )
-        conn.execute(
-            "INSERT INTO qiita_lake.read_mask"
-            " (mask_idx, prep_sample_idx, sequence_idx, reason,"
-            "  left_trim1, right_trim1, left_trim2, right_trim2) VALUES"
-            f" ({mask_idx}, {prep}, 4, '{ReadMaskReason.PASS.value}', 0, 0, 0, 0)"
-        )
-    finally:
-        conn.close()
+    _seed_lake(
+        data_plane["data_path"],
+        prep=prep,
+        mask_idx=mask_idx,
+        reads=[(4, "r4", "GGGGTTTT", "CCCCAAAA", ReadMaskReason.PASS)],
+    )
 
     # Run 3: count (3) differs from on disk (2) → re-stream and overwrite.
-    assert cli.main(argv) == 0
+    assert export() == 0
     assert "exported 1 prep_sample(s)" in capsys.readouterr().out
-    assert _rows() == 3
+    assert rows() == 3
+
+
+async def test_masked_read_export_e2e_a_caller_who_cannot_read_the_study_gets_nothing(
+    cp_server,
+    data_plane,
+    seeded,
+    regular_user_session,
+    postgres_pool,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    """Without the grant, the run is reported missing, exactly as an unknown one
+    would be, and the export exits 1 having minted no ticket and written no file."""
+    prep, mask_idx = seeded["prep_sample_idx"], seeded["mask_idx"]
+    _seed_lake(data_plane["data_path"], prep=prep, mask_idx=mask_idx, reads=_paired_reads())
+    await postgres_pool.execute(
+        "DELETE FROM qiita.study_access WHERE study_idx = $1 AND principal_idx = $2",
+        seeded["study_idx"],
+        seeded["reader_idx"],
+    )
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
+    out_dir = tmp_path / "exp"
+
+    rc = _cli_export(
+        cp_server,
+        data_plane,
+        run=seeded["instrument_run_id"],
+        mask_idx=mask_idx,
+        fmt="parquet",
+        out_dir=out_dir,
+    )
+
+    assert rc == 1
+    assert seeded["instrument_run_id"] in capsys.readouterr().err
+    assert not out_dir.exists() or list(out_dir.iterdir()) == []
+    assert await _export_id(postgres_pool, mask_idx, prep) is None
 
 
 @pytest.fixture
 async def group_seeded(seeded, postgres_pool):
     """`seeded` plus a second mask decided similar to its mask (`mask_2`, the newer
-    one), and two more samples on the same pool: `ps_2`, completed under both masks,
-    and `ps_3`, with no run under either."""
+    one), and two more samples of the study on the same pool: `ps_2`, completed under
+    both masks, and `ps_3`, with no run under either."""
     from qiita_common.models import DefinitionKind, OutputEquivalenceVerdict
     from qiita_control_plane.definition_similarity import decide_equivalence, open_equivalence
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
-    from qiita_control_plane.testing.db_seeds import (
-        seed_biosample,
-        seed_sequenced_prep_sample,
-    )
 
     owner = seeded["owner"]
     async with postgres_pool.acquire() as conn:
@@ -523,64 +461,60 @@ async def group_seeded(seeded, postgres_pool):
             reason="same filter, checked against a mock community",
             principal_idx=owner,
         )
-
-    biosamples, preps, accessions = [], [], []
-    for _ in range(2):
-        bs = await seed_biosample(postgres_pool, owner_idx=owner, created_by_idx=owner)
-        accession = f"SAMN{secrets.token_hex(4)}"
-        await postgres_pool.execute(
-            "UPDATE qiita.biosample SET biosample_accession = $1 WHERE idx = $2", accession, bs
-        )
-        ps = await seed_sequenced_prep_sample(postgres_pool, biosample_idx=bs, owner_idx=owner)
-        await postgres_pool.execute(
-            "INSERT INTO qiita.sequenced_sample"
-            "  (prep_sample_idx, sequenced_pool_idx, sequenced_pool_item_id, created_by_idx)"
-            " VALUES ($1, $2, $3, $4)",
-            ps,
-            seeded["pool_idx"],
-            f"item-{secrets.token_hex(4)}",
-            owner,
-        )
-        biosamples.append(bs)
-        preps.append(ps)
-        accessions.append(accession)
-    ps_2, ps_3 = preps
+    on_pool = {
+        "sequencing_run_idx": seeded["run_idx"],
+        "sequenced_pool_idx": seeded["pool_idx"],
+    }
+    s_2 = await _sequenced_sample(
+        postgres_pool, owner=owner, study_idx=seeded["study_idx"], **on_pool
+    )
+    s_3 = await _sequenced_sample(
+        postgres_pool, owner=owner, study_idx=seeded["study_idx"], **on_pool
+    )
     await postgres_pool.executemany(
         "INSERT INTO qiita.mask_sample (mask_idx, prep_sample_idx, state) VALUES ($1, $2, $3)",
-        [(seeded["mask_idx"], ps_2, MASK_SAMPLE_COMPLETED), (mask_2, ps_2, MASK_SAMPLE_COMPLETED)],
+        [
+            (seeded["mask_idx"], s_2["prep_sample_idx"], MASK_SAMPLE_COMPLETED),
+            (mask_2, s_2["prep_sample_idx"], MASK_SAMPLE_COMPLETED),
+        ],
     )
-
-    yield {
-        **seeded,
-        "mask_2": mask_2,
-        "ps_2": ps_2,
-        "accession_2": accessions[0],
-        "ps_3": ps_3,
-    }
-
+    yield {**seeded, "mask_2": mask_2, "s_2": s_2, "s_3": s_3}
+    await postgres_pool.execute("DELETE FROM qiita.exported_processing WHERE mask_idx = $1", mask_2)
     await delete_output_equivalences(postgres_pool, [equivalence["output_equivalence_idx"]])
     await teardown_entity_graph(
-        postgres_pool, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=preps
+        postgres_pool,
+        study_idxs=[],
+        biosample_idxs=[s_2["biosample_idx"], s_3["biosample_idx"]],
+        prep_sample_idxs=[s_2["prep_sample_idx"], s_3["prep_sample_idx"]],
     )
     await postgres_pool.execute("DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_2)
 
 
 async def test_masked_read_export_e2e_across_a_mask_group(
-    data_plane, group_seeded, postgres_pool, tmp_path, monkeypatch, capsys
+    cp_server,
+    data_plane,
+    group_seeded,
+    regular_user_session,
+    postgres_pool,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
-    """A pool whose samples resolve to two masks of one group, exported by naming the
+    """A run whose samples resolve to two masks of one group, exported by naming the
     older mask: the first sample's reads come from the older mask, the second's from
     the newer one (it also has a different pass set under the older mask, which must
     not be read), the third is listed and skipped, and the manifest names each file
     by the sample's and its mask's public handles."""
     import json
 
-    from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import admin as cli
-    from qiita_control_plane.cli.admin.masked_export import MANIFEST_NAME
+    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
     g = group_seeded
-    ps_1, ps_2, ps_3 = g["prep_sample_idx"], g["ps_2"], g["ps_3"]
+    ps_1, ps_2, ps_3 = (
+        g["prep_sample_idx"],
+        g["s_2"]["prep_sample_idx"],
+        g["s_3"]["prep_sample_idx"],
+    )
     mask_1, mask_2 = g["mask_idx"], g["mask_2"]
     pass_, host = ReadMaskReason.PASS, ReadMaskReason.HOST_RYPE
     g_path = data_plane["data_path"]
@@ -609,54 +543,58 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     finally:
         conn.close()
 
-    roster, bridge = await _real_bridge(
-        postgres_pool,
-        data_plane["secret"],
-        pool_idx=g["pool_idx"],
-        mask_idx=mask_1,
-        owner=g["owner"],
+    # The roster the viewer reads: the group, each sample's resolution by its handle.
+    auth = {"Authorization": f"Bearer {regular_user_session['token']}"}
+    roster = httpx.get(
+        f"{cp_server}{URL_READ_MASKED_EXPORT}",
+        params={"mask_idx": mask_1, "instrument_run_id": g["instrument_run_id"]},
+        headers=auth,
+        timeout=30.0,
     )
-    by_prep = {s["prep_sample_idx"]: s["resolution"] for s in roster["samples"]}
+    assert roster.status_code == 200, roster.text
+    roster = roster.json()
     assert roster["group"] == [mask_1, mask_2]
-    assert (by_prep[ps_1]["state"], by_prep[ps_1]["definition_idx"]) == (
-        SampleResolutionState.PROCESSED,
-        mask_1,
-    )
-    assert (by_prep[ps_2]["state"], by_prep[ps_2]["definition_idx"]) == (
-        SampleResolutionState.PROCESSED,
-        mask_2,
-    )
-    assert (by_prep[ps_3]["state"], by_prep[ps_3]["reason"]) == (
-        SampleResolutionState.NOT_PROCESSED,
-        SampleResolutionReason.NO_RUN,
+    handles = {
+        idx: await postgres_pool.fetchval(
+            "SELECT export_processing_id FROM qiita.exported_processing"
+            " WHERE mask_idx = $1 AND NOT retired",
+            idx,
+        )
+        for idx in (mask_1, mask_2)
+    }
+    by_qb = {s["biosample_export_entity_id"]: s for s in roster["samples"]}
+    assert by_qb[g["qb"]]["export_processing_id"] == handles[mask_1]
+    assert by_qb[g["s_2"]["qb"]]["export_processing_id"] == handles[mask_2]
+    assert [
+        (s["biosample_export_entity_id"], s["state"], s["reason"]) for s in roster["left_out"]
+    ] == [(g["s_3"]["qb"], SampleResolutionState.NOT_PROCESSED, SampleResolutionReason.NO_RUN)]
+
+    monkeypatch.setenv(QIITA_TOKEN_ENV, regular_user_session["token"])
+    out_dir = tmp_path / "exp"
+    rc = _cli_export(
+        cp_server,
+        data_plane,
+        run=g["instrument_run_id"],
+        mask_idx=mask_1,
+        fmt="parquet",
+        out_dir=out_dir,
+        extra=("--allow-partial",),
     )
 
-    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
-    monkeypatch.setattr(_common.httpx, "request", bridge)
-    out_dir = tmp_path / "exp"
-    rc = cli.main(
-        [
-            "masked-read-export",
-            "--sequenced-pool-idx",
-            str(g["pool_idx"]),
-            "--mask-idx",
-            str(mask_1),
-            "--format",
-            "parquet",
-            "--output-dir",
-            str(out_dir),
-            "--data-plane-url",
-            f"grpc://{LOOPBACK_HOST}:{data_plane['port']}",
-            "--allow-partial",
-        ]
-    )
     assert rc == 0
     captured = capsys.readouterr()
     assert "exported 2 prep_sample(s)" in captured.out
-    assert f"prep_sample {ps_3}: not_processed (no_run)" in captured.err
-
+    ql_3 = await postgres_pool.fetchval(
+        "SELECT export_prep_sample_id FROM qiita.exported_prep_sample"
+        " WHERE prep_sample_idx = $1 AND NOT retired",
+        ps_3,
+    )
+    assert (
+        f"{ql_3} ({g['s_3']['qb']}, {g['s_3']['accession']}): not_processed (no_run)"
+        in captured.err
+    )
     name_1 = f"{g['accession']}.{await _export_id(postgres_pool, mask_1, ps_1)}.parquet"
-    name_2 = f"{g['accession_2']}.{await _export_id(postgres_pool, mask_2, ps_2)}.parquet"
+    name_2 = f"{g['s_2']['accession']}.{await _export_id(postgres_pool, mask_2, ps_2)}.parquet"
     idxs = {str(i) for i in (g["run_idx"], g["pool_idx"], ps_1, ps_2, ps_3, mask_1, mask_2)}
     for name in (name_1, name_2):
         assert not idxs & set(name.split(".")), name
@@ -674,15 +612,7 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     files = json.loads(text)["files"]
     assert set(files) == {name_1, name_2}
     assert files[name_1]["biosample_accession"] == g["accession"]
-    assert files[name_2]["biosample_accession"] == g["accession_2"]
-    handles = {
-        idx: await postgres_pool.fetchval(
-            "SELECT export_processing_id FROM qiita.exported_processing"
-            " WHERE mask_idx = $1 AND NOT retired",
-            idx,
-        )
-        for idx in (mask_1, mask_2)
-    }
+    assert files[name_2]["biosample_accession"] == g["s_2"]["accession"]
     assert files[name_1]["export_processing_id"] == handles[mask_1]
     assert files[name_2]["export_processing_id"] == handles[mask_2]
     # Both files were exported under the one decision set that grouped the masks.
@@ -690,10 +620,5 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     assert files[name_1]["decisions"]["equivalences_used"] == 1
     assert handles[mask_1] != handles[mask_2]
     for name, (ps, mask) in {name_1: (ps_1, mask_1), name_2: (ps_2, mask_2)}.items():
-        assert files[name]["export_id"] == await postgres_pool.fetchval(
-            "SELECT export_id FROM qiita.exported_identifier"
-            " WHERE mask_idx = $1 AND prep_sample_idx = $2 AND NOT retired",
-            mask,
-            ps,
-        )
+        assert files[name]["export_id"] == await _export_id(postgres_pool, mask, ps)
     assert "_idx" not in text

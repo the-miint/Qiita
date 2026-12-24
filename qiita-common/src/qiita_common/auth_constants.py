@@ -121,6 +121,21 @@ class Scope(StrEnum):
     # to service accounts that drive the masked-read consumer path, never
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
+    # The masked-read export that `qiita mask export` drives, as a HUMAN: its roster,
+    # which names each prep_sample that it lists for export by a mask-kind public
+    # handle (`QM`), and a `read_masked` DoGet ticket for one `QM`. Reading the roster mints
+    # the `QM`s, the handles that the exported files carry, so it takes this scope
+    # rather than prep_sample:read.
+    #
+    # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
+    # READ_MASKED_DOGET signs what a service names, while this scope's ticket route
+    # resolves the handle and checks that the caller may read its prep_sample at
+    # Tier.VIEWER (`filter_prep_samples_caller_can_read`) before signing. Its
+    # ceilings are ALIGNMENT_DOGET's, for the reasons given there: every human role
+    # holds it, and no service account does. Its ticket reaches no rows that
+    # READ_MASKED_DOGET's does not: host-depleted reads only, never raw `read`
+    # (READ_DOGET).
+    READ_MASKED_EXPORT = "read_masked:export"
     # DoGet against the data plane's BLOCK-read selectors (`read_block` /
     # `read_masked_block`) — one block's `(prep_sample_idx, sequence_idx
     # sub-range)` members, streamed to a block-scoped compute job.
@@ -210,14 +225,6 @@ class Scope(StrEnum):
     # system_admin in ROLE_IMPLIED_SCOPES; never wet_lab_admin or service
     # accounts.
     ADMIN_BIOSAMPLE_OWNER_ID_READ = "admin:biosample_owner_id_read"
-    # Admin per-pool masked-read export: list a sequenced_pool's samples and mint
-    # per-sample DoGet tickets on the data plane's read_masked macro, so an admin
-    # can download masked sequence data locally. This is the first *human*
-    # masked-read pull — distinct from the service-account READ_MASKED_DOGET path
-    # (which is untouched). Admin-gated until there's a model for auto-selecting
-    # the correct mask; granted solely to system_admin in ROLE_IMPLIED_SCOPES,
-    # never wet_lab_admin or service accounts.
-    ADMIN_MASKED_READ_EXPORT = "admin:masked_read_export"
 
     # Operator-cancel of in-flight compute: flip a work_ticket terminal
     # (cancelled) so the CP stops driving it AND scancel its SLURM job(s). Privileged
