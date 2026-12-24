@@ -566,15 +566,15 @@ URL_QC_CHECK_BY_PREP_SAMPLE = f"{URL_QC_CHECK_PREFIX}{PATH_QC_CHECK_BY_PREP_SAMP
 # /mask-definition/* — control-plane read-filtering config identity
 # =============================================================================
 # Mints (idempotently, deduped on a canonical-config hash) the mask_idx that
-# tags the data plane's read_mask / read_masked rows. POST is service-account-
-# only (Scope.READ_MASKED_DOGET).
+# tags the data plane's read_mask / read_masked rows. POST on the root is
+# service-account-only (Scope.READ_MASKED_DOGET).
 #
-# The three GETs are the human read surface: which masks exist, what config a
-# mask encodes, and which samples are masked-complete under it. They carry no
-# read data — only filter metadata and per-sample completion state — so they sit
+# Three GETs are the mask discovery reads: which masks exist, what config a
+# mask encodes, and which prep_samples are masked-complete under it. They carry no
+# read data — only filter metadata and per-prep_sample completion state — so they sit
 # at Scope.PREP_SAMPLE_READ (every human role holds it), narrowed per study for a
 # plain user. The privacy-sensitive pulls (read_masked:doget,
-# admin:masked_read_export) are unchanged.
+# read_masked:export) are scoped separately.
 
 PATH_MASK_DEFINITION_PREFIX = "/mask-definition"
 PATH_MASK_DEFINITION_ROOT = ""  # POST (mint) / GET (list) against the prefix itself
@@ -694,17 +694,26 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # =============================================================================
 # /read-masked/* — Flight DoGet ticket for the masked-read surface
 # =============================================================================
-# Signs an HMAC DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
-# the data plane's `read_masked` macro. POST is service-account-only
-# (Scope.READ_MASKED_DOGET). The route enforces the mandatory-filter invariant:
-# both identifiers are required (they are the macro's arguments), so an
-# unfiltered read_masked ticket is never signed.
+# Signs an Ed25519 DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
+# the data plane's `read_masked` macro. POST .../ticket/doget is
+# service-account-only (Scope.READ_MASKED_DOGET) and names both identifiers.
+# Every read_masked ticket is signed by `sign_read_masked`, in the control plane's
+# auth/tickets.py.
+#
+# The export a person drives: GET .../export resolves public names (QS, QB, a run's
+# instrument_run_id) to the prep_samples that the caller may read, and names each
+# processed one by its QM; POST .../export/ticket signs a DoGet ticket for one QM.
+# Both require Scope.READ_MASKED_EXPORT.
 
 PATH_READ_MASKED_PREFIX = "/read-masked"
 PATH_READ_MASKED_DOGET = "/ticket/doget"
+PATH_READ_MASKED_EXPORT = "/export"
+PATH_READ_MASKED_EXPORT_TICKET = "/export/ticket"
 
 URL_READ_MASKED_PREFIX = f"{API_PREFIX}{PATH_READ_MASKED_PREFIX}"
 URL_READ_MASKED_DOGET = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_DOGET}"
+URL_READ_MASKED_EXPORT = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT}"
+URL_READ_MASKED_EXPORT_TICKET = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT_TICKET}"
 
 # =============================================================================
 # /read/* — Flight DoGet ticket for a block's reads (block-compute streaming)
@@ -861,13 +870,6 @@ PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = "/principal/{principal_idx}/revoke-all-
 PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = "/study/{study_idx}/owner-biosample-id"
 # Set or clear a biosample's retired flag (system_admin): PATCH.
 PATH_ADMIN_BIOSAMPLE_RETIRED = "/biosample/{biosample_idx}/retired"
-# Masked-read export (system_admin only): the manifest GET lists a
-# sequenced_pool's non-retired samples to export under ?mask_idx=; the ticket
-# POST mints a per-sample DoGet ticket on the data plane's read_masked macro.
-PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT = (
-    "/sequenced-pool/{sequenced_pool_idx}/masked-read-export"
-)
-PATH_ADMIN_MASKED_READ_EXPORT_TICKET = "/masked-read-export/ticket"
 # Output equivalences between two definitions of one kind (system_admin, the kind's
 # lifecycle scope): list (GET) and open (POST) on the root, show one, decide, revoke.
 PATH_ADMIN_OUTPUT_EQUIVALENCE = "/output-equivalence"
@@ -890,10 +892,6 @@ URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = (
 )
 URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID}"
 URL_ADMIN_BIOSAMPLE_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_BIOSAMPLE_RETIRED}"
-URL_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT = (
-    f"{URL_ADMIN_PREFIX}{PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT}"
-)
-URL_ADMIN_MASKED_READ_EXPORT_TICKET = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_MASKED_READ_EXPORT_TICKET}"
 URL_ADMIN_OUTPUT_EQUIVALENCE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION = (
@@ -1283,19 +1281,6 @@ PATH_EXPORTED_PROCESSING_ROOT = ""  # POST against the prefix itself
 
 URL_EXPORTED_PROCESSING_PREFIX = f"{API_PREFIX}{PATH_EXPORTED_PROCESSING_PREFIX}"
 URL_EXPORTED_PROCESSING = f"{URL_EXPORTED_PROCESSING_PREFIX}{PATH_EXPORTED_PROCESSING_ROOT}"
-
-
-# =============================================================================
-# Mask kind of /exported-processing and /exported-identifier
-# =============================================================================
-# The public handles for a mask and for a prep_sample masked under it, which a
-# masked-read export cites. system_admin + admin:masked_read_export.
-
-PATH_EXPORTED_PROCESSING_MASK = "/mask"
-PATH_EXPORTED_IDENTIFIER_MASK = "/mask"
-
-URL_EXPORTED_PROCESSING_MASK = f"{URL_EXPORTED_PROCESSING_PREFIX}{PATH_EXPORTED_PROCESSING_MASK}"
-URL_EXPORTED_IDENTIFIER_MASK = f"{URL_EXPORTED_IDENTIFIER_PREFIX}{PATH_EXPORTED_IDENTIFIER_MASK}"
 
 
 URL_PREP_SAMPLE_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_PREFIX}"

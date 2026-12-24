@@ -1,55 +1,48 @@
-"""Masked-read routes: mask_idx minting + reads + the masked-read DoGet ticket.
+"""Mask routes: mask_idx minting, the mask reads, and the service's masked-read ticket.
 
-Two routers live here because they are the two halves of one feature:
+Two routers:
 
-* ``POST /mask-definition`` mints (idempotently, deduped on a canonical-config
-  hash) the ``mask_idx`` that identifies a read-filtering config. Same config →
-  same ``mask_idx`` fleet-wide.
-* ``POST /read-masked/ticket/doget`` signs an Ed25519 DoGet ticket scoped to a
-  single ``(prep_sample_idx, mask_idx)`` on the data plane's ``read_masked``
-  macro — the only Flight-reachable read surface (raw ``read``/``read_mask`` are
-  out of Flight by construction, so unmasked/human reads are unreachable).
+* ``mask_definition_router`` (``/mask-definition``). ``POST`` mints (idempotently,
+  deduped on a canonical-config hash) the ``mask_idx`` that identifies a
+  read-filtering config, so the same config is the same ``mask_idx`` fleet-wide. It
+  is service-account-only (``Scope.READ_MASKED_DOGET``): a person never mints an
+  arbitrary config. ``POST .../successor`` (system_admin) is the one route that
+  mints a ``mask_idx`` for a person: not a config the caller writes, but the one a
+  submission would now mint for an existing mask after its host-filter profile was
+  repointed. The ``PATCH`` routes are lifecycle writes
+  (``Scope.MASK_DEFINITION_LIFECYCLE``). Three GETs are the mask discovery reads
+  (below); a fourth reads SynDNA counts, and ``get_syndna_read_count_route`` says
+  how it is authorized.
+* ``read_masked_router`` (``/read-masked``). ``POST .../ticket/doget`` signs a
+  DoGet ticket on the data plane's ``read_masked`` macro for one
+  ``(prep_sample_idx, mask_idx)``, service-account-only
+  (``Scope.READ_MASKED_DOGET``). The macro is the only Flight-reachable read
+  surface (raw ``read``/``read_mask`` are out of Flight by construction, so
+  unmasked/human reads are unreachable): the lake retains privacy-sensitive
+  (human/host) reads that the macro excludes only via an unconditional
+  ``reason='pass'``. A person pulls masked reads through the export instead
+  (``routes/read_masked_export.py``, on the same prefix).
 
-Both are service-account-only, gated on ``Scope.READ_MASKED_DOGET``. Humans
-never mint an arbitrary config or pull masked reads — the masked-read consumer path is
-service-driven, and the lake retains privacy-sensitive (human/host) reads that
-the ``read_masked`` macro excludes only via an unconditional ``reason='pass'``.
+A route that mints a ``read_masked`` ticket signs it with ``sign_read_masked_ticket``,
+over the shared ``auth.tickets.sign_read_masked``.
 
-The one human mint is ``POST /mask-definition/{idx}/successor`` (system_admin): not a
-config the caller writes, but the one a submission would now mint for an existing
-mask after its host-filter profile was repointed.
-
-**The three GETs are the human read surface, and are gated differently.** They
-answer which masks exist, what config a mask encodes, and which samples are
-masked under it — a ``mask_idx`` is required to submit ``long-read-assembly``,
+**The three discovery GETs are the mask read surface, and are gated differently.**
+They answer which masks exist, what config a mask encodes, and which prep_samples
+are masked under it — a ``mask_idx`` is required to submit ``long-read-assembly``,
 whose audience includes a plain ``user``, so an admin-only discovery path would
 put the workflow out of reach of its own audience. They carry filter metadata and
-per-sample completion state, never read data, so they sit at
+per-prep_sample completion state, never read data, so they sit at
 ``Scope.PREP_SAMPLE_READ`` (held by every human role) at ``require_human``.
 
-A caller below ``wet_lab_admin`` sees only samples they could submit against:
+A caller below ``wet_lab_admin`` sees only prep_samples that they could submit
+against:
 the same per-study policy the submission gate applies
 (``_check_prep_sample_study_access`` — Tier.ADMIN on every non-retired linked
 study), pushed into the query as a predicate so the narrowing happens in one
 round trip. Narrowing also restricts *which masks* the list returns, so a
-zero-tally row never reveals a mask whose samples were all filtered out.
-
-**Mandatory-filter invariant — now defense in depth, and keep it that way.**
-This route MUST inject a non-empty ``prep_sample_idx`` AND a ``mask_idx`` into
-every signed ticket. Pydantic's ``gt=0`` on both fields makes an empty/zero
-filter unrepresentable at the request layer; the route re-asserts non-empty
-before signing.
-
-Historically this was the *only* thing standing between a mis-signed ticket and
-a fleet-wide read. It no longer is — the data plane's ``read_masked`` macro
-forecloses that read on its own (see its comment in
-``qiita-data-plane/src/ducklake.rs``). **Do not delete these checks on that
-basis.** They fail a bad ticket at signing time rather than at DoGet time, which
-is where a scoping bug should surface, and they keep the guarantee independent of
-the data plane's query construction.
+zero-tally row never reveals a mask whose prep_samples were all filtered out.
 """
 
-import base64
 import json
 from collections.abc import Mapping
 from typing import Annotated
@@ -112,8 +105,6 @@ from ..auth.guards import (
     resource_not_found_detail,
 )
 from ..auth.principal import HumanUser, Principal, ServiceAccount
-from ..auth.tickets import sign_ticket
-from ..block_read import READ_MASKED_TABLE
 from ..definition_resolver import resolve_exact, resolve_group
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -128,7 +119,6 @@ from ..deps import (
 )
 from ..error_responses import error_responses
 from ..repositories.block import MASK_SAMPLE_COMPLETED, fetch_mask_sample_state
-from ..repositories.exported_processing import mint_exported_mask_processing
 from ..repositories.host_filter_profile import lock_host_filter_profile, profiles_naming_builds
 from ..repositories.mask_definition import (
     MaskDefinitionDeprecated,
@@ -154,6 +144,7 @@ from ..repositories.syndna_read_count import (
 from ..runner import MaskNotRebuildable, successor_mask_params
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
+    MSG_MASK_NOT_FOUND,
     authorize_prep_sample_cohort,
     cap_rows,
     equivalence_refused_http,
@@ -162,12 +153,12 @@ from ._helpers import (
     live_work_http,
     load_groups_as_of,
     mask_exact_read,
+    mint_mask_handles,
     require_filterable_host_reference,
     resolution_body,
     sees_resolution_tickets,
+    sign_read_masked_ticket,
 )
-
-_MSG_MASK_NOT_FOUND = "Mask definition not found"
 
 # Hard cap on the mask list, bounded by how many distinct read-filtering configs the
 # fleet has minted. It returns `truncated` rather than paginating; a caller that hits
@@ -271,7 +262,7 @@ async def list_mask_definitions_route(
     sequenced_pool_idx: int | None = Query(
         default=None,
         gt=0,
-        description="Only masks with at least one sample on this sequenced_pool.",
+        description="Only masks with at least one prep_sample on this sequenced_pool.",
     ),
     prep_sample_idx: int | None = Query(
         default=None,
@@ -287,7 +278,7 @@ async def list_mask_definitions_route(
         ),
     ),
 ) -> MaskDefinitionListResponse:
-    """List read-filtering masks, newest first, each with its sample tally.
+    """List read-filtering masks, newest first, each with its prep_sample tally.
 
     The tally (`samples_completed` / `samples_pending`) is scoped to the same
     filters as the list and counts the same rows the roster read returns. A pool
@@ -296,7 +287,7 @@ async def list_mask_definitions_route(
     one) and the tally says which is usable.
 
     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below
-    wet_lab_admin the result narrows to masks over samples the caller has
+    wet_lab_admin the result narrows to masks over prep_samples that the caller has
     study-admin on.
     """
     rows, truncated = cap_rows(
@@ -342,13 +333,13 @@ async def get_mask_definition_route(
     filtered on without reading the orchestrator source. See the model docstring
     for what `params` does and does not cover.
 
-    Unnarrowed: the row is one config blob with no sample in it, so there is no
-    per-study set to narrow. The samples masked under it are the roster read,
+    Unnarrowed: the row is one config blob with no prep_sample in it, so there is no
+    per-study set to narrow. The prep_samples masked under it are the roster read,
     which does narrow.
     """
     row = await fetch_mask_definition_by_idx(pool, mask_idx)
     if row is None:
-        raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
     return _mask_record_to_response(row)
 
 
@@ -361,27 +352,28 @@ async def list_mask_prep_samples_route(
     sequenced_pool_idx: int | None = Query(
         default=None,
         gt=0,
-        description="Only samples on this sequenced_pool.",
+        description="Only prep_samples on this sequenced_pool.",
     ),
 ) -> MaskPrepSampleListResponse:
-    """The samples masked under one mask, ascending by prep_sample_idx, each with
+    """The prep_samples masked under one mask, ascending by prep_sample_idx, each with
     its masking state. 404 if the mask does not exist.
 
-    Reads the `mask_sample` gate row where one exists, and the sample's own
-    per-sample masking ticket where it does not — which on that path means the
+    Reads the `mask_sample` gate row where one exists, and the prep_sample's own
+    per-prep_sample masking ticket where it does not — which on that path means the
     ticket has not completed, a state the gate table cannot represent. `source`
     says which answered; `work_ticket_state` separates a running ticket from a
     failed one.
 
     Existence is checked before the roster read, so a typo'd mask_idx 404s rather
     than returning an empty roster. An empty roster on a real mask means no
-    sample the caller may see is masked under it.
+    prep_sample the caller may see is masked under it.
 
     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below
-    wet_lab_admin the roster narrows to samples the caller has study-admin on.
+    wet_lab_admin the roster narrows to prep_samples that the caller has study-admin
+    on.
     """
     if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
-        raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
     rows, truncated = cap_rows(
         await fetch_mask_prep_samples(
             pool,
@@ -466,7 +458,7 @@ async def get_syndna_read_count_route(
 
     After every refusal, each mask the counts came from gets its public handle
     (`samples[].mask_export_processing_id`, minted idempotently by
-    `_mint_syndna_mask_handles`), so the written table can cite it; `left_out`'s
+    `mint_mask_handles`), so the written table can cite it; `left_out`'s
     biosample accessions are in `left_out_biosample_accession`.
     """
     if study_idx is None and sequenced_pool_idx is None and not prep_sample_idx:
@@ -486,7 +478,7 @@ async def get_syndna_read_count_route(
             )
         groups = await load_groups_as_of(conn, as_of_event)
         if (DefinitionKind.MASK, mask_idx) not in groups.definitions:
-            raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+            raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
         mask = await fetch_mask_definition_by_idx(conn, mask_idx)
         exact = mask_exact_read(mask, include_deprecated=include_deprecated)
         group = [mask_idx] if exact else sorted(groups.group_of(DefinitionKind.MASK, mask_idx))
@@ -600,8 +592,12 @@ async def get_syndna_read_count_route(
                 " syndna-read-count`)"
             ),
         )
-    handles = await _mint_syndna_mask_handles(
-        pool, sorted(set(mask_by_sample.values())), caller=caller, include_deprecated=exact
+    handles = await mint_mask_handles(
+        pool,
+        mask_by_sample.values(),
+        caller=caller,
+        include_deprecated=exact,
+        while_reading="its counts were read",
     )
     accession = {r["prep_sample_idx"]: r["biosample_accession"] for r in rows}
     response = SyndnaReadCountResponse(
@@ -636,31 +632,6 @@ async def get_syndna_read_count_route(
             "left_out": [resolution_body(r, caller) for r in left_out],
         }
     )
-
-
-async def _mint_syndna_mask_handles(
-    pool: asyncpg.Pool, mask_idxs: list[int], *, caller: HumanUser, include_deprecated: bool
-) -> dict[int, str]:
-    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask the
-    counts came from, after every refusal, so a refused request mints nothing. Each mint
-    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated or
-    deleted since the snapshot is a 409."""
-    handles: dict[int, str] = {}
-    for m in mask_idxs:
-        try:
-            row = await mint_exported_mask_processing(
-                pool,
-                mask_idx=m,
-                created_by_idx=caller.principal_idx,
-                include_deprecated=include_deprecated,
-            )
-        except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
-            raise HTTPException(
-                status_code=409,
-                detail=f"mask {m} changed while its counts were read; retry: {exc}",
-            ) from exc
-        handles[m] = row["export_processing_id"]
-    return handles
 
 
 def syndna_reference_of_resolved(
@@ -720,8 +691,8 @@ async def update_mask_definition_status_route(
 
     Deprecating stops the mask being minted against, so no NEW data can be masked
     under it. It changes nothing about data already masked: the mask keeps its
-    rows, its GET keeps answering, and the per-sample runs keep whatever state they
-    held. Withdrawing individual runs is the sample-status route below; the two are
+    rows, its GET keeps answering, and the per-prep_sample runs keep whatever state they
+    held. Withdrawing individual runs is the prep_sample-status route below; the two are
     different judgments.
 
     Deletion is the other tool and the wrong one here: `read_masked` is a
@@ -754,7 +725,7 @@ async def update_mask_definition_status_route(
             if body.status is MaskDefinitionStatus.ACTIVE:
                 await hold_named_references(conn, json.loads(row["params"]))
     except MaskDefinitionNotFound:
-        raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
     except NamedReferenceMissing as exc:
         raise HTTPException(status_code=409, detail=f"{exc}; it cannot be set active") from exc
     except MalformedReferenceSetting as exc:
@@ -882,7 +853,7 @@ async def mint_mask_successor_route(
         try:
             await lock_active_mask(conn, mask_idx)
         except MaskDefinitionNotFound:
-            raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+            raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
         except MaskDefinitionDeprecated as exc:
             raise HTTPException(status_code=409, detail=exc.detail) from exc
         mask = dict(await fetch_mask_definition_by_idx(conn, mask_idx))
@@ -950,7 +921,7 @@ async def update_mask_sample_status_route(
 
     A sound config can produce an untrustworthy run — the measured case being a
     job that OOM-escalated into a larger Arrow batch — so this is the granularity
-    the judgment is actually made at. An invalidated `(mask, sample)` stops being
+    the judgment is actually made at. An invalidated `(mask, prep_sample)` stops being
     consumable immediately: every masked-read consumer proceeds only on
     `'completed'`, so a third state is refused by construction rather than by a
     check each of them had to remember.
@@ -963,7 +934,7 @@ async def update_mask_sample_status_route(
     system_admin only (`mask_definition:lifecycle`).
     """
     if await fetch_mask_definition_by_idx(pool, mask_idx) is None:
-        raise HTTPException(status_code=404, detail=_MSG_MASK_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=MSG_MASK_NOT_FOUND)
     async with tx() as conn:
         outcome = await set_mask_sample_states(
             conn,
@@ -988,35 +959,21 @@ async def create_read_masked_doget_ticket(
     """Sign a DoGet ticket scoped to (prep_sample_idx, mask_idx) on read_masked.
 
     Caller must be a ServiceAccount holding `read_masked:doget`. The ticket
-    filters the data plane's read_masked macro to exactly one sample under
+    filters the data plane's read_masked macro to exactly one prep_sample under
     exactly one mask config; the macro's unconditional `reason='pass'` excludes human/host
     reads by construction. An optional `columns` list narrows each row to those
     of the macro's columns; omitted, the ticket streams the full shape.
 
-    Mandatory-filter invariant: both identifiers are required and positive
-    (Pydantic gt=0), so the signed filter is always non-empty. The route
-    re-asserts this before signing — an unfiltered read_masked ticket is never
-    signed, which would otherwise dump every sample's pass reads fleet-wide.
+    Both identifiers are required and positive (Pydantic gt=0), and the signer
+    checks it again (`sign_read_masked`).
 
-    Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
+    Completion gate (contract: see `fetch_mask_sample_state`): the prep_sample must be
     'completed' under this `mask_idx`, else 409 — a 'pending' row (a covering block
     still in flight) or NO row (absence is not exempt) both mean the read_masked
     pass-set would be absent or partial, and a pull would silently truncate. This
-    keeps the invariant uniform with the human export ticket route: EVERY path that
+    keeps the invariant uniform with the export ticket route: EVERY path that
     mints a read_masked ticket requires 'completed'.
     """
-    filter_ = {
-        "prep_sample_idx": [body.prep_sample_idx],
-        "mask_idx": [body.mask_idx],
-    }
-    # Defense in depth against the mandatory-filter invariant: never sign a
-    # read_masked ticket whose filter (or any filter value list) is empty.
-    if not filter_ or any(not v for v in filter_.values()):
-        raise HTTPException(
-            status_code=422,
-            detail="read_masked ticket requires a non-empty prep_sample_idx and mask_idx filter",
-        )
-
     async with pool.acquire() as conn:
         mask_state = await fetch_mask_sample_state(
             conn, mask_idx=body.mask_idx, prep_sample_idx=body.prep_sample_idx
@@ -1026,7 +983,7 @@ async def create_read_masked_doget_ticket(
             status_code=409,
             detail={
                 "reason": (
-                    "the sample is not masked-complete under this mask_idx "
+                    "the prep_sample is not masked-complete under this mask_idx "
                     f"(mask_sample.state={mask_state!r}). Either no read-mask has "
                     "completed for this (prep_sample, mask_idx), a covering block is "
                     "still in flight, or the run was withdrawn as untrustworthy "
@@ -1040,15 +997,9 @@ async def create_read_masked_doget_ticket(
             },
         )
 
-    try:
-        ticket_bytes = sign_ticket(
-            table=READ_MASKED_TABLE,
-            filter=filter_,
-            columns=body.columns,
-            secret=signing_key,
-        )
-    except ValueError as exc:
-        # An unknown or repeated projection column; the allowlist lives at the
-        # signing boundary (`auth/tickets.py`).
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode())
+    return sign_read_masked_ticket(
+        prep_sample_idx=body.prep_sample_idx,
+        mask_idx=body.mask_idx,
+        columns=body.columns,
+        signing_key=signing_key,
+    )

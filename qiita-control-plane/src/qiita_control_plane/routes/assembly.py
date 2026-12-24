@@ -81,7 +81,7 @@ from qiita_common.models import (
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
-    filter_prep_samples_caller_can_read,
+    keep_readable_prep_samples,
     require_complete_profile,
     require_scope,
     require_service_with_scope,
@@ -575,17 +575,9 @@ async def list_assembly_export_roster(
                 " prep_samples under these filters; narrow with sequenced_pool_idx or study_idx"
             ),
         )
-    access = await filter_prep_samples_caller_can_read(
-        pool,
-        caller=caller,
-        prep_sample_idxs=[r["prep_sample_idx"] for r in rows],
-        min_tier=COHORT_MIN_TIER,
-    )
-    readable = set(access.readable)
     samples = [
         ProcessingPrepSample.model_validate(dict(r))
-        for r in rows
-        if r["prep_sample_idx"] in readable
+        for r in await keep_readable_prep_samples(pool, caller=caller, rows=rows)
     ]
     return AssemblyExportRosterResponse(
         processing_idx=processing_idx, samples=samples, count=len(samples)

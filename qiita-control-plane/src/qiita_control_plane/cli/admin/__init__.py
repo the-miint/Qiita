@@ -41,7 +41,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, TokenOrigin
-from qiita_common.models import INCLUDE_DEPRECATED_FLAG
 
 from ...backfill.assembly_genome import BackfillPlan as GenomeBackfillPlan
 from ...backfill.assembly_genome import apply_backfill as apply_assembly_genome_backfill
@@ -95,18 +94,6 @@ from .force_fail import (
     _validate_force_fail_args,
 )
 from .krepp_index import add_krepp_index_subparsers
-from .masked_export import (
-    _READ_MASKED_COLUMNS,
-    _SAFE_ACCESSION,
-    DEFAULT_EXPORT_RETRY_SECONDS,
-    _commit_partials,
-    _export_stem,
-    _handle_masked_read_export,
-    _parquet_row_count,
-    _peek_paired,
-    _retry_seconds_arg,
-    _write_masked_sample,
-)
 from .output_equivalence import add_output_equivalence_parser
 from .owner_id import (
     _OWNER_ID_BASE_COLUMNS,
@@ -645,137 +632,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_owner_id.set_defaults(handler=_handle_owner_biosample_id)
 
-    p_export = sub.add_parser(
-        "masked-read-export",
-        help=(
-            "Export masked sequence data for every prep_sample on a"
-            " sequenced_pool (system_admin only). Streams each prep_sample's"
-            " masked reads from the data plane and writes them to"
-            " <biosample_accession>.<export_id> plus .parquet, or .fastq.gz"
-            " (single-end) / .R1.fastq.gz and .R2.fastq.gz (paired), where"
-            " <export_id> is the prep_sample's public handle under its mask. Exits 1"
-            " when any prep_sample is left out, unless --allow-partial, and when"
-            " none is exported."
-        ),
-    )
-    p_export.add_argument(
-        "--sequenced-pool-idx",
-        required=True,
-        type=int,
-        dest="sequenced_pool_idx",
-        help="sequenced_pool to export every (non-retired) prep_sample of (required).",
-    )
-    p_export.add_argument(
-        "--mask-idx",
-        required=True,
-        type=int,
-        dest="mask_idx",
-        help=(
-            "mask_idx naming the similarity group of masks to export from (required)."
-            " Each prep_sample is exported from the mask of the group that it resolves"
-            " to; one that is incomplete or not processed there is skipped and listed."
-            " Refused when this mask is deprecated."
-        ),
-    )
-    p_export.add_argument(
-        "--format",
-        choices=("parquet", "fastq"),
-        default="parquet",
-        help=(
-            "Output format. parquet → one <stem>.parquet per prep_sample; fastq"
-            " → one <stem>.fastq.gz for a single-end prep_sample, or split"
-            " <stem>.R1.fastq.gz + <stem>.R2.fastq.gz for a paired one."
-        ),
-    )
-    p_export.add_argument(
-        "--output-dir",
-        required=True,
-        type=Path,
-        dest="output_dir",
-        help=(
-            "Directory to write each prep_sample's files into (created, with"
-            " parents, if missing; files are mode 0600), plus"
-            " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. A file that the manifest records under a"
-            " different mask is never overwritten. Otherwise, on re-export, an"
-            " existing parquet file is skipped when its count matches the data"
-            " plane and overwritten when it differs; an existing fastq target"
-            " is refused. A directory holding an export file that the manifest does"
-            " not record is refused; see --adopt-unrecorded."
-        ),
-    )
-    p_export.add_argument(
-        INCLUDE_DEPRECATED_FLAG,
-        action="store_true",
-        dest="include_deprecated",
-        help=(
-            "Export a deprecated --mask-idx's own reads, without its group (refused"
-            " without this flag); each prep_sample must be processed under that mask"
-            " itself. A mask that is not deprecated exports its group either way"
-        ),
-    )
-    _common.add_as_of_event_argument(p_export)
-    p_export.add_argument(
-        "--allow-partial",
-        action="store_true",
-        dest="allow_partial",
-        help=(
-            "Exit 0 when some prep_samples were left out (not processed in the"
-            " group, or refused partway) and the rest were exported. Without it such"
-            " a run exits 1; its files are kept and recorded either way. A run that"
-            " exports nothing exits 1 regardless."
-        ),
-    )
-    p_export.add_argument(
-        "--adopt-unrecorded",
-        action="store_true",
-        dest="adopt_unrecorded",
-        help=(
-            "Accept an output directory holding export files that its manifest does"
-            " not record, such as one written before the manifest or before files"
-            " were named <biosample_accession>.<export_id>. Each such file that this"
-            " run writes is rewritten from the current resolution and recorded; a"
-            " file of the earlier <accession>.<run>.<pool>.<prep_sample> naming is"
-            " removed once its replacement is written and recorded. Unrecorded files"
-            " this run does not write are left in place and listed."
-        ),
-    )
-    p_export.add_argument(
-        "--data-plane-url",
-        required=True,
-        dest="data_plane_url",
-        help=(
-            "gRPC URL of the data plane. From off the deploy host use the public "
-            "TLS edge (e.g. grpc+tls://qiita.example.com:443); grpc://<host>:50051 "
-            "is the direct/on-host form and is not reachable off-host."
-        ),
-    )
-    p_export.add_argument(
-        "--compress",
-        action="store_true",
-        help=(
-            "Ask the data plane to zstd-compress the DoGet stream. Off by"
-            " default because compression costs more time than it saves on a"
-            " fast link (break-even is around 4 Gbit/s), so it is a loss"
-            " on-host and a large win over the TLS edge from off-site. Output"
-            " files are identical either way."
-        ),
-    )
-    p_export.add_argument(
-        "--retry-seconds",
-        type=_retry_seconds_arg,
-        default=DEFAULT_EXPORT_RETRY_SECONDS,
-        dest="retry_seconds",
-        help=(
-            "How long to keep retrying a prep_sample whose export failed because"
-            " the data plane or the control plane was unreachable (a restart,"
-            " e.g. a deploy), starting from its first failure. The prep_sample is"
-            " exported again from the start; 0 disables the retry."
-            f" Default {DEFAULT_EXPORT_RETRY_SECONDS:g}."
-        ),
-    )
-    p_export.set_defaults(handler=_handle_masked_read_export)
-
     p_readiness = sub.add_parser(
         "compute-readiness",
         help=(
@@ -1271,26 +1127,19 @@ __all__ = [
     "_FORCE_FAIL_ELIGIBLE_STATES",
     "_OWNER_ID_BASE_COLUMNS",
     "_OWNER_ID_POOL_COLUMNS",
-    "_READ_MASKED_COLUMNS",
-    "_SAFE_ACCESSION",
     "_VALID_ROLE_VALUES",
     "_build_parser",
-    "_commit_partials",
     "add_admin_exclusion_subparsers",
-    "_export_stem",
     "_force_fail_ticket",
     "_backfill_assembly_genome",
     "_backfill_host_taxon_id",
     "_backfill_mask_adapter_hash",
-    "_parquet_row_count",
-    "_peek_paired",
     "_nonblank_reason",
     "_principal_set_role",
     "_set_system_role",
     "_sync_actions",
     "_token_revoke_all",
     "_validate_force_fail_args",
-    "_write_masked_sample",
     "_write_owner_biosample_id_tsv",
     "main",
 ]

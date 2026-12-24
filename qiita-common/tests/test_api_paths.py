@@ -243,16 +243,6 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_ADMIN_PREFIX",
         "PATH_ADMIN_BIOSAMPLE_RETIRED",
     ),
-    (
-        "URL_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT",
-        "PATH_ADMIN_PREFIX",
-        "PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT",
-    ),
-    (
-        "URL_ADMIN_MASKED_READ_EXPORT_TICKET",
-        "PATH_ADMIN_PREFIX",
-        "PATH_ADMIN_MASKED_READ_EXPORT_TICKET",
-    ),
     ("URL_ADMIN_OUTPUT_EQUIVALENCE", "PATH_ADMIN_PREFIX", "PATH_ADMIN_OUTPUT_EQUIVALENCE"),
     (
         "URL_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX",
@@ -498,17 +488,6 @@ _TRIPLES: list[tuple[str, str, str]] = [
         "PATH_EXPORTED_PROCESSING_PREFIX",
         "PATH_EXPORTED_PROCESSING_ROOT",
     ),
-    # mask kind of /exported-processing and /exported-identifier
-    (
-        "URL_EXPORTED_PROCESSING_MASK",
-        "PATH_EXPORTED_PROCESSING_PREFIX",
-        "PATH_EXPORTED_PROCESSING_MASK",
-    ),
-    (
-        "URL_EXPORTED_IDENTIFIER_MASK",
-        "PATH_EXPORTED_IDENTIFIER_PREFIX",
-        "PATH_EXPORTED_IDENTIFIER_MASK",
-    ),
     # /prep-sample
     (
         "URL_PREP_SAMPLE_STUDY_LIST",
@@ -566,6 +545,12 @@ _TRIPLES: list[tuple[str, str, str]] = [
     ("URL_FEATURE_TABLE", "PATH_FEATURE_TABLE_PREFIX", "PATH_FEATURE_TABLE_ROOT"),
     # /read-masked
     ("URL_READ_MASKED_DOGET", "PATH_READ_MASKED_PREFIX", "PATH_READ_MASKED_DOGET"),
+    ("URL_READ_MASKED_EXPORT", "PATH_READ_MASKED_PREFIX", "PATH_READ_MASKED_EXPORT"),
+    (
+        "URL_READ_MASKED_EXPORT_TICKET",
+        "PATH_READ_MASKED_PREFIX",
+        "PATH_READ_MASKED_EXPORT_TICKET",
+    ),
     # /read (Flight DoGet ticket for a block's reads)
     ("URL_READ_DOGET", "PATH_READ_PREFIX", "PATH_READ_DOGET"),
     # /assembly (Flight DoGet ticket for one assembly run's contigs, and that

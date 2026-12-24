@@ -47,6 +47,7 @@ from qiita_common.auth_constants import TokenOrigin
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
+    BIOSAMPLE_EXPORT_PREFIX,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_GLOBAL_FIELD_IDX_WIRE,
     EXPORT_ENTITY_ID,
@@ -59,6 +60,7 @@ from qiita_common.models import (
     PREP_SAMPLE_GLOBAL_FIELD_IDX_WIRE,
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
+    STUDY_EXPORT_PREFIX,
     BiosamplePatchRequest,
     BiosampleStudyFieldCreateRequest,
     FailureType,
@@ -151,6 +153,11 @@ from .mask import (
     _handle_mask_samples,
     _handle_mask_show,
     _handle_mask_syndna_read_count,
+)
+from .mask_export import (
+    DEFAULT_EXPORT_RETRY_SECONDS,
+    _handle_mask_export,
+    _retry_seconds_arg,
 )
 from .pacbio import _handle_submit_pacbio_ingest
 from .pool import (
@@ -1562,7 +1569,7 @@ def _build_parser() -> argparse.ArgumentParser:
         handler=_handle_prep_sample_retire, retired=False, reason=None
     )
 
-    p_mask = sub.add_parser("mask", help="Read-mask discovery (read-only)")
+    p_mask = sub.add_parser("mask", help="Read-mask discovery and masked-read export")
     p_mask_sub = p_mask.add_subparsers(dest="mask_cmd", required=True)
     p_mask_list = p_mask_sub.add_parser(
         "list",
@@ -1690,6 +1697,148 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_mask_syndna.set_defaults(handler=_handle_mask_syndna_read_count)
+
+    p_mask_export = p_mask_sub.add_parser(
+        "export",
+        help=(
+            "Export the masked reads of the prep_samples that --study, --biosample and"
+            " --run select (they intersect) and that you may read. Streams each"
+            " prep_sample's masked reads from the data plane and writes them to"
+            " <biosample_accession>.<export_id> plus .parquet, or .fastq.gz"
+            " (single-end) / .R1.fastq.gz and .R2.fastq.gz (paired), where"
+            " <export_id> is the prep_sample's public handle under its mask. Exits 1"
+            " when any prep_sample is left out, unless --allow-partial, and when"
+            " none is exported."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--study",
+        type=_common.study_handle_arg,
+        metavar=_common.handle_metavar(STUDY_EXPORT_PREFIX),
+        help="A study's public handle: the prep_samples linked to it.",
+    )
+    p_mask_export.add_argument(
+        "--biosample",
+        type=_common.biosample_handle_arg,
+        action="append",
+        metavar=_common.handle_metavar(BIOSAMPLE_EXPORT_PREFIX),
+        help="A biosample's public handle: its prep_samples. Repeat for more biosamples.",
+    )
+    p_mask_export.add_argument(
+        "--run",
+        metavar="INSTRUMENT_RUN_ID",
+        help="A sequencing run's instrument_run_id: the prep_samples sequenced on it.",
+    )
+    p_mask_export.add_argument(
+        "--mask-idx",
+        required=True,
+        type=int,
+        dest="mask_idx",
+        help=(
+            "mask_idx naming the similarity group of masks to export from (required)."
+            " Each prep_sample is exported from the mask of the group that it resolves"
+            " to; one that is incomplete or not processed there, or whose biosample has no"
+            " accession that can name a file, is skipped and listed."
+            " Refused when this mask is deprecated."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--format",
+        choices=("parquet", "fastq"),
+        default="parquet",
+        help=(
+            "Output format. parquet → one <stem>.parquet per prep_sample; fastq"
+            " → one <stem>.fastq.gz for a single-end prep_sample, or split"
+            " <stem>.R1.fastq.gz + <stem>.R2.fastq.gz for a paired one."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--output-dir",
+        required=True,
+        type=Path,
+        dest="output_dir",
+        help=(
+            "Directory to write each prep_sample's files into (created, with"
+            " parents, if missing; files are mode 0600), plus"
+            " masked-read-export.manifest.json mapping each file to the prep_sample's"
+            " and the mask's public handles. An export that would write a file that"
+            " the manifest records under a different mask is refused. Otherwise, on"
+            " re-export, an"
+            " existing parquet file is skipped when its count matches the data"
+            " plane and overwritten when it differs; an existing fastq target"
+            " is refused. A directory holding an export file that the manifest does"
+            " not record is refused; see --adopt-unrecorded."
+        ),
+    )
+    p_mask_export.add_argument(
+        INCLUDE_DEPRECATED_FLAG,
+        action="store_true",
+        dest="include_deprecated",
+        help=(
+            "Export a deprecated --mask-idx's own reads, without its group (refused"
+            " without this flag); each prep_sample must be processed under that mask"
+            " itself. A mask that is not deprecated exports its group either way"
+        ),
+    )
+    _common.add_as_of_event_argument(p_mask_export)
+    p_mask_export.add_argument(
+        "--allow-partial",
+        action="store_true",
+        dest="allow_partial",
+        help=(
+            "Exit 0 when some prep_samples were left out (incomplete or not processed"
+            " in the group, with no biosample accession that can name a file, or"
+            " refused partway) and the rest were exported. Without it such an export"
+            " exits 1; its files are kept and recorded either way. An export"
+            " that neither writes a file nor finds one up to date exits 1 regardless."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--adopt-unrecorded",
+        action="store_true",
+        dest="adopt_unrecorded",
+        help=(
+            "Accept an output directory holding export files that its manifest does"
+            " not record, such as those of an export stopped before it recorded them,"
+            " or of a directory whose manifest was removed. Each such file that this"
+            " export writes is rewritten from the current resolution and recorded."
+            " Unrecorded files that this export does not write are left in place and"
+            " listed."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--data-plane-url",
+        required=True,
+        dest="data_plane_url",
+        help=(
+            "gRPC URL of the data plane. From off the deploy host use the public "
+            "TLS edge (e.g. grpc+tls://qiita.example.com:443); grpc://<host>:50051 "
+            "is the direct/on-host form and is not reachable off-host."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--compress",
+        action="store_true",
+        help=(
+            "Ask the data plane to zstd-compress the DoGet stream: faster over a"
+            " slow link, such as from off-site, and slower over a fast one, such as"
+            " on the deploy host. Output files are identical either way."
+        ),
+    )
+    p_mask_export.add_argument(
+        "--retry-seconds",
+        type=_retry_seconds_arg,
+        default=DEFAULT_EXPORT_RETRY_SECONDS,
+        dest="retry_seconds",
+        help=(
+            "How long to keep retrying a prep_sample whose export failed because"
+            " the data plane or the control plane was unreachable (a restart,"
+            " e.g. a deploy), starting from its first failure. The prep_sample is"
+            " exported again from the start; 0 disables the retry."
+            f" Default {DEFAULT_EXPORT_RETRY_SECONDS:g}."
+        ),
+    )
+    p_mask_export.set_defaults(handler=_handle_mask_export)
 
     # `processing list` / `show` / `samples` — the mask twin. See
     # `cli/user/processing.py` for which identity these discover and why.
