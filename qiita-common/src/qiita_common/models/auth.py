@@ -14,6 +14,7 @@ from qiita_common.auth_constants import (
     TokenOrigin,
 )
 from qiita_common.models._base import LookupEmail
+from qiita_common.models.terms import TermsAcceptanceState
 
 # ============================================================================
 # Auth: API token mint / list models
@@ -120,6 +121,9 @@ class WhoAmIHumanResponse(BaseModel):
     system_role: str
     scopes: list[str]
     profile_complete: bool
+    # Whether this caller has accepted the current terms of use; the API refuses a
+    # human's other requests until they have (`auth.terms_gate`).
+    terms_acceptance: TermsAcceptanceState
 
 
 class WhoAmIServiceResponse(BaseModel):

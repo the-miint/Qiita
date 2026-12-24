@@ -97,9 +97,11 @@ from ..auth.scopes import (
     role_ceiling,
     validate_scopes_against_ceiling,
 )
+from ..auth.terms_gate import terms_acceptance_state
 from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
+from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
 
@@ -112,13 +114,22 @@ router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"])
 
 
 @router.get(PATH_AUTH_WHOAMI, response_model=WhoAmIResponse)
-async def whoami(p: Principal = Depends(get_current_principal)) -> WhoAmIResponse:
+async def whoami(
+    request: Request,
+    p: Principal = Depends(get_current_principal),
+    pool: asyncpg.Pool = Depends(get_db_pool),
+) -> WhoAmIResponse:
     """Return a serializable view of the authenticated principal.
 
     Public route: anonymous callers get `{"kind": "anonymous"}`. Allows clients
-    to probe their own auth state without tripping a 401.
+    to probe their own auth state without tripping a 401. A human who has not
+    accepted the current terms of use is answered as themselves, with
+    `terms_acceptance` saying so (the terms gate exempts this route).
     """
     if isinstance(p, HumanUser):
+        terms_acceptance = await terms_acceptance_state(
+            pool, load_app_terms(request.app), p.principal_idx
+        )
         return WhoAmIHumanResponse(
             kind="human",
             principal_idx=p.principal_idx,
@@ -126,6 +137,7 @@ async def whoami(p: Principal = Depends(get_current_principal)) -> WhoAmIRespons
             system_role=p.system_role,
             scopes=sorted(p.scopes),
             profile_complete=p.profile_complete,
+            terms_acceptance=terms_acceptance,
         )
     if isinstance(p, ServiceAccount):
         return WhoAmIServiceResponse(

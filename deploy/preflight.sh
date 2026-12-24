@@ -49,6 +49,22 @@ fingerprint() {
     printf '%s' "$value" | sha256sum | head -c 12
 }
 
+# The control-plane interpreter, for the checks that need its packages: an explicit
+# CP_PY, else the operator's checkout venv (this script lives in <checkout>/deploy/,
+# reachable as the operator who runs `make preflight`), else the deployed service
+# venv. Prints nothing when none is executable; a check that then cannot run says so
+# with a skip, never a pass.
+PREFLIGHT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+find_cp_python() {
+    local cand
+    for cand in \
+        "${CP_PY:-}" \
+        "$PREFLIGHT_DIR/../qiita-control-plane/.venv/bin/python" \
+        "/opt/qiita/control-plane/.venv/bin/python"; do
+        if [ -n "$cand" ] && [ -x "$cand" ]; then printf '%s' "$cand"; return; fi
+    done
+}
+
 echo "preflight: config/secret consistency"
 
 # --- Vars that must be byte-identical across the three env files -------------
@@ -113,23 +129,13 @@ if [ -r "$CP_ENV" ] && [ -r "$DP_ENV" ]; then
     else
         # Derive the public key from the CP seed and confirm it matches the DP's
         # public key. This needs `cryptography`, which ships in the CP venv — so
-        # invoke that interpreter explicitly rather than a bare `python3` that may
-        # lack it (a bare-python3 ImportError previously degraded this to a green
-        # `pass`; a check that cannot run must say so — skip, never pass). Prefer
-        # the operator's checkout venv (this script lives in <checkout>/deploy/,
-        # matching key-rotation.md's Prerequisites and reachable as the operator
-        # who runs `make preflight`), then the deployed service venv, honoring an
-        # explicit CP_PY override. The DP only checks the public key's
-        # curve-validity at boot (it never sees the CP seed), so the bucket-5 live
-        # DoGet remains the definitive gate.
-        pf_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-        cp_py=""
-        for cand in \
-            "${CP_PY:-}" \
-            "$pf_dir/../qiita-control-plane/.venv/bin/python" \
-            "/opt/qiita/control-plane/.venv/bin/python"; do
-            if [ -n "$cand" ] && [ -x "$cand" ]; then cp_py="$cand"; break; fi
-        done
+        # invoke that interpreter explicitly (find_cp_python) rather than a bare
+        # `python3` that may lack it (a bare-python3 ImportError previously degraded
+        # this to a green `pass`; a check that cannot run must say so — skip, never
+        # pass). The checkout venv matches key-rotation.md's Prerequisites. The DP
+        # only checks the public key's curve-validity at boot (it never sees the CP
+        # seed), so the bucket-5 live DoGet remains the definitive gate.
+        cp_py=$(find_cp_python)
         derived=""
         if [ -n "$cp_py" ]; then
             derived=$(printf '%s' "$cp_seed" | "$cp_py" -c '
@@ -164,6 +170,22 @@ if [ -r "$CP_ENV" ]; then
     fi
 else
     skip "login-cookie-key" "control-plane.env absent (first deploy)"
+fi
+
+# --- Terms-of-use file ships with a version line ----------------------------
+# The control plane reads its packaged terms file once at startup; one that is
+# missing, unreadable, has no version line or lacks a section keeps the CP up but
+# refuses every human request until it is fixed (qiita_control_plane.terms). This
+# checks the checkout's copy, the one the deploy ships, with the CP's own loader;
+# verify-deploy checks the deployed copy as the service account.
+terms_file="$PREFLIGHT_DIR/../qiita-control-plane/src/qiita_control_plane/terms/terms-of-use.md"
+cp_py=$(find_cp_python)
+if [ -z "$cp_py" ]; then
+    skip "terms-file" "no CP venv found (tried CP_PY, <checkout>/qiita-control-plane/.venv, /opt/qiita/control-plane/.venv; set CP_PY to override)"
+elif out=$("$cp_py" -m qiita_control_plane.terms "$terms_file" 2>&1); then
+    pass "terms-file" "$out"
+else
+    fail "terms-file" "$out"
 fi
 
 # --- Token files present + correctly permed ---------------------------------

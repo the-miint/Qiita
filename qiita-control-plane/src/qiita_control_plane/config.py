@@ -292,14 +292,15 @@ class Settings:
     # PATH_INGEST_ROOTS so a production boot without it fails fast rather
     # than admitting an arbitrary absolute path.
     path_ingest_roots: tuple[Path, ...] = ()
-    # Contact email rendered on the public landing page (`GET /`) as the
-    # destination for its "need help" mailto link. Required at boot so the
-    # landing page never ships with a placeholder; validated as a minimal
-    # `local@domain` shape since the only real test is whether mail can be
-    # delivered to it. Optional in
-    # the dataclass shape so tests that don't exercise the landing page
-    # don't have to set it; required by from_env(). The landing route is
-    # the only consumer — `None` is safe everywhere else in the codebase.
+    # The deploy's help address (CONTACT_EMAIL). Required at boot so no message
+    # ships with a placeholder; validated as a minimal `local@domain` shape since
+    # the only real test is whether mail can be delivered to it. Optional in the
+    # dataclass shape so tests that don't exercise a consumer don't have to set
+    # it; required by from_env(). Consumers: the landing page's "need help"
+    # mailto (`landing.py`), the ticket digest's footer (`notify/sweeper.py`) and
+    # its Reply-To (`notify/transport.py`), and the terms-unavailable refusal
+    # (`auth/terms_gate.py`). A new consumer reads it through
+    # `require_contact_email()`, which raises rather than render "None".
     contact_email: str | None = None
     # Short git SHA of the deployed commit, rendered in the landing-page
     # footer next to the package version. Optional everywhere: it is set
@@ -340,6 +341,13 @@ class Settings:
     notify_max_age_seconds: int = _DEFAULT_NOTIFY_MAX_AGE_SECONDS
     notify_max_attempts: int = _DEFAULT_NOTIFY_MAX_ATTEMPTS
     notify_max_rows_per_sweep: int = _DEFAULT_NOTIFY_MAX_ROWS_PER_SWEEP
+
+    def require_contact_email(self) -> str:
+        """The deploy's help address. Raises when it is unset, which `from_env`
+        refuses at boot, so a message never names "None" as the address."""
+        if self.contact_email is None:
+            raise RuntimeError("CONTACT_EMAIL is not set; it is required at boot")
+        return self.contact_email
 
     @classmethod
     def from_env(cls) -> Settings:

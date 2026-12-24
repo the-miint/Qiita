@@ -1210,6 +1210,9 @@ _IDENTIFIER_MAP_SUFFIX = ".exported-identifier.json"
 # Derived the same way, and NOT optional — see `_manifest_payload`.
 _MANIFEST_SUFFIX = ".manifest.json"
 
+# The notice for data users from Qiita's terms of use (`GET /terms`), beside the table.
+_NOTICE_SUFFIX = ".notice.txt"
+
 # What a version the manifest could not resolve reads as. Spelled once so the two places
 # that can fall back cannot disagree about the word.
 _UNKNOWN_VERSION = "unknown"
@@ -1512,8 +1515,8 @@ def _bundle_targets(
     table_path: Path, fmt: str, *, companions: tuple[_Companion, ...] = ()
 ) -> list[Path]:
     """The paths a bundle occupies, in write order — the table at exactly the name the
-    caller gave, the identifier map beside it, and each companion asked for — checked to be
-    writable and unoccupied.
+    caller gave, the identifier map, the manifest and the data-user notice beside it, and
+    each companion asked for — checked to be writable and unoccupied.
 
     Refuses a `fmt` the writers do not have, and a `table_path` whose extension names
     the OTHER format: a `.biom` holding Parquet bytes lies about itself to everyone
@@ -1542,6 +1545,7 @@ def _bundle_targets(
         table_path,
         table_path.with_name(table_path.stem + _IDENTIFIER_MAP_SUFFIX),
         table_path.with_name(table_path.stem + _MANIFEST_SUFFIX),
+        table_path.with_name(table_path.stem + _NOTICE_SUFFIX),
         *(table_path.with_name(table_path.stem + c.suffix) for c in companions),
     ]
     parent = table_path.parent
@@ -1576,11 +1580,12 @@ def _write_bundle(
     identifiers: list[dict[str, Any]],
     manifest: Callable[[list[Path]], dict[str, Any]],
     clearances: dict[str, Any],
+    notice: str,
     map_note: str = IDENTIFIER_MAP_NOTE,
 ) -> list[Path]:
     """Write the bundle — the relabeled table at `table_path`, the exported-identifier map
-    (led by `map_note`) and the manifest beside it, and one file per companion in
-    `clearances` — and return the files written.
+    (led by `map_note`), the manifest and the data-user `notice` beside it, and one file
+    per companion in `clearances` — and return the files written.
 
     `clearances` is keyed by companion name, and holding the clearance is what makes a
     member writable: each companion's COPY takes one, so a file cannot be written without
@@ -1606,7 +1611,7 @@ def _write_bundle(
         # existing target, partials included, so clearing them is what keeps a retry's
         # error about the user's files rather than ours.
         partial.unlink(missing_ok=True)
-    table_partial, map_partial, manifest_partial, *companion_partials = (
+    table_partial, map_partial, manifest_partial, notice_partial, *companion_partials = (
         partial for partial, _ in pairs
     )
 
@@ -1641,6 +1646,7 @@ def _write_bundle(
             with partial.open("w", encoding="utf-8") as handle:
                 json.dump(document, handle, indent=2, ensure_ascii=False)
                 handle.write("\n")
+        notice_partial.write_text(notice, encoding="utf-8")
         for companion, partial in zip(companions, companion_partials, strict=True):
             con.execute(companion.copy_sql(partial, clearance=clearances[companion.name]))
 
@@ -2318,9 +2324,11 @@ def _run_build(
     *,
     gate: ft.AlignmentGate | None,
     quality_gate: _QualityGate | None,
+    notice: str,
 ) -> tuple[list[Path], int]:
     """The recipe, on an open connection: discover, resolve, stage, compute, relabel,
-    write. Returns the files written and the published table's row count.
+    write. Returns the files written and the published table's row count. `notice` is
+    the data-user notice file's text, written into the bundle.
 
     **Parts.** The cohort may span pools, and each prep_sample is resolved
     (`/definition-group/resolve`) in `--alignment-idx`'s group; the prep_samples are read
@@ -2741,6 +2749,7 @@ def _run_build(
         table_path=args.output,
         fmt=args.format,
         identifiers=identifiers,
+        notice=notice,
         manifest=lambda files: _manifest_payload(
             args=args,
             gate=gate,
@@ -2835,8 +2844,11 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
             args.format,
             companions=_requested_companions(taxonomy=args.taxonomy, tree=args.tree),
         )
+        notice = _common.data_user_notice_text(_common.fetch_terms(args.base_url))
         with contextlib.closing(connect_with_miint()) as con:
-            written, rows = _run_build(args, token, con, gate=gate, quality_gate=quality_gate)
+            written, rows = _run_build(
+                args, token, con, gate=gate, quality_gate=quality_gate, notice=notice
+            )
     except _common.httpx.HTTPStatusError as exc:
         _common.print_http_status_error(exc.response)
         return 1
@@ -2874,12 +2886,13 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    # The three fixed members are named for what they are; the optional ones vary, so
+    # The four fixed members are named for what they are; the optional ones vary, so
     # they are listed rather than enumerated here.
-    table_path, map_path, manifest_path, *companions = written
+    table_path, map_path, manifest_path, notice_path, *companions = written
     print(f"wrote {rows} row(s) to {table_path} ({args.format})")
     print(f"and the map needed to read it: {map_path}")
     print(f"and the record of what produced it: {manifest_path}")
+    print(f"and the notice for data users: {notice_path}")
     for companion in companions:
         print(f"and {companion}")
     print(IDENTIFIER_MAP_NOTE)

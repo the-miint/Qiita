@@ -12,6 +12,7 @@ from qiita_common.models import (
     StudyResponse,
     TerminologyTermRef,
     Tier,
+    TraditionalKnowledgeAnswer,
 )
 
 from qiita_control_plane.ena_submission.mapping import (
@@ -115,6 +116,9 @@ def _study(*, description: str | None) -> StudyResponse:
         submission_error=None,
         extra_metadata=None,
         default_tier=Tier.MEMBER,
+        traditional_knowledge=TraditionalKnowledgeAnswer.UNANSWERED,
+        traditional_knowledge_answered_by_idx=None,
+        traditional_knowledge_answered_at=None,
         created_by_idx=1,
         created_at=stamp,
         updated_at=stamp,

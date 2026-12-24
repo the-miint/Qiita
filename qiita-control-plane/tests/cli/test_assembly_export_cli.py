@@ -16,8 +16,11 @@ import pytest
 from qiita_common.assembly_constants import BIN_QUALITY_COLUMN_NAMES
 from qiita_common.testing.flight import DoGetStream
 
+from qiita_control_plane.cli import _common
 from qiita_control_plane.cli.user import assembly as ax
 from qiita_control_plane.miint import connect_with_miint
+
+from .conftest import FAKE_TERMS
 
 _RUN = 5
 _CHUNK = 7
@@ -214,7 +217,9 @@ def test_each_genome_gets_its_contigs_once_and_whole(served, tmp_path):
         "SAMEA1_u7ctg.fasta.gz",
         "contigs.tsv",
         "genomes.tsv",
+        "notice.txt",
     ]
+    assert (tmp_path / "notice.txt").read_text() == _common.data_user_notice_text(FAKE_TERMS)
     # Longest first; 103 is in both bins and appears once in each.
     assert _fasta(tmp_path / "SAMEA1_bin.1.fasta.gz") == [
         ("SAMEA1_bin.1_1", _SEQ[102]),

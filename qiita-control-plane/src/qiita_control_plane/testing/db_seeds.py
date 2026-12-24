@@ -44,6 +44,7 @@ from qiita_common.models import NCBI_TAXONOMY_NAME as NCBI_TAXONOMY_NAME
 from qiita_control_plane.miint import connect_with_miint
 from qiita_control_plane.repositories.exported_entity import EntityKind, entity_idx_column
 from qiita_control_plane.repositories.host_filter_profile import insert_host_filter_profile
+from qiita_control_plane.terms import TermsUnavailable, load_terms, packaged_terms_file
 
 from ..repositories._sample_helpers import (
     EntityMetadataSpec,
@@ -481,8 +482,13 @@ async def seed_user_principal(
     suffix: str,
     profile_complete: bool = True,
     system_role: SystemRole = SystemRole.USER,
+    accept_terms: bool = True,
 ) -> int:
     """Insert a principal + qiita.user row; return the principal_idx.
+
+    With accept_terms=True (the default) the user has also accepted the current
+    terms of use (`record_terms_acceptance`), so the API's terms gate lets their
+    requests through; a test of the gate itself passes False.
 
     `prefix` and `suffix` form the display_name as f"{prefix}-{suffix}-{token}";
     the token defends against name collisions across re-runs. With
@@ -501,7 +507,31 @@ async def seed_user_principal(
             pidx = await _insert_user_principal(conn, name, profile_complete, system_role)
     else:
         pidx = await _insert_user_principal(pool_or_conn, name, profile_complete, system_role)
+    if accept_terms:
+        await record_terms_acceptance(pool_or_conn, pidx)
     return pidx
+
+
+def current_terms_version() -> str:
+    """The version of the packaged terms file, which the test app serves. Raises when
+    the file is unusable, since every human request would then be refused."""
+    terms = load_terms(packaged_terms_file())
+    if isinstance(terms, TermsUnavailable):
+        raise RuntimeError(f"packaged terms file unusable ({terms.cause}): {terms.detail}")
+    return terms.version
+
+
+async def record_terms_acceptance(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, principal_idx: int
+) -> None:
+    """Record that this user accepted the current terms version; a repeat is a no-op.
+    `db_teardown.delete_principal` removes the row."""
+    await pool_or_conn.execute(
+        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)"
+        " ON CONFLICT (principal_idx, version) DO NOTHING",
+        principal_idx,
+        current_terms_version(),
+    )
 
 
 async def _insert_user_principal(

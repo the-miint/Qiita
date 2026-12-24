@@ -43,6 +43,7 @@ from .health import aggregate_health
 from .landing import router as landing_router
 from .notify import build_transport, run_sweeper
 from .routes import api_router
+from .terms import load_app_terms
 
 _log = logging.getLogger(__name__)
 
@@ -87,6 +88,9 @@ async def lifespan(app: FastAPI):
     )
     app.state.pool = await get_pool(settings.database_url, max_size=pool_max_size)
     app.state.settings = settings
+    # Read once here so the outcome is logged at startup. An unusable file does not
+    # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
+    load_app_terms(app)
     # Build the OIDC verifier eagerly when AUTHROCKET_* is set.
     # AuthRocketVerifier.from_settings raises on missing env, which makes
     # a misconfigured prod boot fail fast. Tests inject their own verifier

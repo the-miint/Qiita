@@ -353,7 +353,8 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
     """Delete these principals and their user rows.
 
     Runs last in a teardown: every table the caller created referencing a
-    principal must already be gone, since those references are RESTRICT.
+    principal must already be gone, since those references are RESTRICT. A
+    user's `qiita.terms_acceptance` rows go with the user row (ON DELETE CASCADE).
     """
     named = _as_idx_list(principal_idxs)
     if not named:

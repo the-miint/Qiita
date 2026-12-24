@@ -32,12 +32,14 @@ def _detail(row) -> dict:
 
 def _make_resolver_app(postgres_pool, oidc_verifier=None):
     """Build a tiny FastAPI app whose /resolve endpoint returns the resolved
-    principal as a JSON shape useful for assertions."""
+    principal as a JSON shape useful for assertions. It depends on the resolver
+    itself, ahead of the terms gate that `get_current_principal` adds, so a first
+    OIDC login resolves here."""
     from qiita_control_plane.auth.principal import (
         HumanUser,
         Principal,
         ServiceAccount,
-        get_current_principal,
+        resolve_principal,
     )
 
     app = FastAPI()
@@ -46,7 +48,7 @@ def _make_resolver_app(postgres_pool, oidc_verifier=None):
 
     @app.get("/resolve")
     async def resolve(
-        p: Principal = Depends(get_current_principal),
+        p: Principal = Depends(resolve_principal),
     ):
         if isinstance(p, HumanUser):
             return {

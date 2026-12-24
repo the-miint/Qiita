@@ -42,6 +42,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_ACCESS_BY_PRINCIPAL,
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
+    PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
 from qiita_common.auth_constants import TokenOrigin
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
@@ -75,6 +76,8 @@ from qiita_common.models import (
     StudyAccessTierUpdate,
     StudyPatchRequest,
     Tier,
+    TraditionalKnowledgeAnswer,
+    TraditionalKnowledgeUpdate,
     WorkTicketState,
 )
 from qiita_common.models.ena_import import (
@@ -207,6 +210,7 @@ from .study import (
     _handle_study_delete,
     _handle_study_list,
 )
+from .terms import _handle_terms_accept, _handle_terms_show
 from .ticket import (
     _handle_ticket_list,
     _handle_ticket_logs,
@@ -571,6 +575,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_token_revoke_all.set_defaults(handler=_handle_token_revoke_all)
 
+    p_terms = sub.add_parser("terms", help="Qiita's terms of use")
+    p_terms_sub = p_terms.add_subparsers(dest="terms_cmd", required=True)
+    p_terms_show = p_terms_sub.add_parser(
+        "show",
+        help="Print the terms' link and version, the access-and-benefit-sharing statement"
+        " accepting them confirms, and the notice for data users (GET /terms; no token)",
+    )
+    p_terms_show.set_defaults(handler=_handle_terms_show)
+    p_terms_accept = p_terms_sub.add_parser(
+        "accept",
+        help="Accept the current terms of use, which confirms the access-and-benefit-sharing"
+        " statement in them (POST /terms/acceptance). Prints the terms' link and the"
+        " statement first; running this command is the acceptance. Qiita refuses your"
+        " other requests until you have accepted the current version",
+    )
+    p_terms_accept.set_defaults(handler=_handle_terms_accept)
+
     p_study = sub.add_parser("study", help="Study operations")
     p_study_sub = p_study.add_subparsers(dest="study_cmd", required=True)
     p_study_create = p_study_sub.add_parser(
@@ -803,6 +824,36 @@ def _build_parser() -> argparse.ArgumentParser:
         study_call_method="DELETE",
         study_call_path=access_by_principal_path,
         study_call_model=None,
+        study_call_kv_flags=(),
+    )
+
+    p_study_tk = p_study_sub.add_parser(
+        "traditional-knowledge",
+        help="The study owner's answer to whether traditional knowledge was used",
+    )
+    p_study_tk_sub = p_study_tk.add_subparsers(dest="study_tk_cmd", required=True)
+    p_study_tk_set = p_study_tk_sub.add_parser(
+        "set",
+        help="Answer whether traditional knowledge associated with the study's genetic"
+        " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
+        " A study can be deposited to ENA only once answered"
+        " (PUT /study/{S}/traditional-knowledge)",
+    )
+    _add_study_arg(p_study_tk_set)
+    p_study_tk_set.add_argument(
+        "--answer",
+        required=True,
+        choices=[
+            a.value
+            for a in TraditionalKnowledgeAnswer
+            if a is not TraditionalKnowledgeAnswer.UNANSWERED
+        ],
+    )
+    p_study_tk_set.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="PUT",
+        study_call_path=f"{PATH_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}",
+        study_call_model=TraditionalKnowledgeUpdate,
         study_call_kv_flags=(),
     )
 

@@ -18,6 +18,7 @@ from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.models.reference import Tier
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.processing import mint_processing
+from qiita_control_plane.terms import load_terms, packaged_terms_file
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -229,7 +230,11 @@ async def test_a_viewer_exports_each_runs_genomes_once(
         f"{acc}_u7ctg.fasta.gz",
         "contigs.tsv",
         "genomes.tsv",
+        "notice.txt",
     ]
+    # The notice comes from the control plane's terms file, through GET /terms.
+    packaged = load_terms(packaged_terms_file())
+    assert (p_out / "notice.txt").read_text().startswith(packaged.data_user_notice)
     # Longest first: the MAG member (5,000 bp), then the shared contig (4,500 bp).
     assert _fasta(p_out / f"{acc}_bin.1.fasta.gz") == [
         (f"{acc}_bin.1_1", seqs["mag"]),

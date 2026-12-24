@@ -28,6 +28,7 @@ from qiita_common.models.ena_import import ENA_IMPORT_BATCH_LIST_MAX_LIMIT
 from qiita_control_plane.dispatch import build_dispatch_semaphore
 from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import build_ena_import_study_semaphore
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 from qiita_control_plane.testing.db_teardown import (
     resolve_ena_study_idxs,
     teardown_ena_import_batch,
@@ -198,6 +199,7 @@ async def admin_token(postgres_pool, eib_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     eib_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -226,6 +228,7 @@ async def regular_token(postgres_pool, eib_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     eib_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -620,6 +623,7 @@ async def other_admin_pidx(postgres_pool, eib_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     eib_client._created_principals.append(pidx)
     return pidx
 

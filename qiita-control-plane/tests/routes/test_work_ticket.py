@@ -44,6 +44,7 @@ from qiita_common.models import (
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
 from qiita_control_plane.testing.db_seeds import (
+    record_terms_acceptance,
     retire_prep_sample_to_study_link,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -181,6 +182,7 @@ async def admin_token(postgres_pool, wt_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -216,6 +218,7 @@ async def regular_token(postgres_pool, wt_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -2771,6 +2774,7 @@ async def _seed_wet_lab_admin_token(postgres_pool, wt_client) -> tuple[str, int]
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,

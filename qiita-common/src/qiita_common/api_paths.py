@@ -852,6 +852,19 @@ URL_AUTH_CLI_EXCHANGE = f"{URL_AUTH_PREFIX}{PATH_AUTH_CLI_EXCHANGE}"
 
 
 # =============================================================================
+# /terms — the terms of use (anonymous read) and the caller's acceptance
+# =============================================================================
+
+PATH_TERMS_PREFIX = "/terms"
+PATH_TERMS_ROOT = ""  # GET against the prefix itself
+PATH_TERMS_ACCEPTANCE = "/acceptance"
+
+URL_TERMS_PREFIX = f"{API_PREFIX}{PATH_TERMS_PREFIX}"
+URL_TERMS = f"{URL_TERMS_PREFIX}{PATH_TERMS_ROOT}"
+URL_TERMS_ACCEPTANCE = f"{URL_TERMS_PREFIX}{PATH_TERMS_ACCEPTANCE}"
+
+
+# =============================================================================
 # /admin/* — service-account mint, principal lifecycle, audit feed
 # =============================================================================
 
@@ -931,12 +944,15 @@ PATH_STUDY_LOOKUP = "/lookup"
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
 PATH_STUDY_ACCESS_BY_PRINCIPAL = "/{study_idx}/access/{principal_idx}"
+# The owner's traditional-knowledge answer (PUT).
+PATH_STUDY_TRADITIONAL_KNOWLEDGE = "/{study_idx}/traditional-knowledge"
 
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
+URL_STUDY_TRADITIONAL_KNOWLEDGE = f"{URL_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}"
 
 
 # =============================================================================

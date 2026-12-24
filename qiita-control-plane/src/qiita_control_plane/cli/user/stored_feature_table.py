@@ -131,8 +131,11 @@ def _decoded(table):
     )
 
 
-def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[str, int]]:
-    """Fetch the cohort's table and write the bundle."""
+def _build(
+    args: argparse.Namespace, token: str, con, *, notice: str
+) -> tuple[list[Path], dict[str, int]]:
+    """Fetch the cohort's table and write the bundle, `notice` (the data-user notice
+    file's text) included."""
     body, content_type = _common.fetch_binary(
         args.base_url,
         token,
@@ -283,6 +286,7 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
         identifiers=identifiers,
         manifest=manifest,
         clearances=clearances,
+        notice=notice,
         map_note=MAP_NOTE,
     )
     return written, sizes
@@ -315,8 +319,9 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
             *(("taxonomy",) if args.taxonomy else ()),
         )
         _bundle_targets(args.output, args.format, companions=_companions(*companions))
+        notice = _common.data_user_notice_text(_common.fetch_terms(args.base_url))
         with contextlib.closing(connect_with_miint()) as con:
-            written, sizes = _build(args, token, con)
+            written, sizes = _build(args, token, con, notice=notice)
     except ValidationError as exc:
         _common.print_validation_error(exc)
         return 1
@@ -333,13 +338,14 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    table_path, map_path, manifest_path, *companions = written
+    table_path, map_path, manifest_path, notice_path, *companions = written
     print(
         f"wrote {sizes['samples']} column(s) x {sizes['features']} feature(s),"
         f" {sizes['observations']} observation(s), to {table_path} ({args.format})"
     )
     print(f"and the map needed to read it: {map_path}")
     print(f"and the record of what produced it: {manifest_path}")
+    print(f"and the notice for data users: {notice_path}")
     for path in companions:
         name = next(c.name for c in _companions(*_CARRIES) if path.name.endswith(c.suffix))
         print(f"and each feature's {_CARRIES[name]}: {path}")

@@ -72,6 +72,14 @@ qiita login
 This opens your browser to log in, then writes your access token to
 `~/.qiita/token`, readable only by you. Later commands pick it up from there.
 
+The first time you log in, and again whenever Qiita's terms of use change, it
+prints the link to the terms and ENA's access-and-benefit-sharing statement, and
+asks you to accept them; accepting the terms confirms the statement. Until you
+accept, Qiita refuses your other commands with a `403` that names
+`qiita terms accept`, which you can run at any time instead of answering the
+prompt. `qiita terms show` prints the link, the statement and the notice for
+people who use data from Qiita.
+
 It needs a browser **and** the `qiita` command on the same machine, so it cannot
 finish over SSH, on a cluster login node, or in CI — a browser on your laptop
 would send the token back to your laptop, not to the machine you are typing on.
@@ -85,7 +93,8 @@ below assume you have set it.
 
 Tokens expire, and are revocable. If a command that worked yesterday comes back
 `401`, that is what happened: run `qiita login` again (or re-copy the token, if
-you are working from a remote machine).
+you are working from a remote machine). A `403` naming `qiita terms accept` means
+the terms changed since you accepted them: run that command.
 
 ## 1. Fill in your profile (once)
 
@@ -165,6 +174,17 @@ qiita study access list --study-export-id "$STUDY_EXPORT_ID"
 sequenced_samples in the study needs `admin`. `qiita study access set-tier` and `revoke` take
 the `--principal-idx` that `list` shows. Who can change which rows is in
 [`auth.md`](../auth.md) under *Study access*.
+
+As the study's owner, say whether traditional knowledge associated with its
+genetic resources was used (CBD Decision 16/2, paragraph 10(c)). A study can be
+deposited to ENA only once this is answered; only you, the owner, can answer it,
+and you can change the answer later:
+
+```bash
+qiita study traditional-knowledge set --study-export-id "$STUDY_EXPORT_ID" --answer not_used
+```
+
+`--answer` is `used` or `not_used`.
 
 ## 3. Create the biosamples
 
@@ -860,6 +880,9 @@ export QIITA_CONTROL_PLANE_URL=https://qiita-miint.ucsd.edu/
 export QIITA_TOKEN='<paste the token string>'
 qiita whoami          # no login needed here
 ```
+
+If you have not accepted the terms of use yet (`whoami` shows
+`"terms_acceptance": "not_accepted"`), run `qiita terms accept` on either machine.
 
 The token is what identifies you, whatever Unix account you are using — so
 `sudo -u qiita env QIITA_TOKEN=… qiita …` still acts as you.

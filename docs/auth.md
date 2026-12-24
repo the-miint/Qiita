@@ -82,6 +82,16 @@ A user's token is `cli` and a service account's is `service`; no route mints a `
 
 Append-only audit log. BEFORE UPDATE and BEFORE DELETE triggers raise on any mutation attempt — the only legal write is INSERT. `event_type` is a discriminator string (no ENUM, so new values can be added without a migration). `principal_idx` and `actor_principal_idx` (admin-on-behalf-of) both FK to `principal(idx)`; `detail JSONB` carries event-specific context.
 
+### `terms_acceptance`
+
+One row per (user, terms-of-use version) the user accepted: `principal_idx`
+(FK to `qiita.user`, ON DELETE CASCADE), `version` (the terms file's version
+line), `accepted_at`; primary key `(principal_idx, version)`. Accepting the
+terms also confirms ENA's access-and-benefit-sharing statement, a section of the
+same file, so one row records both. Written by `POST /api/v1/terms/acceptance`
+together with a `terms_accept` `auth_event` (`detail.version`); read on every
+human request by the terms gate ([Terms of use](#terms-of-use)).
+
 ### Reuse of `qiita.set_updated_at()`
 
 `qiita.user.updated_at` is maintained by the shared `qiita.set_updated_at()` trigger function defined in `20260423000001_studies.sql`, attached as `user_set_updated_at`.
@@ -123,6 +133,8 @@ class Anonymous(Principal):       # no Authorization header
 
 The resolver returns `503` if a JWT-shaped bearer arrives but the OIDC verifier is not configured (e.g., `AUTHROCKET_*` env vars missing in dev). This is the fail-fast point referenced in the OIDC section above.
 
+`get_current_principal` passes a resolved `HumanUser` through the terms gate before returning it ([Terms of use](#terms-of-use)); `resolve_principal` is the resolver on its own.
+
 ### First-login (OIDC), races, and email drift
 
 On a JWT for a previously-unseen `(iss, sub)`, the resolver creates a `principal` row, a `qiita.user` row, and a `qiita.user_identity(iss, sub) → principal_idx` row in one transaction, then writes an `oidc_create_principal` audit event. Two race outcomes are handled:
@@ -134,6 +146,42 @@ On a JWT for a previously-unseen `(iss, sub)`, the resolver creates a `principal
 ### Disabled / retired
 
 The resolver refuses to construct a `HumanUser` / `ServiceAccount` for a principal where `disabled=true` OR `retired=true` — both paths (token verify and OIDC upsert) check this. `verify_api_token` already filters tokens by these flags at the SQL level; the OIDC path checks at upsert / re-read time. There is no bypass.
+
+## Terms of use
+
+The terms of use live in one file, shipped as control-plane package data
+(`qiita_control_plane/terms/terms-of-use.md`): a version line on its first line,
+then three marked sections — the terms, ENA's access-and-benefit-sharing (ABS)
+statement, and the notice for data users. The control plane reads it once at
+startup (`qiita_control_plane.terms`), so a wording edit reaches users with the
+deploy and restart that ship it; a new version line asks every user to accept
+again. `make preflight` and `make verify-deploy` check the file
+([`runbooks/redeploy.md`](runbooks/redeploy.md)).
+
+**Acceptance.** A human accepts the current version, which also confirms the ABS
+statement, through `POST /api/v1/terms/acceptance` (CLI: `qiita terms accept`, or
+the prompt after `qiita login` / `qiita-admin login`). `whoami` reports
+`terms_acceptance`: `accepted`, `not_accepted`, or `terms_unavailable`.
+
+**The gate.** Until a human has accepted the current version, every route that
+resolves a principal answers them 403 with a detail naming `qiita terms accept`
+(403, not 401, so the CLI's advice for a 401 to log in again does not loop),
+admins included. The exceptions are listed in `auth.terms_gate`
+(`TERMS_ROUTE_EXCEPTIONS`, `TERMS_ROUTES_WITHOUT_PRINCIPAL`): whoami, the
+acceptance route and token revocation answer as the caller; the anonymous-OK
+reads (references, prep protocols, missing-value reasons, global-field terms)
+answer as an anonymous caller; and the terms read, `POST /auth/pat` and the
+sign-in routes resolve no principal at all. A token `POST /auth/pat` mints before
+acceptance is refused like any other until the user accepts. Service accounts are
+never asked, and work that does not go through a user's own request — running
+tickets, follow-ons the runner submits, the ticket digest — is not gated.
+A route-coverage test (`tests/auth/test_terms_route_coverage.py`) fails on a
+route that neither refuses nor is listed.
+
+**Terms unavailable.** If the file is missing, unreadable, has no version line or
+lacks a section, the control plane still starts and logs the cause and the path.
+Every route the gate covers then refuses every human with a detail giving
+`CONTACT_EMAIL`, and the two terms routes answer 503.
 
 ## API tokens
 
@@ -345,7 +393,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/v1/auth/whoami` | GET | Public. Returns `{kind: anonymous}` for unauthenticated callers; otherwise the resolved principal's profile / scopes. |
+| `/api/v1/auth/whoami` | GET | Public. Returns `{kind: anonymous}` for unauthenticated callers; otherwise the resolved principal's profile / scopes, and for a human `terms_acceptance` (`accepted`, `not_accepted`, `terms_unavailable`). Answers a human who has not accepted the terms as themselves. |
 | `/api/v1/auth/pat` | POST | **Requires a fresh OIDC JWT** — the `auth_time` claim must be present, ≥ now − `AUTHROCKET_PAT_MAX_AUTH_AGE_SECONDS`, and ≤ now + `AUTHROCKET_JWT_LEEWAY_SECONDS` (the upper bound rejects forward IdP clock skew, the lower bound enforces interactive freshness). PAT-via-PAT (`Bearer qk_...`) is rejected. Body: `{label, scopes?, ttl_days?}`. Returns plaintext + metadata exactly once. |
 | `/api/v1/auth/token` | GET | Lists the caller's own tokens: `token_idx`, `label`, `scopes`, `origin`, `expires_at`, `revoked_at`, `last_used_at`, `created_at`. Metadata only — no plaintext, no hash. Requires `self:token` scope. |
 | `/api/v1/auth/token/revoke-all?origin=O` | POST | Revokes every active token of the caller's whose `origin` is `O` (`cli`, `browser` or `service`), with one `token_revoke` event each (`reason: self_bulk`), and returns `{revoked_token_idxs, already_revoked_count}` (the count covers the same origin). `origin` is required: without it the route answers 422 and revokes nothing. `origin=cli` revokes the token that sends the request too. Requires `self:token`. |
@@ -358,6 +406,13 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 - `ttl_days` defaults to `QIITA_TOKEN_DEFAULT_TTL_DAYS` (90). Pydantic enforces `0 < ttl_days <= 365`.
 - Profile must be complete. Otherwise: 422 with flat body `{detail: "profile incomplete", reason: "profile_incomplete", missing_fields: [...]}`.
 - Mint emits a `token_mint` audit event with `token_idx`, `scopes`, `kind`, `origin` — never plaintext.
+
+### Terms
+
+| Route | Method | Notes |
+|---|---|---|
+| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, abs_statement, data_user_notice}`, from the terms file; `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the web page that renders it. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
+| `/api/v1/terms/acceptance` | POST | Body `{version}`: the version the caller was shown. Records the caller's acceptance with a `terms_accept` event; a repeat for an accepted version answers the first acceptance and writes nothing. 409 when `version` is not the current one; 503 while the terms are unavailable. Humans only (`require_human`); no scope. |
 
 ### Admin (system_admin only)
 
@@ -411,6 +466,20 @@ caller's `caller_tier`, `access_via` (`owner` / `grant` / `public` / `role`) and
 `record_view`; a row whose `record_view` is `public` carries no `study_idx` or
 `updated_at`. A page can come back shorter than `limit` with a cursor when many
 candidates were filtered out; follow the cursor.
+
+### Traditional knowledge
+
+`PUT /api/v1/study/{study_idx}/traditional-knowledge` with body `{answer}`
+records the study owner's answer to whether traditional knowledge associated
+with the study's genetic resources was used (CBD Decision 16/2, paragraph
+10(c)): `used` or `not_used`. `unanswered` is the default and is refused (422):
+once answered, a study stays answered, though the owner can change the answer.
+The study's owner only, under `study:write`: a grant on the study or a bypass
+role does not admit anyone else (403). Each write records who answered and when
+and bumps `updated_at`, so the answer carries a new `ETag`. The full study
+record carries the three columns. An ENA deposit is to be refused while the
+study is unanswered; no deposit route exists yet. CLI: `qiita study
+traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)
 
@@ -554,7 +623,7 @@ Installed as the `qiita-admin` console script via `qiita-control-plane`'s pyproj
 | `principal set-role --email X --role Y --reason R` | HTTP | Resolves the email via `POST /api/v1/admin/principal/lookup-by-email`, then calls `PATCH /api/v1/admin/principal/{idx}/system-role`, so the change is audited with its reason (which must not be blank). Refuses a disabled or retired user, and sends nothing when the user already holds the role. Requires a PAT carrying `admin:user`. `--help` says when the change reaches the user's existing tokens and that it revokes the user's browser tokens. Prefer this over `set-system-role` once a `system_admin` exists. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. PAT read from `QIITA_TOKEN` env or `~/.qiita/token` (mode 0600 expected). |
 | `token revoke-all --principal-idx N [--origin O]` | HTTP | Calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`, with `?origin=O` when `--origin` is given; without it, every token of the principal is revoked. `cli` covers the tokens `qiita login` / `qiita-admin login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`; `browser` covers browser sessions (the token the web sign-in page shows to save is a `cli` token, not one of these); `service` covers a service account's tokens. |
-| `login` | HTTP | Drives the LoginRocket Web flow end-to-end. Spawns a localhost loopback HTTP server, opens the browser to `/api/v1/auth/login?cli=1&port=N`, captures the one-time code from the redirect, exchanges it at `/api/v1/auth/cli-exchange`, and writes the PAT to `--token-file` (default `~/.qiita/token`, mode 0600). On timeout or error, prints an actionable message and exits non-zero. |
+| `login` | HTTP | Drives the LoginRocket Web flow end-to-end. Spawns a localhost loopback HTTP server, opens the browser to `/api/v1/auth/login?cli=1&port=N`, captures the one-time code from the redirect, exchanges it at `/api/v1/auth/cli-exchange`, and writes the PAT to `--token-file` (default `~/.qiita/token`, mode 0600). On timeout or error, prints an actionable message and exits non-zero. Then offers the terms of use as `qiita login` does. |
 | `actions sync [--workflows-dir DIR]` | direct DB | Loads every action YAML under `--workflows-dir` (default `./workflows`) and upserts the YAML-authoritative columns into `qiita.action` in one transaction. Idempotent — re-runs converge to YAML state without touching operational columns (`enabled` / `first_seen_at` / `disabled_*`). Reads `DATABASE_URL` from env. |
 | `ticket force-fail --idx N --reason R --stage S [--step-name …]` | direct DB | Transitions a non-terminal `work_ticket` to `state=failed` with captured `failure_type` (`permanent`) / `failure_stage` / `failure_step_name` / `failure_reason`. Mirrors the schema CHECK (`--step-name` required iff `--stage=step_run`); refuses already-terminal tickets. Replaces the hand-written `UPDATE qiita.work_ticket` recovery pattern. Reads `DATABASE_URL` from env. |
 | `ticket cancel [IDX …] [--action-id A [--sequencing-run-idx R \| --sequenced-pool-idx P]]` | HTTP | Calls `POST /api/v1/work-ticket/cancel` (`work_ticket:cancel`, system_admin). Sets each named ticket that is pending, queued, processing or failed to `cancelled` (a failed one loses its `failure_*` columns, which the control plane logs), then scancels every SLURM job of each named ticket whatever its state. `--action-id` selects that action's pending, queued and processing tickets, never failed ones. A cancelled ticket can be run again with `qiita ticket run`. Each cancel marks the ticket (`reap_pending_since`, `reap_note`) before its scancel; `/run` and `rerun-block` refuse the ticket (409, `reap_pending`) until a reap succeeds. A failed or interrupted reap leaves the mark; running this command again on the ticket reaps it again, and a clean reap clears the mark whether the ticket was named by idx or selected by `--action-id`. `GET /api/v1/work-ticket/{idx}` and `GET /api/v1/work-ticket` return `reap_pending_since` to every caller who may read the ticket, and `reap_note` (the in-flight marker or the reap's error text) to a system_admin only (None otherwise); `/run`'s 409 names the error for a system_admin only. |
@@ -583,8 +652,10 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 
 | Subcommand | Path | Notes |
 |---|---|---|
-| `login` | HTTP | Same LoginRocket loopback flow as `qiita-admin login`; defaults to writing the PAT to `~/.qiita/token`. |
+| `login` | HTTP | Same LoginRocket loopback flow as `qiita-admin login`; defaults to writing the PAT to `~/.qiita/token`. Then, for a user who has not accepted the current terms of use, prints the terms' link and the ABS statement and asks to accept them; on a non-interactive stdin it prints `qiita terms accept` instead of asking. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. |
+| `terms show` | HTTP | Calls `GET /api/v1/terms` without a token and prints it. |
+| `terms accept` | HTTP | Calls `GET /api/v1/terms`, prints the terms' link and the ABS statement, then `POST /api/v1/terms/acceptance` with that version. Running it is the acceptance. |
 | `token revoke-all --origin O` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?origin=O`, `O` being `cli` or `browser` (a user holds no `service` token). `--origin cli` revokes the tokens `qiita login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`, the one the command uses included, so run `qiita login` afterwards. `--origin browser` revokes your browser sessions, signing you out of every browser; the token the web sign-in page shows to save is a `cli` token, not one of these. `--origin` is required. |
 | `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
@@ -593,6 +664,7 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 | `study access grant (--study-export-id X \| --study-idx S) --email E --tier T` | HTTP | Calls `POST /api/v1/study/{S}/access`. `--tier` is `viewer`, `member` or `admin`. |
 | `study access set-tier (--study-export-id X \| --study-idx S) --principal-idx P --tier T` | HTTP | Calls `PATCH /api/v1/study/{S}/access/{P}`. |
 | `study access revoke (--study-export-id X \| --study-idx S) --principal-idx P` | HTTP | Calls `DELETE /api/v1/study/{S}/access/{P}`; prints the removed row. |
+| `study traditional-knowledge set (--study-export-id X \| --study-idx S) --answer used\|not_used` | HTTP | Calls `PUT /api/v1/study/{S}/traditional-knowledge`. The study's owner only. |
 | `study delete (--study-export-id X \| --study-idx S) [--force]` | HTTP | Calls `DELETE /api/v1/study/{S}` (see the Admin table), with `force=true` under `--force`, and prints what it removed, or the server's refusal. system_admin only. |
 | `biosample retire --biosample-idx B --reason R` / `biosample un-retire --biosample-idx B` | HTTP | Calls `PATCH /api/v1/admin/biosample/{B}/retired` (see the Admin table) with `retired` true or false, and prints `{biosample_idx, retired}`, or the server's refusal. system_admin only; a credentialed API call, so it lives here. |
 | `reference load --fasta F --data-plane-url U --name … --version … [--resume] [--taxonomy/--tree/--jplace/--genome-map …] [--no-watch]` | HTTP | Uploads FASTA + optional inputs (Arrow `do_put` to the data plane) and submits the reference-add work-ticket, then watches it to terminal. Needs `reference:write` (wet_lab_admin tier) plus `ticket:doput`, not `admin:*` — a credentialed API call, so it lives here rather than in `qiita-admin`. |
@@ -607,9 +679,9 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 | `reference derivation --reference NAME VERSION` | HTTP | Calls `GET /reference/{idx}/derivation` — the source of a derived reference and what it holds: the flagged contigs a host derivation excluded, or how many genomes a genome subset kept. |
 | `host-filter-profile list [--platform P]` / `history --profile-idx N` | HTTP | Calls `GET /host-filter-profile` / `GET /host-filter-profile/{N}/change`. |
 | `reference export --reference NAME VERSION --genome-idx M [--genome-idx …] [--format fasta\|parquet] --output-dir D --data-plane-url U` | HTTP + Flight | Export one or more genomes' sequences to `<name>_<version>.<genome_idx>.{fasta.gz\|parquet}`, with `%` and `_` in the name written `%25` and `%5F`. Resolves each genome's members (`GET …/genome/{idx}/member`), mints a chunk DoGet ticket (`POST …/ticket/doget`), and streams the bytes over Flight — FASTA reassembled via miint's `FORMAT FASTA` writer with accession headers, or the raw `reference_sequence_chunks` rows as Parquet. Needs only `reference:read` — the member route requires it, and the DoGet ticket route accepts it (any-of with the service-only `ticket:doget`), since reference sequences are public reference data. A shared plasmid is exported for each of its genomes. |
-| `assembly export --processing-idx N (--prep-sample-idx P \| --sequenced-pool-idx P \| --study-idx S) [--kind LCG\|MAG\|UNBINNED …] [--min-bp/--max-bp B] [--min-completeness/--max-contamination PCT] --output-dir D --data-plane-url U` | HTTP + Flight | One gzipped FASTA per genome, `<biosample accession>_<bin_id>.fasta.gz`, plus `genomes.tsv` and `contigs.tsv`; no internal identifier in any of them. Walks `GET /assembly/{N}/prep-sample`, then per sample the membership Parquet and three run mints (`assembled_sequence`, `bin_quality`, `assembled_sequence_chunks`). Refuses, writing nothing, on a `pending`/`invalidated` prep_sample, a prep_sample whose biosample has no accession, a name repeated in one export, membership and stream disagreeing, or a record whose reassembled length differs from `sequence_length_bp`. Default kinds LCG and MAG. |
-| `feature-table build … [--include-deprecated] [--include-deprecated-upstream]` | HTTP + Flight | `--include-deprecated` reads a deprecated `--alignment-idx` or `--denovo-alignment-idx` alone (refused without it) and passes `include_deprecated` to the cohort listing, the cohort DoGet and the identifier and processing mints; the manifest marks each part read this way `deprecated`, and records what that read left out (every prep_sample it does not resolve processed, for any reason but `no_run` / `no_data`) by the biosample's accession and `QB<n>` handle, both null when the caller may not read the biosample (`table.left_out`, `table.denovo.left_out`; one `table.left_out` list, each entry named by `export_id` or, without one, by those biosample handles, which two prep_samples of one biosample can share). It also reads a de novo arm whose assembly run is deprecated. `--include-deprecated-upstream` reads an active alignment whose mask or assembly run is deprecated and passes `include_deprecated_upstream` to the resolve and every route above; the manifest part names each deprecated upstream (`deprecated_upstreams`: kind, `params_hash`, reason), as it does for one an exact `--include-deprecated` read reads; over the default cohort, the prep_samples the cohort listing leaves out under it (a withdrawn mask run) are recorded in `table.left_out`. `--as-of-event TOKEN` sends `as_of_event` to the routes it resolves through; its output records `decisions`. |
-| `feature-table select --method M [--value V] [--parameter KEY=VALUE …] (--study V \| --biosample V [V …]) [--key K] [--taxonomy NAME VERSION [--classified-only]] --output F [--format biom\|parquet]` | HTTP | Writes a feature table of stored values from `/feature-table` above, with `feature-table build`'s writer: the table (columns by QM, rows by exported-feature handle), the identifier map (each column's QM and biosample), a manifest naming the method, the value and its unit (`value_unit`: `count`, or `percent` for sylph's abundances), its runs' shared settings and the cohort by QM, and, for a method whose features are sequences (amplicon), `<stem>.sequences.parquet` mapping each handle to its sequence and md5; `--value` names which value a method storing more than one carries (`sylph-profile`: `taxonomic_abundance` or `sequence_abundance`); a reference setting (`sortmerna_reference`, `sylph_reference`) is given as `--parameter sylph_reference='{"name": …, "version": …}'`, and the manifest names it the same way; with `--taxonomy`, `<stem>.taxonomy.parquet` with each feature's lineage and the reference recorded in the manifest; `--classified-only` then keeps only the features that the named reference classifies, in the table, its sequences and its lineage, narrowed on the caller's machine from the table it downloaded (the identifier map still names every column), and records how many features it dropped; it refuses when the reference classifies none of them. Refuses, writing nothing, on a name already occupied, a table feature with no sequence, an answer for another method, or an answer whose sequence column does not match its method. |
+| `assembly export --processing-idx N (--prep-sample-idx P \| --sequenced-pool-idx P \| --study-idx S) [--kind LCG\|MAG\|UNBINNED …] [--min-bp/--max-bp B] [--min-completeness/--max-contamination PCT] --output-dir D --data-plane-url U` | HTTP + Flight | One gzipped FASTA per genome, `<biosample accession>_<bin_id>.fasta.gz`, plus `genomes.tsv` and `contigs.tsv`; no internal identifier in any of them. Walks `GET /assembly/{N}/prep-sample`, then per sample the membership Parquet and three run mints (`assembled_sequence`, `bin_quality`, `assembled_sequence_chunks`). Refuses, writing nothing, on a `pending`/`invalidated` prep_sample, a prep_sample whose biosample has no accession, a name repeated in one export, membership and stream disagreeing, or a record whose reassembled length differs from `sequence_length_bp`. Default kinds LCG and MAG. Writes `notice.txt` beside them: the notice for data users from `GET /api/v1/terms`. |
+| `feature-table build … [--include-deprecated] [--include-deprecated-upstream]` | HTTP + Flight | The bundle carries `<stem>.notice.txt` beside the table: the notice for data users from `GET /api/v1/terms`. `--include-deprecated` reads a deprecated `--alignment-idx` or `--denovo-alignment-idx` alone (refused without it) and passes `include_deprecated` to the cohort listing, the cohort DoGet and the identifier and processing mints; the manifest marks each part read this way `deprecated`, and records what that read left out (every prep_sample it does not resolve processed, for any reason but `no_run` / `no_data`) by the biosample's accession and `QB<n>` handle, both null when the caller may not read the biosample (`table.left_out`, `table.denovo.left_out`; one `table.left_out` list, each entry named by `export_id` or, without one, by those biosample handles, which two prep_samples of one biosample can share). It also reads a de novo arm whose assembly run is deprecated. `--include-deprecated-upstream` reads an active alignment whose mask or assembly run is deprecated and passes `include_deprecated_upstream` to the resolve and every route above; the manifest part names each deprecated upstream (`deprecated_upstreams`: kind, `params_hash`, reason), as it does for one an exact `--include-deprecated` read reads; over the default cohort, the prep_samples the cohort listing leaves out under it (a withdrawn mask run) are recorded in `table.left_out`. `--as-of-event TOKEN` sends `as_of_event` to the routes it resolves through; its output records `decisions`. |
+| `feature-table select --method M [--value V] [--parameter KEY=VALUE …] (--study V \| --biosample V [V …]) [--key K] [--taxonomy NAME VERSION [--classified-only]] --output F [--format biom\|parquet]` | HTTP | Writes a feature table of stored values from `/feature-table` above, with `feature-table build`'s writer: the table (columns by QM, rows by exported-feature handle), the identifier map (each column's QM and biosample), a manifest naming the method, the value and its unit (`value_unit`: `count`, or `percent` for sylph's abundances), its runs' shared settings and the cohort by QM, and, for a method whose features are sequences (amplicon), `<stem>.sequences.parquet` mapping each handle to its sequence and md5; `--value` names which value a method storing more than one carries (`sylph-profile`: `taxonomic_abundance` or `sequence_abundance`); a reference setting (`sortmerna_reference`, `sylph_reference`) is given as `--parameter sylph_reference='{"name": …, "version": …}'`, and the manifest names it the same way; with `--taxonomy`, `<stem>.taxonomy.parquet` with each feature's lineage and the reference recorded in the manifest; `--classified-only` then keeps only the features that the named reference classifies, in the table, its sequences and its lineage, narrowed on the caller's machine from the table it downloaded (the identifier map still names every column), and records how many features it dropped; it refuses when the reference classifies none of them. Writes `<stem>.notice.txt` beside the table too: the notice for data users from `GET /api/v1/terms`. Refuses, writing nothing, on a name already occupied, a table feature with no sequence, an answer for another method, or an answer whose sequence column does not match its method. |
 | `mask syndna-read-count --mask-idx M (--study-idx S \| --sequenced-pool-idx P \| --prep-sample-idx N …) --output F [--format biom\|parquet] [--prefix-pool] --data-plane-url U [--feature-names species\|accession] [--include-deprecated]` | HTTP + Flight (Flight for `species`, the default) | Calls `GET /mask-definition/{M}/syndna-read-count` and writes `(sample_id, feature_id, value)` as BIOM (default; zero cells omitted) or Parquet. Each prep_sample's `sample_id` is its biosample accession, or `<sequenced_pool_idx>_<accession>` under `--prefix-pool`; inserts by the reference taxonomy's `species` over a reference DoGet (default), or by the recorded FASTA header with `--feature-names accession`. Lists on stderr the prep_samples the route left out. Writes `<F>.metadata.json` beside the table (BIOM cannot carry sample metadata): each sample_id's accession and mask handle (`QP<n>`), the left-out prep_samples by accession with state and reason, and `deprecated`; the Parquet also has a `mask_export_processing_id` column. `--include-deprecated` reads a deprecated `M`'s own counts (refused without it) and says so on stderr. Refuses, writing nothing, on a prep_sample with no accession, a name two prep_samples would share, an insert with no name, or an existing `--output` or sidecar. `--as-of-event TOKEN` sends `as_of_event` to the routes it resolves through; its output records `decisions`. |
 | `mask export --mask-idx M (--study QS<n> \| --biosample QB<n> … \| --run ID) [--format parquet\|fastq] --output-dir DIR --data-plane-url U [--allow-partial] [--adopt-unrecorded] [--include-deprecated] [--as-of-event TOKEN] [--compress] [--retry-seconds S]` | HTTP + Flight | First refuses a `DIR` holding an export file that its manifest does not record, unless `--adopt-unrecorded` (which rewrites and records each such file that this export writes), before the roster is read, so nothing is minted. Then calls `GET /read-masked/export` with the names given (they intersect; at least one) and exits 1, before any ticket or file, naming each name the roster reports `missing`. A prep_sample the roster leaves out, or whose ticket is refused (409) partway through the export, is listed on stderr as `QL<n> (QB<n>, <accession>)` (the accession omitted when it cannot name a file), with the reason. Exits 1 when any prep_sample is left out unless `--allow-partial`, and, either way, when none is exported or found up to date; the files written are kept and recorded. Per prep_sample in the roster's `samples` it mints a just-in-time ticket by its `QM` (`POST /read-masked/export/ticket`) and streams its `read_masked` rows from the data plane straight to disk: a pyarrow `ParquetWriter` for parquet, a local DuckDB+miint `COPY` for fastq. Each prep_sample's reads go to `<biosample_accession>.<QM…>` + `.parquet`, or `.fastq.gz` (single-end) / `.R1.fastq.gz` + `.R2.fastq.gz` (paired), each written atomically at mode 0600, and are recorded in `DIR/masked-read-export.manifest.json` (file name → `export_id`, `export_prep_sample_id`, `biosample_accession`, `export_processing_id`, `decisions`, and `"deprecated": true` under `--include-deprecated`), merged under a lock on `DIR`. Refuses, before any ticket: a recorded fastq target that exists; a file recorded under another mask's handle. A recorded parquet whose row count matches the data plane's is skipped. A prep_sample whose export fails because a service is unreachable is exported again from the start, for up to `--retry-seconds` (default 3900). `--compress` asks the data plane for a zstd stream ([flight.md](architecture/flight.md)). Needs a token carrying `read_masked:export`, which every human role holds, and, for fastq, miint on the client host. |
 

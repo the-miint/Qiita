@@ -305,6 +305,9 @@ class AuthEventType(StrEnum):
     STUDY_ACCESS_GRANT = "study_access_grant"
     STUDY_ACCESS_TIER_CHANGE = "study_access_tier_change"
     STUDY_ACCESS_REVOKE = "study_access_revoke"
+    # POST /terms/acceptance recorded a first acceptance of a terms version
+    # (routes/terms.py). detail carries the version.
+    TERMS_ACCEPT = "terms_accept"
 
 
 # The system principal occupies idx=1 in `qiita.principal`, seeded with
@@ -313,6 +316,11 @@ class AuthEventType(StrEnum):
 # forbidden from being disabled, retired, or having its role changed (CHECK
 # and route guards).
 SYSTEM_PRINCIPAL_IDX = 1
+
+
+# The user-CLI command that accepts the terms of use. The API's refusal of a human
+# who has not accepted names it, and the CLI prints it.
+TERMS_ACCEPT_COMMAND = "qiita terms accept"
 
 
 # REST API path prefix. The control plane mounts every route under this prefix

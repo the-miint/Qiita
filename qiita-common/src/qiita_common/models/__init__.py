@@ -503,6 +503,8 @@ from qiita_common.models.study import (
     StudyResponse,
     StudySummary,
     StudySummaryListResponse,
+    TraditionalKnowledgeAnswer,
+    TraditionalKnowledgeUpdate,
     check_legacy_idx,
 )
 from qiita_common.models.terminology import (
@@ -517,6 +519,12 @@ from qiita_common.models.terminology import (
     TerminologyTermObsoletionKind,
     TerminologyTermResponse,
     TerminologyVersion,
+)
+from qiita_common.models.terms import (
+    TermsAcceptanceRequest,
+    TermsAcceptanceResponse,
+    TermsAcceptanceState,
+    TermsResponse,
 )
 from qiita_common.models.upload import (
     SHA256_HEX_PATTERN,
@@ -947,6 +955,12 @@ __all__ = [
     "StudyRecordView",
     "StudySummary",
     "StudySummaryListResponse",
+    "TermsAcceptanceRequest",
+    "TermsAcceptanceResponse",
+    "TermsAcceptanceState",
+    "TermsResponse",
+    "TraditionalKnowledgeAnswer",
+    "TraditionalKnowledgeUpdate",
     "StudyAccessGrant",
     "StudyAccessResponse",
     "StudyAccessTierUpdate",

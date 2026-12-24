@@ -30,7 +30,7 @@ from qiita_common.auth_constants import (
     TokenRevokeReason,
 )
 
-from qiita_control_plane.testing.db_seeds import seed_service_principal
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 
 pytestmark = pytest.mark.db
 
@@ -172,12 +172,14 @@ async def _seed_user(
             pidx,
             email,
         )
+        await record_terms_acceptance(postgres_pool, pidx)
     else:
         await postgres_pool.execute(
             "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
             pidx,
             email,
         )
+        await record_terms_acceptance(postgres_pool, pidx)
     if issuer and subject:
         await postgres_pool.execute(
             "INSERT INTO qiita.user_identity (principal_idx, issuer, subject) VALUES ($1, $2, $3)",

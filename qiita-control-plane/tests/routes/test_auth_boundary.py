@@ -26,6 +26,8 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+
 pytestmark = pytest.mark.db
 
 
@@ -104,12 +106,14 @@ async def _seed_human_with_token(
                     pidx,
                     email,
                 )
+                await record_terms_acceptance(conn, pidx)
             else:
                 await conn.execute(
                     "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
                     pidx,
                     email,
                 )
+                await record_terms_acceptance(conn, pidx)
     plaintext, token_idx = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,

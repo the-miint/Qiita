@@ -19,7 +19,7 @@
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
 # SKIP_SLURM_PROBE, SKIP_CP_MIINT, SKIP_DP_POOL, SKIP_DP_UNITS,
 # SKIP_DP_MEMORY_MAX, SKIP_CATALOG_CONNECTIONS, SKIP_ENA_REACHABILITY,
-# SKIP_PREFLIGHT (the last passes through to preflight.sh).
+# SKIP_TERMS_FILE, SKIP_PREFLIGHT (the last passes through to preflight.sh).
 # SKIP_ENA_REACHABILITY skips the CONTROL-PLANE row only; its compute-node
 # counterpart (probe/ena-from-compute) rides the SLURM probe job and goes with
 # SKIP_SLURM_PROBE, which also drops sra-from-compute, native-import, the miint
@@ -348,6 +348,19 @@ elif sudo -u "$QIITA_API_USER" bash -c 'command -v curl >/dev/null 2>&1'; then
     fi
 else
     skip "ena-reachability" "curl not available to $QIITA_API_USER"
+fi
+
+# --- 4d. Terms-of-use file (as qiita-api) ----------------------------------
+# The deployed package's terms file, read as the service account with the CP's own
+# loader, the way the control plane reads it at startup. A file the CP cannot use
+# keeps it up but refuses every human request (qiita_control_plane.terms), so the
+# deploy fails here instead.
+if [ -n "${SKIP_TERMS_FILE:-}" ]; then
+    skip "terms-file" "SKIP_TERMS_FILE=1"
+elif out=$(sudo -u "$QIITA_API_USER" "${CONTROL_PLANE_VENV}/bin/python" -m qiita_control_plane.terms 2>&1); then
+    pass "terms-file" "$out (run as $QIITA_API_USER)"
+else
+    fail "terms-file" "control plane cannot use its terms file — every human request is refused: ${out}"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
     PATH_STUDY_ROOT,
+    PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -42,6 +43,7 @@ from qiita_common.models import (
     StudySummary,
     StudySummaryListResponse,
     Tier,
+    TraditionalKnowledgeUpdate,
 )
 
 from ..actions.library import DataPlaneRefused, delete_pool_reads_data
@@ -83,6 +85,7 @@ from ..repositories.study import (
     fetch_study,
     fetch_study_idxs_by_natural_key,
     fetch_study_list_candidates,
+    set_study_traditional_knowledge,
     update_study,
 )
 from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
@@ -541,6 +544,46 @@ async def patch_study(
     # Set the new ETag from the updated row's bumped updated_at.
     response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
 
+    return _study_response_from_row(updated_row)
+
+
+@router.put(PATH_STUDY_TRADITIONAL_KNOWLEDGE, responses=error_responses(404))
+async def put_study_traditional_knowledge(
+    study_idx: Annotated[int, Field(gt=0)],
+    body: TraditionalKnowledgeUpdate,
+    response: Response,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
+    _exists: None = Depends(require_study_exists),
+) -> StudyResponse:
+    """Record the study owner's answer to whether traditional knowledge associated
+    with the study's genetic resources was used (CBD Decision 16/2, paragraph
+    10(c)).
+
+    The owner only: the answer is theirs to give, so no role bypasses it, and a
+    grant on the study does not either (403). `unanswered` is refused (422): once
+    answered, a study stays answered. Every call records who answered and when, and
+    bumps `updated_at`; the answer carries the new `ETag`. No If-Match: the body is
+    the whole of what this route writes.
+    """
+    async with tx() as conn:
+        row = await fetch_study(conn, study_idx, lock="update")
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("study", study_idx)
+            )
+        if row["owner_idx"] != user.principal_idx:
+            raise HTTPException(
+                status_code=403,
+                detail=f"only the owner of study {study_idx} answers its traditional-knowledge"
+                " question",
+            )
+        # The row lock above holds until commit, so the study is still there.
+        updated_row = await set_study_traditional_knowledge(
+            conn, study_idx, answer=body.answer, answered_by_idx=user.principal_idx
+        )
+    response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
     return _study_response_from_row(updated_row)
 
 

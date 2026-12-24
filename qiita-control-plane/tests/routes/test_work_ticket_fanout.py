@@ -22,6 +22,8 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import MAX_FANOUT_OVERRIDE, FanoutCohortKind
 
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+
 pytestmark = pytest.mark.db
 
 
@@ -87,6 +89,7 @@ async def ctx(postgres_pool, monkeypatch):
             idx,
             f"{label}-{suffix}@example.com",
         )
+        await record_terms_acceptance(postgres_pool, idx)
         tok, _ = await mint_api_token(
             postgres_pool, principal_idx=idx, label=label, scopes=scopes, origin=TokenOrigin.CLI
         )

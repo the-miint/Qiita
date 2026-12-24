@@ -43,6 +43,7 @@ from qiita_common.models import (
     StudyAccessVia,
     StudyRecordView,
     Tier,
+    TraditionalKnowledgeAnswer,
 )
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
@@ -231,6 +232,9 @@ async def test_post_study_full_body_round_trips(ctx):
         "submission_error": None,
         "extra_metadata": extra,
         "default_tier": Tier.VIEWER,
+        "traditional_knowledge": TraditionalKnowledgeAnswer.UNANSWERED,
+        "traditional_knowledge_answered_by_idx": None,
+        "traditional_knowledge_answered_at": None,
         "created_by_idx": caller_idx,
     }
     assert rj == expected

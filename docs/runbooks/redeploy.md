@@ -337,15 +337,21 @@ env file it actually needs:
   bucket (`sra-pub-run-odp.s3.amazonaws.com`); red, it means every run is
   downloaded from ENA instead, so imports still land, more slowly. All answer
   for egress only — the fetch itself runs through DuckDB httpfs, so a proxy or
-  CA problem confined to httpfs still surfaces first at the import.
+  CA problem confined to httpfs still surfaces first at the import;
+- **terms-file** — as `qiita-api`, loads the deployed package's terms-of-use
+  file with the control plane's own loader (`python -m qiita_control_plane.terms`)
+  and prints its version. Red means the control plane is up but refuses every
+  human request until the file is fixed and the service restarted.
 
-Then the `deploy/preflight.sh` fingerprint summary, as its own row.
+Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
+own `terms-file` row checks the checkout's copy of the same file before the
+deploy ships it.
 
 **Escape hatches.** Each row has one, set in the environment of the
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS_FILE`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the

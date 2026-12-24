@@ -127,6 +127,33 @@ class StudyPatchRequest(PatchRequestModel):
     extra_metadata: dict[str, object] | None = None
 
 
+class TraditionalKnowledgeAnswer(StrEnum):
+    """The owner's answer to whether traditional knowledge associated with the
+    study's genetic resources was used (CBD Decision 16/2, paragraph 10(c)).
+
+    Mirrored by the CHECK on `qiita.study.traditional_knowledge`; stored as
+    TEXT/CHECK, not a Postgres ENUM (see CLAUDE.md "Enum parity"). Keep both sides
+    in sync by hand.
+    """
+
+    UNANSWERED = "unanswered"
+    USED = "used"
+    NOT_USED = "not_used"
+
+
+class TraditionalKnowledgeUpdate(BaseModel):
+    """Body for PUT /api/v1/study/{study_idx}/traditional-knowledge.
+
+    `unanswered` is the column's default and is not accepted here: once answered, a
+    study stays answered (the owner may change the answer between `used` and
+    `not_used`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: Literal[TraditionalKnowledgeAnswer.USED, TraditionalKnowledgeAnswer.NOT_USED]
+
+
 class StudyRecordView(StrEnum):
     """How much of a study's record a caller may read (see
     docs/architecture/data-model.md, "What a tier reads of a study's own
@@ -165,6 +192,9 @@ class StudyResponse(BaseModel):
     submission_error: str | None
     extra_metadata: dict[str, object] | None
     default_tier: Tier
+    traditional_knowledge: TraditionalKnowledgeAnswer
+    traditional_knowledge_answered_by_idx: Annotated[int, Field(gt=0)] | None
+    traditional_knowledge_answered_at: AwareDatetime | None
     created_by_idx: Annotated[int, Field(gt=0)]
     created_at: AwareDatetime
     updated_at: AwareDatetime

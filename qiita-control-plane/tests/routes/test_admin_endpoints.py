@@ -24,7 +24,7 @@ from qiita_common.auth_constants import (
     TokenRevokeReason,
 )
 
-from qiita_control_plane.testing.db_seeds import seed_service_principal
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 pytestmark = pytest.mark.db
@@ -106,6 +106,7 @@ async def _seed_human(
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     return pidx
 
 

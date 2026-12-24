@@ -7,6 +7,10 @@ non-admin user with a user-ceiling token (for negative-case tests).
 mints a worker-scope token, and writes it to a tmp file path that mirrors
 the production `/etc/qiita/orchestrator.token` location.
 
+Each human fixture records an acceptance of the current terms of use, so the
+API's terms gate lets its requests through; a test of the gate itself uses a
+user without one.
+
 The principal rows persist across pytest sessions because qiita.auth_event
 references them via FK and is append-only by design. Each fixture looks up
 its principal by display_name / service-account name and only creates the
@@ -54,6 +58,7 @@ async def human_admin_session(postgres_pool):
     """
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-human-admin"
     # Look up an existing principal first; auth_events FK keeps rows around
@@ -101,6 +106,7 @@ async def human_admin_session(postgres_pool):
     # never drift from ROLE_IMPLIED_SCOPES (e.g. a newly-added admin scope
     # silently 403ing future admin-route tests). test_human_admin_fixture_
     # scopes_equal_ceiling locks the equality in.
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
@@ -124,6 +130,7 @@ async def wet_lab_admin_session(postgres_pool):
     a biosample where body.owner_idx names a different principal)."""
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-wet-lab-admin"
     # Look up an existing principal first; auth_events FK keeps rows around
@@ -165,6 +172,7 @@ async def wet_lab_admin_session(postgres_pool):
         " WHERE idx = $1 AND retired = false",
         idx,
     )
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
@@ -190,6 +198,7 @@ async def regular_user_session(postgres_pool):
     need a non-admin caller (e.g., 403 on admin endpoints)."""
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-regular-user"
     idx = await postgres_pool.fetchval(
@@ -214,6 +223,7 @@ async def regular_user_session(postgres_pool):
                     idx,
                     f"{display_name}@example.com",
                 )
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
