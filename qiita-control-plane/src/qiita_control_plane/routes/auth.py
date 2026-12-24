@@ -640,10 +640,7 @@ async def handoff(
     if not token:
         raise HTTPException(status_code=400, detail="missing token query parameter")
 
-    try:
-        principal = await resolve_oidc(pool, verifier, token)
-    except InvalidJwt as exc:
-        raise HTTPException(status_code=401, detail="invalid jwt") from exc
+    principal = await resolve_oidc(pool, verifier, token)
 
     if not isinstance(principal, HumanUser):
         # resolve_oidc only returns HumanUser today; defensive guard for
