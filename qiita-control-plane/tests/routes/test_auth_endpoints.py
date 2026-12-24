@@ -244,6 +244,12 @@ async def test_auth_whoami_service_returns_service_summary(auth_client, postgres
     name = await postgres_pool.fetchval(
         "SELECT name FROM qiita.service_account WHERE principal_idx = $1", pidx
     )
+    # The seed writes one string to both names; set the display name apart so
+    # the answer shows which of the two whoami reports.
+    display_name = f"{name}-display"
+    await postgres_pool.execute(
+        "UPDATE qiita.principal SET display_name = $1 WHERE idx = $2", display_name, pidx
+    )
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
@@ -260,6 +266,7 @@ async def test_auth_whoami_service_returns_service_summary(auth_client, postgres
     assert body["kind"] == "service"
     assert body["principal_idx"] == pidx
     assert body["name"] == name
+    assert body["name"] != display_name
     assert body["scopes"] == [Scope.FEATURE_MINT]
 
 
