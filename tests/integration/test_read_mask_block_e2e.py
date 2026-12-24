@@ -18,8 +18,9 @@ Two things this branch introduced are otherwise unproven end-to-end:
 1. SPLIT-SAMPLE PER-SAMPLE RECONCILE. A sample whose reads are tiled across two
    blocks must finalize (metrics rolled up from the PERSISTED DuckLake aggregate,
    `mask_sample` gate flipped) ONLY once BOTH covering blocks complete — and the
-   masked-read export ticket must 409 while a covering block is still in flight,
-   201 once complete. This proves the gate has teeth against the real reconcile.
+   masked-read export must leave it out while a covering block is still in flight,
+   and name it, with a ticket, once complete. This proves the gate has teeth against
+   the real reconcile.
 
 2. IDEMPOTENT BLOCK REPLACE. `delete-block-mask` runs before `register-files`, so
    a block re-run deletes its exact footprint (its member sub-ranges under the
@@ -29,7 +30,7 @@ Two things this branch introduced are otherwise unproven end-to-end:
    subsequent delete-block-mask cleans the duplicate back to the exact footprint.
 
 Shared fixtures (`data_plane`, `postgres_pool`, `human_admin_session`,
-`ducklake_connect`) live in conftest.py.
+`cli_cp_client`, `ducklake_connect`) live in conftest.py.
 """
 
 from __future__ import annotations
@@ -39,11 +40,13 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from fastapi import HTTPException
 from qiita_common.actions import BLOCK_MASK_ACTION_ID
-from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.api_paths import (
+    LOOPBACK_HOST,
+    URL_READ_MASKED_EXPORT,
+    URL_READ_MASKED_EXPORT_TICKET,
+)
 from qiita_common.models import (
-    MaskedReadExportTicketRequest,
     ReadMaskReason,
     ScopeTargetKind,
     WorkTicketState,
@@ -59,7 +62,6 @@ from qiita_control_plane.testing.db_seeds import (
     seed_action_if_absent,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
-from qiita_control_plane.testing.postgres import snapshot_factory
 
 from conftest import ducklake_connect
 
@@ -215,14 +217,20 @@ async def block_pool(postgres_pool, human_admin_session):
     suffix = secrets.token_hex(4)
 
     # Sample A creates the run + pool; sample B is attached to the SAME pool.
-    bs_a, prep_a = await seed_biosample_with_sequenced_prep_sample(postgres_pool, owner_idx=owner)
+    # Each biosample has an accession: the export roster leaves out a prep_sample whose
+    # biosample has none to name its files by
+    bs_a, prep_a = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=owner, biosample_accession=f"SAMN{secrets.token_hex(4)}"
+    )
     run_idx, pool_idx, ss_a = await seed_sequenced_sample_subtype(
         postgres_pool,
         prep_sample_idx=prep_a,
         owner_idx=owner,
         sequenced_pool_item_id=f"a-{suffix}",
     )
-    bs_b, prep_b = await seed_biosample_with_sequenced_prep_sample(postgres_pool, owner_idx=owner)
+    bs_b, prep_b = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=owner, biosample_accession=f"SAMN{secrets.token_hex(4)}"
+    )
     ss_b = await postgres_pool.fetchval(
         "INSERT INTO qiita.sequenced_sample"
         "  (prep_sample_idx, sequenced_pool_idx, sequenced_pool_item_id, created_by_idx)"
@@ -304,6 +312,7 @@ async def block_pool(postgres_pool, human_admin_session):
         "ss_a": ss_a,
         "ss_b": ss_b,
         "pool_idx": pool_idx,
+        "run_idx": run_idx,
         "mask_idx": mask_idx,
         "starts": starts,
         "make_block": make_block,
@@ -329,6 +338,9 @@ async def block_pool(postgres_pool, human_admin_session):
     )
     await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
     await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
+    await postgres_pool.execute(
+        "DELETE FROM qiita.exported_processing WHERE mask_idx = $1", mask_idx
+    )
     await postgres_pool.execute("DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask_idx)
 
 
@@ -359,23 +371,37 @@ async def _complete_block_ticket(pool, block_idx):
     )
 
 
-async def _export_ticket_or_status(pool, data_plane, *, prep_sample_idx, mask_idx):
-    """Call the real create_masked_read_export_ticket in-process; return the HTTP
-    status (201 on a minted ticket, or the HTTPException status_code on a gate
-    refusal). Deps (_role/_scope) are bypassed on a direct call, as elsewhere."""
-    from qiita_control_plane.routes.admin import create_masked_read_export_ticket
+async def _export_roster(client, pool, *, mask_idx, run_idx):
+    """The export roster of the fixture's run under `mask_idx`, as the system admin
+    reads it: `({QB: QM}, {QB of each sample left out})`."""
+    instrument_run_id = await pool.fetchval(
+        "SELECT instrument_run_id FROM qiita.sequencing_run WHERE idx = $1", run_idx
+    )
+    resp = await client.get(
+        URL_READ_MASKED_EXPORT,
+        params={"mask_idx": mask_idx, "instrument_run_id": instrument_run_id},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["missing"] == []
+    return (
+        {s["biosample_export_entity_id"]: s["export_id"] for s in body["samples"]},
+        {s["biosample_export_entity_id"] for s in body["left_out"]},
+    )
 
-    try:
-        await create_masked_read_export_ticket(
-            body=MaskedReadExportTicketRequest(prep_sample_idx=prep_sample_idx, mask_idx=mask_idx),
-            snapshot=snapshot_factory(pool),
-            signing_key=data_plane["secret"],
-            _role=None,
-            _scope=None,
-        )
-        return 201
-    except HTTPException as exc:
-        return exc.status_code
+
+async def _biosample_handle(pool, prep_sample_idx):
+    return await pool.fetchval(
+        "SELECT ee.export_entity_id FROM qiita.prep_sample ps"
+        "  JOIN qiita.exported_entity ee ON ee.biosample_idx = ps.biosample_idx"
+        " WHERE ps.idx = $1",
+        prep_sample_idx,
+    )
+
+
+async def _ticket_status(client, export_id):
+    resp = await client.post(URL_READ_MASKED_EXPORT_TICKET, json={"export_id": export_id})
+    return resp.status_code
 
 
 # ---------------------------------------------------------------------------
@@ -383,11 +409,13 @@ async def _export_ticket_or_status(pool, data_plane, *, prep_sample_idx, mask_id
 # ---------------------------------------------------------------------------
 
 
-async def test_block_split_sample_reconciles_and_gates_export(block_pool, data_plane, tmp_path):
+async def test_block_split_sample_reconciles_and_gates_export(
+    block_pool, data_plane, cli_cp_client, tmp_path
+):
     """A sample split across two blocks finalizes only once BOTH complete, with
     metrics rolled up from the real DuckLake aggregate and the count assertion
-    satisfied; the masked-read export ticket 409s while a covering block is in
-    flight and 201s once the sample is complete.
+    satisfied; the masked-read export leaves it out while a covering block is in
+    flight and names it, with a ticket, once the sample is complete.
 
     Layout: prep_a is whole in block 1; prep_b is split (first half in block 1,
     second half in block 2). After block 1 reconciles, prep_a is done but prep_b
@@ -455,15 +483,14 @@ async def test_block_split_sample_reconciles_and_gates_export(block_pool, data_p
     assert row_a["biological_read_count_r1r2"] == _EXPECTED_BIOLOGICAL_R1R2
     assert row_a["quality_filtered_read_count_r1r2"] == _EXPECTED_QUALITY_FILTERED_R1R2
 
-    # Export gate: prep_a complete -> ticket minted; prep_b partial -> 409.
-    assert (
-        await _export_ticket_or_status(pool, data_plane, prep_sample_idx=prep_a, mask_idx=mask_idx)
-        == 201
-    )
-    assert (
-        await _export_ticket_or_status(pool, data_plane, prep_sample_idx=prep_b, mask_idx=mask_idx)
-        == 409
-    )
+    # Export gate: prep_a complete -> named, and its ticket minted; prep_b partial ->
+    # left out, with no handle to ask a ticket for.
+    qb_a = await _biosample_handle(pool, prep_a)
+    qb_b = await _biosample_handle(pool, prep_b)
+    run_idx = block_pool["run_idx"]
+    named, left_out = await _export_roster(cli_cp_client, pool, mask_idx=mask_idx, run_idx=run_idx)
+    assert (set(named), left_out) == ({qb_a}, {qb_b})
+    assert await _ticket_status(cli_cp_client, named[qb_a]) == 201
 
     # --- Block 2: the last covering block for prep_b -> it finalizes.
     stage2 = tmp_path / "block2" / "host_filter"
@@ -512,11 +539,10 @@ async def test_block_split_sample_reconciles_and_gates_export(block_pool, data_p
     assert row_b["biological_read_count_r1r2"] == _EXPECTED_BIOLOGICAL_R1R2
     assert row_b["quality_filtered_read_count_r1r2"] == _EXPECTED_QUALITY_FILTERED_R1R2
 
-    # Export gate now allows prep_b too.
-    assert (
-        await _export_ticket_or_status(pool, data_plane, prep_sample_idx=prep_b, mask_idx=mask_idx)
-        == 201
-    )
+    # Export gate now names prep_b too.
+    named, left_out = await _export_roster(cli_cp_client, pool, mask_idx=mask_idx, run_idx=run_idx)
+    assert (set(named), left_out) == ({qb_a, qb_b}, set())
+    assert await _ticket_status(cli_cp_client, named[qb_b]) == 201
 
 
 # ---------------------------------------------------------------------------

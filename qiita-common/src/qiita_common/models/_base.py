@@ -16,6 +16,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StringConstraints,
     computed_field,
     model_validator,
 )
@@ -113,6 +114,34 @@ NonBlankName = Annotated[NonBlankText, Field(max_length=MAX_NAME_LENGTH)]
 # first caller sending empty text would take that single slot and every later one
 # would collide. Absent means NULL, never empty text.
 AccessionText = Annotated[NonBlankText, Field(max_length=MAX_ACCESSION_LENGTH)]
+
+# The public handles that a caller names Qiita's entities by (CLAUDE.md, opaque
+# identifiers): a study's and a biosample's `exported_entity.export_entity_id`, a
+# prep_sample's `exported_prep_sample.export_prep_sample_id`, a processed sample's
+# `exported_identifier.export_id`, and a processing's
+# `exported_processing.export_processing_id`. Each is a letters-only prefix
+# then the minting table's idx, as those tables' migrations define it.
+STUDY_EXPORT_PREFIX = "QS"
+BIOSAMPLE_EXPORT_PREFIX = "QB"
+PREP_SAMPLE_EXPORT_PREFIX = "QL"
+EXPORT_ID_PREFIX = "QM"
+EXPORT_PROCESSING_PREFIX = "QP"
+
+
+def handle_pattern(prefix: str) -> str:
+    """The unanchored regular expression of a public handle with `prefix`."""
+    return rf"{prefix}[0-9]+"
+
+
+def _handle(prefix: str) -> StringConstraints:
+    return StringConstraints(pattern=rf"^{handle_pattern(prefix)}$")
+
+
+StudyExportEntityId = Annotated[str, _handle(STUDY_EXPORT_PREFIX)]
+BiosampleExportEntityId = Annotated[str, _handle(BIOSAMPLE_EXPORT_PREFIX)]
+ExportPrepSampleId = Annotated[str, _handle(PREP_SAMPLE_EXPORT_PREFIX)]
+ExportId = Annotated[str, _handle(EXPORT_ID_PREFIX)]
+ExportProcessingId = Annotated[str, _handle(EXPORT_PROCESSING_PREFIX)]
 
 # An email naming an existing qiita.user, which is only looked up, never stored,
 # so it is checked for shape alone: `EmailStr` would refuse addresses an account

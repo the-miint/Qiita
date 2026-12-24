@@ -48,6 +48,9 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
+            # it is on every ceiling and on no service ceiling.
+            Scope.READ_MASKED_EXPORT,
         }
     ),
     SystemRole.WET_LAB_ADMIN: frozenset(
@@ -67,6 +70,9 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
+            # it is on every ceiling and on no service ceiling.
+            Scope.READ_MASKED_EXPORT,
             # Upload slots — needed to drive reference data ingest via the
             # qiita-admin CLI, whose reference-add audience includes
             # wet_lab_admin.
@@ -123,6 +129,9 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # carries why, and Scope.ASSEMBLY_DOGET rests on the same argument.
             Scope.ALIGNMENT_DOGET,
             Scope.ASSEMBLY_DOGET,
+            # The human masked-read export; Scope.READ_MASKED_EXPORT carries why
+            # it is on every ceiling and on no service ceiling.
+            Scope.READ_MASKED_EXPORT,
             Scope.ADMIN_USER,
             Scope.ADMIN_SERVICE_ACCOUNT,
             Scope.ADMIN_AUDIT_READ,
@@ -131,10 +140,6 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # study-scoped reads return them only to callers whose tier on the
             # study reaches repositories.biosample.OWNER_BIOSAMPLE_ID_TIER_OVERRIDE.
             Scope.ADMIN_BIOSAMPLE_OWNER_ID_READ,
-            # Per-pool masked-read export is system_admin-only — the first human
-            # masked-read pull, admin-gated until there's a model for picking the
-            # right mask. Service accounts use READ_MASKED_DOGET, not this.
-            Scope.ADMIN_MASKED_READ_EXPORT,
             # Operator-cancel of in-flight compute (flip terminal + scancel) is
             # system_admin-only — it stops running work and reaps SLURM jobs on the
             # operator's behalf, same privilege tier as the destructive deletes.

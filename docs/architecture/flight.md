@@ -87,7 +87,7 @@ a 775 MiB alignment stream takes 0.65 s uncompressed over 10 GbE against 1.53 s
 with zstd, but 6.5 s against 2.9 s over 1 GbE. Every in-repo caller sits above
 that line (the control-plane runner reaches the data plane over loopback,
 compute jobs over the cluster fabric), so none of them sends the header. It is
-for clients on slow links, and `qiita-admin masked-read-export` exposes it as
+for clients on slow links, and `qiita mask export` exposes it as
 `--compress` because that is the DoGet whose payload is largest. It is not the
 only off-site DoGet — `qiita reference genome-export` (`cli/user/reference.py`)
 is a user-facing client and streams too; it does not opt in yet, and the flag is
@@ -217,14 +217,14 @@ handles, and the calls that mint them are REST rather than signed Flight tickets
 | `POST /exported-identifier` | `(alignment_idx, prep_sample_idx)` → `export_id` | the identifier is *minted* here; it exists in Postgres only, and creating one is a write |
 | `POST /exported-feature` | `genome_idx` \| `feature_idx` → `export_feature_id` | same — a mint, and a write |
 | `POST /exported-processing` | `alignment_idx` → `export_processing_id` | same |
-| `POST /exported-identifier/mask`, `POST /exported-processing/mask` | `(mask_idx, prep_sample_idx)` → `export_id`; `mask_idx` → `export_processing_id` (system_admin + `admin:masked_read_export`, for the masked-read export) | same |
+| `GET /read-masked/export` | each exported prep_sample's `export_id` under its mask, and that mask's `export_processing_id`, minted as the masked-read export roster is read | same |
 
 That is the whole criterion: each answer is minted, a write to Postgres, not rows to
 read. Table data reaches the client over a ticket (`CLAUDE.md`, "Serving table data to
 a client"), and a table only Postgres holds gets a lake mirror to be served from, as
 the reference genome map's `feature_genome` does.
 
-**The three mints are one namespace, not three conventions.** Each is a table
+**The mints are one namespace, not several conventions.** Each is a table
 whose public handle is a GENERATED, UNIQUE column, so the guarantee that two
 things never publish under one name is a database fact rather than a client
 assertion; each is idempotent, so a rebuild renames nobody; and each retires
@@ -244,6 +244,10 @@ biosample's accession and public handle on the row.
 `20261121000000_exported_identifier_processing.sql` adds the processing kind
 (amplicon) to `exported_identifier`, a handle keyed on the processing run that
 produced the sample; unlike the mask kind it adds no `exported_processing` arm.
+`20261221120000_exported_prep_sample.sql` adds `exported_prep_sample`, a
+prep_sample's own `QL<n>`, which tells apart the prep_samples of one biosample: minted
+when the prep_sample is inserted, and retired, with the biosample's accession and `QB`
+kept on the row, when it is deleted.
 
 **The exported identifier is the boundary where our identifiers stop.** A
 published table names its samples `QM<n>`, never `prep_sample_idx` — see the

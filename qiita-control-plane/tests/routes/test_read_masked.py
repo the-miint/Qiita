@@ -3,12 +3,11 @@
 Covers the mask-definition mint endpoint (service-account + read_masked:doget
 guarded; idempotency through HTTP), the masked-read DoGet ticket endpoint
 (auth matrix, the signed ticket's mandatory (prep_sample_idx, mask_idx) filter,
-and the read_masked table allowlist membership), plus the mandatory-filter
-rejection at the request layer.
+and the read_masked table allowlist membership), plus the request layer's
+rejection of a body without a positive pair.
 
-The DoGet round-trip against a live data plane is NOT exercised here — the
-read_masked DuckLake macro does not exist until PR 2, so these tests assert the
-signing/validation/rejection logic only.
+These tests assert the signing, validation and rejection logic only; the DoGet
+round trip against a live data plane is the integration tier's.
 """
 
 import base64
@@ -475,8 +474,9 @@ async def test_doget_read_masked_rejected_by_reference_route_http(ctx):
     ],
 )
 async def test_doget_rejects_empty_or_partial_filter_422(ctx, bad_body):
-    """The mandatory-filter invariant: a request that would produce an empty or
-    partial filter is rejected at the request layer (422), so an unfiltered
-    read_masked ticket is never signed."""
+    """A request that would produce an empty or partial filter is rejected at the
+    request layer (422), before the signer's own check of a positive
+    (prep_sample_idx, mask_idx) pair (`auth.tickets.sign_read_masked`), so an
+    unfiltered read_masked ticket is never signed."""
     resp = await ctx["sa"].post(URL_READ_MASKED_DOGET, json=bad_body)
     assert resp.status_code == 422, resp.text

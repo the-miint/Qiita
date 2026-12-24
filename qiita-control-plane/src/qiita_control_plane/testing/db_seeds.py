@@ -592,18 +592,21 @@ async def seed_biosample(
     *,
     owner_idx: int,
     created_by_idx: int,
+    biosample_accession: str | None = None,
 ) -> int:
     """Insert a minimal qiita.biosample row; return its idx.
 
-    Only the two NOT-NULL principal references are populated; every
-    other column carries its schema default. Sufficient for tests that
-    need a biosample idx without exercising accessions, metadata
-    checklists, or the import composer.
+    Only the two NOT-NULL principal references are populated, and
+    `biosample_accession` when given; every other column carries its schema
+    default. Sufficient for tests that need a biosample idx without exercising
+    metadata checklists or the import composer.
     """
     return await pool.fetchval(
-        "INSERT INTO qiita.biosample (owner_idx, created_by_idx) VALUES ($1, $2) RETURNING idx",
+        "INSERT INTO qiita.biosample (owner_idx, created_by_idx, biosample_accession)"
+        " VALUES ($1, $2, $3) RETURNING idx",
         owner_idx,
         created_by_idx,
+        biosample_accession,
     )
 
 
@@ -740,9 +743,10 @@ async def seed_biosample_with_sequenced_prep_sample(
     *,
     owner_idx: int,
     protocol_name: str = "short_read_metagenomics",
+    biosample_accession: str | None = None,
 ) -> tuple[int, int]:
-    """Seed a biosample + sequenced prep_sample owned by `owner_idx`;
-    return `(biosample_idx, prep_sample_idx)`.
+    """Seed a biosample (with `biosample_accession`, when given) + sequenced
+    prep_sample owned by `owner_idx`; return `(biosample_idx, prep_sample_idx)`.
 
     Composes `seed_biosample` (owner + created_by both = owner_idx) and
     `seed_sequenced_prep_sample`. Use this from fixtures that need a sequenced
@@ -752,7 +756,12 @@ async def seed_biosample_with_sequenced_prep_sample(
     seeded protocols (qiita.prep_protocol, populated by migration
     20260501000010).
     """
-    biosample_idx = await seed_biosample(pool, owner_idx=owner_idx, created_by_idx=owner_idx)
+    biosample_idx = await seed_biosample(
+        pool,
+        owner_idx=owner_idx,
+        created_by_idx=owner_idx,
+        biosample_accession=biosample_accession,
+    )
     prep_sample_idx = await seed_sequenced_prep_sample(
         pool,
         biosample_idx=biosample_idx,

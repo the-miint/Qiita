@@ -78,6 +78,7 @@ must not reuse any of them, and adds its own prefix here.
 | `QF` | `qiita.exported_feature` |
 | `QP` | `qiita.exported_processing` |
 | `QS`, `QB` | `qiita.exported_entity (study, biosample)` |
+| `QL` | `qiita.exported_prep_sample` |
 
 ### Data plane design
 

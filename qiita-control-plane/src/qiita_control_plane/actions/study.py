@@ -247,8 +247,9 @@ async def delete_study_cascade(
     so each referencing row is deleted first. Order:
       each pool (`delete_sequenced_pool_cascade`: its tickets, prep_samples and
         their links, metadata and gates; the prep_sample delete retires every
-        QM<n> naming one, recording the biosample's QB<n>, so it runs while the
-        biosamples and their handles still exist) →
+        QM<n> and QL<n> naming one, recording the biosample's QB<n>, so it runs
+        while the biosamples and their handles still exist; a retired QL<n> must
+        name a QB<n>, so a study delete that ran this later would fail) →
       study-scoped work_tickets (→ work_ticket_step CASCADEs) →
       biosample_metadata → biosample_field_exception → ena_experiment →
       biosample_to_study → the biosamples' exported_entity rows → biosample →
