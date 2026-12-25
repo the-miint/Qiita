@@ -43,6 +43,8 @@ from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
     EmailReceiptStatus,
+    FailureType,
+    WorkTicketState,
 )
 
 from ..repositories.ena_import_batch import (
@@ -136,8 +138,8 @@ _HELD_COUNT_SELECT = (
     "  FROM qiita.work_ticket wt"
     " WHERE wt.originator_principal_idx = $1"
     "   AND wt.notified_at IS NULL"
-    "   AND wt.state = 'failed'"
-    "   AND wt.failure_type = 'retriable'"
+    "   AND wt.state = $2::qiita.work_ticket_state"
+    "   AND wt.failure_type = $3::qiita.failure_type"
     f"  AND NOT {dismissed_sql('wt')}"
 )
 
@@ -231,7 +233,9 @@ async def _held_count(conn: asyncpg.Connection, originator: int) -> int:
     """How many of the originator's tickets are parked in retriable-FAILED —
     withheld from email, terminal, and therefore in neither of the other two
     buckets. See `_HELD_COUNT_SELECT`."""
-    return await conn.fetchval(_HELD_COUNT_SELECT, originator)
+    return await conn.fetchval(
+        _HELD_COUNT_SELECT, originator, WorkTicketState.FAILED.value, FailureType.RETRIABLE.value
+    )
 
 
 def _digest_context(

@@ -60,6 +60,7 @@ own audience / scope choices are the policy.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -1229,11 +1230,12 @@ async def get_work_ticket_step_logs(
             ticket_workspace(ticket_root, work_ticket_idx), chosen.step_name, chosen.attempt
         )
     )
-    stdout, stdout_truncated = read_step_log_tail(
-        logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines
+    # Off the event loop: each read is a blocking file read on shared scratch.
+    stdout, stdout_truncated = await asyncio.to_thread(
+        read_step_log_tail, logs_dir / STEP_STDOUT_FILENAME, max_lines=tail_lines
     )
-    stderr, stderr_truncated = read_step_log_tail(
-        logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines
+    stderr, stderr_truncated = await asyncio.to_thread(
+        read_step_log_tail, logs_dir / STEP_STDERR_FILENAME, max_lines=tail_lines
     )
     return WorkTicketStepLogs(
         work_ticket_idx=work_ticket_idx,

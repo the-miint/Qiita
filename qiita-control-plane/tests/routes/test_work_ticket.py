@@ -5273,6 +5273,47 @@ async def test_get_step_logs_originator_reads_stderr_tail(
     assert body["stderr_truncated"] is False
 
 
+async def test_get_step_logs_reads_the_files_off_the_event_loop(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path, monkeypatch
+):
+    """Both stream reads run in a worker thread, not on the event loop's thread, so a
+    slow read of shared scratch does not stall every other request."""
+    import threading
+
+    from qiita_control_plane.routes import work_ticket as work_ticket_routes
+
+    token, _ = admin_token
+    idx = await _seed_ticket_with_step_logs(
+        wt_client,
+        postgres_pool,
+        token,
+        reference_action,
+        reference_idx,
+        tmp_path,
+        stderr_by_attempt={0: "err\n"},
+        stdout_by_attempt={0: "out\n"},
+    )
+    read = work_ticket_routes.read_step_log_tail
+    threads: list[int] = []
+
+    def _recording(log, *, max_lines):
+        threads.append(threading.get_ident())
+        return read(log, max_lines=max_lines)
+
+    monkeypatch.setattr(work_ticket_routes, "read_step_log_tail", _recording)
+    loop_thread = threading.get_ident()
+
+    resp = await wt_client.get(
+        URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=0),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["stdout"], resp.json()["stderr"]) == ("out", "err")
+    assert len(threads) == 2
+    assert loop_thread not in threads
+
+
 async def test_get_step_logs_defaults_to_latest_attempt(
     wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path
 ):
