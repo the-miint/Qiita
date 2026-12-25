@@ -561,8 +561,10 @@ async def put_study_traditional_knowledge(
     (`TraditionalKnowledgeAnswer`).
 
     The owner only: the answer is theirs to give, so no role bypasses it, and a
-    grant on the study does not either (403). `unanswered` is refused (422; the
-    `study_traditional_knowledge_no_reset` trigger holds the rule). Every call
+    grant on the study does not either (403). The body never accepts `unanswered`
+    (422, on any study); separately, the `study_traditional_knowledge_no_reset`
+    trigger refuses setting an answered study back to `unanswered` for every
+    writer. Every call
     records who answered and when, and bumps `updated_at`; the response carries the
     new `ETag`. No If-Match: the body is the whole of what the route writes, so a
     later write replaces an earlier one whole and leaves no stale field behind.

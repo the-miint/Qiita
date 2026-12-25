@@ -2,8 +2,7 @@
 acceptance (`POST /terms/acceptance`), the offer after a login, and the notice file
 an export writes beside its output.
 
-`accept_current_terms` is the one fetch → print → accept sequence, for
-`qiita terms accept` and for the offer after `qiita login` / `qiita-admin login`.
+`accept_current_terms` is the one fetch → print → accept sequence.
 """
 
 import json

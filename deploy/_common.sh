@@ -1056,6 +1056,29 @@ pass() { printf '  \xe2\x9c\x93 %s: %s\n' "$1" "$2"; n_pass=$((${n_pass:-0} + 1)
 fail() { printf '  \xe2\x9c\x97 %s: %s\n' "$1" "$2"; n_fail=$((${n_fail:-0} + 1)); }
 skip() { printf '  \xc2\xb7 %s: %s\n' "$1" "$2"; n_skip=$((${n_skip:-0} + 1)); }
 
+# verify.sh's `terms` row, judged from the answer to GET /api/v1/terms. $1 = the
+# python that parses the body, $2 = the HTTP status, $3 = the body. Passes only a
+# 200 whose body carries `version`, printing it; anything else fails, printing the
+# status and the body's `detail`, or the body itself when the field it looked for
+# is not there.
+qiita_verify_terms_row() {
+    local python="$1" status="$2" body="$3" field=detail value
+    [ "$status" = 200 ] && field=version
+    if ! value=$(printf '%s' "$body" | "$python" -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)[sys.argv[1]])
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)
+' "$field" 2>/dev/null); then
+        fail "terms" "GET /api/v1/terms → ${status}, no ${field} in the body: ${body:0:200}"
+    elif [ "$status" = 200 ]; then
+        pass "terms" "GET /api/v1/terms → 200, version ${value}"
+    else
+        fail "terms" "GET /api/v1/terms → ${status}: ${value}"
+    fi
+}
+
 # ATTACH takes no bind parameters, so connection strings and paths are
 # interpolated into SQL. Reject the same characters
 # qiita-data-plane/src/ducklake.rs validate_sql_literal does — this is input

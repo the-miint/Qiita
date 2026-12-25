@@ -144,7 +144,7 @@ async def _write_answer_columns(
     )
 
 
-# The study starts unanswered. `maybe` is deliberately not a member.
+# The study starts unanswered. `maybe` is not a member.
 @pytest.mark.parametrize(
     "answer, with_by, with_at",
     [
@@ -169,10 +169,11 @@ async def test_no_write_sets_an_answered_study_back_to_unanswered(ctx):
     await _write_answer_columns(
         pool, study_idx, TraditionalKnowledgeAnswer.USED, with_by=True, with_at=True
     )
-    with pytest.raises(asyncpg.CheckViolationError, match="cannot be set back to unanswered"):
+    with pytest.raises(asyncpg.CheckViolationError, match="cannot be set back to unanswered") as e:
         await _write_answer_columns(
             pool, study_idx, TraditionalKnowledgeAnswer.UNANSWERED, with_by=False, with_at=False
         )
+    assert (e.value.schema_name, e.value.table_name) == ("qiita", "study")
     row = await _answer_columns(pool, study_idx)
     assert row["traditional_knowledge"] == TraditionalKnowledgeAnswer.USED
 

@@ -33,9 +33,10 @@ CREATE FUNCTION qiita.tg_study_traditional_knowledge_no_reset() RETURNS trigger 
 BEGIN
     IF OLD.traditional_knowledge <> 'unanswered'
             AND NEW.traditional_knowledge = 'unanswered' THEN
-        RAISE EXCEPTION 'study % answered its traditional-knowledge question (%); it cannot be set back to unanswered',
-            OLD.idx, OLD.traditional_knowledge
-            USING ERRCODE = 'check_violation';
+        RAISE EXCEPTION 'traditional_knowledge is answered (%); it cannot be set back to unanswered',
+            OLD.traditional_knowledge
+            USING ERRCODE = 'check_violation', SCHEMA = TG_TABLE_SCHEMA,
+                TABLE = TG_TABLE_NAME, COLUMN = 'traditional_knowledge';
     END IF;
     RETURN NEW;
 END;

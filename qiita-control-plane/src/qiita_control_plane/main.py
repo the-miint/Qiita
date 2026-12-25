@@ -49,6 +49,7 @@ from .root_paths import (
     HEALTHZ_PATH,
     OPENAPI_PATH,
     REDOC_PATH,
+    STATIC_PATH,
 )
 from .routes import api_router
 from .terms import load_app_terms
@@ -235,7 +236,7 @@ async def lifespan(app: FastAPI):
 
 
 # docs_url / redoc_url are disabled here so we can re-serve the Swagger UI
-# and ReDoc shells below from our own /static mount instead of FastAPI's
+# and ReDoc shells below from our own STATIC_PATH mount instead of FastAPI's
 # default jsdelivr CDN. The deploy host (and many viewers' browsers) may
 # have no outbound internet or a strict CSP, which renders the CDN-backed
 # pages blank; the vendored assets in static/ make /docs and /redoc depend
@@ -279,7 +280,7 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
 
 
 app.include_router(landing_router)
-app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
 @app.get(DOCS_PATH, include_in_schema=False)
@@ -289,8 +290,8 @@ async def swagger_ui() -> HTMLResponse:
         openapi_url=app.openapi_url,
         title=f"{app.title} — API docs",
         oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,
-        swagger_js_url="/static/swagger-ui-bundle.js",
-        swagger_css_url="/static/swagger-ui.css",
+        swagger_js_url=f"{STATIC_PATH}/swagger-ui-bundle.js",
+        swagger_css_url=f"{STATIC_PATH}/swagger-ui.css",
     )
 
 
@@ -306,7 +307,7 @@ async def redoc_ui() -> HTMLResponse:
     return get_redoc_html(
         openapi_url=app.openapi_url,
         title=f"{app.title} — API docs",
-        redoc_js_url="/static/redoc.standalone.js",
+        redoc_js_url=f"{STATIC_PATH}/redoc.standalone.js",
         with_google_fonts=False,
     )
 

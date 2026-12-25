@@ -1,6 +1,5 @@
 """`qiita study traditional-knowledge set`: the request it sends, and the answers it
-offers. The route behavior is covered in
-tests/routes/test_study_traditional_knowledge.py."""
+offers. The route's own behavior is tested with the route."""
 
 import pytest
 from qiita_common.api_paths import PATH_STUDY_PREFIX, PATH_STUDY_TRADITIONAL_KNOWLEDGE

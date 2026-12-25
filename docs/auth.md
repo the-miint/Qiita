@@ -269,7 +269,7 @@ On success, returns `OIDCIdentity(issuer, subject, email, auth_time, raw_claims)
 - `AUTHROCKET_JWT_LEEWAY_SECONDS` (default 30)
 - `AUTHROCKET_PAT_MAX_AUTH_AGE_SECONDS` (default 300; consumed by the legacy `POST /auth/pat` freshness check; the new `/auth/handoff` flow uses the cookie-anchored window below)
 - `QIITA_TOKEN_DEFAULT_TTL_DAYS` (default 90; consumed by PAT mint)
-- `QIITA_ENDPOINT_URL` (required for `/auth/login`; qiita's externally-resolvable URL, used to build the `redirect_uri` AuthRocket bounces back to)
+- `QIITA_ENDPOINT_URL` (qiita's externally-resolvable URL. Required for `/auth/login`, which builds the `redirect_uri` AuthRocket bounces back to from it, and for `GET /api/v1/terms`, which builds `terms_url` from it and answers 503 without it; the CLIs read that route to accept the terms and to write an export's data-user notice, so both fail too. `make preflight`'s `endpoint-url` row fails when `control-plane.env` does not set it.)
 - `AUTH_HANDOFF_FRESHNESS_SECONDS` (default 60; cookie window for `/auth/login` → `/auth/handoff`)
 - `CLI_LOGIN_CODE_TTL_SECONDS` (default 30; one-time code TTL for the CLI loopback exchange)
 
@@ -416,7 +416,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, abs_statement, data_user_notice}`, from the terms file; `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the page where the terms will be shown, which this control plane does not serve yet. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
+| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, abs_statement, data_user_notice}`, from the terms file; `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`; this control plane serves no page there. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
 | `/api/v1/terms/acceptance` | POST | Body `{version}`: the version the caller was shown. Records the caller's acceptance with a `terms_accept` event; a repeat for an accepted version answers the first acceptance and writes nothing. 409 when `version` is not the current one; 503 while the terms are unavailable. Humans only (`require_human`); no scope. |
 
 ### Admin (system_admin only)
@@ -477,13 +477,15 @@ candidates were filtered out; follow the cursor.
 `PUT /api/v1/study/{study_idx}/traditional-knowledge` with body `{answer}`
 records the study owner's answer to whether traditional knowledge associated
 with the study's genetic resources was used (CBD Decision 16/2, paragraph
-10(c)): `used` or `not_used`. `unanswered` is the default and is refused (422):
-once answered, a study stays answered, though the owner can change the answer.
+10(c)): `used` or `not_used`. `unanswered` is the default; the body never
+accepts it (422, on any study). Separately, a database trigger refuses setting an
+answered study back to `unanswered`, for every writer; the owner can change the
+answer between `used` and `not_used`.
 The study's owner only, under `study:write`: a grant on the study or a bypass
 role does not admit anyone else (403). Each write records who answered and when
 and bumps `updated_at`; the response carries the new `ETag`. The full study
-record carries the three columns. The answer is recorded and nothing reads it
-yet: no deposit route exists. CLI: `qiita study traditional-knowledge set`.
+record carries the three columns. Qiita records the answer; no route reads it.
+CLI: `qiita study traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)
 

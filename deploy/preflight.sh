@@ -65,6 +65,18 @@ find_cp_python() {
     done
 }
 
+# The skip row of a check whose env file ($2) this caller cannot read: an env file
+# that exists but is unreadable is named as such, with the account, rather than
+# reported as absent. Both skip, as the header says unreadable env files do.
+skip_env_file() {
+    local label="$1" ef="$2"
+    if [ -e "$ef" ]; then
+        skip "$label" "$(basename "$ef") exists but is not readable as $(id -un) — run as root, or as the operator with the config-read ACL"
+    else
+        skip "$label" "$(basename "$ef") absent (first deploy)"
+    fi
+}
+
 echo "preflight: config/secret consistency"
 
 # --- Vars that must be byte-identical across the three env files -------------
@@ -177,9 +189,9 @@ fi
 # missing, unreadable, has no version line or lacks a section keeps the CP up, and
 # every route the terms gate covers refuses every human until it is fixed
 # (qiita_control_plane.terms). This checks the checkout's copy, the one the deploy
-# ships, with the CP's own loader. Exit 3 is an interpreter whose package has no
-# qiita_control_plane.terms (the deployed venv found when there is no checkout
-# venv, holding a package older than the terms): the check cannot run there.
+# ships, with the CP's own loader. The check exits 3 when the interpreter's package
+# has no qiita_control_plane.terms (the deployed venv, found when there is no
+# checkout venv, holding a package older than the terms); the row then skips.
 terms_file="$PREFLIGHT_DIR/../qiita-control-plane/src/qiita_control_plane/terms/terms-of-use.md"
 cp_py=$(find_cp_python)
 if [ -z "$cp_py" ]; then
@@ -216,7 +228,7 @@ if [ -r "$CP_ENV" ]; then
         pass "endpoint-url" "QIITA_ENDPOINT_URL=$endpoint"
     fi
 else
-    skip "endpoint-url" "control-plane.env absent (first deploy)"
+    skip_env_file "endpoint-url" "$CP_ENV"
 fi
 
 # --- Token files present + correctly permed ---------------------------------

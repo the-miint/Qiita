@@ -142,9 +142,10 @@ class TraditionalKnowledgeAnswer(StrEnum):
 
 
 class TraditionalKnowledgeUpdate(BaseModel):
-    """Body for PUT /api/v1/study/{study_idx}/traditional-knowledge. `unanswered`
-    is not accepted (the rule is the `study_traditional_knowledge_no_reset`
-    trigger's)."""
+    """Body for PUT /api/v1/study/{study_idx}/traditional-knowledge. It never
+    accepts `unanswered` (422, on any study, answered or not). A separate rule,
+    the `study_traditional_knowledge_no_reset` trigger, refuses setting an answered
+    study back to `unanswered` for every writer."""
 
     model_config = ConfigDict(extra="forbid")
 

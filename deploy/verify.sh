@@ -355,29 +355,14 @@ fi
 # file at startup and QIITA_ENDPOINT_URL is set. Otherwise it answers 503: the
 # control plane stays up, but no one can accept the terms and every route the
 # terms gate covers refuses every human who has not accepted them
-# (qiita_control_plane.terms), so the deploy fails here instead. The row prints
-# the body's detail.
+# (qiita_control_plane.terms), so the deploy fails here instead
+# (qiita_verify_terms_row in _common.sh judges the answer).
 if [ -n "${SKIP_TERMS:-}" ]; then
     skip "terms" "SKIP_TERMS=1"
 elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' http://localhost:8080/api/v1/terms 2>&1); then
     fail "terms" "localhost:8080/api/v1/terms unreachable: ${resp%$'\n'*}"
 else
-    status=${resp##*$'\n'}
-    body=${resp%$'\n'*}
-    field=detail
-    [ "$status" = 200 ] && field=version
-    value=$(printf '%s' "$body" | "${CONTROL_PLANE_VENV}/bin/python" -c '
-import json, sys
-try:
-    print(json.load(sys.stdin)[sys.argv[1]])
-except (ValueError, KeyError, TypeError):
-    sys.exit(1)
-' "$field" 2>/dev/null) || value="(no $field in the body: ${body:0:200})"
-    if [ "$status" = 200 ]; then
-        pass "terms" "GET /api/v1/terms → 200, version ${value}"
-    else
-        fail "terms" "GET /api/v1/terms → ${status}: ${value}"
-    fi
+    qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "${resp##*$'\n'}" "${resp%$'\n'*}"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

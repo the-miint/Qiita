@@ -347,11 +347,14 @@ env file it actually needs:
   restarted.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
-`terms-file` row checks the checkout's copy of the terms file with the control
-plane's own loader (`python -m qiita_control_plane.terms`) before the deploy
-ships it, and skips, naming why, when the interpreter it finds has no
-`qiita_control_plane.terms`; its `endpoint-url` row checks that
-`control-plane.env` sets `QIITA_ENDPOINT_URL`.
+`terms-file` row loads the checkout's copy of the terms file with the control
+plane's own loader, in the first control-plane interpreter it finds (`CP_PY`,
+then the checkout's venv, then the deployed one). It passes with the version the
+loader read, fails with the loader's cause and path, and skips, naming the
+interpreter, when that interpreter has no `qiita_control_plane.terms`; set
+`CP_PY` to one built from this checkout to run it. Its `endpoint-url` row fails
+when `control-plane.env` does not set `QIITA_ENDPOINT_URL`, and skips when the
+file is absent or not readable by the caller, saying which.
 
 **Escape hatches.** Each row has one, set in the environment of the
 `make verify-deploy` call; use them only to get past a check you have already

@@ -30,9 +30,9 @@ class TermsResponse(BaseModel):
     data_user_notice: str
 
 
-# The longest terms version: the terms file's version line may hold no longer one,
-# and a caller may send no longer one. The version is a date; the margin leaves
-# room for another scheme.
+# The longest version a caller may send. A control-plane test holds the packaged
+# terms file's version to it. The version is a date; the margin leaves room for
+# another scheme.
 TERMS_VERSION_MAX_LENGTH = 64
 
 

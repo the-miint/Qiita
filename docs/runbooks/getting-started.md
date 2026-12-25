@@ -178,7 +178,7 @@ the `--principal-idx` that `list` shows. Who can change which rows is in
 As the study's owner, say whether traditional knowledge associated with its
 genetic resources was used (CBD Decision 16/2, paragraph 10(c)). Only you, the
 owner, can answer it, and you can change the answer later. Qiita records the
-answer; nothing reads it yet:
+answer; no route reads it:
 
 ```bash
 qiita study traditional-knowledge set --study-export-id "$STUDY_EXPORT_ID" --answer not_used

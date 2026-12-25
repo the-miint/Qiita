@@ -7,6 +7,8 @@ unavailable is tested with the terms routes).
 
 import logging
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -119,15 +121,23 @@ def test_a_file_that_is_not_utf8_is_unreadable(tmp_path):
     assert terms.cause is TermsUnavailableCause.UNREADABLE
 
 
-def test_a_version_longer_than_a_caller_may_send_is_refused():
-    """A caller sends the version back on acceptance, and the body model caps it;
-    the file may not carry a version no caller could send."""
-    at_cap = "v" * TERMS_VERSION_MAX_LENGTH
-    assert parse_terms(_VALID.replace("2027-01-01", at_cap), path="p").version == at_cap
-    terms = parse_terms(_VALID.replace("2027-01-01", at_cap + "v"), path="p")
-    assert isinstance(terms, TermsUnavailable)
-    assert terms.cause is TermsUnavailableCause.NO_VERSION_LINE
-    assert str(TERMS_VERSION_MAX_LENGTH) in terms.detail
+def test_the_packaged_version_is_one_a_caller_may_send():
+    """A caller sends the version back on acceptance, and the body model caps its
+    length; the packaged file may not carry a version no caller could send."""
+    terms = load_terms(packaged_terms_file())
+    assert isinstance(terms, Terms)
+    assert len(terms.version) <= TERMS_VERSION_MAX_LENGTH
+
+
+def test_importing_the_terms_loader_imports_no_qiita_common():
+    """Preflight runs the loader beside a `qiita_common` that may predate this checkout
+    (the package docstring says why), so the loader may not import it."""
+    probe = (
+        "import sys, qiita_control_plane.terms, qiita_control_plane.terms.__main__\n"
+        "print(sorted(m for m in sys.modules if m.split('.')[0] == 'qiita_common'))"
+    )
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]"
 
 
 @pytest.mark.parametrize(

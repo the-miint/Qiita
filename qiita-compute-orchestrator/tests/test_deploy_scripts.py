@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -1314,6 +1315,123 @@ def test_preflight_memory_row_accepts_a_pool_within_memory_max(tmp_path: Path) -
     assert "DUCKDB_MEMORY_LIMIT" not in row
     if Path("/proc/meminfo").is_file():
         assert row.lstrip().startswith("\u2713"), row
+
+
+def _preflight_cp_row(
+    tmp_path: Path, row_name: str, cp_env: Path, cp_py: Path | str | None = None
+) -> str:
+    """The `row_name` row of a preflight run whose only env file is `cp_env`, which
+    need not exist. `cp_py` becomes CP_PY, the interpreter the terms-file row runs."""
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    env.update(
+        CP_ENV=str(cp_env),
+        CO_ENV=str(tmp_path / "absent-co.env"),
+        DP_ENV=str(tmp_path / "absent-dp.env"),
+    )
+    env.pop("SKIP_PREFLIGHT", None)
+    env.pop("QIITA_ENDPOINT_URL", None)
+    if cp_py is not None:
+        env["CP_PY"] = str(cp_py)
+    result = subprocess.run(
+        ["bash", str(_DEPLOY / "preflight.sh")], capture_output=True, text=True, env=env
+    )
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+def _stub_python(tmp_path: Path, out: str, rc: int) -> Path:
+    """An executable standing in for the CP interpreter: prints `out`, exits `rc`."""
+    path = tmp_path / f"python-{rc}"
+    path.write_text(f"#!/bin/sh\necho '{out}'\nexit {rc}\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_preflight_terms_file_row_passes_what_the_loader_accepts(tmp_path: Path) -> None:
+    stub = _stub_python(tmp_path, "terms version 2027-01-01 at x", 0)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert row.lstrip().startswith("\u2713"), row
+    assert "terms version 2027-01-01" in row
+
+
+def test_preflight_terms_file_row_fails_what_the_loader_refuses(tmp_path: Path) -> None:
+    stub = _stub_python(tmp_path, "terms unavailable (bad_section) at x", 1)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "bad_section" in row
+
+
+def test_preflight_terms_file_row_skips_an_interpreter_without_the_terms(tmp_path: Path) -> None:
+    """This venv has no qiita_control_plane, so the row's own wrapper exits 3."""
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", sys.executable)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "No module named 'qiita_control_plane'" in row
+    assert "set CP_PY" in row
+
+
+def test_preflight_endpoint_url_row_passes_a_set_url(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    assert row.lstrip().startswith("\u2713"), row
+    assert "https://qiita.example.org" in row
+
+
+def test_preflight_endpoint_url_row_fails_an_unset_url(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("CONTACT_EMAIL=a@b.org\n")
+    row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "QIITA_ENDPOINT_URL missing" in row
+
+
+def test_preflight_endpoint_url_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path,
+) -> None:
+    row = _preflight_cp_row(tmp_path, "endpoint-url", tmp_path / "control-plane.env")
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "absent (first deploy)" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_endpoint_url_row_names_an_unreadable_env_file(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    cp_env.chmod(0)
+    try:
+        row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    finally:
+        cp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "exists but is not readable" in row
+    assert "first deploy" not in row
+
+
+def _verify_terms_row(status: str, body: str) -> str:
+    """verify.sh's `terms` row for an answer of `status` with `body`."""
+    result = _run_common('qiita_verify_terms_row "$1" "$2" "$3"', sys.executable, status, body)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_terms_row_passes_a_200_with_a_version() -> None:
+    row = _verify_terms_row("200", '{"version": "2027-01-01", "terms_url": "u"}')
+    assert row.lstrip().startswith("\u2713"), row
+    assert "version 2027-01-01" in row
+
+
+@pytest.mark.parametrize("body", ['{"terms_url": "u"}', "not json", ""])
+def test_verify_terms_row_fails_a_200_without_a_version(body: str) -> None:
+    row = _verify_terms_row("200", body)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "no version in the body" in row
+
+
+def test_verify_terms_row_fails_a_503_naming_its_detail() -> None:
+    row = _verify_terms_row("503", '{"detail": "QIITA_ENDPOINT_URL is not set"}')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "503: QIITA_ENDPOINT_URL is not set" in row
 
 
 def _write_dropins(unitdir: Path, ports: str, value: str) -> subprocess.CompletedProcess[str]:

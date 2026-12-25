@@ -12,6 +12,12 @@ edit reaches users with the deploy and restart that ship it. A file that is miss
 unreadable, has no version line or lacks a section does not stop the control plane:
 the load answers `TermsUnavailable` and logs the cause and the path; until the file
 is fixed, every route the terms gate (`auth.terms_gate`) covers refuses every human.
+
+This package imports nothing from `qiita_common`. `make preflight`'s `terms-file` row
+runs it in the checkout's control-plane venv, where the control plane is installed
+editable and `qiita_common` is a copy that the redeploy refreshes only after preflight,
+so a name added to `qiita_common` since the last refresh would fail the import
+(`deploy/preflight.sh`, `deploy/redeploy.sh` step 6).
 """
 
 import logging
@@ -23,14 +29,13 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 
 from fastapi import FastAPI
-from qiita_common.models import TERMS_VERSION_MAX_LENGTH
 
 log = logging.getLogger(__name__)
 
 TERMS_FILE_NAME = "terms-of-use.md"
 
-# The path of the page where the terms will be shown, which this control plane does
-# not serve yet; `GET /api/v1/terms` answers it under QIITA_ENDPOINT_URL as `terms_url`.
+# `GET /api/v1/terms` answers `terms_url` as QIITA_ENDPOINT_URL + this path; this
+# control plane serves no page there.
 TERMS_PAGE_PATH = "/terms"
 
 _VERSION_LINE = re.compile(r"Version: (\S+)")
@@ -123,12 +128,6 @@ def parse_terms(text: str, *, path: str) -> Terms | TermsUnavailable:
         return TermsUnavailable(
             TermsUnavailableCause.NO_VERSION_LINE,
             "the first line is not 'Version: <version>'",
-            path,
-        )
-    if len(version.group(1)) > TERMS_VERSION_MAX_LENGTH:
-        return TermsUnavailable(
-            TermsUnavailableCause.NO_VERSION_LINE,
-            f"the version is longer than {TERMS_VERSION_MAX_LENGTH} characters",
             path,
         )
     sections = _sections(lines[1:], path)

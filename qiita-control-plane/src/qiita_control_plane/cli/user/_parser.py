@@ -836,7 +836,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "set",
         help="Answer whether traditional knowledge associated with the study's genetic"
         " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
-        " The answer is recorded; nothing reads it yet (PUT /study/{S}/traditional-knowledge)",
+        " Qiita records the answer; no route reads it (PUT /study/{S}/traditional-knowledge)",
     )
     _add_study_arg(p_study_tk_set)
     p_study_tk_set.add_argument(
