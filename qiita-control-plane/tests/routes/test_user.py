@@ -379,6 +379,34 @@ async def test_patch_me_rejects_bad_preference(fresh_user_app, body):
         assert after.json()[key] == value, key
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("affiliation", "Knight Lab"),
+        ("address", "9500 Gilman Dr"),
+        ("phone", "+1-858-555-0100"),
+        ("receive_processing_emails", False),
+    ],
+)
+async def test_patch_me_rejects_null_on_not_null_profile_field(fresh_user_app, field, value):
+    """An explicit null on a NOT NULL profile column is a 422, not a
+    NotNullViolationError at the UPDATE; the stored value is unchanged."""
+    resp = await fresh_user_app.patch(URL_USER_ME, json={field: value})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(URL_USER_ME, json={field: None})
+    assert resp.status_code == 422, resp.text
+    after = await fresh_user_app.get(URL_USER_ME)
+    assert after.json()[field] == value
+
+
+async def test_patch_me_null_orcid_clears_it(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"orcid": "0000-0002-1825-0097"})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"orcid": None})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["orcid"] is None
+
+
 async def test_patch_me_refuses_columns_outside_the_allowlist(fresh_user_app, monkeypatch):
     """A UserUpdate field missing from _USER_UPDATABLE_COLS raises above the
     SET builder before any SQL runs."""

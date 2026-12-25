@@ -11,7 +11,16 @@ from qiita_control_plane.root_paths import OPENAPI_PATH
 
 # UserUpdate fields backed by NOT NULL columns: an explicit null is a 422, so
 # the schema must not advertise one.
-_NOT_NULL_FIELDS = ("ui_language", "ui_color_scheme", "ui_density", "ui_show_cli_commands")
+_NOT_NULL_FIELDS = (
+    "affiliation",
+    "address",
+    "phone",
+    "receive_processing_emails",
+    "ui_language",
+    "ui_color_scheme",
+    "ui_density",
+    "ui_show_cli_commands",
+)
 
 
 def test_updatable_cols_equal_user_update_fields():

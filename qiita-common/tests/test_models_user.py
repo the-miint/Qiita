@@ -114,6 +114,23 @@ def test_user_update_rejects_explicit_null_preference(field):
         UserUpdate(**{field: None})
 
 
+@pytest.mark.parametrize("field", ["affiliation", "address", "phone", "receive_processing_emails"])
+def test_user_update_rejects_explicit_null_profile_field(field):
+    """These profile columns are NOT NULL too: null is refused, omission
+    leaves the value unchanged."""
+    from qiita_common.models import UserUpdate
+
+    with pytest.raises(ValidationError, match="must not be null"):
+        UserUpdate(**{field: None})
+
+
+def test_user_update_accepts_null_orcid():
+    """orcid is the one nullable column: null is sent, and clears it."""
+    from qiita_common.models import UserUpdate
+
+    assert UserUpdate(orcid=None).model_dump(exclude_unset=True) == {"orcid": None}
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [("ui_language", "fr-FR"), ("ui_color_scheme", "sepia"), ("ui_density", "roomy")],

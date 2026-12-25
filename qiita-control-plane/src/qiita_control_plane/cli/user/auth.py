@@ -7,7 +7,12 @@
 
 import argparse
 
-from qiita_common.api_paths import PATH_AUTH_PREFIX, PATH_AUTH_TOKEN_REVOKE_ALL
+from qiita_common.api_paths import (
+    PATH_AUTH_PREFIX,
+    PATH_AUTH_TOKEN_REVOKE_ALL,
+    PATH_USER_ME,
+    PATH_USER_PREFIX,
+)
 from qiita_common.auth_constants import TokenOrigin
 from qiita_common.models import (
     UserUpdate,
@@ -31,7 +36,7 @@ def _patch_user_me(base_url: str, token: str, updates: dict) -> dict:
     "show" but argparse requires at least one --flag here so empty
     bodies don't slip through silently.
     """
-    return _common.call("PATCH", base_url, token, "/user/me", json=updates)
+    return _common.call("PATCH", base_url, token, f"{PATH_USER_PREFIX}{PATH_USER_ME}", json=updates)
 
 
 def _revoke_own_tokens(base_url: str, token: str, origin: TokenOrigin) -> dict:

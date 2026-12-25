@@ -70,26 +70,35 @@ class UserUpdate(BaseModel):
     immutable through the self-service path. Email-change requires a separate
     flow (re-verify via OIDC); status changes are admin-only."""
 
-    affiliation: str | None = None
-    address: str | None = None
-    phone: str | None = None
-    orcid: Annotated[str | None, Field(pattern=ORCID_PATTERN)] = None
-    receive_processing_emails: bool | None = None
+    # orcid is the one nullable column: null clears it. For every other field
     # None is the omitted-field default, never a value the caller may send
     # (the validator below refuses it), so the JSON schema leaves it out.
+    affiliation: str | SkipJsonSchema[None] = None
+    address: str | SkipJsonSchema[None] = None
+    phone: str | SkipJsonSchema[None] = None
+    orcid: Annotated[str | None, Field(pattern=ORCID_PATTERN)] = None
+    receive_processing_emails: bool | SkipJsonSchema[None] = None
     ui_language: UiLanguage | SkipJsonSchema[None] = None
     ui_color_scheme: UiColorScheme | SkipJsonSchema[None] = None
     ui_density: UiDensity | SkipJsonSchema[None] = None
     ui_show_cli_commands: bool | SkipJsonSchema[None] = None
 
     @field_validator(
-        "ui_language", "ui_color_scheme", "ui_density", "ui_show_cli_commands", mode="before"
+        "affiliation",
+        "address",
+        "phone",
+        "receive_processing_emails",
+        "ui_language",
+        "ui_color_scheme",
+        "ui_density",
+        "ui_show_cli_commands",
+        mode="before",
     )
     @classmethod
-    def _preference_not_null(cls, value: object) -> object:
+    def _not_null(cls, value: object) -> object:
         """None means "leave unchanged" only by omission: the columns are NOT
         NULL, so an explicit null is refused here as a 422 instead of reaching
-        the UPDATE. '' clears a text preference."""
+        the UPDATE. '' clears a text field."""
         if value is None:
             raise ValueError("must not be null; omit the field to leave it unchanged")
         return value
