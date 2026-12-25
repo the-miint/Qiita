@@ -150,7 +150,7 @@ async def test_a_ticket_deleted_after_its_visibility_check_still_reads_its_steps
 ):
     """Another connection deletes the ticket, and its step rows with it, after the
     route has checked that the caller may read it and before the route reads the
-    steps. The steps come from the check's snapshot (`_checked_read`); at READ
+    steps. The steps come from the check's snapshot; at READ
     COMMITTED the route would answer an empty list for the ticket it checked."""
     user = await ticket_env.caller()
     idx = await ticket_env.ticket(user.principal_idx, state="processing")

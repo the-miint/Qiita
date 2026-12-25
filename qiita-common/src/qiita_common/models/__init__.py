@@ -578,7 +578,6 @@ from qiita_common.models.work_ticket import (
     WorkTicketFailureStage,
     WorkTicketFollowOn,
     WorkTicketGroup,
-    WorkTicketHomeSummary,
     WorkTicketListResponse,
     WorkTicketReadOutcome,
     WorkTicketResponse,
@@ -587,6 +586,7 @@ from qiita_common.models.work_ticket import (
     WorkTicketStepListResponse,
     WorkTicketStepLogs,
     WorkTicketSummary,
+    WorkTicketSummaryResponse,
 )
 
 __all__ = [
@@ -1027,7 +1027,7 @@ __all__ = [
     "WorkTicketDismissal",
     "WorkTicketFollowOn",
     "WorkTicketGroup",
-    "WorkTicketHomeSummary",
+    "WorkTicketSummaryResponse",
     "WorkTicketFailureStage",
     "WorkTicketListResponse",
     "WorkTicketReadOutcome",

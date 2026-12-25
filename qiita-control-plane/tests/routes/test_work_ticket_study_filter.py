@@ -1,9 +1,12 @@
 """`GET /work-ticket?study=`: tickets whose target reaches a study, for each target
 kind, and the refusals a study the caller cannot read gets, before any filtering."""
 
+import asyncio
 import secrets
+import threading
 import types
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_STUDY_BY_IDX, URL_WORK_TICKET_LIST
@@ -227,6 +230,116 @@ async def test_a_page_the_walk_does_not_fill_comes_from_the_collecting_query(
     assert resp.status_code == 200, resp.text
     assert [t["work_ticket_idx"] for t in resp.json()["tickets"]] == [newest, oldest]
     assert resp.json()["truncated"] is False
+
+
+async def test_a_walk_holding_exactly_the_page_still_asks_the_collecting_query(
+    ticket_env, graph, monkeypatch
+):
+    """The walk reads the newest three tickets and finds exactly a page of two on the
+    study; an older ticket on the study is below it, so the collecting query answers
+    and the page is cut."""
+    target = graph.targets[graph.mine][ScopeTargetKind.PREP_SAMPLE]
+    elsewhere = graph.targets[graph.other_mine][ScopeTargetKind.PREP_SAMPLE]
+    oldest = await ticket_env.ticket(graph.caller.principal_idx, target=target)
+    await ticket_env.ticket(graph.caller.principal_idx, target=elsewhere)
+    middle = await ticket_env.ticket(graph.caller.principal_idx, target=target)
+    await ticket_env.ticket(graph.caller.principal_idx, target=elsewhere)
+    newest = await ticket_env.ticket(graph.caller.principal_idx, target=target)
+    # A page of 2 makes the walk read the tickets within 3 of the newest one:
+    # newest, the one elsewhere below it, and middle.
+    monkeypatch.setattr(work_ticket_routes, "_STUDY_WALK_TICKETS_PER_ROW", 1)
+
+    resp = await graph.caller.client.get(
+        URL_WORK_TICKET_LIST, params={"study": graph.handle[graph.mine], "limit": 2}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [t["work_ticket_idx"] for t in resp.json()["tickets"]] == [newest, middle]
+    assert resp.json()["truncated"] is True
+    assert oldest < middle
+
+
+@pytest.mark.parametrize("per_row", [work_ticket_routes._STUDY_WALK_TICKETS_PER_ROW, 0])
+async def test_another_filter_and_other_originators_tickets_inside_the_walk(
+    ticket_env, graph, monkeypatch, per_row
+):
+    """Among the newest tickets on the study are other users' tickets in the filtered
+    state and the caller's in another; the walk (filling the page) and the collecting
+    query (with the walk reading no ticket) each keep the caller's in that state."""
+    someone = await ticket_env.caller()
+    target = graph.targets[graph.mine][ScopeTargetKind.PREP_SAMPLE]
+    older = await ticket_env.ticket(graph.caller.principal_idx, state="processing", target=target)
+    await ticket_env.ticket(graph.caller.principal_idx, state="completed", target=target)
+    await ticket_env.ticket(someone.principal_idx, state="processing", target=target)
+    newer = await ticket_env.ticket(graph.caller.principal_idx, state="processing", target=target)
+    await ticket_env.ticket(someone.principal_idx, state="processing", target=target)
+    await ticket_env.ticket(graph.caller.principal_idx, state="completed", target=target)
+    monkeypatch.setattr(work_ticket_routes, "_STUDY_WALK_TICKETS_PER_ROW", per_row)
+    study_arms = work_ticket_routes._study_arms
+    collected: list[bool] = []
+
+    def _recording_study_arms(alias, placeholder, *, collect):
+        collected.append(collect)
+        return study_arms(alias, placeholder, collect=collect)
+
+    monkeypatch.setattr(work_ticket_routes, "_study_arms", _recording_study_arms)
+
+    pages = []
+    for limit in (1, 5):
+        resp = await graph.caller.client.get(
+            URL_WORK_TICKET_LIST,
+            params={"study": graph.handle[graph.mine], "state": "processing", "limit": limit},
+        )
+        assert resp.status_code == 200, resp.text
+        pages.append(
+            ([t["work_ticket_idx"] for t in resp.json()["tickets"]], resp.json()["truncated"])
+        )
+
+    assert pages == [([newer], True), ([newer, older], False)]
+    # limit 1: the walk fills the page at 40 per row; limit 5: neither walk fills it.
+    assert collected == ([False, False, True] if per_row else [False, True, False, True])
+
+
+async def test_a_ticket_deleted_after_the_studys_check_is_still_listed(
+    ticket_env, graph, postgres_url, monkeypatch
+):
+    """Another connection deletes the caller's ticket on the study after the route has
+    checked that the caller may read the study and before it reads the tickets. The
+    tickets come from the check's snapshot; at READ COMMITTED the list would leave the
+    ticket out."""
+    idx = await ticket_env.ticket(
+        graph.caller.principal_idx, target=graph.targets[graph.mine][ScopeTargetKind.STUDY_PREP]
+    )
+    deleted: list[str] = []
+
+    async def _delete() -> None:
+        conn = await asyncpg.connect(postgres_url)
+        try:
+            deleted.append(
+                await conn.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
+            )
+        finally:
+            await conn.close()
+
+    resolve_study_filter = work_ticket_routes._resolve_study_filter
+
+    async def _resolve_then_delete_concurrently(*args, **kwargs):
+        study_idx = await resolve_study_filter(*args, **kwargs)
+        # The delete commits on a connection of its own, in a thread with its own
+        # event loop, before the route reads the tickets.
+        thread = threading.Thread(target=asyncio.run, args=(_delete(),))
+        thread.start()
+        thread.join()
+        return study_idx
+
+    monkeypatch.setattr(
+        work_ticket_routes, "_resolve_study_filter", _resolve_then_delete_concurrently
+    )
+
+    listed = await _listed(graph.caller.client, graph.handle[graph.mine])
+
+    assert deleted == ["DELETE 1"]
+    assert listed == [idx]
 
 
 @pytest.mark.parametrize(

@@ -5306,6 +5306,67 @@ async def test_get_step_logs_reads_the_files_off_the_event_loop(
     assert loop_thread not in threads
 
 
+async def test_get_step_logs_of_a_ticket_deleted_after_its_visibility_check(
+    wt_client,
+    postgres_pool,
+    postgres_url,
+    admin_token,
+    reference_action,
+    reference_idx,
+    tmp_path,
+    monkeypatch,
+):
+    """Another connection deletes the ticket, and its step rows with it, after the
+    route has checked that the caller may read it and before it reads the step rows.
+    The rows come from the check's snapshot, so the logs are served; at READ
+    COMMITTED the route would find no step row and answer 404."""
+    import threading
+
+    from qiita_control_plane.routes import work_ticket as work_ticket_routes
+
+    token, _ = admin_token
+    idx = await _seed_ticket_with_step_logs(
+        wt_client,
+        postgres_pool,
+        token,
+        reference_action,
+        reference_idx,
+        tmp_path,
+        stderr_by_attempt={0: "err\n"},
+    )
+    deleted: list[str] = []
+
+    async def _delete() -> None:
+        conn = await asyncpg.connect(postgres_url)
+        try:
+            deleted.append(
+                await conn.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
+            )
+        finally:
+            await conn.close()
+
+    load_step_progress = work_ticket_routes.load_step_progress
+
+    async def _delete_concurrently_then_load(*args, **kwargs):
+        # The delete commits on a connection of its own, in a thread with its own
+        # event loop, after the visibility check and before the step rows are read.
+        thread = threading.Thread(target=asyncio.run, args=(_delete(),))
+        thread.start()
+        thread.join()
+        return await load_step_progress(*args, **kwargs)
+
+    monkeypatch.setattr(work_ticket_routes, "load_step_progress", _delete_concurrently_then_load)
+
+    resp = await wt_client.get(
+        URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=0),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert deleted == ["DELETE 1"]
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["attempt"], resp.json()["stderr"]) == (0, "err")
+
+
 async def test_get_step_logs_defaults_to_latest_attempt(
     wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path
 ):

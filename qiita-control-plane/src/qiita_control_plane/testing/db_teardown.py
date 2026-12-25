@@ -120,6 +120,21 @@ _KEY_BY_COLUMN[_GENOME_KEY_COLUMN] = GENOME_OF_PREP_SAMPLE
 _ENTITY_TABLES = frozenset(_ENTITY_KEY_COLUMNS)
 
 
+class SharedBlockError(ValueError):
+    """A block that `teardown_entity_graph_and_blocks` would delete holds prep_samples
+    besides the ones it was given; deleting it would cascade their `block_member` rows.
+
+    Carries the blocks and the prep_samples outside the given list."""
+
+    def __init__(self, block_idxs: list[int], outside_prep_sample_idxs: list[int]) -> None:
+        self.block_idxs = block_idxs
+        self.outside_prep_sample_idxs = outside_prep_sample_idxs
+        super().__init__(
+            f"block(s) {block_idxs} also hold prep_sample(s) {outside_prep_sample_idxs},"
+            " which teardown_entity_graph_and_blocks was not given"
+        )
+
+
 class EntityGraphNotSweptError(AssertionError):
     """Rows survived a teardown for the entities it was given.
 
@@ -362,17 +377,32 @@ async def teardown_entity_graph_and_blocks(
     """`teardown_entity_graph`, then delete the blocks that held these prep_samples.
 
     The blocks are found through `block_member` before the sweep, which deletes those
-    rows by prep_sample, and deleted once it has run. A block that a work ticket
-    still references (`work_ticket.block_idx`) refuses the delete, so the caller
-    clears those tickets first, as it does for the entities."""
+    rows by prep_sample, and deleted once it has run. A block that also holds a
+    prep_sample outside `prep_sample_idxs` raises `SharedBlockError` before anything
+    is deleted. A block that a work ticket still references (`work_ticket.block_idx`)
+    refuses the delete, so the caller clears those tickets first, as it does for the
+    entities."""
+    prep_samples = list(prep_sample_idxs)
     block_idxs = [
         row["block_idx"]
         for row in await pool.fetch(
             "SELECT DISTINCT block_idx FROM qiita.block_member"
-            " WHERE prep_sample_idx = ANY($1::bigint[])",
-            list(prep_sample_idxs),
+            " WHERE prep_sample_idx = ANY($1::bigint[]) ORDER BY block_idx",
+            prep_samples,
         )
     ]
+    shared = await pool.fetch(
+        "SELECT block_idx, prep_sample_idx FROM qiita.block_member"
+        " WHERE block_idx = ANY($1::bigint[]) AND prep_sample_idx <> ALL($2::bigint[])"
+        " ORDER BY block_idx, prep_sample_idx",
+        block_idxs,
+        prep_samples,
+    )
+    if shared:
+        raise SharedBlockError(
+            sorted({row["block_idx"] for row in shared}),
+            sorted({row["prep_sample_idx"] for row in shared}),
+        )
     await teardown_entity_graph(
         pool,
         study_idxs=study_idxs,
@@ -444,9 +474,11 @@ async def delete_auth_events(
 
 
 # The tables keyed by principal_idx that a test principal's sign-in, tokens and
-# service account write, in delete order: user_identity references qiita.user.
+# service account write. Each references qiita.user or qiita.principal under
+# RESTRICT, so every one goes before the user and principal rows. cli_login_code is
+# not listed: its rows go with their api_token row and with their principal (both
+# ON DELETE CASCADE).
 _PRINCIPAL_CREDENTIAL_TABLES = (
-    "cli_login_code",
     "api_token",
     "user_identity",
     "service_account",

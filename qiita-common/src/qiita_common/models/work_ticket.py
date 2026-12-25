@@ -768,7 +768,7 @@ class WorkTicketDismissal(BaseModel):
 
 
 class WorkTicketGroup(BaseModel):
-    """One list of `WorkTicketHomeSummary`: the newest tickets of the group, at most
+    """One list of `WorkTicketSummaryResponse`: the newest tickets of the group, at most
     the ticket list's cap. `total` counts every ticket in the group, so `truncated`
     is True when `total` exceeds the tickets returned."""
 
@@ -777,7 +777,7 @@ class WorkTicketGroup(BaseModel):
     truncated: bool
 
 
-class WorkTicketHomeSummary(BaseModel):
+class WorkTicketSummaryResponse(BaseModel):
     """Returned by `GET /api/v1/work-ticket/summary`: the caller's own tickets, all
     three parts read from one snapshot.
 
