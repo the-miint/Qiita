@@ -19,6 +19,7 @@ from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import (
     BatchItemState,
     FailureType,
+    ReferenceStatus,
     ScopeTargetKind,
     WorkTicketFailureStage,
     WorkTicketState,
@@ -30,10 +31,10 @@ from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import build_ena_import_study_semaphore
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 from qiita_control_plane.testing.db_teardown import (
-    delete_auth_events,
     resolve_ena_study_idxs,
     teardown_ena_import_batch,
     teardown_ena_study_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 from qiita_control_plane.testing.unique_names import unique_ena_accession
@@ -150,17 +151,7 @@ async def eib_client(postgres_pool, stub_compute_backend_client):
         yield ac
 
     await teardown_ena_import_batch(postgres_pool, created_batches)
-    if created_principals:
-        async with postgres_pool.acquire() as conn, conn.transaction():
-            for table in ("api_token", "user_identity", "user", "service_account"):
-                await conn.execute(
-                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                    created_principals,
-                )
-            await delete_auth_events(conn, created_principals)
-            await conn.execute(
-                "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created_principals
-            )
+    await teardown_principals(postgres_pool, created_principals)
 
     pending = list(app.state.running_dispatches) + list(app.state.running_ena_import_batches)
     if pending:
@@ -618,9 +609,10 @@ async def other_admin_pidx(postgres_pool, eib_client):
 async def ticket_reference_idx(postgres_pool):
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', 1)"
+        " VALUES ($1, '1.0', 'sequence_reference', $2, 1)"
         " RETURNING reference_idx",
         f"ena-batch-list-{uuid.uuid4()}",
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", idx)

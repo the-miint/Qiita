@@ -12,10 +12,10 @@ import pytest
 from qiita_common.api_paths import URL_WORK_TICKET_DISMISS, URL_WORK_TICKET_SUMMARY
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import FailureType, ReferenceStatus, ScopeTargetKind, WorkTicketState
+from qiita_common.models.work_ticket import WORK_TICKET_LIST_MAX_LIMIT
 
 from qiita_control_plane import work_ticket_summary
 from qiita_control_plane.routes import work_ticket as work_ticket_routes
-from qiita_control_plane.routes.work_ticket import _WORK_TICKET_LIST_MAX_LIMIT
 
 pytestmark = pytest.mark.db
 
@@ -101,16 +101,16 @@ async def test_a_list_over_the_cap_is_truncated_and_keeps_the_newest(ticket_env)
         caller.principal_idx,
         reference_idx,
         json.dumps({"action_id": "next", "action_version": "1.0.0"}),
-        _WORK_TICKET_LIST_MAX_LIMIT,
+        WORK_TICKET_LIST_MAX_LIMIT,
         ScopeTargetKind.REFERENCE.value,
         _COMPLETED,
     )
 
     group = (await caller.client.get(URL_WORK_TICKET_SUMMARY)).json()["needs_attention"]
 
-    assert group["total"] == _WORK_TICKET_LIST_MAX_LIMIT + 1
+    assert group["total"] == WORK_TICKET_LIST_MAX_LIMIT + 1
     assert group["truncated"] is True
-    assert len(group["tickets"]) == _WORK_TICKET_LIST_MAX_LIMIT
+    assert len(group["tickets"]) == WORK_TICKET_LIST_MAX_LIMIT
     assert first not in _ids(group)
     assert _ids(group) == sorted(_ids(group), reverse=True)
 

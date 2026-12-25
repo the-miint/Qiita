@@ -689,6 +689,13 @@ class WorkTicketListResponse(BaseModel):
     truncated: bool
 
 
+# `GET /api/v1/work-ticket`'s page size: the default when `limit` is omitted and the
+# largest `limit` it accepts. The maximum also caps each list of
+# `GET /api/v1/work-ticket/summary`.
+WORK_TICKET_LIST_DEFAULT_LIMIT = 50
+WORK_TICKET_LIST_MAX_LIMIT = 500
+
+
 class WorkTicketStepLogs(BaseModel):
     """Returned by `GET /api/v1/work-ticket/{idx}/step/{step_index}/logs`.
 

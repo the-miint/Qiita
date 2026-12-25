@@ -10,6 +10,8 @@ from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
 from qiita_common.auth_constants import SystemRole
 
+from qiita_control_plane.testing.db_teardown import teardown_principals
+
 pytestmark = pytest.mark.db
 
 
@@ -31,15 +33,7 @@ async def admin_app(postgres_pool, human_admin_session):
         ac._created_principals = created_principals
         yield ac
 
-    if created_principals:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])",
-            created_principals,
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-            created_principals,
-        )
+    await teardown_principals(postgres_pool, created_principals)
 
 
 @pytest.fixture

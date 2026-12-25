@@ -31,7 +31,10 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import (
+    delete_principal,
+    teardown_entity_graph_and_blocks,
+)
 
 pytestmark = pytest.mark.db
 
@@ -214,18 +217,8 @@ async def env(postgres_pool):
         "alignment_idx": alignment["alignment_idx"],
     }
 
-    # Resolved through block_member, which the sweep clears, and deleted after it.
-    blocks = await postgres_pool.fetch(
-        "SELECT DISTINCT block_idx FROM qiita.block_member"
-        " WHERE prep_sample_idx = ANY($1::bigint[])",
-        [ps1, ps2],
-    )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         postgres_pool, study_idxs=[], biosample_idxs=[bs1, bs2], prep_sample_idxs=[ps1, ps2]
-    )
-    await postgres_pool.execute(
-        "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])",
-        [row["block_idx"] for row in blocks],
     )
     await postgres_pool.execute(
         "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1",

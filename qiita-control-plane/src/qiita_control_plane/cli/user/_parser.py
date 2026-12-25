@@ -84,6 +84,10 @@ from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_DEFAULT_LIMIT,
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
 )
+from qiita_common.models.work_ticket import (
+    WORK_TICKET_LIST_DEFAULT_LIMIT,
+    WORK_TICKET_LIST_MAX_LIMIT,
+)
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.sylph_constants import SYLPH_REFERENCE_PARAMETER
 from qiita_common.work_ticket_constants import (
@@ -2577,8 +2581,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         help=(
-            "Max tickets to return (server default 50). The server refuses a value"
-            " above its maximum page size."
+            f"Max tickets to return (server default {WORK_TICKET_LIST_DEFAULT_LIMIT},"
+            f" max {WORK_TICKET_LIST_MAX_LIMIT})."
         ),
     )
     p_ticket_list.set_defaults(handler=_handle_ticket_list)
@@ -2619,8 +2623,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Print your own tickets' counts by state, the tickets running now, and the"
             " tickets that need your attention (GET /work-ticket/summary). Each list"
-            " holds at most as many tickets as the largest `ticket list --limit`,"
-            " newest first, and says when it holds fewer than its total."
+            f" holds at most {WORK_TICKET_LIST_MAX_LIMIT} tickets, newest first, and says"
+            " when it holds fewer than its total."
         ),
     )
     p_ticket_summary.set_defaults(handler=_handle_ticket_summary)
@@ -2673,8 +2677,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         help=(
-            "Max tickets to select (server default 50, max 500). A selection larger"
-            " than this is refused rather than redriven in part."
+            f"Max tickets to select (server default {WORK_TICKET_LIST_DEFAULT_LIMIT},"
+            f" max {WORK_TICKET_LIST_MAX_LIMIT}). A selection larger than this is"
+            " refused rather than redriven in part."
         ),
     )
     p_ticket_redrive.add_argument(

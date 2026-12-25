@@ -25,6 +25,7 @@ from qiita_control_plane.repositories.reference_exclusion import (
     resolve_excluded_features,
 )
 from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -79,8 +80,7 @@ async def ref(postgres_pool):
             "DELETE FROM qiita.genome WHERE genome_idx = ANY($1::bigint[])", ctx["genome_idxs"]
         )
     await pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx)
-    await pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
-    await pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
+    await teardown_principals(pool, principal_idx)
 
 
 async def _seed_feature(ctx, *, in_reference=True, accession=None):

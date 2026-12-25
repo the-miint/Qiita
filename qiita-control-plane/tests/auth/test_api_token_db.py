@@ -11,6 +11,8 @@ import asyncpg
 import pytest
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
+from qiita_control_plane.testing.db_teardown import teardown_principals
+
 pytestmark = pytest.mark.db
 
 
@@ -30,9 +32,7 @@ async def principal_idx(postgres_pool):
         SYSTEM_PRINCIPAL_IDX,
     )
     yield idx
-    # Tokens FK to principal; delete tokens before principal.
-    await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", idx)
+    await teardown_principals(postgres_pool, idx)
 
 
 # ---------------------------------------------------------------------------

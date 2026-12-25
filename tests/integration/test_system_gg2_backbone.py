@@ -46,6 +46,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.flight as flight
 import pytest
+from qiita_common.models import ReferenceStatus
 
 DATA_DIR = Path(__file__).parent.parent.parent / "localdocs" / "scratch"
 FASTA = DATA_DIR / "2024.09.backbone.sequence.fna.gz"
@@ -149,10 +150,11 @@ async def gg2_reference(postgres_pool, human_admin_session):
     at it before dropping the row."""
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '2024.09', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '2024.09', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"gg2-backbone-{uuid.uuid4()}",
         human_admin_session["principal_idx"],
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", idx)

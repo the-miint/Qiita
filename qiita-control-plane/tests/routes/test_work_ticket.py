@@ -53,7 +53,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study,
     seed_study_access,
 )
-from qiita_control_plane.testing.db_teardown import delete_auth_events, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.dispatch import (
     closed_data_plane_gate,
     opened_data_plane_gate,
@@ -128,17 +128,7 @@ async def wt_client(postgres_pool, stub_compute_backend_client, ingest_root):
             "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])",
             created_tickets,
         )
-    if created_principals:
-        async with postgres_pool.acquire() as conn, conn.transaction():
-            for table in ("api_token", "user_identity", "user", "service_account"):
-                await conn.execute(
-                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                    created_principals,
-                )
-            await delete_auth_events(conn, created_principals)
-            await conn.execute(
-                "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created_principals
-            )
+    await teardown_principals(postgres_pool, created_principals)
 
     # Drain any tasks the routes scheduled (the no-op `_run_and_log`
     # finishes quickly, but make sure none leak across tests).
@@ -224,10 +214,11 @@ async def reference_idx(postgres_pool, admin_token):
     _, admin_idx = admin_token
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"wt-test-{uuid.uuid4()}",
         admin_idx,
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     # work_ticket has FK RESTRICT on reference_idx — drop dependents first.
@@ -4154,10 +4145,11 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
     async def _seed(state: str, *, failed: bool = False) -> int:
         ref_idx = await postgres_pool.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-            " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+            " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
             " RETURNING reference_idx",
             f"wt-reconcile-{uuid.uuid4()}",
             admin_idx,
+            ReferenceStatus.PENDING.value,
         )
         created_refs.append(ref_idx)
         if failed:
@@ -4336,10 +4328,11 @@ async def ticket_seeder(postgres_pool):
         action_id, version = action
         ref_idx = await postgres_pool.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-            " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+            " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
             " RETURNING reference_idx",
             f"wt-list-{uuid.uuid4()}",
             originator_idx,
+            ReferenceStatus.PENDING.value,
         )
         refs.append(ref_idx)
         if state == WorkTicketState.FAILED.value:
@@ -5170,10 +5163,10 @@ async def test_list_work_ticket_limit_out_of_range_422(wt_client, admin_token):
     """`limit` is bounded (ge=1, le=max) like the audit-log query param.
     Pin the exact configured boundaries, not arbitrary values, so a change
     to the bound is caught here."""
-    from qiita_control_plane.routes.work_ticket import _WORK_TICKET_LIST_MAX_LIMIT
+    from qiita_common.models.work_ticket import WORK_TICKET_LIST_MAX_LIMIT
 
     admin_tok, _ = admin_token
-    for bad in ("0", str(_WORK_TICKET_LIST_MAX_LIMIT + 1)):
+    for bad in ("0", str(WORK_TICKET_LIST_MAX_LIMIT + 1)):
         resp = await wt_client.get(
             URL_WORK_TICKET_LIST,
             params={"limit": bad},

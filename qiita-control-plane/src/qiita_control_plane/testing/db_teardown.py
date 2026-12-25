@@ -14,7 +14,9 @@ the test whose delete removed the `QB` deletes that handle by idx.
 A caller that owns parents above that graph — pools, runs, principals — either
 deletes them with delete_idxs once the sweep has returned, or calls one of the
 composed teardowns here, which take a whole shape at once: delete_principal for
-a principal and its user row, teardown_ena_study_graph for an ENA import's
+a principal and its user row, teardown_principals for a principal together with
+its credentials and auth events, teardown_entity_graph_and_blocks for the sweep
+together with the blocks that held its prep_samples, teardown_ena_study_graph for an ENA import's
 studies together with the runs and pools they registered, and
 teardown_ena_import_batch for ENA import batches and their items.
 """
@@ -350,7 +352,37 @@ async def teardown_entity_graph(
         await delete_idxs(pool, table, idxs[table])
 
 
-async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[int]) -> None:
+async def teardown_entity_graph_and_blocks(
+    pool: _Executor,
+    *,
+    study_idxs: list[int],
+    biosample_idxs: list[int],
+    prep_sample_idxs: list[int],
+) -> None:
+    """`teardown_entity_graph`, then delete the blocks that held these prep_samples.
+
+    The blocks are found through `block_member` before the sweep, which deletes those
+    rows by prep_sample, and deleted once it has run. A block that a work ticket
+    still references (`work_ticket.block_idx`) refuses the delete, so the caller
+    clears those tickets first, as it does for the entities."""
+    block_idxs = [
+        row["block_idx"]
+        for row in await pool.fetch(
+            "SELECT DISTINCT block_idx FROM qiita.block_member"
+            " WHERE prep_sample_idx = ANY($1::bigint[])",
+            list(prep_sample_idxs),
+        )
+    ]
+    await teardown_entity_graph(
+        pool,
+        study_idxs=study_idxs,
+        biosample_idxs=biosample_idxs,
+        prep_sample_idxs=prep_sample_idxs,
+    )
+    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", block_idxs)
+
+
+async def delete_principal(pool: _Executor, principal_idxs: int | Iterable[int]) -> None:
     """Delete these principals and their user rows.
 
     Runs last in a teardown: every table the caller created referencing a
@@ -409,6 +441,39 @@ async def delete_auth_events(
             _STUDY_ACCESS_EVENT_TYPES,
         )
         await db.execute(f"ALTER TABLE {_AUTH_EVENT} ENABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
+
+
+# The tables keyed by principal_idx that a test principal's sign-in, tokens and
+# service account write, in delete order: user_identity references qiita.user.
+_PRINCIPAL_CREDENTIAL_TABLES = (
+    "cli_login_code",
+    "api_token",
+    "user_identity",
+    "service_account",
+)
+
+
+async def teardown_principals(db: _Executor, principal_idxs: int | Iterable[int]) -> None:
+    """Delete these principals with their credentials (`_PRINCIPAL_CREDENTIAL_TABLES`),
+    their auth events (`delete_auth_events`) and their user rows, in one transaction
+    (a savepoint when `db` is a connection already in one).
+
+    Runs last in a teardown, as delete_principal does: any other row that references
+    one of these principals must already be gone."""
+    principals = _as_idx_list(principal_idxs)
+    if not principals:
+        return
+    if isinstance(db, asyncpg.Pool):
+        async with db.acquire() as conn:
+            await teardown_principals(conn, principals)
+        return
+    async with db.transaction():
+        for table in _PRINCIPAL_CREDENTIAL_TABLES:
+            await db.execute(
+                f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])", principals
+            )
+        await delete_auth_events(db, principals)
+        await delete_principal(db, principals)
 
 
 _EQUIVALENCE_EVENT = "qiita.output_equivalence_event"

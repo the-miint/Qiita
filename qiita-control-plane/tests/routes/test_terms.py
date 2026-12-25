@@ -57,7 +57,7 @@ from qiita_control_plane.testing.db_seeds import (
     record_terms_acceptance,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_auth_events, delete_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -114,9 +114,7 @@ async def unaccepted(postgres_pool, terms_settings):
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
         yield {"pool": postgres_pool, "idx": idx, "token_idx": token_idx, "client": client}
-    await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", idx)
-    await delete_auth_events(postgres_pool, [idx])
-    await delete_principal(postgres_pool, idx)
+    await teardown_principals(postgres_pool, idx)
 
 
 @pytest_asyncio.fixture

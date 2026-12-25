@@ -125,6 +125,10 @@ from qiita_common.models import (
     WorkTicketSummary,
     handle_pattern,
 )
+from qiita_common.models.work_ticket import (
+    WORK_TICKET_LIST_DEFAULT_LIMIT,
+    WORK_TICKET_LIST_MAX_LIMIT,
+)
 
 from ..auth.guards import (
     check_scope,
@@ -207,14 +211,6 @@ _RUN_NOT_APPLICABLE_STATES = tuple(
 _RUN_STATE_CHANGED = "work_ticket state changed under /run; retry"
 
 router = APIRouter(prefix=PATH_WORK_TICKET_PREFIX, tags=["work-ticket"])
-
-
-# Page-size bounds for GET /work-ticket, mirroring the audit-log query's
-# ge=1 / le=max shape (routes/admin.py). The max also caps each list of
-# GET /work-ticket/summary. The CLI just passes `--limit N` and the server
-# enforces here.
-_WORK_TICKET_LIST_DEFAULT_LIMIT = 50
-_WORK_TICKET_LIST_MAX_LIMIT = 500
 
 
 # How a ticket's target reaches a study, per target kind, for GET /work-ticket's
@@ -932,7 +928,7 @@ async def get_work_ticket_summary(
                 [k["failure_type"] or "" for k in keys[group]],
                 [k["has_follow_on_error"] for k in keys[group]],
                 [k["dismissed"] for k in keys[group]],
-                _WORK_TICKET_LIST_MAX_LIMIT,
+                WORK_TICKET_LIST_MAX_LIMIT,
             )
             groups[group] = WorkTicketGroup(
                 tickets=[
@@ -1131,9 +1127,7 @@ async def list_work_tickets(
             " false: leave those out. Omitted: no filter."
         ),
     ),
-    limit: int = Query(
-        default=_WORK_TICKET_LIST_DEFAULT_LIMIT, ge=1, le=_WORK_TICKET_LIST_MAX_LIMIT
-    ),
+    limit: int = Query(default=WORK_TICKET_LIST_DEFAULT_LIMIT, ge=1, le=WORK_TICKET_LIST_MAX_LIMIT),
 ) -> WorkTicketListResponse:
     """List work tickets, each with a snapshot of its *current* compute
     placement (target, SLURM job id, step state) from a single LATERAL join

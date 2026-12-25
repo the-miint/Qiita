@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
-from qiita_control_plane.testing.db_teardown import delete_auth_events
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -121,17 +121,8 @@ async def resolver_client(postgres_pool, jwks_harness):
         ac._postgres_pool = postgres_pool
         yield ac
 
-    if created:
-        # Cleanup must fully reset state so reruns don't see stale email/sub
-        # collisions.
-        async with postgres_pool.acquire() as conn, conn.transaction():
-            for table in ("api_token", "user_identity", "user", "service_account"):
-                await conn.execute(
-                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                    created,
-                )
-            await delete_auth_events(conn, created)
-            await conn.execute("DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created)
+    # Cleanup must fully reset state so reruns don't see stale email/sub collisions.
+    await teardown_principals(postgres_pool, created)
 
 
 def _track(client, principal_idx: int):
@@ -663,5 +654,4 @@ async def test_build_human_user_401_detail_omits_principal_idx(postgres_pool):
         assert exc_info.value.detail == MSG_PRINCIPAL_DISABLED_OR_RETIRED
         assert str(pidx) in str(exc_info.value.__cause__)
     finally:
-        await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+        await teardown_principals(postgres_pool, pidx)

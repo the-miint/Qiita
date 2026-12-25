@@ -19,6 +19,7 @@ from qiita_common.api_paths import URL_RUN_FOLDER_INSPECT
 from qiita_common.auth_constants import SystemRole, TokenOrigin
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -64,16 +65,7 @@ async def role_token(postgres_pool):
 
     yield _make
 
-    if created:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])", created
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])", created
-        )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created
-        )
+    await teardown_principals(postgres_pool, created)
 
 
 @pytest.fixture

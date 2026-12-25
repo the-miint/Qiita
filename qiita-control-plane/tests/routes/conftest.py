@@ -76,10 +76,9 @@ from qiita_control_plane.testing.db_seeds import (
     set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
-    delete_auth_events,
     delete_output_equivalences,
-    delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.unique_names import unique_field_name
 
@@ -1984,12 +1983,7 @@ class TicketEnv:
                 "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])",
                 self.references,
             )
-        if self.principals:
-            await self.pool.execute(
-                "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1)", self.principals
-            )
-            await delete_auth_events(self.pool, self.principals)
-            await delete_principal(self.pool, self.principals)
+        await teardown_principals(self.pool, self.principals)
 
 
 @pytest_asyncio.fixture

@@ -59,7 +59,11 @@ from qiita_common.testing.containers import REFERENCE_HASH_CONTAINER, REFERENCE_
 
 from qiita_control_plane import step_progress
 from qiita_control_plane.actions.library import QcProducer
-from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import (
+    delete_principal,
+    teardown_entity_graph,
+    teardown_principals,
+)
 from qiita_control_plane.testing.run_context import run_context
 
 pytestmark = pytest.mark.db
@@ -277,10 +281,11 @@ _REFERENCE_ADD_STEPS = [
 async def reference_idx(postgres_pool, human_admin_session) -> int:
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"runner-test-{uuid.uuid4()}",
         human_admin_session["principal_idx"],
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", idx)
@@ -293,10 +298,11 @@ async def second_reference_idx(postgres_pool, human_admin_session) -> int:
     references."""
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"runner-test-{uuid.uuid4()}",
         human_admin_session["principal_idx"],
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.reference WHERE reference_idx = $1", idx)
@@ -2503,7 +2509,7 @@ async def test_runner_rejects_upload_owned_by_other_principal(
                 "DELETE FROM qiita.upload WHERE upload_idx = $1", foreign_upload
             )
     finally:
-        await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", other_pidx)
+        await teardown_principals(postgres_pool, other_pidx)
 
 
 # =============================================================================

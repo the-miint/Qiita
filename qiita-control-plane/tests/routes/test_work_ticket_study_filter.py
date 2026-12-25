@@ -27,7 +27,11 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_study,
 )
-from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import (
+    delete_idxs,
+    teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
+)
 
 pytestmark = pytest.mark.db
 
@@ -41,7 +45,7 @@ async def graph(ticket_env):
     caller = await ticket_env.caller()
     owner = await ticket_env.caller()
     pool = ticket_env.pool
-    studies, biosamples, samples, pools, runs, blocks = [], [], [], [], [], []
+    studies, biosamples, samples, pools, runs = [], [], [], [], []
     target_by_study: dict[int, dict[ScopeTargetKind, dict]] = {}
 
     async def study_with_sample(owner_idx: int, sample_owner_idx: int, *, tier=None) -> int:
@@ -74,7 +78,6 @@ async def graph(ticket_env):
         block_idx = await pool.fetchval(
             "INSERT INTO qiita.block (state) VALUES ('completed') RETURNING block_idx"
         )
-        blocks.append(block_idx)
         await pool.execute(
             "INSERT INTO qiita.block_member"
             " (block_idx, prep_sample_idx, min_sequence_idx, max_sequence_idx)"
@@ -119,11 +122,9 @@ async def graph(ticket_env):
     )
 
     await ticket_env.delete_tickets()
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         pool, study_idxs=studies, biosample_idxs=biosamples, prep_sample_idxs=samples
     )
-    # After the sweep, which deletes the blocks' block_member rows by prep_sample.
-    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", blocks)
     await delete_idxs(pool, "sequenced_pool", pools)
     await delete_idxs(pool, "sequencing_run", runs)
 

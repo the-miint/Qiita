@@ -31,7 +31,7 @@ from qiita_common.auth_constants import (
 )
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
-from qiita_control_plane.testing.db_teardown import delete_auth_events
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -114,22 +114,7 @@ async def auth_client(postgres_pool, jwks_harness):
         ac._created_principals = created
         yield ac
 
-    # Cleanup with auth_event trigger temporarily disabled.
-    if created:
-        async with postgres_pool.acquire() as conn, conn.transaction():
-            for table in (
-                "cli_login_code",
-                "api_token",
-                "user_identity",
-                "user",
-                "service_account",
-            ):
-                await conn.execute(
-                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                    created,
-                )
-            await delete_auth_events(conn, created)
-            await conn.execute("DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created)
+    await teardown_principals(postgres_pool, created)
 
 
 async def _seed_user(

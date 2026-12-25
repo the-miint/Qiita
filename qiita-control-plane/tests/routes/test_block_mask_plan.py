@@ -36,7 +36,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_host_reference,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph_and_blocks
 
 pytestmark = pytest.mark.db
 
@@ -200,18 +200,8 @@ async def planned(ctx, monkeypatch):
         "   WHERE bm.prep_sample_idx = ANY($1::bigint[]))",
         prep_samples,
     )
-    # Resolved through block_member, which the sweep clears, and deleted after it.
-    blocks = await db.fetch(
-        "SELECT DISTINCT block_idx FROM qiita.block_member"
-        " WHERE prep_sample_idx = ANY($1::bigint[])",
-        prep_samples,
-    )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         db, study_idxs=[study_idx], biosample_idxs=biosamples, prep_sample_idxs=prep_samples
-    )
-    await db.execute(
-        "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])",
-        [row["block_idx"] for row in blocks],
     )
     await db.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
     await db.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
