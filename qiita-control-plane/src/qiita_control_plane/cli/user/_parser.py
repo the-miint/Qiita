@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from qiita_common.actions import GOLAY_INDEX_READS_NOT_RC_FLAG
 from qiita_common.amplicon_constants import SORTMERNA_REFERENCE_PARAMETER
 from qiita_common.analytic import (
     CIRCULAR_MIN_COVERAGE,
@@ -3449,6 +3450,21 @@ def _build_parser() -> argparse.ArgumentParser:
             "Create (or reuse) the pool at this explicit idx, in the band reserved"
             f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
             " Qiita. system_admin only. Omitted: a new pool's idx is minted."
+        ),
+    )
+    p_submit_golay.add_argument(
+        GOLAY_INDEX_READS_NOT_RC_FLAG,
+        action="store_true",
+        help=(
+            "The run's index reads are the Golay codeword itself, not its reverse"
+            " complement, so the demux matches each one as read instead of"
+            " reverse-complementing it first (the ticket's index_reads_are_rc is false)."
+            " Some legacy Qiita runs read the index this way. With or without this flag,"
+            " the demux first checks up to a fixed number of the run's index reads, and"
+            " refuses the run when more of them decode to a roster barcode in the other"
+            " orientation than in the one the ticket uses, and the other orientation's"
+            " count reaches a fixed minimum. The refusal says which way to resubmit."
+            " Omitted: index reads are reverse-complemented."
         ),
     )
     fastq = p_submit_golay.add_argument_group(
