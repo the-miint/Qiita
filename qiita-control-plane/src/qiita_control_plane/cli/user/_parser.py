@@ -62,7 +62,6 @@ from qiita_common.models import (
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
     STUDY_EXPORT_PREFIX,
-    UI_COLOR_SCHEME_UNSET_LABEL,
     BiosamplePatchRequest,
     BiosampleStudyFieldCreateRequest,
     FailureType,
@@ -231,6 +230,10 @@ from .ticket import (
     _handle_ticket_submit,
     _handle_ticket_summary,
 )
+
+# The CLI help's label for UiColorScheme.UNSET; the web interface keeps its
+# own translated copy.
+UI_COLOR_SCHEME_UNSET_LABEL = "Match my device"
 
 
 def _add_global_internal_names_arg(
@@ -578,9 +581,9 @@ def _build_parser() -> argparse.ArgumentParser:
             choices=[v.value for v in enum],
             metavar="{" + ",".join(chosen) + ",''}",
             help=(
-                f"The {flag.removeprefix('--').replace('-', ' ')} the web interface's"
-                " Settings store in your profile (nothing else in Qiita reads it);"
-                " '' clears it" + (f", labeled {unset_shown_as!r}" if unset_shown_as else "")
+                f"The {flag.removeprefix('--').replace('-', ' ')} from the web"
+                " interface's Settings; '' clears it"
+                + (f"; the web interface shows '' as {unset_shown_as!r}" if unset_shown_as else "")
             ),
         )
     p_profile_set.add_argument(
@@ -590,9 +593,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Whether the web interface shows the CLI command under each view"
-            " (--show-cli-commands) or not (--no-show-cli-commands), stored in your"
-            " profile from its Settings; nothing else in Qiita reads it. Omit to"
-            " leave the current value unchanged"
+            " (--show-cli-commands) or not (--no-show-cli-commands), from the web"
+            " interface's Settings; omit to leave the current value unchanged"
         ),
     )
     p_profile_set.set_defaults(handler=_handle_profile_set)

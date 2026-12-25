@@ -1,10 +1,9 @@
 """Auth: user-management models."""
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field, field_validator
-from pydantic.json_schema import SkipJsonSchema
 
 from qiita_common.auth_constants import MAX_NAME_LENGTH
 
@@ -22,9 +21,6 @@ ORCID_PATTERN = r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$"
 # explicit '' member, the column default, meaning not set, so a fresh user's
 # row validates.
 
-# What a user sees for UiColorScheme.UNSET.
-UI_COLOR_SCHEME_UNSET_LABEL = "Match my device"
-
 
 class UiLanguage(StrEnum):
     """The interface language; mirrors `user_ui_language_check`."""
@@ -35,8 +31,7 @@ class UiLanguage(StrEnum):
 
 
 class UiColorScheme(StrEnum):
-    """The color scheme; mirrors `user_ui_color_scheme_check`. UNSET is shown
-    as UI_COLOR_SCHEME_UNSET_LABEL."""
+    """The color scheme; mirrors `user_ui_color_scheme_check`."""
 
     UNSET = ""
     LIGHT = "light"
@@ -65,23 +60,35 @@ class UserCreate(BaseModel):
     receive_processing_emails: bool = True
 
 
+def _drop_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+
+
+def _omitted() -> Any:
+    """A None default that marks the field as omitted (exclude_unset leaves it
+    out of the UPDATE) and that the JSON schema does not show, since a caller
+    may not send null."""
+    return Field(default=None, json_schema_extra=_drop_default)
+
+
 class UserUpdate(BaseModel):
     """Body for PATCH /api/v1/user/me. Excludes email and status — those are
     immutable through the self-service path. Email-change requires a separate
     flow (re-verify via OIDC); status changes are admin-only."""
 
-    # orcid is the one nullable column: null clears it. For every other field
-    # None is the omitted-field default, never a value the caller may send
-    # (the validator below refuses it), so the JSON schema leaves it out.
-    affiliation: str | SkipJsonSchema[None] = None
-    address: str | SkipJsonSchema[None] = None
-    phone: str | SkipJsonSchema[None] = None
+    # orcid is the one nullable column: null clears it. Every other field is
+    # typed without None, so a bad value gets one error at its own loc; None is
+    # only the omitted-field default (see _omitted), and _not_null refuses an
+    # explicit null.
+    affiliation: str = _omitted()
+    address: str = _omitted()
+    phone: str = _omitted()
     orcid: Annotated[str | None, Field(pattern=ORCID_PATTERN)] = None
-    receive_processing_emails: bool | SkipJsonSchema[None] = None
-    ui_language: UiLanguage | SkipJsonSchema[None] = None
-    ui_color_scheme: UiColorScheme | SkipJsonSchema[None] = None
-    ui_density: UiDensity | SkipJsonSchema[None] = None
-    ui_show_cli_commands: bool | SkipJsonSchema[None] = None
+    receive_processing_emails: bool = _omitted()
+    ui_language: UiLanguage = _omitted()
+    ui_color_scheme: UiColorScheme = _omitted()
+    ui_density: UiDensity = _omitted()
+    ui_show_cli_commands: bool = _omitted()
 
     @field_validator(
         "affiliation",

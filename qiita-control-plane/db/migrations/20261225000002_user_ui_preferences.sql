@@ -1,11 +1,10 @@
 -- migrate:up
 
 -- The web interface's Settings, stored in the user's profile and set through
--- PATCH /user/me (`qiita profile set`); nothing else in Qiita reads them. The
--- three text columns follow the other free-form profile columns' NOT NULL
--- DEFAULT '' shape; '' means not set. Each CHECK lists the allowed values plus
--- '', and is mirrored by a StrEnum in qiita_common.models.user (UiLanguage,
--- UiColorScheme, UiDensity).
+-- PATCH /user/me (`qiita profile set`). The three text columns follow the
+-- other free-form profile columns' NOT NULL DEFAULT '' shape; '' means not
+-- set. Each CHECK lists the allowed values plus '', and is mirrored by a
+-- StrEnum in qiita_common.models.user (UiLanguage, UiColorScheme, UiDensity).
 
 ALTER TABLE qiita.user
     ADD COLUMN ui_language TEXT NOT NULL DEFAULT ''

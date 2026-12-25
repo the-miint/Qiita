@@ -9,7 +9,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
 from qiita_common.auth_constants import SystemRole, TokenOrigin
-from qiita_common.models import UiColorScheme, UiDensity, UiLanguage
+from qiita_common.models import UiColorScheme, UiDensity, UiLanguage, UserUpdate
 
 from qiita_control_plane.testing.db_teardown import teardown_principals
 
@@ -357,46 +357,70 @@ async def test_patch_me_stores_every_preference_value(fresh_user_app, enum_cls, 
         assert resp.json()[column] == value
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"ui_language": "fr-FR"},
-        {"ui_color_scheme": "solarized"},
-        {"ui_density": "roomy"},
-        {"ui_language": None},
-        {"ui_color_scheme": None},
-        {"ui_density": None},
-        {"ui_show_cli_commands": None},
-    ],
-)
-async def test_patch_me_rejects_bad_preference(fresh_user_app, body):
-    """A value outside the set, or an explicit null on a NOT NULL preference
-    column, is a 422; the row is unchanged."""
-    resp = await fresh_user_app.patch(URL_USER_ME, json=body)
+# A value for each NOT NULL UserUpdate field (every field but orcid) other than
+# its fresh-row default. Keyed against the model, so a new field fails the
+# tests below until it is classified here.
+_NOT_NULL_FIELD_VALUES = {
+    "affiliation": "Knight Lab",
+    "address": "9500 Gilman Dr",
+    "phone": "+1-858-555-0100",
+    "receive_processing_emails": False,
+    "ui_language": UiLanguage.ES_MX,
+    "ui_color_scheme": UiColorScheme.DARK,
+    "ui_density": UiDensity.COMPACT,
+    "ui_show_cli_commands": True,
+}
+_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
+
+
+def test_not_null_field_values_cover_the_not_null_fields():
+    assert set(_NOT_NULL_FIELD_VALUES) == set(_NOT_NULL_FIELDS)
+
+
+def _assert_one_error_at(resp, field: str) -> dict:
     assert resp.status_code == 422, resp.text
-    after = await fresh_user_app.get(URL_USER_ME)
-    for key, value in _UNSET_PREFERENCES.items():
-        assert after.json()[key] == value, key
+    errors = resp.json()["detail"]
+    assert [e["loc"] for e in errors] == [["body", field]], errors
+    return errors[0]
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [
-        ("affiliation", "Knight Lab"),
-        ("address", "9500 Gilman Dr"),
-        ("phone", "+1-858-555-0100"),
-        ("receive_processing_emails", False),
-    ],
+    [("ui_language", "fr-FR"), ("ui_color_scheme", "solarized"), ("ui_density", "roomy")]
+    + [(field, {"not": "a scalar"}) for field in _NOT_NULL_FIELDS],
 )
-async def test_patch_me_rejects_null_on_not_null_profile_field(fresh_user_app, field, value):
-    """An explicit null on a NOT NULL profile column is a 422, not a
+async def test_patch_me_rejects_bad_value_with_one_error(fresh_user_app, field, value):
+    """A value outside the set, or of the wrong type, is a 422 with exactly
+    one error, at the field's own loc; the row is unchanged."""
+    before = (await fresh_user_app.get(URL_USER_ME)).json()
+    resp = await fresh_user_app.patch(URL_USER_ME, json={field: value})
+    _assert_one_error_at(resp, field)
+    after = await fresh_user_app.get(URL_USER_ME)
+    assert after.json() == before
+
+
+@pytest.mark.parametrize("field", _NOT_NULL_FIELDS)
+async def test_patch_me_rejects_explicit_null(fresh_user_app, field):
+    """An explicit null on a NOT NULL column is a 422 naming the field, not a
     NotNullViolationError at the UPDATE; the stored value is unchanged."""
+    value = _NOT_NULL_FIELD_VALUES[field]
     resp = await fresh_user_app.patch(URL_USER_ME, json={field: value})
     assert resp.status_code == 200, resp.text
     resp = await fresh_user_app.patch(URL_USER_ME, json={field: None})
-    assert resp.status_code == 422, resp.text
+    error = _assert_one_error_at(resp, field)
+    assert "must not be null" in error["msg"], error
     after = await fresh_user_app.get(URL_USER_ME)
     assert after.json()[field] == value
+
+
+@pytest.mark.parametrize("field", _NOT_NULL_FIELDS)
+async def test_patch_me_omitted_field_is_unchanged(fresh_user_app, field):
+    value = _NOT_NULL_FIELD_VALUES[field]
+    resp = await fresh_user_app.patch(URL_USER_ME, json={field: value})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"orcid": "0000-0002-1825-0097"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()[field] == value
 
 
 async def test_patch_me_null_orcid_clears_it(fresh_user_app):

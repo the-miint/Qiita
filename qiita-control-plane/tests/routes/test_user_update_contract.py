@@ -9,18 +9,10 @@ from qiita_common.models import UserUpdate
 
 from qiita_control_plane.root_paths import OPENAPI_PATH
 
-# UserUpdate fields backed by NOT NULL columns: an explicit null is a 422, so
-# the schema must not advertise one.
-_NOT_NULL_FIELDS = (
-    "affiliation",
-    "address",
-    "phone",
-    "receive_processing_emails",
-    "ui_language",
-    "ui_color_scheme",
-    "ui_density",
-    "ui_show_cli_commands",
-)
+# UserUpdate fields backed by NOT NULL columns, every field but orcid: an
+# explicit null is a 422, so the schema must not advertise one. Derived from
+# the model, so a new field is checked here until it is classified.
+_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
 
 
 def test_updatable_cols_equal_user_update_fields():
@@ -48,6 +40,7 @@ async def test_openapi_offers_no_null_for_not_null_field(user_update_schema, fie
     prop = user_update_schema[field]
     assert {"type": "null"} not in _branches(prop), prop
     assert prop.get("type") != "null", prop
+    assert "default" not in prop, prop
 
 
 async def test_openapi_keeps_null_for_orcid(user_update_schema):

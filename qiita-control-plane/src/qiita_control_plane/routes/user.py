@@ -38,8 +38,8 @@ _USER_RETURNING_COLS = (
 )
 
 # The qiita.user columns PATCH /user/me may write. patch_me composes its SET
-# clause from UserUpdate's field names with an f-string, so it raises unless
-# the names are a subset of this set before the names reach the SQL.
+# clause from UserUpdate's field names with an f-string, so before the names
+# reach the SQL, it raises if one is not in this set.
 _USER_UPDATABLE_COLS = frozenset(
     {
         "affiliation",

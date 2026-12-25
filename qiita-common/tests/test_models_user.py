@@ -5,6 +5,12 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
+from qiita_common.models import UserUpdate
+
+# Every UserUpdate field but orcid is backed by a NOT NULL column. Derived from
+# the model, so a new field is checked here until it is classified.
+_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
+
 # A row no PATCH has touched: the migration's column defaults.
 _UNSET_PREFERENCES = {
     "ui_language": "",
@@ -76,18 +82,9 @@ def test_user_create_accepts_valid_orcid(orcid):
 
 def test_user_update_all_optional():
     """PATCH /users/me should accept an empty body (no-op)."""
-    from qiita_common.models import UserUpdate
-
     u = UserUpdate()
-    assert u.affiliation is None
-    assert u.address is None
-    assert u.phone is None
-    assert u.orcid is None
-    assert u.receive_processing_emails is None
-    assert u.ui_language is None
-    assert u.ui_color_scheme is None
-    assert u.ui_density is None
-    assert u.ui_show_cli_commands is None
+    for field in UserUpdate.model_fields:
+        assert getattr(u, field) is None, field
     assert u.model_dump(exclude_unset=True) == {}
 
 
@@ -102,32 +99,17 @@ def test_user_update_accepts_empty_string_to_clear_a_preference():
     }
 
 
-@pytest.mark.parametrize(
-    "field", ["ui_language", "ui_color_scheme", "ui_density", "ui_show_cli_commands"]
-)
-def test_user_update_rejects_explicit_null_preference(field):
-    """The preference columns are NOT NULL: null is refused, omission leaves
-    the value unchanged."""
-    from qiita_common.models import UserUpdate
-
-    with pytest.raises(ValidationError, match="must not be null"):
+@pytest.mark.parametrize("field", _NOT_NULL_FIELDS)
+def test_user_update_rejects_explicit_null(field):
+    """The column is NOT NULL: null is refused, omission leaves the value
+    unchanged."""
+    with pytest.raises(ValidationError, match="must not be null") as excinfo:
         UserUpdate(**{field: None})
-
-
-@pytest.mark.parametrize("field", ["affiliation", "address", "phone", "receive_processing_emails"])
-def test_user_update_rejects_explicit_null_profile_field(field):
-    """These profile columns are NOT NULL too: null is refused, omission
-    leaves the value unchanged."""
-    from qiita_common.models import UserUpdate
-
-    with pytest.raises(ValidationError, match="must not be null"):
-        UserUpdate(**{field: None})
+    assert [e["loc"] for e in excinfo.value.errors()] == [(field,)]
 
 
 def test_user_update_accepts_null_orcid():
     """orcid is the one nullable column: null is sent, and clears it."""
-    from qiita_common.models import UserUpdate
-
     assert UserUpdate(orcid=None).model_dump(exclude_unset=True) == {"orcid": None}
 
 
@@ -136,8 +118,6 @@ def test_user_update_accepts_null_orcid():
     [("ui_language", "fr-FR"), ("ui_color_scheme", "sepia"), ("ui_density", "roomy")],
 )
 def test_user_update_rejects_unknown_preference_value(field, value):
-    from qiita_common.models import UserUpdate
-
     with pytest.raises(ValidationError):
         UserUpdate(**{field: value})
 

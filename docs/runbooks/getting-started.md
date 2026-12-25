@@ -113,7 +113,7 @@ Set all three together — the profile only counts as complete when none is blan
 `--orcid` and `--receive-processing-emails` / `--no-receive-processing-emails`
 are optional, as are `--language`, `--color-scheme`, `--density` and
 `--show-cli-commands` / `--no-show-cli-commands`: the web interface's Settings,
-stored in your profile. Nothing else in Qiita reads them.
+stored in your profile.
 
 ## 2. Create the study
 
