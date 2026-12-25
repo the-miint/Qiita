@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>qiita-miint</title>
-<link rel="stylesheet" href="/static/landing.css">
+<link rel="stylesheet" href="{{ static_path }}/landing.css">
 </head>
 <body>
 <main>
@@ -55,7 +55,7 @@
     <ul>
       <li><a href="https://github.com/the-miint/Qiita#readme">About</a></li>
       <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md">Get started (CLI)</a></li>
-      <li><a href="/docs">API reference</a></li>
+      <li><a href="{{ docs_path }}">API reference</a></li>
       <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/architecture.md">How it works</a></li>
       <li><a href="https://github.com/the-miint/Qiita">Source</a></li>
     </ul>
@@ -67,6 +67,6 @@
   <span>Need help? <a href="mailto:{{ contact_email }}?subject=qiita-miint%20help">{{ contact_email }}</a></span>
 </footer>
 
-<script src="/static/landing.js"></script>
+<script src="{{ static_path }}/landing.js" data-health-path="{{ health_path }}"></script>
 </body>
 </html>

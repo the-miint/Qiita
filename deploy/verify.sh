@@ -12,8 +12,9 @@
 # Run as root (it sudo's to the right service account per check and reads the
 # 0440 env files):  sudo deploy/verify.sh   (or: make verify-deploy)
 #
-# Read-only. Exit non-zero iff any ATTEMPTED check failed; absent env files
-# (first deploy) degrade to skip rows — except ena-reachability, which asks a
+# Read-only. Exit non-zero iff any ATTEMPTED check failed; an env file the
+# caller cannot read (absent on a first deploy) degrades its rows to skips, which
+# say which (skip_env_file in _common.sh) — except ena-reachability, which asks a
 # question the env file is optional to and runs either way (see below).
 #
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
@@ -195,7 +196,7 @@ elif [ -r "$CP_ENV" ]; then
         fail "actions" "failed to query qiita.action: ${out}"
     fi
 else
-    skip "actions" "$CP_ENV absent (first deploy)"
+    skip_env_file "actions" "$CP_ENV"
 fi
 
 # --- 3. compute-readiness (as qiita-orch, compute-orchestrator.env) ---------
@@ -217,7 +218,7 @@ elif [ -r "$CO_ENV" ]; then
         fail "compute-readiness" "reported failures (see rows above); re-run as shown in docs/runbooks/redeploy.md §7"
     fi
 else
-    skip "compute-readiness" "$CO_ENV absent (first deploy)"
+    skip_env_file "compute-readiness" "$CO_ENV"
 fi
 
 # --- 4. CP miint LOAD (as qiita-api, control-plane.env) ---------------------
@@ -247,7 +248,7 @@ elif [ -r "$CP_ENV" ]; then
         fail "cp-miint" "control plane cannot LOAD miint/httpfs — long-read-assembly fails at submission, ENA import at resolve: ${out}"
     fi
 else
-    skip "cp-miint" "$CP_ENV absent (first deploy)"
+    skip_env_file "cp-miint" "$CP_ENV"
 fi
 
 # --- 4a. Data-plane pool, per running instance ------------------------------
@@ -310,7 +311,7 @@ fi
 if [ -n "${SKIP_CATALOG_CONNECTIONS:-}" ]; then
     skip "catalog-connections" "SKIP_CATALOG_CONNECTIONS=1"
 elif [ ! -r "$DP_ENV" ]; then
-    skip "catalog-connections" "$DP_ENV absent (first deploy)"
+    skip_env_file "catalog-connections" "$DP_ENV"
 elif ! command -v psql >/dev/null 2>&1; then
     skip "catalog-connections" "psql not on PATH"
 else

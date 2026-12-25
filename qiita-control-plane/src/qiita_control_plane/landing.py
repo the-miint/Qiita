@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 
 from .config import Settings
 from .deps import get_settings
-from .root_paths import LANDING_PATH
+from .root_paths import DOCS_PATH, HEALTH_PATH, LANDING_PATH, STATIC_PATH
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -56,5 +56,8 @@ async def landing(
             # the template then renders the version alone). Set per-deploy
             # via the BUILD_SHA env var; see Settings.build_sha.
             "build_sha": settings.build_sha,
+            "docs_path": DOCS_PATH,
+            "health_path": HEALTH_PATH,
+            "static_path": STATIC_PATH,
         },
     )

@@ -1465,6 +1465,189 @@ def test_preflight_login_cookie_key_row_skips_an_absent_env_file_as_a_first_depl
     assert "absent (first deploy)" in row
 
 
+# The preflight rows that skip when one env file is unreadable, with that file's
+# CP_ENV / CO_ENV / DP_ENV name; login-cookie-key and endpoint-url have their own
+# tests above. flight-keypair reads two and names the first it cannot read; with
+# control-plane.env absent here, that is the one under test.
+_PREFLIGHT_ENV_SKIP_ROWS = (
+    ("flight-keypair", "CP_ENV"),
+    ("connstr/database-url", "CP_ENV"),
+    ("token/cp-to-co", "CO_ENV"),
+    ("token/co-to-cp", "CO_ENV"),
+    ("connstr/ducklake", "DP_ENV"),
+    ("dp-memory-max", "DP_ENV"),
+)
+_ENV_FILE_NAMES = {
+    "CP_ENV": "control-plane.env",
+    "CO_ENV": "compute-orchestrator.env",
+    "DP_ENV": "data-plane.env",
+}
+
+
+def _preflight_env_row(tmp_path: Path, row_name: str, env_files: dict[str, Path]) -> str:
+    """The `row_name` row of a preflight run whose env files are `env_files` (by
+    CP_ENV / CO_ENV / DP_ENV); the ones not given are absent."""
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    for var, name in _ENV_FILE_NAMES.items():
+        env[var] = str(env_files.get(var, tmp_path / "absent" / name))
+    env.pop("SKIP_PREFLIGHT", None)
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        ["bash", str(_DEPLOY / "preflight.sh")], capture_output=True, text=True, env=env
+    )
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+def _unreadable_env_file(tmp_path: Path, var: str) -> Path:
+    path = tmp_path / _ENV_FILE_NAMES[var]
+    path.write_text("UNUSED=1\n")
+    path.chmod(0)
+    return path
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize(("row_name", "var"), _PREFLIGHT_ENV_SKIP_ROWS)
+def test_preflight_env_file_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str, var: str
+) -> None:
+    path = _unreadable_env_file(tmp_path, var)
+    try:
+        row = _preflight_env_row(tmp_path, row_name, {var: path})
+    finally:
+        path.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{path.name} exists but is not readable" in row
+    assert "absent" not in row
+
+
+@pytest.mark.parametrize(("row_name", "var"), _PREFLIGHT_ENV_SKIP_ROWS)
+def test_preflight_env_file_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path, row_name: str, var: str
+) -> None:
+    row = _preflight_env_row(tmp_path, row_name, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{_ENV_FILE_NAMES[var]} absent (first deploy)" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_flight_keypair_row_names_an_unreadable_data_plane_env(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("FLIGHT_TICKET_SIGNING_KEY=k\n")
+    dp_env = _unreadable_env_file(tmp_path, "DP_ENV")
+    try:
+        row = _preflight_env_row(tmp_path, "flight-keypair", {"CP_ENV": cp_env, "DP_ENV": dp_env})
+    finally:
+        dp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "data-plane.env exists but is not readable" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str
+) -> None:
+    """With no env file readable, the row names one that exists rather than calling
+    them all absent."""
+    co_env = _unreadable_env_file(tmp_path, "CO_ENV")
+    try:
+        row = _preflight_env_row(tmp_path, row_name, {"CO_ENV": co_env})
+    finally:
+        co_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "compute-orchestrator.env exists but is not readable" in row
+    assert "no env files present" not in row
+
+
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_skips_absent_env_files_as_a_first_deploy(
+    tmp_path: Path, row_name: str
+) -> None:
+    row = _preflight_env_row(tmp_path, row_name, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "no env files present (first deploy)" in row
+
+
+# verify.sh's rows that skip when their env file is unreadable: (row, hatch, file).
+_VERIFY_ENV_SKIP_ROWS = (
+    ("actions", "SKIP_ACTIONS", "CP_ENV"),
+    ("compute-readiness", "SKIP_COMPUTE_READINESS", "CO_ENV"),
+    ("cp-miint", "SKIP_CP_MIINT", "CP_ENV"),
+    ("catalog-connections", "SKIP_CATALOG_CONNECTIONS", "DP_ENV"),
+)
+_VERIFY_HATCHES = (
+    "SKIP_HEALTH",
+    "SKIP_ACTIONS",
+    "SKIP_COMPUTE_READINESS",
+    "SKIP_SLURM_PROBE",
+    "SKIP_CP_MIINT",
+    "SKIP_DP_POOL",
+    "SKIP_DP_UNITS",
+    "SKIP_DP_MEMORY_MAX",
+    "SKIP_CATALOG_CONNECTIONS",
+    "SKIP_ENA_REACHABILITY",
+    "SKIP_TERMS",
+)
+
+
+def test_verify_hatch_list_matches_the_script_header() -> None:
+    """Every hatch the verify-row harness sets is one the header lists, and the
+    reverse, so a new row cannot run unskipped in that harness."""
+    header = (_DEPLOY / "verify.sh").read_text().split("set -euo pipefail", 1)[0]
+    listed = set(re.findall(r"\bSKIP_[A-Z_]+", header)) - {"SKIP_PREFLIGHT"}
+    assert listed == set(_VERIFY_HATCHES)
+
+
+def _verify_env_row(tmp_path: Path, row_name: str, hatch: str, env_files: dict[str, Path]) -> str:
+    """The `row_name` row of verify.sh, run unprivileged from a copy beside a copy of
+    _common.sh whose require_root is a no-op and a preflight.sh that exits 0. Every
+    other row's hatch is set, so this row is the only check that runs; it reaches
+    its env-file gate before any sudo, psql or curl."""
+    d = tmp_path / "deploy"
+    d.mkdir()
+    (d / "_common.sh").write_text(_COMMON.read_text() + "\nrequire_root() { :; }\n")
+    (d / "verify.sh").write_text((_DEPLOY / "verify.sh").read_text())
+    (d / "preflight.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (d / "preflight.sh").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    env = {k: v for k, v in env.items() if not k.startswith("SKIP_")}
+    env.update({h: "1" for h in _VERIFY_HATCHES if h != hatch})
+    env.pop("QIITA_HOSTNAME", None)
+    for var, name in _ENV_FILE_NAMES.items():
+        env[var] = str(env_files.get(var, tmp_path / "absent" / name))
+    result = subprocess.run(["bash", str(d / "verify.sh")], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize(("row_name", "hatch", "var"), _VERIFY_ENV_SKIP_ROWS)
+def test_verify_env_file_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str, hatch: str, var: str
+) -> None:
+    path = _unreadable_env_file(tmp_path, var)
+    try:
+        row = _verify_env_row(tmp_path, row_name, hatch, {var: path})
+    finally:
+        path.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{path.name} exists but is not readable" in row
+    assert "absent" not in row
+
+
+@pytest.mark.parametrize(("row_name", "hatch", "var"), _VERIFY_ENV_SKIP_ROWS)
+def test_verify_env_file_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path, row_name: str, hatch: str, var: str
+) -> None:
+    row = _verify_env_row(tmp_path, row_name, hatch, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{_ENV_FILE_NAMES[var]} absent (first deploy)" in row
+
+
 def _verify_terms_row(status: str, body: str, python: str = sys.executable) -> str:
     """verify.sh's `terms` row for an answer of `status` with `body`, passed as curl's
     `-w '\\n%{http_code}'` output, the form verify.sh hands over."""

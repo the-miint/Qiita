@@ -12,7 +12,7 @@ from urllib.parse import quote
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from qiita_control_plane.root_paths import DOCS_PATH, LANDING_PATH, STATIC_PATH
+from qiita_control_plane.root_paths import DOCS_PATH, HEALTH_PATH, LANDING_PATH, STATIC_PATH
 
 
 def _build_minimal_settings(
@@ -122,6 +122,25 @@ async def test_landing_does_not_render_session_banner(app):
     body = response.text.lower()
     assert "logged in as" not in body
     assert "log out" not in body
+
+
+async def test_landing_loads_its_assets_from_the_static_path(app):
+    """The page loads its CSS and JS from STATIC_PATH, and hands landing.js the
+    health path on its script tag."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.get(LANDING_PATH)
+    body = response.text
+    assert f'<link rel="stylesheet" href="{STATIC_PATH}/landing.css">' in body
+    assert f'<script src="{STATIC_PATH}/landing.js" data-health-path="{HEALTH_PATH}">' in body
+
+
+async def test_landing_js_fetches_the_health_path_from_the_page(app):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        js = await ac.get(f"{STATIC_PATH}/landing.js")
+    assert js.status_code == 200
+    assert 'getAttribute("data-health-path")' in js.text
+    assert "fetch(healthPath," in js.text
+    assert f'"{HEALTH_PATH}"' not in js.text
 
 
 async def test_static_assets_served(app):

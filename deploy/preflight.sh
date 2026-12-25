@@ -65,28 +65,9 @@ find_cp_python() {
     done
 }
 
-# The skip row of a check whose env file ($2) this caller cannot read. It reports
-# the file absent (a first deploy) only when the nearest directory above it that
-# exists is searchable by the caller, so that `[ -e ]` saying no means the file is
-# not there. A file that exists but is unreadable, and one behind a directory the
-# caller cannot search, are named as such, with the account. All of these skip, as
-# the header says unreadable env files do.
-skip_env_file() {
-    local label="$1" ef="$2" dir
-    if [ -e "$ef" ]; then
-        skip "$label" "$(basename "$ef") exists but is not readable as $(id -un) — run as root, or as the operator with the config-read ACL"
-        return
-    fi
-    dir=$(dirname "$ef")
-    while [ ! -e "$dir" ] && [ "$dir" != / ] && [ "$dir" != . ]; do
-        dir=$(dirname "$dir")
-    done
-    if [ -d "$dir" ] && [ -x "$dir" ]; then
-        skip "$label" "$(basename "$ef") absent (first deploy)"
-    else
-        skip "$label" "$(basename "$ef") cannot be checked: $dir is not searchable as $(id -un) — run as root, or as the operator with the config-read ACL"
-    fi
-}
+# What an env-file skip row (skip_env_file in _common.sh) tells the caller to run
+# as instead. The header says unreadable env files skip.
+ENV_READ_ADVICE="run as root, or as the operator with the config-read ACL"
 
 echo "preflight: config/secret consistency"
 
@@ -104,6 +85,12 @@ check_identical_across_envs() {
         [ -r "$ef" ] && present_envs+=("$ef")
     done
     if [ "${#present_envs[@]}" -eq 0 ]; then
+        for ef in "$CP_ENV" "$DP_ENV" "$CO_ENV"; do
+            if [ "$(qiita_env_file_state "$ef")" != absent ]; then
+                skip_env_file "$label" "$ef" "$ENV_READ_ADVICE"
+                return
+            fi
+        done
         skip "$label" "no env files present (first deploy)"
         return
     fi
@@ -177,7 +164,11 @@ print(base64.b64encode(Ed25519PrivateKey.from_private_bytes(seed).public_key().p
         fi
     fi
 else
-    skip "flight-keypair" "control-plane.env and/or data-plane.env absent (first deploy)"
+    if [ -r "$CP_ENV" ]; then
+        skip_env_file "flight-keypair" "$DP_ENV" "$ENV_READ_ADVICE"
+    else
+        skip_env_file "flight-keypair" "$CP_ENV" "$ENV_READ_ADVICE"
+    fi
 fi
 
 # --- Login cookie key present on CP + distinct from the Flight signing key ---
@@ -192,7 +183,7 @@ if [ -r "$CP_ENV" ]; then
         pass "login-cookie-key" "present and distinct from the Flight signing key (sha256:$(fingerprint "$cookie"))"
     fi
 else
-    skip_env_file "login-cookie-key" "$CP_ENV"
+    skip_env_file "login-cookie-key" "$CP_ENV" "$ENV_READ_ADVICE"
 fi
 
 # --- Terms-of-use file ships with a version line ----------------------------
@@ -241,7 +232,7 @@ if [ -r "$CP_ENV" ]; then
         pass "endpoint-url" "QIITA_ENDPOINT_URL=$endpoint"
     fi
 else
-    skip_env_file "endpoint-url" "$CP_ENV"
+    skip_env_file "endpoint-url" "$CP_ENV" "$ENV_READ_ADVICE"
 fi
 
 # --- Token files present + correctly permed ---------------------------------
@@ -283,8 +274,8 @@ if [ -r "$CO_ENV" ]; then
         skip "token/slurmrestd-jwt" "COMPUTE_BACKEND=${co_backend:-<unset>} — JWT only required on the slurm backend"
     fi
 else
-    skip "token/cp-to-co" "compute-orchestrator.env absent (first deploy)"
-    skip "token/co-to-cp" "compute-orchestrator.env absent (first deploy)"
+    skip_env_file "token/cp-to-co" "$CO_ENV" "$ENV_READ_ADVICE"
+    skip_env_file "token/co-to-cp" "$CO_ENV" "$ENV_READ_ADVICE"
 fi
 
 # --- Connection-string shape (no connect) -----------------------------------
@@ -296,7 +287,7 @@ if [ -r "$CP_ENV" ]; then
         fail "connstr/database-url" "DATABASE_URL is not a postgresql://host/db URL: '${db_url:0:24}…'"
     fi
 else
-    skip "connstr/database-url" "control-plane.env absent (first deploy)"
+    skip_env_file "connstr/database-url" "$CP_ENV" "$ENV_READ_ADVICE"
 fi
 if [ -r "$DP_ENV" ]; then
     connstr=$(read_env_var "$DP_ENV" DUCKLAKE_CATALOG_CONNSTR)
@@ -310,7 +301,7 @@ if [ -r "$DP_ENV" ]; then
         fail "connstr/ducklake" "DUCKLAKE_CATALOG_CONNSTR missing libpq dbname=/host= keywords"
     fi
 else
-    skip "connstr/ducklake" "data-plane.env absent or unreadable"
+    skip_env_file "connstr/ducklake" "$DP_ENV" "$ENV_READ_ADVICE"
 fi
 
 # Per-instance MemoryMax (see "Per-instance limits" in _common.sh): the configured
@@ -333,7 +324,7 @@ if [ -r "$DP_ENV" ]; then
         pass "dp-memory-max" "QIITA_DATA_PLANE_INSTANCE_MEMORY_MAX=$dp_memory_max for each of: $dp_ports"
     fi
 else
-    skip "dp-memory-max" "data-plane.env absent or unreadable"
+    skip_env_file "dp-memory-max" "$DP_ENV" "$ENV_READ_ADVICE"
 fi
 
 echo "preflight: ${n_pass} pass, ${n_fail} fail, ${n_skip} skip"

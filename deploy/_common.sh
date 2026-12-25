@@ -1056,6 +1056,40 @@ pass() { printf '  \xe2\x9c\x93 %s: %s\n' "$1" "$2"; n_pass=$((${n_pass:-0} + 1)
 fail() { printf '  \xe2\x9c\x97 %s: %s\n' "$1" "$2"; n_fail=$((${n_fail:-0} + 1)); }
 skip() { printf '  \xc2\xb7 %s: %s\n' "$1" "$2"; n_skip=$((${n_skip:-0} + 1)); }
 
+# What a caller that cannot read env file $1 can say about it. Prints `absent`
+# only when the nearest directory above it that exists is searchable by the
+# caller, so that `[ -e ]` saying no means the file is not there; `unreadable`
+# when the file exists; otherwise `unsearchable <dir>`, naming that directory.
+qiita_env_file_state() {
+    local ef="$1" dir
+    if [ -e "$ef" ]; then
+        echo unreadable
+        return
+    fi
+    dir=$(dirname "$ef")
+    while [ ! -e "$dir" ] && [ "$dir" != / ] && [ "$dir" != . ]; do
+        dir=$(dirname "$dir")
+    done
+    if [ -d "$dir" ] && [ -x "$dir" ]; then
+        echo absent
+    else
+        echo "unsearchable $dir"
+    fi
+}
+
+# The skip row ($1) of a check whose env file ($2) this caller cannot read, saying
+# which of qiita_env_file_state's answers holds: absent is a first deploy; the
+# other two name the account, followed by $3 when given (what to run as instead).
+skip_env_file() {
+    local label="$1" ef="$2" advice="${3:+ — $3}" state
+    state=$(qiita_env_file_state "$ef")
+    case "$state" in
+        absent) skip "$label" "$(basename "$ef") absent (first deploy)" ;;
+        unreadable) skip "$label" "$(basename "$ef") exists but is not readable as $(id -un)${advice}" ;;
+        *) skip "$label" "$(basename "$ef") cannot be checked: ${state#unsearchable } is not searchable as $(id -un)${advice}" ;;
+    esac
+}
+
 # verify.sh's `terms` row, judged from the answer to GET /api/v1/terms. $1 = the
 # python that parses the body; $2 = curl's output under `-w '\n%{http_code}'`: the
 # body, a newline, then the HTTP status. Passes only a 200 whose body carries
