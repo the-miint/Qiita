@@ -484,7 +484,8 @@ answer between `used` and `not_used`.
 The study's owner only, under `study:write`: a grant on the study or a bypass
 role does not admit anyone else (403). Each write records who answered and when
 and bumps `updated_at`; the response carries the new `ETag`. The full study
-record carries the three columns. Qiita records the answer; no route reads it.
+record carries the three columns. Qiita records the answer and returns it in the
+study record; nothing else uses it: no route refuses or permits anything by it.
 CLI: `qiita study traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)

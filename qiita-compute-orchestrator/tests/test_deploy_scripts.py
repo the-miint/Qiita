@@ -1330,6 +1330,9 @@ def _preflight_cp_row(
     )
     env.pop("SKIP_PREFLIGHT", None)
     env.pop("QIITA_ENDPOINT_URL", None)
+    # A PYTHONPATH reaching a qiita_control_plane would turn the exit-3 skip test
+    # into a run of the real loader.
+    env.pop("PYTHONPATH", None)
     if cp_py is not None:
         env["CP_PY"] = str(cp_py)
     result = subprocess.run(
@@ -1360,6 +1363,17 @@ def test_preflight_terms_file_row_fails_what_the_loader_refuses(tmp_path: Path) 
     row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
     assert row.lstrip().startswith("\u2717"), row
     assert "bad_section" in row
+
+
+def test_preflight_terms_file_row_runs_its_interpreter_without_writing_bytecode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    stub = tmp_path / "python"
+    stub.write_text('#!/bin/sh\necho "PYTHONDONTWRITEBYTECODE=${PYTHONDONTWRITEBYTECODE:-unset}"\n')
+    stub.chmod(0o755)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert "PYTHONDONTWRITEBYTECODE=1" in row, row
 
 
 def test_preflight_terms_file_row_skips_an_interpreter_without_the_terms(tmp_path: Path) -> None:
@@ -1422,6 +1436,27 @@ def test_preflight_login_cookie_key_row_names_an_unreadable_env_file(tmp_path: P
     assert "first deploy" not in row
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+@pytest.mark.parametrize("depth", [1, 2], ids=["parent", "grandparent"])
+def test_preflight_endpoint_url_row_cannot_check_behind_an_unsearchable_directory(
+    tmp_path: Path, depth: int
+) -> None:
+    """`[ -e ]` is false for a file whose directory the caller cannot search, so the
+    row says the file cannot be checked rather than calling it absent."""
+    locked = tmp_path / "etc-qiita"
+    cp_env = locked / "control-plane.env" if depth == 1 else locked / "sub" / "control-plane.env"
+    cp_env.parent.mkdir(parents=True)
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    locked.chmod(0o600)
+    try:
+        row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    finally:
+        locked.chmod(0o700)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"cannot be checked: {locked} is not searchable" in row
+    assert "absent" not in row
+
+
 def test_preflight_login_cookie_key_row_skips_an_absent_env_file_as_a_first_deploy(
     tmp_path: Path,
 ) -> None:
@@ -1430,9 +1465,10 @@ def test_preflight_login_cookie_key_row_skips_an_absent_env_file_as_a_first_depl
     assert "absent (first deploy)" in row
 
 
-def _verify_terms_row(status: str, body: str) -> str:
-    """verify.sh's `terms` row for an answer of `status` with `body`."""
-    result = _run_common('qiita_verify_terms_row "$1" "$2" "$3"', sys.executable, status, body)
+def _verify_terms_row(status: str, body: str, python: str = sys.executable) -> str:
+    """verify.sh's `terms` row for an answer of `status` with `body`, passed as curl's
+    `-w '\\n%{http_code}'` output, the form verify.sh hands over."""
+    result = _run_common('qiita_verify_terms_row "$1" "$2"', python, f"{body}\n{status}")
     assert result.returncode == 0, result.stderr
     return result.stdout
 
@@ -1443,17 +1479,52 @@ def test_verify_terms_row_passes_a_200_with_a_version() -> None:
     assert "version 2027-01-01" in row
 
 
-@pytest.mark.parametrize("body", ['{"terms_url": "u"}', "not json", ""])
+def test_verify_terms_row_splits_the_status_off_a_multiline_body() -> None:
+    """The status is what follows the last newline, so a pretty-printed body keeps
+    its own newlines."""
+    row = _verify_terms_row("200", '{\n  "version": "2027-01-01",\n  "terms_url": "u"\n}')
+    assert row.lstrip().startswith("\u2713"), row
+    assert "version 2027-01-01" in row
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"terms_url": "u"}',
+        "not json",
+        "",
+        '{"version": null}',
+        '{"version": ""}',
+        '{"version": 20270101}',
+        '{"version": ["2027-01-01"]}',
+    ],
+)
 def test_verify_terms_row_fails_a_200_without_a_version(body: str) -> None:
     row = _verify_terms_row("200", body)
     assert row.lstrip().startswith("\u2717"), row
-    assert "no version in the body" in row
+    assert "200, no version in the body" in row
 
 
 def test_verify_terms_row_fails_a_503_naming_its_detail() -> None:
     row = _verify_terms_row("503", '{"detail": "QIITA_ENDPOINT_URL is not set"}')
     assert row.lstrip().startswith("\u2717"), row
     assert "503: QIITA_ENDPOINT_URL is not set" in row
+
+
+def test_verify_terms_row_names_an_interpreter_that_is_not_executable(tmp_path: Path) -> None:
+    python = tmp_path / "python"
+    python.write_text("")
+    python.chmod(0o644)
+    row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
+    assert row.lstrip().startswith("\u2717"), row
+    assert f"{python} cannot run to read the body (exit 126)" in row
+
+
+def test_verify_terms_row_names_a_missing_interpreter(tmp_path: Path) -> None:
+    python = tmp_path / "absent" / "python"
+    row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
+    assert row.lstrip().startswith("\u2717"), row
+    assert f"{python} cannot run to read the body (exit 127)" in row
 
 
 def _write_dropins(unitdir: Path, ports: str, value: str) -> subprocess.CompletedProcess[str]:

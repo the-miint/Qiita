@@ -15,9 +15,9 @@ is fixed, every route the terms gate (`auth.terms_gate`) covers refuses every hu
 
 This package imports nothing from `qiita_common`. `make preflight`'s `terms-file` row
 runs it in the checkout's control-plane venv, where the control plane is installed
-editable and `qiita_common` is a copy that the redeploy refreshes only after preflight,
-so a name added to `qiita_common` since the last refresh would fail the import
-(`deploy/preflight.sh`, `deploy/redeploy.sh` step 6).
+editable and `qiita_common` is a copy. The redeploy refreshes that venv's
+`qiita_common` after preflight has run, so a name added to `qiita_common` since the
+last refresh would fail the import (`deploy/preflight.sh`, `deploy/redeploy.sh`).
 """
 
 import logging

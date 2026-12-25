@@ -341,10 +341,9 @@ env file it actually needs:
 - **terms** — `GET http://localhost:8080/api/v1/terms` on the running control
   plane; green prints the version it serves. Red prints the answer's detail: a
   503 means the control plane could not use its terms file at startup (its
-  journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset. Either
-  way no one can accept the terms, and every route the terms gate covers refuses
-  every human who has not accepted them, until it is fixed and the service
-  restarted.
+  journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset (what
+  that breaks: its entry under *Configuration* in [`auth.md`](../auth.md)). Fix
+  it and restart the service.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
 `terms-file` row loads the checkout's copy of the terms file with the control

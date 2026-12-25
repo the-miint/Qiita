@@ -65,15 +65,26 @@ find_cp_python() {
     done
 }
 
-# The skip row of a check whose env file ($2) this caller cannot read: an env file
-# that exists but is unreadable is named as such, with the account, rather than
-# reported as absent. Both skip, as the header says unreadable env files do.
+# The skip row of a check whose env file ($2) this caller cannot read. It reports
+# the file absent (a first deploy) only when the nearest directory above it that
+# exists is searchable by the caller, so that `[ -e ]` saying no means the file is
+# not there. A file that exists but is unreadable, and one behind a directory the
+# caller cannot search, are named as such, with the account. All of these skip, as
+# the header says unreadable env files do.
 skip_env_file() {
-    local label="$1" ef="$2"
+    local label="$1" ef="$2" dir
     if [ -e "$ef" ]; then
         skip "$label" "$(basename "$ef") exists but is not readable as $(id -un) — run as root, or as the operator with the config-read ACL"
-    else
+        return
+    fi
+    dir=$(dirname "$ef")
+    while [ ! -e "$dir" ] && [ "$dir" != / ] && [ "$dir" != . ]; do
+        dir=$(dirname "$dir")
+    done
+    if [ -d "$dir" ] && [ -x "$dir" ]; then
         skip "$label" "$(basename "$ef") absent (first deploy)"
+    else
+        skip "$label" "$(basename "$ef") cannot be checked: $dir is not searchable as $(id -un) — run as root, or as the operator with the config-read ACL"
     fi
 }
 
@@ -192,11 +203,14 @@ fi
 # ships, with the CP's own loader. The check exits 3 when the interpreter's package
 # has no qiita_control_plane.terms (the deployed venv, found when there is no
 # checkout venv, holding a package older than the terms); the row then skips.
+# `sudo make preflight` runs this as root in the operator's checkout;
+# PYTHONDONTWRITEBYTECODE=1 keeps the loader's imports from writing a root-owned
+# __pycache__ there.
 terms_file="$PREFLIGHT_DIR/../qiita-control-plane/src/qiita_control_plane/terms/terms-of-use.md"
 cp_py=$(find_cp_python)
 if [ -z "$cp_py" ]; then
     skip "terms-file" "no CP venv found (tried CP_PY, <checkout>/qiita-control-plane/.venv, /opt/qiita/control-plane/.venv; set CP_PY to override)"
-elif out=$("$cp_py" -c '
+elif out=$(PYTHONDONTWRITEBYTECODE=1 "$cp_py" -c '
 import sys
 try:
     from qiita_control_plane.terms.__main__ import main
@@ -218,12 +232,11 @@ else
 fi
 
 # --- QIITA_ENDPOINT_URL set on CP -------------------------------------------
-# GET /api/v1/terms builds the terms' link from it and answers 503 without it, so
-# no one can accept the terms and the exports that write the data-user notice fail.
+# What fails without it: its entry under "Configuration" in docs/auth.md.
 if [ -r "$CP_ENV" ]; then
     endpoint=$(read_env_file_var "$CP_ENV" QIITA_ENDPOINT_URL)
     if [ -z "$endpoint" ]; then
-        fail "endpoint-url" "QIITA_ENDPOINT_URL missing on CP — GET /api/v1/terms answers 503, so no one can accept the terms"
+        fail "endpoint-url" "QIITA_ENDPOINT_URL missing on CP — GET /api/v1/terms answers 503 without it (docs/auth.md, Configuration)"
     else
         pass "endpoint-url" "QIITA_ENDPOINT_URL=$endpoint"
     fi

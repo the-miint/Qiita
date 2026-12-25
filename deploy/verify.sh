@@ -352,17 +352,16 @@ fi
 
 # --- 4d. Terms of use, as the running control plane serves them ------------
 # GET /api/v1/terms answers 200 only when the control plane loaded a usable terms
-# file at startup and QIITA_ENDPOINT_URL is set. Otherwise it answers 503: the
-# control plane stays up, but no one can accept the terms and every route the
-# terms gate covers refuses every human who has not accepted them
-# (qiita_control_plane.terms), so the deploy fails here instead
-# (qiita_verify_terms_row in _common.sh judges the answer).
+# file at startup and QIITA_ENDPOINT_URL is set, and 503 otherwise; what each
+# costs is in qiita_control_plane.terms and in QIITA_ENDPOINT_URL's entry under
+# "Configuration" in docs/auth.md. The row fails on anything but a 200 with a
+# version (qiita_verify_terms_row in _common.sh judges the answer).
 if [ -n "${SKIP_TERMS:-}" ]; then
     skip "terms" "SKIP_TERMS=1"
 elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' http://localhost:8080/api/v1/terms 2>&1); then
     fail "terms" "localhost:8080/api/v1/terms unreachable: ${resp%$'\n'*}"
 else
-    qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "${resp##*$'\n'}" "${resp%$'\n'*}"
+    qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "$resp"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

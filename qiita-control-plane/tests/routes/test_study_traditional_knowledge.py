@@ -173,7 +173,11 @@ async def test_no_write_sets_an_answered_study_back_to_unanswered(ctx):
         await _write_answer_columns(
             pool, study_idx, TraditionalKnowledgeAnswer.UNANSWERED, with_by=False, with_at=False
         )
-    assert (e.value.schema_name, e.value.table_name) == ("qiita", "study")
+    assert (e.value.schema_name, e.value.table_name, e.value.column_name) == (
+        "qiita",
+        "study",
+        "traditional_knowledge",
+    )
     row = await _answer_columns(pool, study_idx)
     assert row["traditional_knowledge"] == TraditionalKnowledgeAnswer.USED
 
