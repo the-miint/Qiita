@@ -1364,7 +1364,7 @@ def _render_pool_completion(body: dict | list) -> None:
         f" {body.get('ingest_no_data')} no-data,"
         f" {body.get('ingest_in_flight')} in-flight,"
         f" {body.get('ingest_failed')} failed,"
-        f" {body.get('ingest_cancelled')} cancelled,"
+        f" {body.get('ingest_cancelled')} canceled,"
         f" {body.get('ingest_not_submitted')} never-submitted;"
         f" demux {body.get('demux_state')};"
         f" host-masking {body.get('samples_completed')} completed,"
@@ -1372,7 +1372,7 @@ def _render_pool_completion(body: dict | list) -> None:
         f" {body.get('samples_no_data')} no-data,"
         f" {body.get('samples_in_flight')} in-flight,"
         f" {body.get('samples_failed')} failed,"
-        f" {body.get('samples_cancelled')} cancelled,"
+        f" {body.get('samples_cancelled')} canceled,"
         f" {body.get('samples_not_submitted')} never-submitted",
         file=sys.stderr,
     )

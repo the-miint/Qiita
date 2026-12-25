@@ -78,6 +78,9 @@ from qiita_common.models import (
     Tier,
     TraditionalKnowledgeAnswer,
     TraditionalKnowledgeUpdate,
+    UiColorScheme,
+    UiDensity,
+    UiLanguage,
     WorkTicketState,
 )
 from qiita_common.models.ena_import import (
@@ -537,7 +540,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_profile_sub = p_profile.add_subparsers(dest="profile_cmd", required=True)
     p_profile_set = p_profile_sub.add_parser(
         "set",
-        help="Update affiliation / address / phone / orcid / mail prefs (PATCH /user/me)",
+        help=(
+            "Update affiliation / address / phone / orcid / mail prefs / web UI"
+            " preferences (PATCH /user/me)"
+        ),
     )
     # All optional; argparse default None lets main() prune unset fields out
     # of the JSON body, matching the server's exclude_unset semantics.
@@ -556,6 +562,34 @@ def _build_parser() -> argparse.ArgumentParser:
             "Opt in (--receive-processing-emails) or out"
             " (--no-receive-processing-emails); omit to leave the current"
             " value unchanged"
+        ),
+    )
+    # The dests are the UserUpdate field names, which _build_body reads.
+    for flag, dest, enum, unset_shown_as in (
+        ("--language", "ui_language", UiLanguage, None),
+        ("--color-scheme", "ui_color_scheme", UiColorScheme, "Match my device"),
+        ("--density", "ui_density", UiDensity, None),
+    ):
+        chosen = [v.value for v in enum if v is not enum.UNSET]
+        p_profile_set.add_argument(
+            flag,
+            dest=dest,
+            choices=[v.value for v in enum],
+            metavar="{" + ",".join(chosen) + ",''}",
+            help=(
+                f"The web UI's {flag.removeprefix('--').replace('-', ' ')}; ''"
+                " clears it"
+                + (f", which the web UI shows as {unset_shown_as}" if unset_shown_as else "")
+            ),
+        )
+    p_profile_set.add_argument(
+        "--show-cli-commands",
+        dest="ui_show_cli_commands",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Show (--show-cli-commands) or hide (--no-show-cli-commands) the CLI"
+            " command under each web UI view; omit to leave the current value unchanged"
         ),
     )
     p_profile_set.set_defaults(handler=_handle_profile_set)
@@ -2607,7 +2641,7 @@ def _build_parser() -> argparse.ArgumentParser:
             'Take one of your tickets off "needs your attention": a failed ticket'
             " held for a redrive (failure_type retriable), or a completed ticket whose"
             " follow-on was refused (POST /work-ticket/{idx}/dismiss). The ticket and"
-            " its failure stay readable; a rerun of a failed or cancelled ticket lists"
+            " its failure stay readable; a rerun of a failed or canceled ticket lists"
             " it again if it fails again. Only the ticket's originator may dismiss it."
         ),
     )
@@ -3733,9 +3767,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "GET the pool's completion status. Classifies each non-retired"
             " sequenced_sample into ingest counts (`ingest_*`: completed / in-flight /"
-            " no-data / cancelled / failed / not-submitted) from its newest ingest"
+            " no-data / canceled / failed / not-submitted) from its newest ingest"
             " ticket, and into host-masking counts (`samples_*`: completed /"
-            " invalidated / in-flight / no-data / cancelled / failed / not-submitted)"
+            " invalidated / in-flight / no-data / canceled / failed / not-submitted)"
             " by either masking path, the read-mask fan-out or a block-mask plan."
             " `samples_processed` counts the sequenced_samples done with their last"
             " stage: ingest for an amplicon protocol, host-masking for every other."

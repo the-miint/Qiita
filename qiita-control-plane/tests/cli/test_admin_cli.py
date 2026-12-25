@@ -860,7 +860,7 @@ def test_ticket_cancel_posts_idxs_and_filter(monkeypatch, capsys):
         "sequenced_pool_idx": 25016,
     }
     err = capsys.readouterr().err
-    assert "cancelled 1/2" in err
+    assert "canceled 1/2" in err
     assert "wt 10: processing -> cancelled" in err
     assert "wt 11: already failed" in err
 
@@ -1339,6 +1339,7 @@ def test_alignment_abandon_plan_posts_and_summarizes(monkeypatch, capsys):
     assert captured["url"].endswith(URL_ALIGNMENT_DEFINITION_ABANDON_PLAN.format(alignment_idx=7))
     err = capsys.readouterr().err
     assert "2 block(s) abandoned" in err
+    assert "1 held ticket(s) canceled," in err
     assert "only_missing=true" in err
 
     assert cli.main(["alignment", "abandon-plan", "7", "--allow-rearmed"]) == 0

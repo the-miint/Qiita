@@ -481,6 +481,74 @@ def test_profile_set_boolean_optional_action_distinguishes_unset_false_true(monk
     ]
 
 
+def test_profile_set_web_ui_preference_flags(monkeypatch, capsys):
+    """--language / --color-scheme / --density send the UserUpdate field names,
+    '' clears one, and --show-cli-commands / --no-show-cli-commands set the
+    toggle; the printed answer carries the profile's preference fields."""
+    import json as _json
+
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+
+    captured_bodies: list[dict] = []
+    answer = {
+        "principal_idx": 7,
+        "ui_language": "es-MX",
+        "ui_color_scheme": "",
+        "ui_density": "compact",
+        "ui_show_cli_commands": True,
+    }
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        captured_bodies.append(json)
+        return _httpx.Response(200, json=answer, request=_httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+
+    from qiita_control_plane.cli.user import main
+
+    rc = main(
+        [
+            "profile",
+            "set",
+            "--language",
+            "es-MX",
+            "--color-scheme",
+            "",
+            "--density",
+            "compact",
+            "--show-cli-commands",
+        ]
+    )
+    assert rc == 0
+    assert _json.loads(capsys.readouterr().out) == answer
+    main(["profile", "set", "--no-show-cli-commands"])
+    assert captured_bodies == [
+        {
+            "ui_language": "es-MX",
+            "ui_color_scheme": "",
+            "ui_density": "compact",
+            "ui_show_cli_commands": True,
+        },
+        {"ui_show_cli_commands": False},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [("--language", "fr-FR"), ("--color-scheme", "sepia"), ("--density", "roomy")],
+)
+def test_profile_set_rejects_unknown_preference_value(flag, value, capsys):
+    from qiita_control_plane.cli.user import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["profile", "set", flag, value])
+    assert exc_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
 def test_profile_set_requires_at_least_one_flag(capsys):
     """`qiita profile set` with no flags should error rather than POST an
     empty body. Argparse exits 2 on parser.error()."""
@@ -5039,6 +5107,20 @@ def test_render_pool_completion_flags_incomplete_and_stranded(capsys):
     assert "5/200 processed" in err
     assert "1 failed" in err
     assert "195 never-submitted" in err
+
+
+def test_render_pool_completion_spells_canceled(capsys):
+    """The verdict line's prose says "canceled"; the field names keep the wire
+    spelling `*_cancelled`."""
+    from qiita_control_plane.cli.user.pool import _render_pool_completion
+
+    _render_pool_completion(
+        _completion_body(ingest_cancelled=2, samples_cancelled=3, fully_processed=False)
+    )
+    err = capsys.readouterr().err
+    assert "2 canceled," in err
+    assert "3 canceled," in err
+    assert "cancelled" not in err
 
 
 def test_render_pool_completion_stays_quiet_on_unrecognized_body(capsys):

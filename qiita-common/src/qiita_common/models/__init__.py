@@ -537,7 +537,15 @@ from qiita_common.models.upload import (
     UploadResponse,
     UploadStatus,
 )
-from qiita_common.models.user import ORCID_PATTERN, UserCreate, UserResponse, UserUpdate
+from qiita_common.models.user import (
+    ORCID_PATTERN,
+    UiColorScheme,
+    UiDensity,
+    UiLanguage,
+    UserCreate,
+    UserResponse,
+    UserUpdate,
+)
 from qiita_common.models.work_ticket import (
     DEFAULT_DISPATCH_MAX_INFLIGHT,
     DISPATCH_MAX_INFLIGHT_CHOICES,
@@ -862,6 +870,9 @@ __all__ = [
     "UploadResponse",
     "UploadStatus",
     # User.
+    "UiColorScheme",
+    "UiDensity",
+    "UiLanguage",
     "UserCreate",
     "UserResponse",
     "UserUpdate",

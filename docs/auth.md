@@ -32,6 +32,8 @@ qiita.user (
     email          CITEXT NOT NULL UNIQUE,
     affiliation, address, phone, receive_processing_emails, orcid,
     profile_complete BOOLEAN GENERATED ALWAYS AS (...) STORED,
+    ui_language, ui_color_scheme, ui_density,  -- TEXT NOT NULL DEFAULT '' + CHECK; '' = not chosen
+    ui_show_cli_commands BOOLEAN NOT NULL DEFAULT false,
     created_at, updated_at
 )
 
@@ -448,8 +450,8 @@ The system principal (`idx=1`) is rejected by every mutation endpoint above (`di
 | Route | Method | Notes |
 |---|---|---|
 | `/api/v1/user` | POST | Admin-only (`require_human_with_role("system_admin") + require_scope("admin:user")`). Creates a new principal + user row in one transaction; the new principal's `created_by_idx` points at the requesting admin. Returns `409` on email collision (case-insensitive via CITEXT). In production, OIDC first-login is the typical user-creation path; this route exists for admins to onboard PIs imported from external systems. |
-| `/api/v1/user/me` | GET | Returns the authenticated user's profile. `require_human` (rejects service-kind 403). |
-| `/api/v1/user/me` | PATCH | Updates profile fields (`affiliation`, `address`, `phone`, `orcid`, `receive_processing_emails`). Requires `self:profile`. `email` and status fields are absent from `UserUpdate` and are silently dropped — email-change requires re-verification via OIDC, status is admin-only. |
+| `/api/v1/user/me` | GET | Returns the authenticated user's profile, with the web UI preferences `ui_language`, `ui_color_scheme`, `ui_density` (each `''` until chosen) and `ui_show_cli_commands`. `require_human` (rejects service-kind 403). |
+| `/api/v1/user/me` | PATCH | Updates profile fields (`affiliation`, `address`, `phone`, `orcid`, `receive_processing_emails`) and the web UI preferences (`ui_language`: `en-US`, `es-MX`; `ui_color_scheme`: `light`, `dark`, `high_contrast`, `classic`; `ui_density`: `comfortable`, `compact`; each also `''`, which clears it; `ui_show_cli_commands`: boolean). An explicit `null` on a preference is a 422; omit it to leave it unchanged. Requires `self:profile`. `email` and status fields are absent from `UserUpdate` and are silently dropped — email-change requires re-verification via OIDC, status is admin-only. |
 
 ### Reading and listing studies
 
@@ -665,7 +667,7 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 | `terms show` | HTTP | Calls `GET /api/v1/terms` without a token and prints it. |
 | `terms accept` | HTTP | Calls `GET /api/v1/terms`, prints the terms' link and the ABS statement, then `POST /api/v1/terms/acceptance` with that version. Running it is the acceptance. |
 | `token revoke-all --origin O` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?origin=O`, `O` being `cli` or `browser` (a user holds no `service` token). `--origin cli` revokes the tokens `qiita login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`, the one the command uses included, so run `qiita login` afterwards. `--origin browser` revokes your browser sessions, signing you out of every browser; the token the web sign-in page shows to save is a `cli` token, not one of these. `--origin` is required. |
-| `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true. |
+| `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails --language ... --color-scheme ... --density ... --[no-]show-cli-commands]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true, and to set the web UI preferences (`--language`, `--color-scheme` and `--density` take `''` to clear one). Prints the updated profile. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
 | `study list [--query Q] [--min-tier T] [--limit N] [--after-study-idx C] [--all]` | HTTP | Calls `GET /api/v1/study`. Defaults to your own and shared studies (`--min-tier viewer`); `--min-tier public` lists every study you can read (for wet_lab_admin+, every study); `--all` follows the cursor to the end. |
 | `study access list (--study-export-id X \| --study-idx S)` | HTTP | Calls `GET /api/v1/study/{S}/access`. |

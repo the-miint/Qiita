@@ -250,7 +250,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "cancel all NON-terminal tickets for this action_id (e.g. read-mask; a"
-            " failed ticket is cancelled only by idx);"
+            " failed ticket is canceled only by idx);"
             " combine with --sequencing-run-idx / --sequenced-pool-idx to narrow"
         ),
     )

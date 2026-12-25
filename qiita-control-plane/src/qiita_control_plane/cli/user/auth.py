@@ -68,7 +68,9 @@ def _handle_profile_set(args: argparse.Namespace, parser: argparse.ArgumentParse
         parser.error(
             "qiita profile set requires at least one of"
             " --affiliation / --address / --phone / --orcid /"
-            " --receive-processing-emails / --no-receive-processing-emails"
+            " --receive-processing-emails / --no-receive-processing-emails /"
+            " --language / --color-scheme / --density /"
+            " --show-cli-commands / --no-show-cli-commands"
         )
     return _common.run_http_subcommand(lambda t: _patch_user_me(args.base_url, t, updates))
 

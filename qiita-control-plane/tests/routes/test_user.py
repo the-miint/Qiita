@@ -8,7 +8,8 @@ for admin-flow calls and the regular-user PAT for self-management calls.
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
-from qiita_common.auth_constants import SystemRole
+from qiita_common.auth_constants import SystemRole, TokenOrigin
+from qiita_common.models import UiColorScheme, UiDensity, UiLanguage
 
 from qiita_control_plane.testing.db_teardown import teardown_principals
 
@@ -261,3 +262,134 @@ async def test_patch_me_anonymous_401(postgres_pool):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         resp = await ac.patch(URL_USER_ME, json={"affiliation": "X"})
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Web UI preferences (ui_language, ui_color_scheme, ui_density,
+# ui_show_cli_commands) on GET / PATCH /user/me
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def fresh_user_app(admin_app, postgres_pool):
+    """Client for a user that POST /user has just created, so its preference
+    columns hold the migration's defaults. Torn down with admin_app's
+    principals."""
+    from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
+    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.main import app
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+
+    resp = await _create_user(
+        admin_app, display_name="Fresh Prefs", email="fresh.prefs@example.com"
+    )
+    assert resp.status_code == 201, resp.text
+    principal_idx = resp.json()["principal_idx"]
+    await record_terms_acceptance(postgres_pool, principal_idx)
+    token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=principal_idx,
+        label="fresh-prefs",
+        scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.USER]),
+        origin=TokenOrigin.CLI,
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as ac:
+        ac.create_response = resp.json()
+        yield ac
+
+
+_UNSET_PREFERENCES = {
+    "ui_language": UiLanguage.UNSET,
+    "ui_color_scheme": UiColorScheme.UNSET,
+    "ui_density": UiDensity.UNSET,
+    "ui_show_cli_commands": False,
+}
+
+
+async def test_get_me_fresh_user_has_unset_preferences(fresh_user_app):
+    """A row no PATCH has touched holds '' in each text preference, which
+    UserResponse accepts; POST /user's own answer carries the same values."""
+    for key, value in _UNSET_PREFERENCES.items():
+        assert fresh_user_app.create_response[key] == value, key
+    resp = await fresh_user_app.get(URL_USER_ME)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    for key, value in _UNSET_PREFERENCES.items():
+        assert body[key] == value, key
+
+
+async def test_patch_me_sets_and_clears_preferences(fresh_user_app):
+    chosen = {
+        "ui_language": UiLanguage.ES_MX,
+        "ui_color_scheme": UiColorScheme.HIGH_CONTRAST,
+        "ui_density": UiDensity.COMPACT,
+        "ui_show_cli_commands": True,
+    }
+    resp = await fresh_user_app.patch(URL_USER_ME, json=chosen)
+    assert resp.status_code == 200, resp.text
+    for key, value in chosen.items():
+        assert resp.json()[key] == value, key
+
+    # Only ui_density is sent: the other preferences keep their values.
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.UNSET})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == resp.json() | chosen | {"ui_density": UiDensity.UNSET}
+
+
+@pytest.mark.parametrize(
+    ("enum_cls", "column"),
+    [
+        (UiLanguage, "ui_language"),
+        (UiColorScheme, "ui_color_scheme"),
+        (UiDensity, "ui_density"),
+    ],
+)
+async def test_patch_me_stores_every_preference_value(fresh_user_app, enum_cls, column):
+    """Each StrEnum value passes the column's CHECK: a value the StrEnum has
+    and the CHECK lacks fails the UPDATE."""
+    for value in enum_cls:
+        resp = await fresh_user_app.patch(URL_USER_ME, json={column: value})
+        assert resp.status_code == 200, (value, resp.text)
+        assert resp.json()[column] == value
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"ui_language": "fr-FR"},
+        {"ui_color_scheme": "solarized"},
+        {"ui_density": "roomy"},
+        {"ui_language": None},
+        {"ui_color_scheme": None},
+        {"ui_density": None},
+        {"ui_show_cli_commands": None},
+    ],
+)
+async def test_patch_me_rejects_bad_preference(fresh_user_app, body):
+    """A value outside the set, or an explicit null on a NOT NULL preference
+    column, is a 422; the row is unchanged."""
+    resp = await fresh_user_app.patch(URL_USER_ME, json=body)
+    assert resp.status_code == 422, resp.text
+    after = await fresh_user_app.get(URL_USER_ME)
+    for key, value in _UNSET_PREFERENCES.items():
+        assert after.json()[key] == value, key
+
+
+async def test_patch_me_asserts_columns_are_in_the_allowlist(fresh_user_app, monkeypatch):
+    """A UserUpdate field missing from _USER_UPDATABLE_COLS trips the assert
+    above the SET builder before any SQL runs."""
+    from qiita_control_plane.routes import user as user_routes
+
+    monkeypatch.setattr(
+        user_routes,
+        "_USER_UPDATABLE_COLS",
+        user_routes._USER_UPDATABLE_COLS - {"ui_density"},
+    )
+    with pytest.raises(AssertionError, match="ui_density"):
+        await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
+    after = await fresh_user_app.get(URL_USER_ME)
+    assert after.json()["ui_density"] == UiDensity.UNSET
