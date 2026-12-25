@@ -181,7 +181,7 @@ if [ -r "$CP_ENV" ]; then
         pass "login-cookie-key" "present and distinct from the Flight signing key (sha256:$(fingerprint "$cookie"))"
     fi
 else
-    skip "login-cookie-key" "control-plane.env absent (first deploy)"
+    skip_env_file "login-cookie-key" "$CP_ENV"
 fi
 
 # --- Terms-of-use file ships with a version line ----------------------------

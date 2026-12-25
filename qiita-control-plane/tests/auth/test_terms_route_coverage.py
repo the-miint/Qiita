@@ -18,9 +18,7 @@ from qiita_control_plane.auth.terms_gate import (
     TERMS_ROUTES_WITHOUT_PRINCIPAL,
 )
 from qiita_control_plane.main import app
-
-# The static-file mount serves the vendored assets of the pages and API docs.
-_STATIC_MOUNT = "/static"
+from qiita_control_plane.root_paths import STATIC_PATH
 
 
 def _resolves_principal(dependant: Dependant) -> bool:
@@ -35,7 +33,8 @@ def _route_keys() -> dict[tuple[str, str], bool]:
     keys: dict[tuple[str, str], bool] = {}
     for route in app.routes:
         if isinstance(route, Mount):
-            assert route.path == _STATIC_MOUNT, f"unexpected mount {route.path}"
+            # The static-file mount serves the vendored assets of the pages and API docs.
+            assert route.path == STATIC_PATH, f"unexpected mount {route.path}"
             continue
         assert isinstance(route, Route), f"unexpected route type {type(route)}"
         resolves = isinstance(route, APIRoute) and _resolves_principal(route.dependant)

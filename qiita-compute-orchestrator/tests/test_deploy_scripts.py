@@ -1408,6 +1408,28 @@ def test_preflight_endpoint_url_row_names_an_unreadable_env_file(tmp_path: Path)
     assert "first deploy" not in row
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_login_cookie_key_row_names_an_unreadable_env_file(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("LOGIN_COOKIE_SECRET_KEY=k\n")
+    cp_env.chmod(0)
+    try:
+        row = _preflight_cp_row(tmp_path, "login-cookie-key", cp_env)
+    finally:
+        cp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "exists but is not readable" in row
+    assert "first deploy" not in row
+
+
+def test_preflight_login_cookie_key_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path,
+) -> None:
+    row = _preflight_cp_row(tmp_path, "login-cookie-key", tmp_path / "control-plane.env")
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "absent (first deploy)" in row
+
+
 def _verify_terms_row(status: str, body: str) -> str:
     """verify.sh's `terms` row for an answer of `status` with `body`."""
     result = _run_common('qiita_verify_terms_row "$1" "$2" "$3"', sys.executable, status, body)
