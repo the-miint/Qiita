@@ -36,7 +36,12 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
-from qiita_common.models import FieldDataType, StudyRecordView
+from qiita_common.models import (
+    FieldDataType,
+    StudyRecordView,
+    WorkTicketFailureStage,
+    WorkTicketState,
+)
 from qiita_common.models.reference import Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
@@ -1815,7 +1820,7 @@ class TicketEnv:
 
     Tickets are written directly in the state a test names, so a test of a read
     route needs no dispatch. Principals are fresh per test, so a read of the caller's
-    own tickets sees only what the test seeded. A test that seeds study, sample, pool
+    own tickets sees only what the test seeded. A test that seeds study, prep_sample, pool
     or block targets calls `delete_tickets` before tearing those down."""
 
     def __init__(self, pool) -> None:
@@ -1899,7 +1904,7 @@ class TicketEnv:
         self,
         originator: int,
         *,
-        state: str = "completed",
+        state: str = WorkTicketState.COMPLETED.value,
         failure_type: str | None = None,
         follow_on_error: str | None = None,
         target: dict | None = None,
@@ -1930,7 +1935,7 @@ class TicketEnv:
         if failure_type is not None:
             columns |= {
                 "failure_type": failure_type,
-                "failure_stage": "finalize",
+                "failure_stage": WorkTicketFailureStage.FINALIZE.value,
                 "failure_reason": "boom",
             }
         if follow_on_error is not None:

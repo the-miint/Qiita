@@ -8,11 +8,18 @@ import pytest
 import pytest_asyncio
 from qiita_common.api_paths import URL_STUDY_BY_IDX, URL_WORK_TICKET_LIST
 from qiita_common.auth_constants import Scope, SystemRole
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, ScopeTargetKind, Tier
+from qiita_common.models import (
+    LEGACY_IDX_RESERVED_CEILING,
+    STUDY_EXPORT_PREFIX,
+    ScopeTargetKind,
+    Tier,
+)
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
+from qiita_control_plane.routes.work_ticket import _STUDY_FILTER_MAX_LENGTH
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
+    retire_prep_sample_to_study_link,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
@@ -98,6 +105,8 @@ async def graph(ticket_env):
 
     yield types.SimpleNamespace(
         caller=caller,
+        owner=owner,
+        samples=dict(zip(studies, samples, strict=True)),
         mine=mine,
         other_mine=other_mine,
         hidden=hidden,
@@ -109,10 +118,11 @@ async def graph(ticket_env):
     )
 
     await ticket_env.delete_tickets()
-    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", blocks)
     await teardown_entity_graph(
         pool, study_idxs=studies, biosample_idxs=biosamples, prep_sample_idxs=samples
     )
+    # After the sweep, which deletes the blocks' block_member rows by prep_sample.
+    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", blocks)
     await delete_idxs(pool, "sequenced_pool", pools)
     await delete_idxs(pool, "sequencing_run", runs)
 
@@ -144,6 +154,25 @@ async def test_a_ticket_of_each_kind_is_listed_under_the_study_its_target_reache
 
     assert await _listed(graph.caller.client, graph.handle[graph.mine]) == [on_mine]
     assert await _listed(graph.caller.client, graph.handle[graph.other_mine]) == [on_other]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [ScopeTargetKind.PREP_SAMPLE, ScopeTargetKind.SEQUENCED_POOL, ScopeTargetKind.BLOCK],
+)
+async def test_a_retired_prep_sample_to_study_link_still_reaches_the_study(ticket_env, graph, kind):
+    """The list keeps a retired prep_sample's tickets, so a retired link counts."""
+    idx = await ticket_env.ticket(
+        graph.caller.principal_idx, target=graph.targets[graph.mine][kind]
+    )
+    await retire_prep_sample_to_study_link(
+        ticket_env.pool,
+        prep_sample_idx=graph.samples[graph.mine],
+        study_idx=graph.mine,
+        retired_by_idx=graph.caller.principal_idx,
+    )
+
+    assert await _listed(graph.caller.client, graph.handle[graph.mine]) == [idx]
 
 
 async def test_a_reference_ticket_reaches_no_study(ticket_env, graph):
@@ -238,6 +267,33 @@ async def test_a_handle_no_study_holds_is_404(graph):
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"] == "study QS999999999999 not found"
+
+
+async def test_an_unused_classic_id_is_the_404_get_study_gives(ticket_env, graph):
+    unused = await ticket_env.pool.fetchval(
+        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
+        " WHERE NOT EXISTS (SELECT 1 FROM qiita.study WHERE idx = i)"
+        " ORDER BY random() LIMIT 1",
+        LEGACY_IDX_RESERVED_CEILING,
+    )
+
+    resp = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": str(unused)})
+    direct = await graph.caller.client.get(URL_STUDY_BY_IDX.format(study_idx=unused))
+
+    assert resp.status_code == direct.status_code == 404, resp.text
+    assert resp.json()["detail"] == f"study {unused} not found"
+
+
+async def test_the_longest_handle_is_accepted_and_one_more_character_is_refused(graph):
+    # The handle of the largest BIGINT idx, which no study holds.
+    longest = STUDY_EXPORT_PREFIX + str(2**63 - 1)
+    assert len(longest) == _STUDY_FILTER_MAX_LENGTH
+
+    at_most = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": longest})
+    past = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": longest + "9"})
+
+    assert at_most.status_code == 404, at_most.text
+    assert past.status_code == 422, past.text
 
 
 async def test_an_integer_at_or_above_the_legacy_ceiling_is_404_even_for_a_readable_study(graph):

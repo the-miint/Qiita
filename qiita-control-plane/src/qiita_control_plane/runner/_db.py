@@ -330,27 +330,32 @@ async def _claim_for_dispatch(
     start.
 
     The claim clears `transient_reason`: a reason that a cancelled wait could not
-    clear describes a run that no longer exists. A fresh claim also sets
-    `started_at`; a resume leaves it, as the run it resumes started before the stop."""
+    clear describes a run that no longer exists. It sets `started_at` when the ticket
+    it moves was PENDING; the comment on the `qiita.work_ticket.started_at` column
+    holds the rule."""
+    # $3 is PENDING in both branches: the state a fresh claim requires, and the state
+    # whose claim starts the clock.
     claim = (
         "UPDATE qiita.work_ticket SET state = $1::qiita.work_ticket_state,"
-        " transient_reason = NULL, transient_since = NULL"
+        " transient_reason = NULL, transient_since = NULL,"
+        " started_at = CASE WHEN state = $3::qiita.work_ticket_state"
+        " THEN now() ELSE started_at END"
+        " WHERE work_ticket_idx = $2"
     )
     if resume_from is None:
         claimed = await pool.fetchval(
-            claim + ", started_at = now() WHERE work_ticket_idx = $2"
-            " AND state = $3::qiita.work_ticket_state RETURNING work_ticket_idx",
+            claim + " AND state = $3::qiita.work_ticket_state RETURNING work_ticket_idx",
             WorkTicketState.PROCESSING.value,
             work_ticket_idx,
             WorkTicketState.PENDING.value,
         )
     else:
         claimed = await pool.fetchval(
-            claim + " WHERE work_ticket_idx = $2"
-            " AND state = ANY($3::qiita.work_ticket_state[]) AND updated_at = $4"
+            claim + " AND state = ANY($4::qiita.work_ticket_state[]) AND updated_at = $5"
             " RETURNING work_ticket_idx",
             WorkTicketState.PROCESSING.value,
             work_ticket_idx,
+            WorkTicketState.PENDING.value,
             _NON_TERMINAL_STATES,
             resume_from,
         )

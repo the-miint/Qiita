@@ -103,6 +103,17 @@ def require_service(
     raise _kind_guard_failure(p, "service accounts")
 
 
+@raises(401, 403)
+def require_authenticated(
+    p: Principal = Depends(get_current_principal),
+) -> HumanUser | ServiceAccount:
+    """Returns the principal if it's a HumanUser or a ServiceAccount; 401 if
+    Anonymous, 403 for any other principal kind."""
+    if isinstance(p, HumanUser | ServiceAccount):
+        return p
+    raise _kind_guard_failure(p, "authenticated principals")
+
+
 # ---------------------------------------------------------------------------
 # Role / scope guards (factory style — return a FastAPI dep)
 # ---------------------------------------------------------------------------
@@ -535,10 +546,10 @@ async def require_readable_study(
     *,
     named_as: int | str,
 ) -> StudyRecordView:
-    """The view of the study's own record `caller` reads (`study_record_view`), or
-    the refusal `GET /study/{idx}` answers: 401 for Anonymous, 403 without
+    """The view of the study's own record that `caller` reads (`study_record_view`),
+    or the refusal that `GET /study/{idx}` answers: 401 for Anonymous, 403 without
     `study:read`, 404 for a missing study, 403 for a caller with no view of it.
-    `named_as` is how the refusals name the study: the identifier the caller sent,
+    `named_as` is how the refusals name the study: the identifier that the caller sent,
     so a study named by its handle is not answered with its idx."""
     check_scope(caller, Scope.STUDY_READ)
     access = await fetch_caller_study_access(

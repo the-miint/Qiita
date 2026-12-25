@@ -1,18 +1,15 @@
 -- migrate:up
 
--- When the ticket's current run started: the runner's fresh claim
--- (`runner._db._claim_for_dispatch` with no `resume_from`) sets it as it moves the
--- ticket from PENDING to PROCESSING. A startup resume's claim leaves it as it was,
--- so a restart does not restart the clock of a ticket that was already running, and
--- `ticket_redrive.reset_ticket_to_pending` clears it, so a rerun starts a new one.
--- NULL on a ticket no claim has run since the column was added.
 ALTER TABLE qiita.work_ticket
     ADD COLUMN started_at TIMESTAMPTZ;
 
 COMMENT ON COLUMN qiita.work_ticket.started_at IS
-    'When the runner''s fresh claim moved the ticket from pending to processing. A'
-    ' startup resume leaves it; a rerun''s reset to pending clears it. NULL before'
-    ' the first claim.';
+    'When the ticket''s current run started: set when the runner claims a pending'
+    ' ticket and moves it to processing, whether the claim starts the ticket or'
+    ' resumes it at startup. A startup resume of a processing ticket leaves it, so'
+    ' a restart does not restart the clock of a run already under way; a rerun''s'
+    ' reset to pending clears it. NULL until a claim, and NULL on a ticket that was'
+    ' claimed before this column was added and has not been reset since.';
 
 
 -- migrate:down

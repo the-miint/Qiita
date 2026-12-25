@@ -131,8 +131,8 @@ _ACTIVE_COUNT_SELECT = (
 # tickets sit dead on infra waiting for someone to redrive them. Exactly the
 # blind spot the digest exists to close. `notified_at IS NULL` is what makes it
 # the complement of the owed set's carve-out rather than all-time history. A
-# ticket its originator dismissed is left out, as from "needs your attention"
-# (`ticket_dismissal`).
+# ticket that its originator dismissed in its current state is left out, as from
+# "needs your attention" (`ticket_dismissal`).
 _HELD_COUNT_SELECT = (
     "SELECT count(*)"
     "  FROM qiita.work_ticket wt"

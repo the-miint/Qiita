@@ -107,3 +107,20 @@ def test_ticket_list_refuses_a_bad_value_before_any_request(capsys, argv):
 
     assert exc_info.value.code == 2
     assert argv[-1] in capsys.readouterr().err
+
+
+def test_ticket_list_prints_the_servers_refusal_of_contradicting_filters(monkeypatch, capsys):
+    """The server refuses --follow-on-error with a filter that contradicts it; the
+    command exits 1 and prints the server's detail."""
+    detail = (
+        "follow_on_error=true keeps only completed tickets that are not dismissed;"
+        " it cannot be combined with dismissed=true"
+    )
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={"detail": detail}, status=422)
+
+    code = main(["--base-url", _BASE, "ticket", "list", "--follow-on-error", "--dismissed", "yes"])
+
+    assert code == 1
+    assert captured["params"] == {"follow_on_error": "true", "dismissed": "true"}
+    assert detail in capsys.readouterr().err

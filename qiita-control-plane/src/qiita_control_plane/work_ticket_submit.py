@@ -147,7 +147,7 @@ def in_audience(principal: Principal, audience: Audience) -> bool:
 
 
 def missing_action_scopes(principal: Principal, required_scopes: list[str]) -> list[str]:
-    """The scopes of `required_scopes` the caller's token does not carry.
+    """The scopes of `required_scopes` that the caller's token does not carry.
 
     AND-composition: every scope in `action.scopes` must be present.
     OIDC-resolved principals carry their role's full ceiling; PAT-resolved

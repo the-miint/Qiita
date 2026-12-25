@@ -8,6 +8,7 @@ control plane owns: the refusals, and the Postgres rows each call changes or lea
 """
 
 import asyncio
+import json
 import secrets
 import time
 import types
@@ -26,8 +27,10 @@ from qiita_common.api_paths import (
     URL_ALIGNMENT_DEFINITION_RERUN_BLOCK,
     URL_WORK_TICKET_DISMISS,
     URL_WORK_TICKET_LIST,
+    URL_WORK_TICKET_RUN,
+    URL_WORK_TICKET_SUMMARY,
 )
-from qiita_common.models import WorkTicketState
+from qiita_common.models import FailureType, WorkTicketFailureStage, WorkTicketState
 
 from qiita_control_plane.actions import align_rerun
 from qiita_control_plane.actions.library import reconcile_alignment_block
@@ -693,60 +696,141 @@ async def test_a_failed_rerun_with_no_producing_row_skips_the_attempt_check(clie
 
 
 # ---------------------------------------------------------------------------
-# A re-run and the ticket's dismissal (`ticket_dismissal`)
+# A re-run and the ticket's dismissals (`ticket_dismissal`)
 # ---------------------------------------------------------------------------
 
+_WORK_TICKET_ROUTES = "qiita_control_plane.routes.work_ticket"
 
-async def _dismissed_state(rr, wt):
-    return await rr.pool.fetchval(
+
+async def _dismissed_states(rr, wt) -> set[str]:
+    rows = await rr.pool.fetch(
         "SELECT dismissed_state::text FROM qiita.work_ticket_dismissal WHERE work_ticket_idx = $1",
         wt,
     )
+    return {row[0] for row in rows}
 
 
 async def _undismissed(client, wt) -> bool:
     """Whether the ticket is listed by `GET /work-ticket?dismissed=false`."""
-    resp = await client.get(
-        URL_WORK_TICKET_LIST,
-        params={"dismissed": "false", "state": "failed", "limit": 500},
-    )
+    resp = await client.get(URL_WORK_TICKET_LIST, params={"dismissed": "false", "limit": 500})
     assert resp.status_code == 200, resp.text
     return wt in [t["work_ticket_idx"] for t in resp.json()["tickets"]]
 
 
+async def _needs_attention(client, wt) -> bool:
+    """Whether the ticket is in the summary's `needs_attention` list."""
+    resp = await client.get(URL_WORK_TICKET_SUMMARY)
+    assert resp.status_code == 200, resp.text
+    return wt in [t["work_ticket_idx"] for t in resp.json()["needs_attention"]["tickets"]]
+
+
 async def _fail_retriable(rr, wt) -> None:
+    """Put the ticket in FAILED retriable, as a run that fails would."""
     await rr.pool.execute(
-        "UPDATE qiita.work_ticket SET state = 'failed', failure_type = 'retriable',"
-        " failure_stage = 'finalize', failure_reason = 'boom' WHERE work_ticket_idx = $1",
+        "UPDATE qiita.work_ticket SET state = $2::qiita.work_ticket_state,"
+        " failure_type = $3::qiita.failure_type,"
+        " failure_stage = $4::qiita.work_ticket_failure_stage, failure_reason = 'boom'"
+        " WHERE work_ticket_idx = $1",
         wt,
+        WorkTicketState.FAILED.value,
+        FailureType.RETRIABLE.value,
+        WorkTicketFailureStage.FINALIZE.value,
     )
+
+
+async def _complete(rr, wt) -> None:
+    """Put the ticket in COMPLETED, as a run that succeeds would."""
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET state = $2::qiita.work_ticket_state"
+        " WHERE work_ticket_idx = $1",
+        wt,
+        WorkTicketState.COMPLETED.value,
+    )
+
+
+async def _completed_with_dismissed_follow_on_error(client, rr) -> int:
+    a = rr.samples[0]
+    _block, wt = await rr.make_block([(a, 1, 100)])
+    await rr.full_steps(wt)
+    await rr.set_gate(a, "completed")
+    await rr.pool.execute(
+        "UPDATE qiita.work_ticket SET on_success = $2::jsonb, follow_on_error = 'refused'"
+        " WHERE work_ticket_idx = $1",
+        wt,
+        json.dumps({"action_id": "next", "action_version": "1"}),
+    )
+    resp = await client.post(URL_WORK_TICKET_DISMISS.format(work_ticket_idx=wt))
+    assert resp.status_code == 200, resp.text
+    return wt
+
+
+@pytest.fixture
+def runnable(monkeypatch):
+    """`POST /work-ticket/{idx}/run` on an align block ticket: the action's steps are
+    the stubs, the step-progress check passes, and nothing is dispatched."""
+
+    async def _definition(*_a, **_k):
+        return types.SimpleNamespace(steps=_step_stubs())
+
+    monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}._fetch_action", _definition)
+    monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}.check_step_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}.schedule_dispatch", lambda *_a, **_k: None)
+
+
+async def _run(client, wt) -> None:
+    resp = await client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=wt))
+    assert resp.status_code == 202, resp.text
 
 
 async def test_a_rearm_keeps_a_dismissed_follow_on_error_and_a_later_failure_is_listed(
     client, rr, dispatched
 ):
-    """The re-arm resets a COMPLETED ticket, whose follow_on_error the reset keeps, so
-    its dismissal stays; the dismissal hides only the COMPLETED state, so the re-run's
-    failure is listed."""
-    a, _b, _c = rr.samples
-    _block, wt = await rr.make_block([(a, 1, 100)])
-    await rr.full_steps(wt)
-    await rr.set_gate(a, "completed")
-    await rr.pool.execute(
-        'UPDATE qiita.work_ticket SET on_success = \'{"action_id": "next",'
-        ' "action_version": "1"}\'::jsonb, follow_on_error = \'refused\''
-        " WHERE work_ticket_idx = $1",
-        wt,
-    )
-    resp = await client.post(URL_WORK_TICKET_DISMISS.format(work_ticket_idx=wt))
-    assert resp.status_code == 200, resp.text
+    """The re-arm resets a COMPLETED ticket and deletes no dismissal; the COMPLETED
+    dismissal hides only that state, so the re-run's failure is listed."""
+    wt = await _completed_with_dismissed_follow_on_error(client, rr)
 
     resp = await _rerun(client, rr.alignment_idx, wt)
 
     assert resp.status_code == 200, resp.text
-    assert await _dismissed_state(rr, wt) == WorkTicketState.COMPLETED.value
+    assert await _dismissed_states(rr, wt) == {WorkTicketState.COMPLETED.value}
     await _fail_retriable(rr, wt)
     assert await _undismissed(client, wt)
+
+
+async def test_a_dismissed_follow_on_error_stays_dismissed_through_rearm_failure_and_run(
+    client, rr, dispatched, runnable
+):
+    """Dismissed COMPLETED with a follow-on error, re-armed, failed, run again from
+    FAILED, completed again: the same follow-on error is still dismissed."""
+    wt = await _completed_with_dismissed_follow_on_error(client, rr)
+    assert (await _rerun(client, rr.alignment_idx, wt)).status_code == 200
+    await _fail_retriable(rr, wt)
+
+    await _run(client, wt)
+    await _complete(rr, wt)
+
+    assert await _dismissed_states(rr, wt) == {WorkTicketState.COMPLETED.value}
+    assert not await _undismissed(client, wt)
+    assert not await _needs_attention(client, wt)
+
+
+async def test_a_failure_dismissed_after_a_rearm_is_listed_again_after_run_and_failure(
+    client, rr, dispatched, runnable
+):
+    """The FAILED dismissal goes with the run from FAILED; the COMPLETED one stays."""
+    wt = await _completed_with_dismissed_follow_on_error(client, rr)
+    assert (await _rerun(client, rr.alignment_idx, wt)).status_code == 200
+    await _fail_retriable(rr, wt)
+    resp = await client.post(URL_WORK_TICKET_DISMISS.format(work_ticket_idx=wt))
+    assert resp.status_code == 200, resp.text
+    assert not await _needs_attention(client, wt)
+
+    await _run(client, wt)
+    await _fail_retriable(rr, wt)
+
+    assert await _dismissed_states(rr, wt) == {WorkTicketState.COMPLETED.value}
+    assert await _undismissed(client, wt)
+    assert await _needs_attention(client, wt)
 
 
 async def test_a_rerun_of_a_failed_ticket_deletes_its_dismissal(client, rr, dispatched):
@@ -755,7 +839,10 @@ async def test_a_rerun_of_a_failed_ticket_deletes_its_dismissal(client, rr, disp
         [(a, 1, 100)], ticket_state=WorkTicketState.FAILED, block_state="pending"
     )
     await rr.pool.execute(
-        "UPDATE qiita.work_ticket SET failure_type = 'retriable' WHERE work_ticket_idx = $1", wt
+        "UPDATE qiita.work_ticket SET failure_type = $2::qiita.failure_type"
+        " WHERE work_ticket_idx = $1",
+        wt,
+        FailureType.RETRIABLE.value,
     )
     await rr.add_step(wt, 0, attempt=0, state="failed", mkdir=False)
     await rr.set_gate(a, "pending")
@@ -767,7 +854,7 @@ async def test_a_rerun_of_a_failed_ticket_deletes_its_dismissal(client, rr, disp
     resp = await _rerun(client, rr.alignment_idx, wt, allow_deprecated_mask=True)
 
     assert resp.status_code == 200, resp.text
-    assert await _dismissed_state(rr, wt) is None
+    assert await _dismissed_states(rr, wt) == set()
     await _fail_retriable(rr, wt)
     assert await _undismissed(client, wt)
 

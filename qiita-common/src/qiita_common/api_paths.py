@@ -427,7 +427,8 @@ PATH_WORK_TICKET_STEP = "/{work_ticket_idx}/step"
 # The originator takes a ticket off "needs your attention" (`ticket_dismissal`).
 # `dismiss` is a verb segment, the naming carve-out.
 PATH_WORK_TICKET_DISMISS = "/{work_ticket_idx}/dismiss"
-# The caller's own tickets in the three groups of the web UI's home page.
+# The caller's own tickets: counts by state, those running now, and those that need
+# the caller's attention.
 PATH_WORK_TICKET_SUMMARY = "/summary"
 # Fan-out throttle control (system_admin, work_ticket:cancel). GET the collection
 # lists every cohort with held or in-flight children; PATCH one cohort retunes its
@@ -461,7 +462,7 @@ URL_WORK_TICKET_FANOUT_COHORT_PUMP = (
 URL_WORK_TICKET_DISPATCH_CAP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
 
 # =============================================================================
-# /action — the workflow actions the caller may submit a work ticket for
+# /action — the workflow actions that the caller may submit a work ticket for
 # =============================================================================
 PATH_ACTION_PREFIX = "/action"
 PATH_ACTION_ROOT = ""  # GET (list) against the prefix itself

@@ -1,16 +1,22 @@
 """The originator's dismissal of a ticket from "needs your attention"
-(`qiita.work_ticket_dismissal`).
+(`qiita.work_ticket_dismissal`). This docstring holds the rules for the table.
 
 "Needs your attention" holds a FAILED ticket with `failure_type` retriable and a
-COMPLETED ticket with a `follow_on_error`. A rerun may never take such a ticket off
-the list (its action version was disabled, the caller's access to its target was
-lowered, or `/run` refuses a COMPLETED ticket and nothing clears `follow_on_error`),
-so its originator dismisses it once handled.
+COMPLETED ticket with a `follow_on_error`. A rerun does not take every such ticket
+off the list: `/run` refuses a COMPLETED ticket and a ticket whose action version
+was disabled, and nothing clears `follow_on_error`. So the originator dismisses the
+ticket once they have handled it (`dismiss_work_ticket`).
 
-A ticket counts as dismissed while a dismissal row names it with its current state
-(`dismissed_sql`), so a dismissed follow-on error does not hide a later failure of
-the same ticket. A rerun from FAILED or CANCELLED deletes the row
-(`ticket_redrive.reset_ticket_to_pending`).
+The table holds one row per ticket and state dismissed. A ticket counts as
+dismissed while a row names it with its current state (`dismissed_sql`), so a
+dismissed follow-on error does not hide a later failure of the same ticket, and a
+dismissed failure does not hide a later follow-on error.
+
+`ticket_redrive.reset_ticket_to_pending` deletes the ticket's FAILED row when it
+resets a FAILED or CANCELLED ticket, so a failure of the rerun is listed again. No
+reset deletes the COMPLETED row: the reset leaves `follow_on_error` as it was, so
+the follow-on error that was dismissed is the one the ticket carries when it
+completes again (an alignment `rerun-block` re-arm resets a COMPLETED ticket).
 """
 
 from __future__ import annotations
@@ -53,14 +59,14 @@ async def dismiss_work_ticket(
 
     The ticket row is taken `FOR UPDATE` before its state is read, in the caller's
     transaction, which also writes the dismissal. A rerun's reset updates the same
-    row and deletes the dismissal in its own transaction, so it runs wholly before
-    this one (which then refuses the PENDING ticket) or after it (and deletes what
-    this one wrote).
+    row and deletes the FAILED dismissal in its own transaction, so it runs wholly
+    before this one (which then refuses the PENDING ticket) or after it (and deletes
+    a FAILED dismissal that this one wrote).
 
     404 when the caller may not read the ticket, as `GET /work-ticket/{idx}`
-    answers; 403 for a wet_lab_admin+ who reads it but did not submit it; 409 when
-    the ticket is not dismissable (`is_dismissable`). Dismissing a ticket again
-    replaces the earlier record."""
+    answers; 403 for a wet_lab_admin+ who can read it but did not submit it; 409 when
+    the ticket is not dismissable (`is_dismissable`). Dismissing a ticket again in
+    the same state replaces the earlier record of that state."""
     require_transaction(conn)
     row = await conn.fetchrow(
         "SELECT originator_principal_idx, state, failure_type, follow_on_error"
@@ -95,9 +101,8 @@ async def dismiss_work_ticket(
         "INSERT INTO qiita.work_ticket_dismissal"
         " (work_ticket_idx, dismissed_state, dismissed_by_idx)"
         " VALUES ($1, $2::qiita.work_ticket_state, $3)"
-        " ON CONFLICT (work_ticket_idx) DO UPDATE"
-        " SET dismissed_state = EXCLUDED.dismissed_state,"
-        "     dismissed_by_idx = EXCLUDED.dismissed_by_idx,"
+        " ON CONFLICT (work_ticket_idx, dismissed_state) DO UPDATE"
+        " SET dismissed_by_idx = EXCLUDED.dismissed_by_idx,"
         "     dismissed_at = now()"
         " RETURNING work_ticket_idx, dismissed_state, dismissed_at",
         work_ticket_idx,

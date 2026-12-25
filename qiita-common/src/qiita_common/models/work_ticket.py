@@ -154,9 +154,9 @@ REDRIVABLE_WORK_TICKET_STATES: frozenset[str] = frozenset(
     {WorkTicketState.FAILED.value, WorkTicketState.CANCELLED.value}
 )
 
-# The states `POST /work-ticket/{idx}/run` accepts: a PENDING ticket, whose lost
+# The states that `POST /work-ticket/{idx}/run` accepts: a PENDING ticket, whose lost
 # create-time dispatch it re-sends, and the redrivable ones above. The control plane
-# refuses every other state, and the web UI offers a rerun only on these.
+# refuses every other state.
 RUN_APPLICABLE_WORK_TICKET_STATES: frozenset[str] = (
     frozenset({WorkTicketState.PENDING.value}) | REDRIVABLE_WORK_TICKET_STATES
 )
@@ -353,9 +353,9 @@ class WorkTicket(BaseModel):
     on_success: WorkTicketFollowOn | None = None
     follow_on_work_ticket_idx: int | None = None
     follow_on_error: str | None = None
-    # When the runner's fresh claim moved the ticket from PENDING to PROCESSING;
-    # NULL until then, and again after a rerun resets it. Mirrors
-    # qiita.work_ticket.started_at, whose column comment says who writes it.
+    # When the ticket's current run started. NULL until a claim, and NULL on a ticket
+    # claimed before the column was added. The comment on the
+    # qiita.work_ticket.started_at column holds the rule.
     started_at: AwareDatetime | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
@@ -715,9 +715,11 @@ class WorkTicketStepLogs(BaseModel):
 class WorkTicketStep(BaseModel):
     """One attempt of one step entry of a ticket: a `qiita.work_ticket_step` row.
 
-    `failure_kind` is the `qiita_common.backend_failure.FailureKind` value the
-    attempt failed with, and `failure_reason` its text; both are set on a `failed`
-    row only. The retry loop's reclassified kinds (`retries_exhausted`,
+    `failure_kind` is the kind of failure that ended the attempt, and `failure_reason` its
+    text; both are set on a `failed` row only. The column is free text written by
+    the backend, so `failure_kind` is a `str`: the backend writes a
+    `qiita_common.backend_failure.FailureKind` value, and a value outside that enum
+    still reads. The retry loop's reclassified kinds (`retries_exhausted`,
     `resource_ceiling_exhausted`) are not written back to the row, so the row holds
     the kind that triggered them; the ticket's own `failure_reason` carries the
     reclassified text.
@@ -741,18 +743,17 @@ class WorkTicketStep(BaseModel):
 
 class WorkTicketStepListResponse(BaseModel):
     """Returned by `GET /api/v1/work-ticket/{idx}/step`: every recorded attempt of
-    every step entry, ordered by `(step_index, attempt)`. A redrive deletes the
-    `failed` rows (`ticket_redrive.drop_dead_step_rows`), so the list covers the
-    current run's attempts and the completed rows an earlier run left."""
+    every step entry, ordered by `(step_index, attempt)`. A redrive deletes some of
+    a ticket's rows; `ticket_redrive.drop_dead_step_rows` says which."""
 
     work_ticket_idx: Annotated[int, Field(gt=0)]
     steps: list[WorkTicketStep]
 
 
 class WorkTicketDismissal(BaseModel):
-    """Returned by `POST /api/v1/work-ticket/{idx}/dismiss`: the dismissal recorded.
-    The ticket is left out of "needs your attention" while its state is
-    `dismissed_state`; a rerun from FAILED or CANCELLED removes the record."""
+    """Returned by `POST /api/v1/work-ticket/{idx}/dismiss`: the dismissal recorded,
+    of the ticket in `dismissed_state`. The control plane's `ticket_dismissal`
+    module holds the rules."""
 
     work_ticket_idx: Annotated[int, Field(gt=0)]
     dismissed_state: WorkTicketState
@@ -770,14 +771,14 @@ class WorkTicketGroup(BaseModel):
 
 
 class WorkTicketHomeSummary(BaseModel):
-    """Returned by `GET /api/v1/work-ticket/summary`: the caller's own tickets, read
-    in one transaction so the three parts agree.
+    """Returned by `GET /api/v1/work-ticket/summary`: the caller's own tickets, all
+    three parts read from one snapshot.
 
     `counts_by_state` holds every `WorkTicketState`, zero included. `running_now`
     holds the PENDING, QUEUED and PROCESSING tickets; `needs_attention` the FAILED
     retriable tickets and the COMPLETED tickets with a `follow_on_error`, each
-    unless the originator dismissed it. Every other ticket appears in the counts
-    only."""
+    unless the originator dismissed it in that state. Every other ticket appears in
+    the counts only."""
 
     counts_by_state: dict[WorkTicketState, Annotated[int, Field(ge=0)]]
     running_now: WorkTicketGroup

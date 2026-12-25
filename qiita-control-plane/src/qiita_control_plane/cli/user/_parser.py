@@ -2552,7 +2552,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Only tickets whose target reaches this study: on the study itself, or on"
             " a prep_sample, pool or block whose prep_samples are linked to it."
             f" Takes the study's handle ({STUDY_EXPORT_PREFIX}<n>) or a classic study id."
-            " A study you cannot read is refused, as `GET /study/{idx}` refuses it."
+            " A study that you cannot read is refused, as `GET /study/{idx}` refuses it."
         ),
     )
     p_ticket_list.add_argument(
@@ -2560,14 +2560,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Only completed tickets whose follow-on was refused (follow_on_error set),"
-            " leaving out those you dismissed with `qiita ticket dismiss`."
+            " leaving out those you dismissed with `qiita ticket dismiss`. The server"
+            " refuses it with --dismissed yes, --active, --failure-type, or a --state"
+            " other than completed."
         ),
     )
     p_ticket_list.add_argument(
         "--dismissed",
         choices=["yes", "no"],
         help=(
-            "yes: only tickets you dismissed with `qiita ticket dismiss` in their"
+            "yes: only tickets that you dismissed with `qiita ticket dismiss` in their"
             " current state; no: leave those out. Default: no filter."
         ),
     )
@@ -2614,8 +2616,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Print your own tickets' counts by state, the tickets running now, and the"
             " tickets that need your attention (GET /work-ticket/summary). Each list"
-            " holds at most 500 tickets, newest first, and says when it holds fewer"
-            " than its total."
+            " holds at most as many tickets as the largest `ticket list --limit`,"
+            " newest first, and says when it holds fewer than its total."
         ),
     )
     p_ticket_summary.set_defaults(handler=_handle_ticket_summary)
@@ -2735,8 +2737,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_action_list = p_action_sub.add_parser(
         "list",
         help=(
-            "List the actions you may submit a work ticket for, with the action_id and"
-            " action_version `qiita ticket submit` takes (GET /action)"
+            "List the actions that you may submit a work ticket for, with the action_id"
+            " and action_version that `qiita ticket submit` takes (GET /action)"
         ),
     )
     p_action_list.set_defaults(handler=_handle_action_list)

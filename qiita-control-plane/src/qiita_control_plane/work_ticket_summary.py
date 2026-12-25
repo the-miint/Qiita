@@ -1,8 +1,8 @@
-"""Which group of the home summary (`GET /work-ticket/summary`) a ticket belongs to.
+"""Which group of the ticket summary (`GET /work-ticket/summary`) a ticket belongs to.
 
-`home_group` is the one definition: the route groups the caller's tickets by the
-columns it reads, maps each combination here, and fetches each list's tickets by
-the combinations that mapped to it, so the counts and the lists cannot disagree
+`summary_group` is the one definition: the route groups the caller's tickets by the
+columns that it reads, maps each combination here, and fetches each list's tickets
+by the combinations that mapped to it, so the counts and the lists cannot disagree
 with this mapping.
 """
 
@@ -13,8 +13,8 @@ from enum import StrEnum
 from qiita_common.models import FailureType, WorkTicketState
 
 
-class HomeGroup(StrEnum):
-    """The home summary's groups. A ticket in COUNT_ONLY appears in the per-state
+class SummaryGroup(StrEnum):
+    """The ticket summary's groups. A ticket in COUNT_ONLY appears in the per-state
     counts and in no list. Not persisted."""
 
     RUNNING_NOW = "running_now"
@@ -22,9 +22,9 @@ class HomeGroup(StrEnum):
     COUNT_ONLY = "count_only"
 
 
-def home_group(
+def summary_group(
     state: str, failure_type: str | None, *, has_follow_on_error: bool, dismissed: bool
-) -> HomeGroup:
+) -> SummaryGroup:
     """The group of a ticket with these column values.
 
     Running now: PENDING, QUEUED, PROCESSING. Needs attention: FAILED with
@@ -38,22 +38,22 @@ def home_group(
     `work_ticket_failure_consistent` CHECK forbids one)."""
     match WorkTicketState(state):
         case WorkTicketState.PENDING | WorkTicketState.QUEUED | WorkTicketState.PROCESSING:
-            return HomeGroup.RUNNING_NOW
+            return SummaryGroup.RUNNING_NOW
         case WorkTicketState.FAILED:
             if failure_type is None:
                 raise ValueError("a failed work ticket has no failure_type")
             match FailureType(failure_type):
                 case FailureType.RETRIABLE:
-                    return HomeGroup.COUNT_ONLY if dismissed else HomeGroup.NEEDS_ATTENTION
+                    return SummaryGroup.COUNT_ONLY if dismissed else SummaryGroup.NEEDS_ATTENTION
                 case FailureType.PERMANENT:
-                    return HomeGroup.COUNT_ONLY
+                    return SummaryGroup.COUNT_ONLY
                 case unknown_type:
-                    raise ValueError(f"no home group for failure_type {unknown_type!r}")
+                    raise ValueError(f"no summary group for failure_type {unknown_type!r}")
         case WorkTicketState.COMPLETED:
             if has_follow_on_error and not dismissed:
-                return HomeGroup.NEEDS_ATTENTION
-            return HomeGroup.COUNT_ONLY
+                return SummaryGroup.NEEDS_ATTENTION
+            return SummaryGroup.COUNT_ONLY
         case WorkTicketState.NO_DATA | WorkTicketState.CANCELLED:
-            return HomeGroup.COUNT_ONLY
+            return SummaryGroup.COUNT_ONLY
         case unknown_state:
-            raise ValueError(f"no home group for work ticket state {unknown_state!r}")
+            raise ValueError(f"no summary group for work ticket state {unknown_state!r}")

@@ -678,7 +678,7 @@ study_handle_arg = handle_arg(StudyExportEntityId, STUDY_EXPORT_PREFIX)
 
 def study_handle_or_classic_id_arg(value: str) -> str:
     """argparse `type=` for a study named by its handle (`QS<digits>`) or a classic
-    study id (digits), the two forms `GET /work-ticket?study=` takes. The server
+    study id (digits), the two forms that `GET /work-ticket?study=` takes. The server
     decides whether a classic id is in the legacy range; this checks the spelling."""
     if value.isascii() and value.isdigit():
         return value
