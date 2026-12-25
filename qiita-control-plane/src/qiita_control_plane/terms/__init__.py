@@ -10,8 +10,8 @@ lines of their own: `terms` (the body), `abs-statement` and `data-user-notice`.
 The control plane reads the file once, at startup (`load_app_terms`), so a wording
 edit reaches users with the deploy and restart that ship it. A file that is missing,
 unreadable, has no version line or lacks a section does not stop the control plane:
-the load answers `TermsUnavailable`, logs the cause and the path, and the terms gate
-(`auth.terms_gate`) refuses every human request until the file is fixed.
+the load answers `TermsUnavailable` and logs the cause and the path; until the file
+is fixed, every route the terms gate (`auth.terms_gate`) covers refuses every human.
 """
 
 import logging
@@ -23,12 +23,14 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 
 from fastapi import FastAPI
+from qiita_common.models import TERMS_VERSION_MAX_LENGTH
 
 log = logging.getLogger(__name__)
 
 TERMS_FILE_NAME = "terms-of-use.md"
 
-# The web page that renders the terms; `GET /api/v1/terms` answers it as `terms_url`.
+# The path of the page where the terms will be shown, which this control plane does
+# not serve yet; `GET /api/v1/terms` answers it under QIITA_ENDPOINT_URL as `terms_url`.
 TERMS_PAGE_PATH = "/terms"
 
 _VERSION_LINE = re.compile(r"Version: (\S+)")
@@ -123,6 +125,12 @@ def parse_terms(text: str, *, path: str) -> Terms | TermsUnavailable:
             "the first line is not 'Version: <version>'",
             path,
         )
+    if len(version.group(1)) > TERMS_VERSION_MAX_LENGTH:
+        return TermsUnavailable(
+            TermsUnavailableCause.NO_VERSION_LINE,
+            f"the version is longer than {TERMS_VERSION_MAX_LENGTH} characters",
+            path,
+        )
     sections = _sections(lines[1:], path)
     if isinstance(sections, TermsUnavailable):
         return sections
@@ -162,8 +170,8 @@ def load_terms(source: Traversable | Path) -> Terms | TermsUnavailable:
         result = parse_terms(text, path=path)
     if isinstance(result, TermsUnavailable):
         log.error(
-            "terms of use unavailable (%s) at %s: %s; every human request is refused"
-            " until the file is fixed and the control plane restarted",
+            "terms of use unavailable (%s) at %s: %s; every route the terms gate covers"
+            " refuses every human until the file is fixed and the control plane restarted",
             result.cause,
             result.path,
             result.detail,
@@ -175,8 +183,7 @@ def load_terms(source: Traversable | Path) -> Terms | TermsUnavailable:
 
 def load_app_terms(app: FastAPI) -> Terms | TermsUnavailable:
     """The terms this process serves: loaded from the packaged file on first use and
-    kept on `app.state.terms`. The lifespan calls it at startup, so the outcome is
-    logged then; a test sets `app.state.terms` to the case it exercises."""
+    kept on `app.state.terms`, which holds a `Terms` or a `TermsUnavailable`."""
     terms = getattr(app.state, "terms", None)
     if terms is None:
         terms = load_terms(packaged_terms_file())

@@ -1,10 +1,11 @@
-"""PUT /study/{study_idx}/traditional-knowledge: the owner's answer to whether
-traditional knowledge was used (CBD Decision 16/2, paragraph 10(c)).
+"""PUT /study/{study_idx}/traditional-knowledge: the owner's traditional-knowledge
+answer (`TraditionalKnowledgeAnswer`).
 
 The owner sets and changes it; no one else does, an admin grant or a bypass role
-included. `unanswered` is never set. Each write records who and when and moves the
-study's ETag; the full study record carries the answer. The CHECK keeps who and when
-set exactly when there is an answer.
+included. `unanswered` is never set, and a trigger refuses any write that sets an
+answered study back to it. Each write records who and when and moves the study's
+ETag; the full study record carries the answer. The CHECK keeps who and when set
+exactly when there is an answer.
 """
 
 import uuid
@@ -67,7 +68,7 @@ async def test_the_owner_answers_and_changes_the_answer(ctx):
     pool, study_idx, owner_idx = ctx["pool"], ctx["study_idx"], ctx["owner_idx"]
     before = await ctx["user"].get(URL_STUDY_BY_IDX.format(study_idx=study_idx))
 
-    used = await ctx["user"].put(_url(study_idx), json={"answer": "used"})
+    used = await ctx["user"].put(_url(study_idx), json={"answer": TraditionalKnowledgeAnswer.USED})
     assert used.status_code == 200, used.text
     assert used.json()["traditional_knowledge"] == TraditionalKnowledgeAnswer.USED
     assert used.json()["traditional_knowledge_answered_by_idx"] == owner_idx
@@ -77,7 +78,9 @@ async def test_the_owner_answers_and_changes_the_answer(ctx):
     assert first["traditional_knowledge_answered_at"] is not None
     assert used.headers[ETAG_HEADER] != before.headers[ETAG_HEADER]
 
-    changed = await ctx["user"].put(_url(study_idx), json={"answer": "not_used"})
+    changed = await ctx["user"].put(
+        _url(study_idx), json={"answer": TraditionalKnowledgeAnswer.NOT_USED}
+    )
     assert changed.status_code == 200, changed.text
     second = await _answer_columns(pool, study_idx)
     assert second["traditional_knowledge"] == TraditionalKnowledgeAnswer.NOT_USED
@@ -92,16 +95,19 @@ async def test_the_owner_answers_and_changes_the_answer(ctx):
 async def test_no_one_but_the_owner_answers(ctx, caller):
     """`wet` holds an admin grant on the study and the wet_lab_admin role; `admin` is
     a system_admin with no grant. Neither is the owner."""
-    resp = await ctx[caller].put(_url(ctx["study_idx"]), json={"answer": "used"})
+    resp = await ctx[caller].put(
+        _url(ctx["study_idx"]), json={"answer": TraditionalKnowledgeAnswer.USED}
+    )
     assert resp.status_code == 403
     assert "owner" in resp.json()["detail"]
     row = await _answer_columns(ctx["pool"], ctx["study_idx"])
     assert row["traditional_knowledge"] == TraditionalKnowledgeAnswer.UNANSWERED
 
 
-@pytest.mark.parametrize("answer", ["unanswered", "unknown"])
+# `unanswered` is a member the route refuses; `unknown` is not a member at all.
+@pytest.mark.parametrize("answer", [TraditionalKnowledgeAnswer.UNANSWERED, "unknown"])
 async def test_only_used_and_not_used_are_accepted(ctx, answer):
-    await ctx["user"].put(_url(ctx["study_idx"]), json={"answer": "used"})
+    await ctx["user"].put(_url(ctx["study_idx"]), json={"answer": TraditionalKnowledgeAnswer.USED})
     resp = await ctx["user"].put(_url(ctx["study_idx"]), json={"answer": answer})
     assert resp.status_code == 422
     row = await _answer_columns(ctx["pool"], ctx["study_idx"])
@@ -109,30 +115,74 @@ async def test_only_used_and_not_used_are_accepted(ctx, answer):
 
 
 async def test_a_missing_study_is_404(ctx):
-    resp = await ctx["user"].put(_url(2**62), json={"answer": "used"})
+    resp = await ctx["user"].put(_url(2**62), json={"answer": TraditionalKnowledgeAnswer.USED})
     assert resp.status_code == 404
 
 
 async def test_the_answer_needs_study_write(ctx, make_pat_client):
     client = await make_pat_client(label="tk-no-write", scopes=[Scope.STUDY_READ])
-    resp = await client.put(_url(ctx["study_idx"]), json={"answer": "used"})
+    resp = await client.put(
+        _url(ctx["study_idx"]), json={"answer": TraditionalKnowledgeAnswer.USED}
+    )
     assert resp.status_code == 403
 
 
+async def _write_answer_columns(
+    pool, study_idx: int, answer: str, *, with_by: bool, with_at: bool
+) -> None:
+    """A direct UPDATE of the three answer columns: `answer`, and who and when set to
+    the owner and now() when asked, else NULL."""
+    await pool.execute(
+        "UPDATE qiita.study SET traditional_knowledge = $2,"
+        " traditional_knowledge_answered_by_idx = CASE WHEN $3 THEN owner_idx END,"
+        " traditional_knowledge_answered_at = CASE WHEN $4 THEN now() END"
+        " WHERE idx = $1",
+        study_idx,
+        answer,
+        with_by,
+        with_at,
+    )
+
+
+# The study starts unanswered. `maybe` is deliberately not a member.
 @pytest.mark.parametrize(
-    "assignment",
+    "answer, with_by, with_at",
     [
-        "traditional_knowledge = 'used'",
-        "traditional_knowledge = 'used', traditional_knowledge_answered_by_idx = owner_idx",
-        "traditional_knowledge = 'used', traditional_knowledge_answered_at = now()",
-        "traditional_knowledge_answered_by_idx = owner_idx,"
-        " traditional_knowledge_answered_at = now()",
-        "traditional_knowledge = 'maybe', traditional_knowledge_answered_by_idx = owner_idx,"
-        " traditional_knowledge_answered_at = now()",
+        (TraditionalKnowledgeAnswer.USED, False, False),
+        (TraditionalKnowledgeAnswer.USED, True, False),
+        (TraditionalKnowledgeAnswer.USED, False, True),
+        (TraditionalKnowledgeAnswer.UNANSWERED, True, True),
+        ("maybe", True, True),
     ],
 )
-async def test_the_check_keeps_who_and_when_with_the_answer(ctx, assignment):
+async def test_the_check_keeps_who_and_when_with_the_answer(ctx, answer, with_by, with_at):
     with pytest.raises(asyncpg.CheckViolationError):
-        await ctx["pool"].execute(
-            f"UPDATE qiita.study SET {assignment} WHERE idx = $1", ctx["study_idx"]
+        await _write_answer_columns(
+            ctx["pool"], ctx["study_idx"], answer, with_by=with_by, with_at=with_at
         )
+
+
+async def test_no_write_sets_an_answered_study_back_to_unanswered(ctx):
+    """Who and when are cleared too, so the CHECK would admit the row: the trigger is
+    what refuses it."""
+    pool, study_idx = ctx["pool"], ctx["study_idx"]
+    await _write_answer_columns(
+        pool, study_idx, TraditionalKnowledgeAnswer.USED, with_by=True, with_at=True
+    )
+    with pytest.raises(asyncpg.CheckViolationError, match="cannot be set back to unanswered"):
+        await _write_answer_columns(
+            pool, study_idx, TraditionalKnowledgeAnswer.UNANSWERED, with_by=False, with_at=False
+        )
+    row = await _answer_columns(pool, study_idx)
+    assert row["traditional_knowledge"] == TraditionalKnowledgeAnswer.USED
+
+
+async def test_a_direct_write_changes_the_answer_between_used_and_not_used(ctx):
+    pool, study_idx = ctx["pool"], ctx["study_idx"]
+    for answer in (
+        TraditionalKnowledgeAnswer.USED,
+        TraditionalKnowledgeAnswer.NOT_USED,
+        TraditionalKnowledgeAnswer.USED,
+    ):
+        await _write_answer_columns(pool, study_idx, answer, with_by=True, with_at=True)
+        assert (await _answer_columns(pool, study_idx))["traditional_knowledge"] == answer

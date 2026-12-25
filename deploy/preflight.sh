@@ -174,18 +174,49 @@ fi
 
 # --- Terms-of-use file ships with a version line ----------------------------
 # The control plane reads its packaged terms file once at startup; one that is
-# missing, unreadable, has no version line or lacks a section keeps the CP up but
-# refuses every human request until it is fixed (qiita_control_plane.terms). This
-# checks the checkout's copy, the one the deploy ships, with the CP's own loader;
-# verify-deploy checks the deployed copy as the service account.
+# missing, unreadable, has no version line or lacks a section keeps the CP up, and
+# every route the terms gate covers refuses every human until it is fixed
+# (qiita_control_plane.terms). This checks the checkout's copy, the one the deploy
+# ships, with the CP's own loader. Exit 3 is an interpreter whose package has no
+# qiita_control_plane.terms (the deployed venv found when there is no checkout
+# venv, holding a package older than the terms): the check cannot run there.
 terms_file="$PREFLIGHT_DIR/../qiita-control-plane/src/qiita_control_plane/terms/terms-of-use.md"
 cp_py=$(find_cp_python)
 if [ -z "$cp_py" ]; then
     skip "terms-file" "no CP venv found (tried CP_PY, <checkout>/qiita-control-plane/.venv, /opt/qiita/control-plane/.venv; set CP_PY to override)"
-elif out=$("$cp_py" -m qiita_control_plane.terms "$terms_file" 2>&1); then
+elif out=$("$cp_py" -c '
+import sys
+try:
+    from qiita_control_plane.terms.__main__ import main
+except ModuleNotFoundError as exc:
+    if exc.name not in ("qiita_control_plane", "qiita_control_plane.terms"):
+        raise
+    print(exc)
+    sys.exit(3)
+sys.exit(main(sys.argv[1:]))
+' "$terms_file" 2>&1); then
     pass "terms-file" "$out"
 else
-    fail "terms-file" "$out"
+    rc=$?
+    if [ "$rc" -eq 3 ]; then
+        skip "terms-file" "$cp_py cannot load the terms ($out); set CP_PY to a venv built from this checkout"
+    else
+        fail "terms-file" "$out"
+    fi
+fi
+
+# --- QIITA_ENDPOINT_URL set on CP -------------------------------------------
+# GET /api/v1/terms builds the terms' link from it and answers 503 without it, so
+# no one can accept the terms and the exports that write the data-user notice fail.
+if [ -r "$CP_ENV" ]; then
+    endpoint=$(read_env_file_var "$CP_ENV" QIITA_ENDPOINT_URL)
+    if [ -z "$endpoint" ]; then
+        fail "endpoint-url" "QIITA_ENDPOINT_URL missing on CP — GET /api/v1/terms answers 503, so no one can accept the terms"
+    else
+        pass "endpoint-url" "QIITA_ENDPOINT_URL=$endpoint"
+    fi
+else
+    skip "endpoint-url" "control-plane.env absent (first deploy)"
 fi
 
 # --- Token files present + correctly permed ---------------------------------

@@ -1,17 +1,7 @@
-"""The terms-of-use gate: whether a human has accepted the current terms, and the
-API-wide refusal of a human who has not.
-
-`terms_acceptance_state` is the one predicate. The refusal (`gate_human`, which
-`get_current_principal` runs for a human on every request that resolves a
-principal), `whoami`
-and the CLI's check after `qiita login` all read it, and the web interface's page
-gating can call it the same way.
-
-Service accounts are never asked. Work that does not go through a user's own
-request is not gated: tickets already running, follow-ons the runner submits
-in-process (`follow_on.py`, which loads the originator with `load_human_user`), ENA
-import batches already accepted (`ena_import/batch.py`, likewise) and the ticket
-digest (`notify/`) never pass through `get_current_principal`.
+"""The terms-of-use gate: whether a human has accepted the current terms
+(`terms_acceptance_state`), and how a request by a human who has not proceeds on
+each route that resolves a principal (`gate_human`). Which work is outside the
+gate is in `docs/auth.md`, "Terms of use".
 """
 
 from enum import StrEnum
@@ -25,6 +15,7 @@ from qiita_common.api_paths import (
     URL_AUTH_HANDOFF,
     URL_AUTH_LOGIN,
     URL_AUTH_PAT,
+    URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_WHOAMI,
@@ -42,6 +33,15 @@ from qiita_common.models import TermsAcceptanceState
 
 from ..config import Settings
 from ..deps import get_db_pool, get_settings
+from ..root_paths import (
+    DOCS_OAUTH2_REDIRECT_PATH,
+    DOCS_PATH,
+    HEALTH_PATH,
+    HEALTHZ_PATH,
+    LANDING_PATH,
+    OPENAPI_PATH,
+    REDOC_PATH,
+)
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
 
@@ -49,8 +49,9 @@ class TermsRoutePolicy(StrEnum):
     """How a route that resolves a principal answers a human who has not accepted.
 
     `caller`: as that human, because the route is how they accept, read their own
-    state or sign out. `anonymous`: as an anonymous caller, because the route also
-    answers anonymous callers. Every other route refuses them.
+    state, or list and revoke their tokens. `anonymous`: as an anonymous caller,
+    because the route also answers anonymous callers. Every other route refuses
+    them.
     """
 
     CALLER = "caller"
@@ -65,6 +66,7 @@ class TermsRoutePolicy(StrEnum):
 TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
     ("GET", URL_AUTH_WHOAMI): TermsRoutePolicy.CALLER,
     ("POST", URL_TERMS_ACCEPTANCE): TermsRoutePolicy.CALLER,
+    ("GET", URL_AUTH_TOKEN): TermsRoutePolicy.CALLER,
     ("DELETE", URL_AUTH_TOKEN_BY_IDX): TermsRoutePolicy.CALLER,
     ("POST", URL_AUTH_TOKEN_REVOKE_ALL): TermsRoutePolicy.CALLER,
     ("GET", f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_ROOT}"): TermsRoutePolicy.ANONYMOUS,
@@ -87,13 +89,13 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", URL_AUTH_LOGIN),
         ("GET", URL_AUTH_HANDOFF),
         ("POST", URL_AUTH_CLI_EXCHANGE),
-        ("GET", "/"),
-        ("GET", "/docs"),
-        ("GET", "/docs/oauth2-redirect"),
-        ("GET", "/redoc"),
-        ("GET", "/openapi.json"),
-        ("GET", "/health"),
-        ("GET", "/healthz"),
+        ("GET", LANDING_PATH),
+        ("GET", DOCS_PATH),
+        ("GET", DOCS_OAUTH2_REDIRECT_PATH),
+        ("GET", REDOC_PATH),
+        ("GET", OPENAPI_PATH),
+        ("GET", HEALTH_PATH),
+        ("GET", HEALTHZ_PATH),
     }
 )
 
@@ -153,7 +155,8 @@ def _route_policy(request: Request) -> TermsRoutePolicy | None:
 
 async def gate_human(request: Request, principal_idx: int) -> TermsGateOutcome:
     """How a request by this human proceeds, or a 403 when they have not accepted
-    the current terms (every human while the terms are unavailable)."""
+    the current terms. While the terms are unavailable no one has accepted them, so
+    every route the gate covers refuses every human."""
     policy = _route_policy(request)
     if policy is TermsRoutePolicy.CALLER:
         return TermsGateOutcome.AS_CALLER

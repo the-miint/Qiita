@@ -514,7 +514,8 @@ async def seed_user_principal(
 
 def current_terms_version() -> str:
     """The version of the packaged terms file, which the test app serves. Raises when
-    the file is unusable, since every human request would then be refused."""
+    the file is unusable, since every route the terms gate covers would then refuse
+    every human."""
     terms = load_terms(packaged_terms_file())
     if isinstance(terms, TermsUnavailable):
         raise RuntimeError(f"packaged terms file unusable ({terms.cause}): {terms.detail}")

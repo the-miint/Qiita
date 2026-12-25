@@ -3,10 +3,10 @@
 `GET /terms` answers anyone; `POST /terms/acceptance` records the caller's
 acceptance of the current version with its `terms_accept` audit event. Until a human
 has accepted, every route refuses them except the ones `auth.terms_gate` lists,
-which answer as the caller (whoami, acceptance, token revocation) or as anonymous;
-with the terms unavailable, every human is refused, and the two terms routes answer
-503. Service accounts are never asked. That every route is either refusing or listed
-is the route-coverage test's.
+which answer as the caller (whoami, acceptance, the token list and revocation) or as
+anonymous; with the terms unavailable, every route the gate covers refuses every
+human, and the two terms routes answer 503. Service accounts are never asked. That
+every route is either refusing or listed is the route-coverage test's.
 """
 
 import json
@@ -16,6 +16,7 @@ import pytest_asyncio
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_WHOAMI,
@@ -30,7 +31,7 @@ from qiita_common.auth_constants import (
     SystemRole,
     TokenOrigin,
 )
-from qiita_common.models import TermsAcceptanceState
+from qiita_common.models import TERMS_VERSION_MAX_LENGTH, TermsAcceptanceState
 
 from qiita_control_plane.auth import terms_gate
 from qiita_control_plane.auth.principal import (
@@ -211,6 +212,12 @@ async def test_an_anonymous_ok_route_still_answers(unaccepted):
     assert resp.status_code == 200, resp.text
 
 
+async def test_the_caller_can_list_their_tokens(unaccepted):
+    resp = await unaccepted["client"].get(URL_AUTH_TOKEN)
+    assert resp.status_code == 200, resp.text
+    assert unaccepted["token_idx"] in [t["token_idx"] for t in resp.json()]
+
+
 async def test_the_caller_can_revoke_a_token(unaccepted):
     resp = await unaccepted["client"].delete(
         URL_AUTH_TOKEN_BY_IDX.format(token_idx=unaccepted["token_idx"])
@@ -239,12 +246,24 @@ async def _terms_accept_events(pool, idx: int) -> list:
 async def test_accepting_another_version_is_refused_and_records_nothing(unaccepted):
     resp = await unaccepted["client"].post(URL_TERMS_ACCEPTANCE, json={"version": "not-it"})
     assert resp.status_code == 409
-    assert TERMS_ACCEPT_COMMAND in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert TERMS_ACCEPT_COMMAND in detail
+    assert current_terms_version() in detail
+    assert "not-it" not in detail
     pool, idx = unaccepted["pool"], unaccepted["idx"]
     assert not await pool.fetchval(
         "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1", idx
     )
     assert await _terms_accept_events(pool, idx) == []
+
+
+@pytest.mark.parametrize("version", ["", "x" * (TERMS_VERSION_MAX_LENGTH + 1)])
+async def test_an_empty_or_overlong_version_is_refused(unaccepted, version):
+    resp = await unaccepted["client"].post(URL_TERMS_ACCEPTANCE, json={"version": version})
+    assert resp.status_code == 422, resp.text
+    assert not await unaccepted["pool"].fetchval(
+        "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1", unaccepted["idx"]
+    )
 
 
 async def test_accepting_records_the_row_and_its_event_once_and_lifts_the_refusal(unaccepted):
@@ -383,6 +402,26 @@ async def test_a_human_who_has_not_accepted_proceeds_per_the_route_policy(
         origin=TokenOrigin.CLI,
     )
     assert await _probe(postgres_pool, token) == {
+        "/as-caller": (200, "human"),
+        "/as-anonymous": (200, "anonymous"),
+        "/refusing": (403, None),
+    }
+
+
+async def test_with_the_terms_unavailable_an_anonymous_ok_route_answers_as_anonymous(
+    unaccepted, probe_policies, postgres_pool, terms_unavailable
+):
+    """No one has accepted unavailable terms; a route that also answers anonymous
+    callers still answers, as anonymous, and only the refusing route refuses."""
+    token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=unaccepted["idx"],
+        label="terms-probe-unavailable",
+        scopes=[],
+        origin=TokenOrigin.CLI,
+    )
+    answers = await _probe(postgres_pool, token)
+    assert answers == {
         "/as-caller": (200, "human"),
         "/as-anonymous": (200, "anonymous"),
         "/refusing": (403, None),

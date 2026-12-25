@@ -521,6 +521,7 @@ from qiita_common.models.terminology import (
     TerminologyVersion,
 )
 from qiita_common.models.terms import (
+    TERMS_VERSION_MAX_LENGTH,
     TermsAcceptanceRequest,
     TermsAcceptanceResponse,
     TermsAcceptanceState,
@@ -955,6 +956,7 @@ __all__ = [
     "StudyRecordView",
     "StudySummary",
     "StudySummaryListResponse",
+    "TERMS_VERSION_MAX_LENGTH",
     "TermsAcceptanceRequest",
     "TermsAcceptanceResponse",
     "TermsAcceptanceState",

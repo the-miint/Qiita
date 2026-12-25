@@ -740,12 +740,12 @@ is written to `~/.qiita/token`.
 Then `qiita-admin login` prints the link to Qiita's terms of use and ENA's
 access-and-benefit-sharing statement, and asks you to accept them. Answer `y`:
 until you accept, the API refuses every request of yours except whoami,
-acceptance, token revocation and the anonymous-OK reads, with a 403 naming
-`qiita terms accept` ([`docs/auth.md`](../auth.md#terms-of-use)); a system_admin
-is refused the same way. On a non-interactive shell the login does not ask; run
+acceptance, listing and revoking your tokens and the anonymous-OK reads, with a
+403 naming `qiita terms accept` ([`docs/auth.md`](../auth.md#terms-of-use)); a
+system_admin is refused the same way. On a non-interactive shell the login does not ask; run
 `qiita terms accept` afterwards. If whoami reports `terms_acceptance:
 terms_unavailable`, the control plane could not read its terms file: its journal
-names the cause and the path, and `make verify-deploy`'s `terms-file` row checks
+names the cause and the path, and `make verify-deploy`'s `terms` row checks
 it.
 
 Promote yourself to `system_admin` (direct DB; no HTTP auth needed):

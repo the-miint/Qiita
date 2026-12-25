@@ -318,8 +318,7 @@ class AuthEventType(StrEnum):
 SYSTEM_PRINCIPAL_IDX = 1
 
 
-# The user-CLI command that accepts the terms of use. The API's refusal of a human
-# who has not accepted names it, and the CLI prints it.
+# The user-CLI command that accepts the terms of use.
 TERMS_ACCEPT_COMMAND = "qiita terms accept"
 
 

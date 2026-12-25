@@ -51,7 +51,7 @@ from qiita_common.flight_stream import counted_doget
 from qiita_common.models import AssemblySampleState
 from qiita_common.sql import sql_string_literal
 
-from .. import _common
+from .. import _common, _terms
 
 EXPORT_KINDS = (KIND_LCG, KIND_MAG, KIND_UNBINNED)
 # An UNBINNED contig is a subject of its own, so exporting that kind writes one file per
@@ -445,7 +445,7 @@ def run_export(args: argparse.Namespace, token: str, con, flight_client) -> tupl
         if (output_dir / name).exists():
             raise FileExistsError(f"{output_dir / name} already exists; nothing is overwritten")
 
-    notice = _common.data_user_notice_text(_common.fetch_terms(args.base_url))
+    notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
     samples = _fetch_roster(
         args.base_url,
         token,

@@ -338,20 +338,26 @@ env file it actually needs:
   downloaded from ENA instead, so imports still land, more slowly. All answer
   for egress only — the fetch itself runs through DuckDB httpfs, so a proxy or
   CA problem confined to httpfs still surfaces first at the import;
-- **terms-file** — as `qiita-api`, loads the deployed package's terms-of-use
-  file with the control plane's own loader (`python -m qiita_control_plane.terms`)
-  and prints its version. Red means the control plane is up but refuses every
-  human request until the file is fixed and the service restarted.
+- **terms** — `GET http://localhost:8080/api/v1/terms` on the running control
+  plane; green prints the version it serves. Red prints the answer's detail: a
+  503 means the control plane could not use its terms file at startup (its
+  journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset. Either
+  way no one can accept the terms, and every route the terms gate covers refuses
+  every human who has not accepted them, until it is fixed and the service
+  restarted.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
-own `terms-file` row checks the checkout's copy of the same file before the
-deploy ships it.
+`terms-file` row checks the checkout's copy of the terms file with the control
+plane's own loader (`python -m qiita_control_plane.terms`) before the deploy
+ships it, and skips, naming why, when the interpreter it finds has no
+`qiita_control_plane.terms`; its `endpoint-url` row checks that
+`control-plane.env` sets `QIITA_ENDPOINT_URL`.
 
 **Escape hatches.** Each row has one, set in the environment of the
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_TERMS_FILE`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the

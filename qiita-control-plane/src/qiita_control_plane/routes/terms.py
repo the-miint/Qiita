@@ -69,9 +69,8 @@ async def accept_terms(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"version {body.version!r} is not the current terms version"
-                f" ({terms.version!r}); read the current terms and accept them"
-                f" with `{TERMS_ACCEPT_COMMAND}`"
+                f"the version sent is not the current terms version, {terms.version};"
+                f" read the current terms and accept them with `{TERMS_ACCEPT_COMMAND}`"
             ),
         )
     async with tx() as conn:

@@ -1,10 +1,10 @@
 -- migrate:up
 
--- The study owner's answer to whether traditional knowledge associated with the
--- study's genetic resources was used (CBD Decision 16/2, paragraph 10(c)). ENA
--- has no field for it, so it is stored here only. Set by
+-- The study owner's traditional-knowledge answer
+-- (qiita_common.models.TraditionalKnowledgeAnswer says what is asked). ENA has no
+-- field for it, so it is stored here only. Set by
 -- PUT /api/v1/study/{study_idx}/traditional-knowledge, which records who answered
--- and when on every change; `unanswered` is the default and is never set back.
+-- and when on every change; `unanswered` is the default.
 ALTER TABLE qiita.study
     -- Mirrored by qiita_common.models.TraditionalKnowledgeAnswer. Stored as
     -- TEXT/CHECK, not a Postgres ENUM — see CLAUDE.md "Enum parity". Keep both
@@ -25,7 +25,30 @@ ALTER TABLE qiita.study
             AND traditional_knowledge_answered_at IS NOT NULL)
     );
 
+-- Once answered, a study stays answered: the owner may change the answer between
+-- `used` and `not_used`, and no write sets it back to `unanswered`. This trigger
+-- holds the rule for every writer; the PUT route's body model does not offer
+-- `unanswered` either.
+CREATE FUNCTION qiita.tg_study_traditional_knowledge_no_reset() RETURNS trigger AS $$
+BEGIN
+    IF OLD.traditional_knowledge <> 'unanswered'
+            AND NEW.traditional_knowledge = 'unanswered' THEN
+        RAISE EXCEPTION 'study % answered its traditional-knowledge question (%); it cannot be set back to unanswered',
+            OLD.idx, OLD.traditional_knowledge
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER study_traditional_knowledge_no_reset
+    BEFORE UPDATE OF traditional_knowledge ON qiita.study
+    FOR EACH ROW EXECUTE FUNCTION qiita.tg_study_traditional_knowledge_no_reset();
+
 -- migrate:down
+
+DROP TRIGGER study_traditional_knowledge_no_reset ON qiita.study;
+DROP FUNCTION qiita.tg_study_traditional_knowledge_no_reset();
 
 ALTER TABLE qiita.study
     DROP CONSTRAINT study_traditional_knowledge_answered_check,

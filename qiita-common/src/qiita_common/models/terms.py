@@ -30,12 +30,18 @@ class TermsResponse(BaseModel):
     data_user_notice: str
 
 
+# The longest terms version: the terms file's version line may hold no longer one,
+# and a caller may send no longer one. The version is a date; the margin leaves
+# room for another scheme.
+TERMS_VERSION_MAX_LENGTH = 64
+
+
 class TermsAcceptanceRequest(BaseModel):
     """Body for POST /api/v1/terms/acceptance: the version the user was shown."""
 
     model_config = ConfigDict(extra="forbid")
 
-    version: str = Field(min_length=1)
+    version: str = Field(min_length=1, max_length=TERMS_VERSION_MAX_LENGTH)
 
 
 class TermsAcceptanceResponse(BaseModel):

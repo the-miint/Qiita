@@ -1,9 +1,7 @@
 """`python -m qiita_control_plane.terms [PATH]`: check a terms file the way the
 control plane loads it at startup. Without PATH, checks the packaged file.
 
-Prints the version and exits 0, or prints the cause and the path and exits 1. Run
-by `make preflight` (against the checkout's file) and `make verify-deploy` (against
-the deployed package, as the service account)."""
+Prints the version and exits 0, or prints the cause and the path and exits 1."""
 
 import logging
 import sys

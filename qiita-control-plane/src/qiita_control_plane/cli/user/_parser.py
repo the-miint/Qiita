@@ -580,7 +580,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_terms_show = p_terms_sub.add_parser(
         "show",
         help="Print the terms' link and version, the access-and-benefit-sharing statement"
-        " accepting them confirms, and the notice for data users (GET /terms; no token)",
+        " that accepting them confirms, and the notice for data users (GET /terms; no token)",
     )
     p_terms_show.set_defaults(handler=_handle_terms_show)
     p_terms_accept = p_terms_sub.add_parser(
@@ -836,8 +836,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "set",
         help="Answer whether traditional knowledge associated with the study's genetic"
         " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
-        " A study can be deposited to ENA only once answered"
-        " (PUT /study/{S}/traditional-knowledge)",
+        " The answer is recorded; nothing reads it yet (PUT /study/{S}/traditional-knowledge)",
     )
     _add_study_arg(p_study_tk_set)
     p_study_tk_set.add_argument(

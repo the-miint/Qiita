@@ -557,15 +557,15 @@ async def put_study_traditional_knowledge(
     _scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
     _exists: None = Depends(require_study_exists),
 ) -> StudyResponse:
-    """Record the study owner's answer to whether traditional knowledge associated
-    with the study's genetic resources was used (CBD Decision 16/2, paragraph
-    10(c)).
+    """Record the study owner's traditional-knowledge answer
+    (`TraditionalKnowledgeAnswer`).
 
     The owner only: the answer is theirs to give, so no role bypasses it, and a
-    grant on the study does not either (403). `unanswered` is refused (422): once
-    answered, a study stays answered. Every call records who answered and when, and
-    bumps `updated_at`; the answer carries the new `ETag`. No If-Match: the body is
-    the whole of what this route writes.
+    grant on the study does not either (403). `unanswered` is refused (422; the
+    `study_traditional_knowledge_no_reset` trigger holds the rule). Every call
+    records who answered and when, and bumps `updated_at`; the response carries the
+    new `ETag`. No If-Match: the body is the whole of what the route writes, so a
+    later write replaces an earlier one whole and leaves no stale field behind.
     """
     async with tx() as conn:
         row = await fetch_study(conn, study_idx, lock="update")
@@ -576,8 +576,8 @@ async def put_study_traditional_knowledge(
         if row["owner_idx"] != user.principal_idx:
             raise HTTPException(
                 status_code=403,
-                detail=f"only the owner of study {study_idx} answers its traditional-knowledge"
-                " question",
+                detail=f"only the owner of study {study_idx} may answer its"
+                " traditional-knowledge question",
             )
         # The row lock above holds until commit, so the study is still there.
         updated_row = await set_study_traditional_knowledge(

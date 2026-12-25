@@ -165,10 +165,9 @@ async def get_current_principal(request: Request) -> Principal:
     """FastAPI dependency: the principal this request proceeds as.
 
     `resolve_principal`'s answer, passed through the terms gate
-    (`auth.terms_gate.gate_human`): a human who has not accepted the current terms
-    of use is refused with a 403, or proceeds as Anonymous on a route that also
-    answers anonymous callers, except on the routes the gate lists as answering
-    the caller. Every guard depends on this, so the gate runs once per request.
+    (`auth.terms_gate.gate_human`); how each route answers a human who has not
+    accepted the current terms is in `TermsRoutePolicy`'s docstring. Every guard
+    depends on this, so the gate runs once per request.
     """
     principal = await resolve_principal(request)
     if not isinstance(principal, HumanUser):

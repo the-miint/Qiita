@@ -10,28 +10,21 @@ import argparse
 import json
 import sys
 
-from .. import _common
+from .. import _common, _terms
 
 
 def _handle_terms_show(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    try:
-        terms = _common.fetch_terms(args.base_url)
-    except _common.httpx.HTTPStatusError as exc:
-        _common.print_http_status_error(exc.response)
-        return 1
-    except _common.httpx.RequestError as exc:
-        _common.print_request_error(exc)
+    terms = _common.report_call_errors(lambda: _terms.fetch_terms(args.base_url))
+    if terms is _common.CALL_FAILED:
         return 1
     print(json.dumps(terms.model_dump(), indent=2))
     return 0
 
 
 def _handle_terms_accept(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    def _run(token: str) -> dict:
-        terms = _common.fetch_terms(args.base_url)
-        _common.print_terms(terms)
-        accepted = _common.accept_terms(args.base_url, token, terms.version)
-        print(f"Accepted the terms of use, version {accepted.version}.", file=sys.stderr)
-        return accepted.model_dump(mode="json")
-
-    return _common.run_http_subcommand(_run)
+    try:
+        token = _common.read_token()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return _terms.accept_current_terms(args.base_url, token)

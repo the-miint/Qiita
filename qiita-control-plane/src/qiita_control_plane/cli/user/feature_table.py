@@ -90,7 +90,7 @@ from ...feature_table import (
     denovo_assembly_deprecation_error,
 )
 from ...problem_list import MAX_REPORTED_IDS
-from .. import _common, _reference_handle
+from .. import _common, _reference_handle, _terms
 from ._helpers import _UNSET
 from .alignment import (
     _alignment_reference_idx,
@@ -2844,7 +2844,7 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
             args.format,
             companions=_requested_companions(taxonomy=args.taxonomy, tree=args.tree),
         )
-        notice = _common.data_user_notice_text(_common.fetch_terms(args.base_url))
+        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
         with contextlib.closing(connect_with_miint()) as con:
             written, rows = _run_build(
                 args, token, con, gate=gate, quality_gate=quality_gate, notice=notice

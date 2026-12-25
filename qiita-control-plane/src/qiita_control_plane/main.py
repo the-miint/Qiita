@@ -42,6 +42,14 @@ from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
 from .landing import router as landing_router
 from .notify import build_transport, run_sweeper
+from .root_paths import (
+    DOCS_OAUTH2_REDIRECT_PATH,
+    DOCS_PATH,
+    HEALTH_PATH,
+    HEALTHZ_PATH,
+    OPENAPI_PATH,
+    REDOC_PATH,
+)
 from .routes import api_router
 from .terms import load_app_terms
 
@@ -231,7 +239,7 @@ async def lifespan(app: FastAPI):
 # default jsdelivr CDN. The deploy host (and many viewers' browsers) may
 # have no outbound internet or a strict CSP, which renders the CDN-backed
 # pages blank; the vendored assets in static/ make /docs and /redoc depend
-# only on this service. openapi_url stays at its default (/openapi.json) and
+# only on this service. The OpenAPI document (OPENAPI_PATH, FastAPI's default)
 # is still generated live from the router tree, so new endpoints appear
 # automatically. See docs/api-docs.md.
 app = FastAPI(
@@ -239,6 +247,8 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
+    openapi_url=OPENAPI_PATH,
+    swagger_ui_oauth2_redirect_url=DOCS_OAUTH2_REDIRECT_PATH,
 )
 app.include_router(api_router)
 declare_dependency_errors(app)
@@ -272,7 +282,7 @@ app.include_router(landing_router)
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
-@app.get("/docs", include_in_schema=False)
+@app.get(DOCS_PATH, include_in_schema=False)
 async def swagger_ui() -> HTMLResponse:
     """Interactive Swagger UI, served from vendored assets (no CDN)."""
     return get_swagger_ui_html(
@@ -290,7 +300,7 @@ async def swagger_ui_redirect() -> HTMLResponse:
     return get_swagger_ui_oauth2_redirect_html()
 
 
-@app.get("/redoc", include_in_schema=False)
+@app.get(REDOC_PATH, include_in_schema=False)
 async def redoc_ui() -> HTMLResponse:
     """Read-only ReDoc rendering, served from vendored assets (no CDN)."""
     return get_redoc_html(
@@ -301,7 +311,7 @@ async def redoc_ui() -> HTMLResponse:
     )
 
 
-@app.get("/health")
+@app.get(HEALTH_PATH)
 async def health(
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -323,7 +333,7 @@ async def health(
     )
 
 
-@app.get("/healthz")
+@app.get(HEALTHZ_PATH)
 async def healthz() -> HealthResponse:
     """Cheap liveness probe: 200 iff this CP process is up and serving.
 

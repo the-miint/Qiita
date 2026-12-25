@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
+from qiita_common.models import TERMS_VERSION_MAX_LENGTH
 
 from qiita_control_plane.terms import (
     Terms,
@@ -22,7 +23,7 @@ from qiita_control_plane.terms import (
 )
 from qiita_control_plane.terms.__main__ import main as terms_check_main
 
-# The wording #720 and #721 fix: ENA's ABS statement and the notice for data users.
+# ENA's ABS statement and the notice for data users, as the terms file must carry them.
 # Pinned here so an edit to the terms file that changes either is a test failure.
 _ENA_ABS_STATEMENT = (
     "I confirm that, to the best of my knowledge, the data being submitted are not"
@@ -116,6 +117,17 @@ def test_a_file_that_is_not_utf8_is_unreadable(tmp_path):
     terms = load_terms(path)
     assert isinstance(terms, TermsUnavailable)
     assert terms.cause is TermsUnavailableCause.UNREADABLE
+
+
+def test_a_version_longer_than_a_caller_may_send_is_refused():
+    """A caller sends the version back on acceptance, and the body model caps it;
+    the file may not carry a version no caller could send."""
+    at_cap = "v" * TERMS_VERSION_MAX_LENGTH
+    assert parse_terms(_VALID.replace("2027-01-01", at_cap), path="p").version == at_cap
+    terms = parse_terms(_VALID.replace("2027-01-01", at_cap + "v"), path="p")
+    assert isinstance(terms, TermsUnavailable)
+    assert terms.cause is TermsUnavailableCause.NO_VERSION_LINE
+    assert str(TERMS_VERSION_MAX_LENGTH) in terms.detail
 
 
 @pytest.mark.parametrize(

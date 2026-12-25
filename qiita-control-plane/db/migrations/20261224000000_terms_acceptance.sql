@@ -17,7 +17,8 @@ CREATE TABLE qiita.terms_acceptance (
 
 COMMENT ON TABLE qiita.terms_acceptance IS
     'Which terms-of-use versions each user accepted, and when. Written by'
-    ' POST /api/v1/terms/acceptance; read on every human request by the terms gate.';
+    ' POST /api/v1/terms/acceptance; read by the terms gate when a human calls a'
+    ' route that resolves a principal and does not answer them as the caller.';
 
 -- migrate:down
 

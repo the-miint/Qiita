@@ -39,9 +39,10 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable, Iterator, Sequence
+from enum import Enum, auto
 from functools import partial
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -51,15 +52,11 @@ from qiita_common.api_paths import (
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
-    PATH_TERMS_ACCEPTANCE,
-    PATH_TERMS_PREFIX,
-    PATH_TERMS_ROOT,
 )
 from qiita_common.auth_constants import (
     API_PREFIX,
     BEARER_PREFIX,
     STALE_TOKEN_SCOPE_HEADER,
-    TERMS_ACCEPT_COMMAND,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.loopback_http import LoopbackHTTPServer
@@ -77,10 +74,7 @@ from qiita_common.models import (
     PrincipalLookupResponse,
     StudyExportEntityId,
     StudyLookupRequest,
-    TermsAcceptanceRequest,
-    TermsAcceptanceResponse,
     TermsAcceptanceState,
-    TermsResponse,
     flags_admitting_deprecated_upstream,
 )
 
@@ -1012,6 +1006,36 @@ def rewrite_output(body: dict | list, token: str) -> dict | list:
     return _output_rewriter(body, token)
 
 
+class CallFailed(Enum):
+    """`report_call_errors`'s answer when the call failed and was reported."""
+
+    CALL_FAILED = auto()
+
+
+CALL_FAILED = CallFailed.CALL_FAILED
+
+
+def report_call_errors[T](fn: Callable[[], T]) -> T | Literal[CallFailed.CALL_FAILED]:
+    """Run `fn`, which calls the control plane, and answer what it returns; when the
+    call fails, print one stderr line and answer `CALL_FAILED`. A failed call is an
+    HTTPStatusError (a non-2xx response), a RequestError (no response came back at
+    all — connection refused, DNS failure, TLS error, timeout), a ValidationError (a
+    model `fn` builds or parses refused its input — a request body, or a response
+    from a control plane at a different version) or a JSONDecodeError (a response
+    body that is not JSON)."""
+    try:
+        return fn()
+    except httpx.HTTPStatusError as exc:
+        print_http_status_error(exc.response)
+    except httpx.RequestError as exc:
+        print_request_error(exc)
+    except ValidationError as exc:
+        print_validation_error(exc)
+    except json.JSONDecodeError as exc:
+        print(f"error: the control plane answered a body that is not JSON: {exc}", file=sys.stderr)
+    return CALL_FAILED
+
+
 def run_http_subcommand(
     fn: Callable[[str], dict | list],
     render: Callable[[dict | list], None] | None = None,
@@ -1019,12 +1043,9 @@ def run_http_subcommand(
     """Token-read + httpx invoke + print, common to every HTTP subcommand.
 
     `fn` accepts a PAT string and returns the parsed JSON body (a dict for
-    most routes, a list for the list endpoints). Any RuntimeError from
-    token-read, HTTPStatusError (a non-2xx response), RequestError (no
-    response came back at all — connection refused, DNS failure, TLS error,
-    timeout), or ValidationError (a model `fn` builds or parses refused its
-    input — a request body, or a response from a control plane at a different
-    version) is converted to a stderr message + exit code 1.
+    most routes, a list for the list endpoints). A RuntimeError from token-read,
+    or a failed call (`report_call_errors`), is converted to a stderr message +
+    exit code 1.
 
     The body passes through `rewrite_output` first. By default it is then
     pretty-printed as JSON. A verb whose payload is meant
@@ -1037,16 +1058,8 @@ def run_http_subcommand(
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    try:
-        body = rewrite_output(fn(token), token)
-    except httpx.HTTPStatusError as exc:
-        print_http_status_error(exc.response)
-        return 1
-    except httpx.RequestError as exc:
-        print_request_error(exc)
-        return 1
-    except ValidationError as exc:
-        print_validation_error(exc)
+    body = report_call_errors(lambda: rewrite_output(fn(token), token))
+    if body is CALL_FAILED:
         return 1
     if render is not None:
         render(body)
@@ -1255,94 +1268,11 @@ def finish_login(base_url: str, token_file: Path, token: str) -> int:
     print(f"Logged in. Token saved to {token_file} (mode 0600).", file=sys.stderr)
     print(json.dumps(me, indent=2))
     if me.get("terms_acceptance") == TermsAcceptanceState.NOT_ACCEPTED:
-        return offer_terms_acceptance(base_url, token)
+        # `_terms` imports this module, so it is imported where it is used.
+        from . import _terms
+
+        return _terms.accept_current_terms(base_url, token, after_login=token_file)
     return 0
-
-
-# ---------------------------------------------------------------------------
-# Terms of use
-# ---------------------------------------------------------------------------
-
-
-def fetch_terms(base_url: str) -> TermsResponse:
-    """GET /terms: the terms' link, version, ABS statement and data-user notice.
-    Anonymous, so no token is sent. Raises httpx.HTTPStatusError on a non-2xx."""
-    resp = httpx.get(
-        _api_url(base_url, f"{PATH_TERMS_PREFIX}{PATH_TERMS_ROOT}"),
-        timeout=CLI_HTTP_TIMEOUT_SECONDS,
-    )
-    resp.raise_for_status()
-    return TermsResponse.model_validate(resp.json())
-
-
-def accept_terms(base_url: str, token: str, version: str) -> TermsAcceptanceResponse:
-    """POST /terms/acceptance for `version`, the version the user was shown."""
-    body = TermsAcceptanceRequest(version=version).model_dump()
-    answer = call("POST", base_url, token, f"{PATH_TERMS_PREFIX}{PATH_TERMS_ACCEPTANCE}", json=body)
-    return TermsAcceptanceResponse.model_validate(answer)
-
-
-def print_terms(terms: TermsResponse) -> None:
-    """Print, to stderr, what a user accepts: the terms' link and version, and the
-    access-and-benefit-sharing statement accepting them confirms."""
-    print(
-        f"Qiita's terms of use (version {terms.version}): {terms.terms_url}\n"
-        "Accepting them also confirms this statement:\n"
-        f"  {terms.abs_statement}",
-        file=sys.stderr,
-    )
-
-
-def offer_terms_acceptance(base_url: str, token: str) -> int:
-    """After a login, ask a user who has not accepted the current terms to accept
-    them. Asks only on an interactive stdin; otherwise prints the command to run,
-    so a scripted login never waits on input. Returns the login's exit status: 0
-    whether the user accepts or declines (the token is saved either way), 1 when
-    the terms cannot be read or the acceptance is refused."""
-    try:
-        terms = fetch_terms(base_url)
-    except httpx.HTTPStatusError as exc:
-        print_http_status_error(exc.response)
-        return 1
-    except httpx.RequestError as exc:
-        print_request_error(exc)
-        return 1
-    print_terms(terms)
-    if not sys.stdin.isatty():
-        print(
-            f"Qiita refuses your requests until you accept; run `{TERMS_ACCEPT_COMMAND}`.",
-            file=sys.stderr,
-        )
-        return 0
-    try:
-        reply = input("Accept the terms of use and confirm the statement above? [y/N] ")
-    except EOFError:
-        reply = ""
-    if reply.strip().lower() not in ("y", "yes"):
-        print(
-            f"Not accepted. Qiita refuses your requests until you run `{TERMS_ACCEPT_COMMAND}`.",
-            file=sys.stderr,
-        )
-        return 0
-    try:
-        accepted = accept_terms(base_url, token, terms.version)
-    except httpx.HTTPStatusError as exc:
-        print_http_status_error(exc.response)
-        return 1
-    except httpx.RequestError as exc:
-        print_request_error(exc)
-        return 1
-    print(f"Accepted the terms of use, version {accepted.version}.", file=sys.stderr)
-    return 0
-
-
-def data_user_notice_text(terms: TermsResponse) -> str:
-    """The notice file written beside an export's output: the notice for data users
-    and the terms it comes from."""
-    return (
-        f"{terms.data_user_notice}\n\n"
-        f"From Qiita's terms of use, version {terms.version}: {terms.terms_url}\n"
-    )
 
 
 def print_deprecated_read(kind: str, idx: int, reason: str | None) -> None:

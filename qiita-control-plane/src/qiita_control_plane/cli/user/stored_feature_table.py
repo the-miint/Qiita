@@ -36,7 +36,7 @@ from qiita_common.models.study import StudyLookupKey
 from qiita_common.taxonomy import QUOTED_RANK_COLUMNS, rank_columns_sql
 
 from ...stored_feature_table import SOURCES
-from .. import _common
+from .. import _common, _terms
 from .biosample import _BIOSAMPLE_KEY_BY_CHOICE, _BIOSAMPLE_KEY_CHOICES
 from .feature_table import (
     _bundle_targets,
@@ -319,7 +319,7 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
             *(("taxonomy",) if args.taxonomy else ()),
         )
         _bundle_targets(args.output, args.format, companions=_companions(*companions))
-        notice = _common.data_user_notice_text(_common.fetch_terms(args.base_url))
+        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
         with contextlib.closing(connect_with_miint()) as con:
             written, sizes = _build(args, token, con, notice=notice)
     except ValidationError as exc:

@@ -89,8 +89,9 @@ One row per (user, terms-of-use version) the user accepted: `principal_idx`
 line), `accepted_at`; primary key `(principal_idx, version)`. Accepting the
 terms also confirms ENA's access-and-benefit-sharing statement, a section of the
 same file, so one row records both. Written by `POST /api/v1/terms/acceptance`
-together with a `terms_accept` `auth_event` (`detail.version`); read on every
-human request by the terms gate ([Terms of use](#terms-of-use)).
+together with a `terms_accept` `auth_event` (`detail.version`); read by the
+terms gate when a human calls a route that resolves a principal and does not
+answer them as the caller ([Terms of use](#terms-of-use)).
 
 ### Reuse of `qiita.set_updated_at()`
 
@@ -163,20 +164,24 @@ statement, through `POST /api/v1/terms/acceptance` (CLI: `qiita terms accept`, o
 the prompt after `qiita login` / `qiita-admin login`). `whoami` reports
 `terms_acceptance`: `accepted`, `not_accepted`, or `terms_unavailable`.
 
-**The gate.** Until a human has accepted the current version, every route that
-resolves a principal answers them 403 with a detail naming `qiita terms accept`
-(403, not 401, so the CLI's advice for a 401 to log in again does not loop),
-admins included. The exceptions are listed in `auth.terms_gate`
-(`TERMS_ROUTE_EXCEPTIONS`, `TERMS_ROUTES_WITHOUT_PRINCIPAL`): whoami, the
-acceptance route and token revocation answer as the caller; the anonymous-OK
-reads (references, prep protocols, missing-value reasons, global-field terms)
-answer as an anonymous caller; and the terms read, `POST /auth/pat` and the
-sign-in routes resolve no principal at all. A token `POST /auth/pat` mints before
-acceptance is refused like any other until the user accepts. Service accounts are
-never asked, and work that does not go through a user's own request — running
-tickets, follow-ons the runner submits, the ticket digest — is not gated.
-A route-coverage test (`tests/auth/test_terms_route_coverage.py`) fails on a
-route that neither refuses nor is listed.
+**The gate.** Until a human has accepted the current version, every route the
+gate covers answers them 403 with a detail naming `qiita terms accept` (403, not
+401, so the CLI's advice for a 401 to log in again does not loop), admins
+included. The gate covers every route that resolves a principal except those
+listed in `auth.terms_gate` (`TERMS_ROUTE_EXCEPTIONS`,
+`TERMS_ROUTES_WITHOUT_PRINCIPAL`): whoami, the acceptance route, the token list
+and token revocation answer as the caller; the anonymous-OK reads (references,
+prep protocols, missing-value reasons, global-field terms) answer as an
+anonymous caller; and the terms read, `POST /auth/pat` and the sign-in routes
+resolve no principal at all. `POST /auth/pat` can mint a token before the user
+accepts; that token is refused like any other until they do. Service accounts
+are never asked. Work that does not go through a user's own request is not
+gated, because it never passes through `get_current_principal`: tickets already
+running, follow-ons the runner submits in-process (`follow_on.py`, which loads
+the originator with `load_human_user`), ENA import batches already accepted
+(`ena_import/batch.py`, likewise) and the ticket digest (`notify/`). A
+route-coverage test (`tests/auth/test_terms_route_coverage.py`) fails on a route
+that neither refuses nor is listed.
 
 **Terms unavailable.** If the file is missing, unreadable, has no version line or
 lacks a section, the control plane still starts and logs the cause and the path.
@@ -411,7 +416,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, abs_statement, data_user_notice}`, from the terms file; `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the web page that renders it. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
+| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, abs_statement, data_user_notice}`, from the terms file; `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the page where the terms will be shown, which this control plane does not serve yet. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
 | `/api/v1/terms/acceptance` | POST | Body `{version}`: the version the caller was shown. Records the caller's acceptance with a `terms_accept` event; a repeat for an accepted version answers the first acceptance and writes nothing. 409 when `version` is not the current one; 503 while the terms are unavailable. Humans only (`require_human`); no scope. |
 
 ### Admin (system_admin only)
@@ -476,10 +481,9 @@ with the study's genetic resources was used (CBD Decision 16/2, paragraph
 once answered, a study stays answered, though the owner can change the answer.
 The study's owner only, under `study:write`: a grant on the study or a bypass
 role does not admit anyone else (403). Each write records who answered and when
-and bumps `updated_at`, so the answer carries a new `ETag`. The full study
-record carries the three columns. An ENA deposit is to be refused while the
-study is unanswered; no deposit route exists yet. CLI: `qiita study
-traditional-knowledge set`.
+and bumps `updated_at`; the response carries the new `ETag`. The full study
+record carries the three columns. The answer is recorded and nothing reads it
+yet: no deposit route exists. CLI: `qiita study traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)
 

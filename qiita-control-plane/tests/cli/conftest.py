@@ -25,7 +25,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.models import TermsResponse
 
-from qiita_control_plane.cli import _common, _reference_handle
+from qiita_control_plane.cli import _common, _reference_handle, _terms
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 
 # The (name, version) the faked reference lookups give reference N: a test names
@@ -63,11 +63,11 @@ FAKE_TERMS = TermsResponse(
 
 @pytest.fixture(autouse=True)
 def fake_terms(monkeypatch):
-    """Answer `_common.fetch_terms` without HTTP, so a command that writes the
+    """Answer `_terms.fetch_terms` without HTTP, so a command that writes the
     data-user notice beside its output (`qiita assembly export`, `qiita
     feature-table build`) reaches its own calls. The CLI's terms tests exercise the
     real fetch."""
-    monkeypatch.setattr(_common, "fetch_terms", lambda base_url: FAKE_TERMS)
+    monkeypatch.setattr(_terms, "fetch_terms", lambda base_url: FAKE_TERMS)
 
 
 @pytest.fixture(autouse=True)

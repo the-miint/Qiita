@@ -19,6 +19,7 @@ from fastapi.templating import Jinja2Templates
 
 from .config import Settings
 from .deps import get_settings
+from .root_paths import LANDING_PATH
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -36,7 +37,7 @@ except PackageNotFoundError:
 router = APIRouter()
 
 
-@router.get("/", response_class=HTMLResponse, include_in_schema=False)
+@router.get(LANDING_PATH, response_class=HTMLResponse, include_in_schema=False)
 async def landing(
     request: Request,
     settings: Settings = Depends(get_settings),
