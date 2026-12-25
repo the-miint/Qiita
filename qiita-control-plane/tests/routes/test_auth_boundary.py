@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     URL_USER_ME,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
+from qiita_common.models import ReferenceStatus
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
@@ -351,9 +352,10 @@ async def test_doget_reference_read_grants_ticket(boundary_client, postgres_pool
     # scope gate rather than the status gate (_seed_active_reference is 'hashing').
     ref_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"doget-ref-read-{_unique_suffix('active')}",
         SYSTEM_PRINCIPAL_IDX,
+        ReferenceStatus.ACTIVE.value,
     )
     token, _ = await _seed_human_with_token(
         postgres_pool,
@@ -378,9 +380,10 @@ async def test_doget_ticket_doget_only_service_account_still_grants(boundary_cli
     this principal (the fixture masks it by also granting reference:read)."""
     ref_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"doget-svc-{_unique_suffix('doget-only')}",
         SYSTEM_PRINCIPAL_IDX,
+        ReferenceStatus.ACTIVE.value,
     )
     token, _ = await _seed_service_with_token(
         postgres_pool,

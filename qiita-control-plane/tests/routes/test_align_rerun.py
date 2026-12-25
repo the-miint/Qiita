@@ -47,7 +47,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph_and_blocks
 from qiita_control_plane.testing.flight import real_refusal
 
 pytestmark = pytest.mark.db
@@ -288,14 +288,11 @@ async def rr(postgres_pool, human_admin_session, tmp_path):
         tickets=tickets,
     )
 
-    await teardown_entity_graph(
-        postgres_pool, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=samples
-    )
     await postgres_pool.execute(
         "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])", tickets
     )
-    await postgres_pool.execute(
-        "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", blocks
+    await teardown_entity_graph_and_blocks(
+        postgres_pool, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=samples
     )
     await postgres_pool.execute(
         "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1", alignment_idx

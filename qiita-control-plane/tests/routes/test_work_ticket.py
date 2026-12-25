@@ -764,8 +764,9 @@ async def test_submit_resets_failed_reference_scope_to_pending(
     action_id, version = reference_action_open
     # A prior failed run leaves the reference at `failed`.
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.FAILED.value,
     )
 
     resp = await wt_client.post(
@@ -792,8 +793,9 @@ async def test_submit_leaves_non_failed_reference_untouched(
     token, _ = admin_token
     action_id, version = reference_action_open
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
 
     with caplog.at_level(logging.WARNING, logger="qiita_control_plane.work_ticket_submit"):
@@ -823,8 +825,9 @@ async def test_submit_rolls_back_ticket_if_scope_reset_fails(
     token, _ = admin_token
     action_id, version = reference_action_open
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.FAILED.value,
     )
 
     async def _boom(*_args, **_kwargs):

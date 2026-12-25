@@ -43,6 +43,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.tiers import TIER_RANK
 
@@ -1459,7 +1460,7 @@ async def test_caller_metadata_tiers_service_account_reads_at_its_grants(study_a
     finally:
         # Ahead of the sweep: the grant references the principal deleted next.
         await pool.execute("DELETE FROM qiita.study_access WHERE principal_idx = $1", service_idx)
-        await delete_idxs(pool, "principal", service_idx)
+        await teardown_principals(pool, service_idx)
 
 
 # ---------------------------------------------------------------------------

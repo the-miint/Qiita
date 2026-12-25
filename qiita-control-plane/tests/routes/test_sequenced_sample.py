@@ -96,8 +96,8 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
-    delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 from qiita_control_plane.testing.unique_names import unique_accession, unique_ena_accession
@@ -163,18 +163,9 @@ async def _cleanup_tracked(pool, created: dict) -> None:
     # Both are referenced only by metadata and study-field rows the sweep removed.
     await delete_idxs(pool, "prep_sample_global_field", created["prep_sample_global_field"])
     await delete_idxs(pool, "missing_value_reason", created["missing_value_reason"])
-    all_principals = created["user_principals"] + created["service_account_principals"]
-    if all_principals:
-        await pool.execute(
-            "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])",
-            all_principals,
-        )
-    if created["service_account_principals"]:
-        await pool.execute(
-            "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-            created["service_account_principals"],
-        )
-    await delete_principal(pool, all_principals)
+    await teardown_principals(
+        pool, created["user_principals"] + created["service_account_principals"]
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_common.models import Tier
+from qiita_common.models import ReferenceStatus, Tier
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
@@ -66,9 +66,10 @@ async def seeded(postgres_pool, human_admin_session, regular_user_session, data_
 
     reference_idx = await db.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"syndna-e2e-{tag}",
         owner,
+        ReferenceStatus.ACTIVE.value,
     )
     features = {}
     for header in _INSERTS:

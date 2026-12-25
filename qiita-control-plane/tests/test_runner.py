@@ -3949,7 +3949,9 @@ async def test_resolve_reference_index_path_returns_latest(postgres_pool, refere
     from qiita_control_plane.runner import _resolve_reference_index_path
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/qiita/old.ryxdi")
     newest = "/srv/qiita/new.ryxdi"
@@ -3970,7 +3972,9 @@ async def test_resolve_reference_index_path_ignores_shard_rows(postgres_pool, re
     from qiita_control_plane.runner import _resolve_reference_index_path
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     unsharded = "/srv/qiita/whole.ryxdi"
     await _insert_reference_index(postgres_pool, reference_idx, unsharded)
@@ -4002,7 +4006,9 @@ async def test_resolve_reference_index_path_raises_when_not_active(postgres_pool
     from qiita_control_plane.runner import _resolve_reference_index_path
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.INDEXING.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/qiita/x.ryxdi")
     try:
@@ -4019,7 +4025,9 @@ async def test_resolve_reference_index_path_raises_when_no_index(postgres_pool, 
     from qiita_control_plane.runner import _resolve_reference_index_path
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     with pytest.raises(ValueError, match="no 'rype' index"):
         await _resolve_reference_index_path(postgres_pool, reference_idx, "rype")
@@ -4036,7 +4044,9 @@ async def test_resolve_reference_index_path_raises_when_no_index(postgres_pool, 
 
 async def _activate(pool, reference_idx):
     await pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
 
 
@@ -4173,7 +4183,9 @@ async def test_resolve_sharded_align_indexes_non_active_fails(postgres_pool, ref
 
     await _seed_sharded_reference(postgres_pool, reference_idx)
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.INDEXING.value,
     )
     try:
         with pytest.raises(ValueError, match="active"):
@@ -4220,7 +4232,9 @@ async def test_resolve_host_filter_indexes_binds_both_when_enabled(postgres_pool
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/m.mmi", index_type="minimap2")
@@ -4305,7 +4319,9 @@ async def test_resolve_host_filter_indexes_non_active_reference(postgres_pool, r
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.INDEXING.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/m.mmi", index_type="minimap2")
@@ -4329,7 +4345,9 @@ async def test_resolve_host_filter_indexes_rype_only(postgres_pool, reference_id
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     try:
@@ -4351,7 +4369,9 @@ async def test_resolve_host_filter_indexes_minimap2_only(postgres_pool, referenc
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/m.mmi", index_type="minimap2")
     try:
@@ -4372,7 +4392,9 @@ async def test_resolve_host_filter_indexes_neither_index(postgres_pool, referenc
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     with pytest.raises(BackendFailure) as ei:
         await _resolve_host_filter_indexes(
@@ -4399,7 +4421,9 @@ async def test_resolve_host_filter_two_reference_rype_only(postgres_pool, refere
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     try:
@@ -4426,7 +4450,9 @@ async def test_resolve_host_filter_two_reference_rype_and_minimap2(
 
     for idx in (reference_idx, second_reference_idx):
         await postgres_pool.execute(
-            "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", idx
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            idx,
+            ReferenceStatus.ACTIVE.value,
         )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     await _insert_reference_index(
@@ -4458,8 +4484,9 @@ async def test_resolve_host_filter_two_reference_requires_rype(postgres_pool, se
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         second_reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(
         postgres_pool, second_reference_idx, "/srv/m.mmi", index_type="minimap2"
@@ -4491,7 +4518,9 @@ async def test_resolve_host_filter_two_reference_rype_missing_its_index(
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     # Only a minimap2 index exists on this reference, but it's named as the rype
     # reference → the rype lookup must fail rather than silently skip.
@@ -4522,7 +4551,9 @@ async def test_resolve_host_filter_two_reference_minimap2_missing_its_index(
 
     for idx in (reference_idx, second_reference_idx):
         await postgres_pool.execute(
-            "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", idx
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            idx,
+            ReferenceStatus.ACTIVE.value,
         )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     # second_reference_idx has no minimap2 index built.
@@ -4591,7 +4622,9 @@ async def test_resolve_host_filter_two_reference_minimap2_must_be_positive(
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     try:
@@ -4636,7 +4669,9 @@ async def test_resolve_host_filter_two_reference_non_active_rype(postgres_pool, 
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.INDEXING.value,
     )
     await _insert_reference_index(postgres_pool, reference_idx, "/srv/r.ryxdi", index_type="rype")
     try:
@@ -4664,9 +4699,10 @@ async def test_resolve_host_filter_two_reference_non_active_rype(postgres_pool, 
 async def _make_adapter_reference(pool, reference_idx) -> None:
     """Turn the test reference into an ACTIVE artifact_sequence_set."""
     await pool.execute(
-        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = 'active'"
+        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = $2"
         " WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
 
 
@@ -4771,7 +4807,9 @@ async def test_resolve_qc_adapters_wrong_kind(postgres_pool, reference_idx, tmp_
     from qiita_control_plane import runner
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )  # leaves kind = 'sequence_reference'
     with pytest.raises(BackendFailure) as ei:
         await runner._resolve_qc_adapters(
@@ -4789,9 +4827,10 @@ async def test_resolve_qc_adapters_non_active(postgres_pool, reference_idx, tmp_
     from qiita_control_plane import runner
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = 'loading'"
+        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = $2"
         " WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.LOADING.value,
     )
     with pytest.raises(BackendFailure) as ei:
         await runner._resolve_qc_adapters(
@@ -4850,9 +4889,10 @@ async def test_resolve_sortmerna_ref_non_active(postgres_pool, reference_idx, tm
 
 async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tmp_path):
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = 'active'"
+        "UPDATE qiita.reference SET kind = 'artifact_sequence_set', status = $2"
         " WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     failure = await _sortmerna_refusal(
         postgres_pool, tmp_path, {"sortmerna_reference_idx": reference_idx}
@@ -7060,8 +7100,9 @@ async def test_resume_with_target_status_does_not_re_patch_or_go_backward(
         # The crash left the reference at 'minting' (step 1's PATCH fired) with
         # step 0 completed and step 1 in flight (job id persisted).
         await postgres_pool.execute(
-            "UPDATE qiita.reference SET status = 'minting' WHERE reference_idx = $1",
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
             reference_idx,
+            ReferenceStatus.MINTING.value,
         )
         await _seed_submitted_step(
             postgres_pool, idx, step_name="s0", slurm_job_id=960, step_index=0
@@ -7187,8 +7228,9 @@ async def test_redrive_rewalks_status_fsm_for_completed_steps(
     )
     try:
         await postgres_pool.execute(
-            "UPDATE qiita.reference SET status = 'pending' WHERE reference_idx = $1",
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
             reference_idx,
+            ReferenceStatus.PENDING.value,
         )
         await _seed_submitted_step(
             postgres_pool, idx, step_name="s0", slurm_job_id=970, step_index=0
@@ -8904,7 +8946,9 @@ async def test_build_sylph_index_hands_its_step_the_staged_exclusion_set(
         await sync_actions(conn, load_actions(tmp_path / "workflows"))
 
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     feature = await postgres_pool.fetchval(
         "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid()) RETURNING feature_idx"

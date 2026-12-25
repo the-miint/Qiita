@@ -57,7 +57,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_service_principal,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.unique_names import unique_accession
 
@@ -87,18 +87,14 @@ def _unique_title(prefix: str = "study") -> str:
 
 
 async def _cleanup_tracked(pool, created: dict) -> None:
-    """Drop every test-created row: the study graph, then the service subtype
-    rows, then the principals."""
+    """Drop every test-created row: the study graph, then the principals with their
+    service subtype rows."""
     await teardown_entity_graph(
         pool, study_idxs=created["study"], biosample_idxs=[], prep_sample_idxs=[]
     )
-    if created["service_account_principals"]:
-        await pool.execute(
-            "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-            created["service_account_principals"],
-        )
-    all_principals = created["user_principals"] + created["service_account_principals"]
-    await delete_principal(pool, all_principals)
+    await teardown_principals(
+        pool, created["user_principals"] + created["service_account_principals"]
+    )
 
 
 # ---------------------------------------------------------------------------

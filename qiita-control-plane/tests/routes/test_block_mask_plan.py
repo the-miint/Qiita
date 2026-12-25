@@ -22,6 +22,7 @@ from qiita_common.models import (
     BIOSAMPLE_FIELD_HOST_TAXON_ID,
     HOST_FILTER_INDEX_TYPE_RYPE,
     MISSING_REASON_NOT_APPLICABLE,
+    ReferenceStatus,
 )
 
 from qiita_control_plane import block_planner
@@ -133,7 +134,9 @@ async def planned(ctx, monkeypatch):
         db, name=f"blkplan-rype-{suffix}", created_by_idx=owner
     )
     await db.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", ready_reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        ready_reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await db.execute(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params, shard_id)"
