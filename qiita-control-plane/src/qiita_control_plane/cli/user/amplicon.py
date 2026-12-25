@@ -37,6 +37,7 @@ from qiita_common.actions import (
     GOLAY_DEMUX_ACTION_ID,
     GOLAY_DEMUX_BARCODE_MAP_KEY,
     GOLAY_DEMUX_FASTQ_ACTION_ID,
+    GOLAY_INDEX_READS_ARE_RC_KEY,
 )
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
 from qiita_common.auth_constants import SystemRole, role_at_least
@@ -281,7 +282,11 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             for s in provision.samples
         ]
 
-        action_context: dict[str, Any] = {**read_source, GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map}
+        action_context: dict[str, Any] = {
+            **read_source,
+            GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map,
+            GOLAY_INDEX_READS_ARE_RC_KEY: not args.index_reads_not_rc,
+        }
 
         ticket_body = WorkTicketCreateRequest(
             action_id=action_id,
@@ -318,6 +323,8 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             "instrument_run_id": instrument_run_id,
             "instrument_model": instrument_model,
             "prep_protocol_idx": args.prep_protocol_idx,
+            # Whether the demux reverse-complements each index read, as sent.
+            GOLAY_INDEX_READS_ARE_RC_KEY: action_context[GOLAY_INDEX_READS_ARE_RC_KEY],
         }
 
     return _common.run_http_subcommand(_run)

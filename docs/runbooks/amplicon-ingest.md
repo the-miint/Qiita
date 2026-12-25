@@ -35,7 +35,7 @@ see [`getting-started.md`](getting-started.md).
 ## Submit golay-demux (ingest)
 
 - _(TODO)_ `qiita submit-golay-demux --instrument-run-id <run id> --preflight-blob
-  <sqlite> --prep-protocol-idx <n>`. The CP resolves the run folder from the run
+  <sqlite> --prep-protocol-idx <n> [--index-reads-not-rc]`. The CP resolves the run folder from the run
   id and reads the instrument identity from its RunInfo.xml. bcl-convert runs with
   a dummy sheet (every decodable read to Undetermined, the Golay I1 emitted), then
   `golay_demux` demultiplexes on the Golay barcode. The per-prep_sample `barcode_map`
@@ -45,6 +45,8 @@ see [`getting-started.md`](getting-started.md).
   one differs in any prep_sample, barcode or orientation, or if the pool stores no
   preflight to check against; it then materializes it to a parquet (the
   orchestrator has no DB access). Loads per-prep_sample reads into `read`.
+- Index-read orientation, `--index-reads-not-rc` and the orientation refusal: see
+  [Barcode orientation](#barcode-orientation).
 
 - To take the run straight on to ASV counts, chain the amplicon run:
   `--then-action-id amplicon --then-action-version 1.1.0 --then-context-json
@@ -59,7 +61,8 @@ see [`getting-started.md`](getting-started.md).
 
 - `qiita submit-golay-demux --instrument-run-id <run id> --instrument-model <model>
   --index-reads <I1> --forward-reads <R1> [--reverse-reads <R2>] --preflight-blob
-  <sqlite> --prep-protocol-idx <n> [--sequenced-pool-idx <legacy prep id>]`. No run
+  <sqlite> --prep-protocol-idx <n> [--sequenced-pool-idx <legacy prep id>]
+  [--index-reads-not-rc]`. No run
   folder is resolved: the run row records the run id and model as given, and the
   ticket is `golay-demux-fastq`, which runs `golay_demux` on the three files (gzip or
   plain) and registers the reads. The paths are absolute host paths and must lie
@@ -67,18 +70,39 @@ see [`getting-started.md`](getting-started.md).
 - `--sequenced-pool-idx` creates the pool at the legacy prep's id (below 25,000).
   It is system_admin only; the CLI refuses it for anyone else before creating
   anything.
-- Barcode orientation: `golay_demux` always reverse-complements the I1 read and
-  matches it against each prep_sample's barcode, itself reverse-complemented first
-  when the pre-flight sets `barcodes_are_rc`. So a run's I1 orientation is carried
-  per prep_sample by `barcodes_are_rc`. If the I1 reads do not match, that
-  prep_sample gets no reads (the ticket ends `no_data` when none match); a flag that
-  turns a barcode into a non-codeword fails the ticket ("barcodes decode to no Golay
-  codeword").
+- Index-read orientation: see [Barcode orientation](#barcode-orientation).
 - The roster check and the `--then-*` follow-on behave as for `golay-demux`.
 - A pool takes one demux. A `bcl-convert`, `golay-demux` or `golay-demux-fastq`
   ticket on the pool (any version) refuses another of the three (409) while it is in
   flight, and once COMPLETED unless `--force` is passed, which stores the pool's
   reads a second time.
+
+## Barcode orientation
+
+Both `golay-demux` and `golay-demux-fastq`:
+
+- `golay_demux` reverse-complements each I1 read and matches it against each
+  prep_sample's barcode, itself reverse-complemented first when the pre-flight sets
+  `barcodes_are_rc`; a flag that turns a barcode into a non-codeword fails the ticket
+  ("barcodes decode to no Golay codeword"). For a run whose I1 reads are the codeword
+  itself rather than its reverse complement, pass `--index-reads-not-rc`, and the
+  demux matches each I1 read as read. The `index_reads_are_rc` docstring in
+  `jobs/golay_demux.py` says why `barcodes_are_rc` cannot carry this.
+- A ticket in the wrong orientation fails (bad input: "index reads match the roster's
+  barcodes in the other orientation"), with the count of reads decoding to a roster
+  barcode in each orientation and whether to resubmit with or without
+  `--index-reads-not-rc`. The demux counts them before it assigns any read, on a bounded number of I1 reads, and
+  refuses only at or above a floor of reads in the other orientation
+  (`_ORIENTATION_CHECK_READS` and `_ORIENTATION_REFUSAL_MIN_MATCHES` in
+  `jobs/golay_demux.py`). Without the check, index reads in the wrong orientation
+  decode to no barcode or, within the correctable distance, to another prep_sample's
+  barcode.
+- In legacy Qiita AGP, the runs whose split-libraries parameters set exactly one of
+  `rev_comp_mapping_barcodes` and `rev_comp_barcode` have I1 reads in codeword
+  orientation: counting exact matches on the first 20,000 I1 reads of each of the 115
+  AGP amplicon runs imported put every run of the 20 such preps (runs from 2013 to
+  2015) in codeword orientation and every other run in the reverse-complement
+  orientation.
 
 ## Submit amplicon (denoise)
 

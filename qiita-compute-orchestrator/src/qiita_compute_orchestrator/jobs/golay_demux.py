@@ -5,11 +5,11 @@ sheet sent every decodable read to Undetermined and emitted the Golay I1 index, 
 three FASTQ paths named in the inputs.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
-I1 reverse-complemented, assign each read to its prep_sample, and write each
-prep_sample's reads to its own intermediate file) and ingest (mint a sequence_idx range
-per prep_sample, write its reads as sorted parts). The I1 index keys the record, so R1
-and R2 land under the same prep_sample; R2 is persisted as sequence2/qual2 in `read`
-(deblur is R1-only, matching the GG2 V4 catalog).
+I1 reverse-complemented unless `index_reads_are_rc` is false, assign each read to its
+prep_sample, and write each prep_sample's reads to its own intermediate file) and ingest
+(mint a sequence_idx range per prep_sample, write its reads as sorted parts). The I1
+index keys the record, so R1 and R2 land under the same prep_sample; R2 is persisted as
+sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
 and `ingest_ena_reads` use. golay passes `numbered_across_prep_samples=True`: a
@@ -28,6 +28,11 @@ import stat
 from pathlib import Path
 
 from pydantic import BaseModel, model_validator
+from qiita_common.actions import (
+    GOLAY_INDEX_READS_ARE_RC_DEFAULT,
+    GOLAY_INDEX_READS_ARE_RC_KEY,
+    GOLAY_INDEX_READS_NOT_RC_FLAG,
+)
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import StepNoData
 from qiita_common.illumina import GOLAY_BARCODE_LENGTH
@@ -129,6 +134,23 @@ _GOLAY_PARITY = (
 _BITS_TO_NT = ("C", "G", "T", "A")  # 2-bit value: 00->C 01->G 10->T 11->A
 _MAX_CORRECTABLE = 3  # errors>=4 are ambiguous, never joined
 
+# Index reads the orientation check counts (`_check_index_orientation`), a bound on
+# its cost, not a measured optimum. On the first 200,000 index reads of two legacy AGP
+# runs, one in each orientation, exact matches to the run's roster were 139,763 against
+# 1 and 77,792 against 3 (2026-12-16). On the first 3,000,000 I1 records of one of them
+# (distinct reads; this job's `apply_duckdb_settings`, so `preserve_insertion_order`
+# off, at 8 threads and `memory_limit` 2 GB; DuckDB 2.0.0, macOS, 2026-12-22), exact
+# matches with a roster in the wrong orientation were 3 against 685,350 in each of five
+# runs, taking 0.31-0.34 s; with the head ordered by `sequence_index` the same counts
+# took 1.02-1.09 s, so the head is unordered. Counted through `golay_codes` at the
+# default threshold, as the check does (2026-12-23), the same reads gave 728,728 in
+# codeword orientation against 25,529, in each of three runs, in 0.27-0.29 s.
+_ORIENTATION_CHECK_READS = 1_000_000
+# Index reads decoding to a roster barcode in the other orientation below which the
+# check does not refuse, so a few stray reads cannot fail a small pool; a choice, not a
+# measured threshold.
+_ORIENTATION_REFUSAL_MIN_MATCHES = 100
+
 
 def _golay_codeword(message: int) -> int:
     """the 24-bit codeword for a 12-bit message (systematic)."""
@@ -205,6 +227,12 @@ class Inputs(BaseModel):
         optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
+    index_reads_are_rc: whether the run's I1 reads are the reverse complement of the
+        Golay codeword. True (the default) reverse-complements each I1 read before it
+        is matched; False matches it as read, for a run whose I1 reads are the
+        codeword itself (some legacy Qiita runs). A property of the run, so one value
+        per ticket; the roster's `barcodes_are_rc` cannot express it, because it
+        changes only the barcode side and the barcode side must be a codeword.
     golay_error_threshold: a read is assigned when its index read's barcode is
         fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
         filter in `_run_demux`); it also bounds the decode cloud's radius. the
@@ -220,6 +248,7 @@ class Inputs(BaseModel):
     reverse_reads_path: Path | None = None
     barcode_map: Path
     golay_error_threshold: float = 3.5
+    index_reads_are_rc: bool = GOLAY_INDEX_READS_ARE_RC_DEFAULT
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int
@@ -326,14 +355,17 @@ def _run_demux(
         if bad:
             named = ", ".join(f"{r[0]}:{r[1]}" for r in bad)
             raise ValueError(f"barcodes decode to no Golay codeword: {named}")
-        # per-record RC'd barcode-length index read, keyed by record order. The
-        # prefix is correct at any length (a shorter I1 just won't match a codeword).
+        # per-record barcode-length index read, RC'd unless the run's I1 reads are
+        # the codeword itself, keyed by record order. The prefix is correct at any
+        # length (a shorter I1 just won't match a codeword).
+        index_read = f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])"
+        if inputs.index_reads_are_rc:
+            index_read = f"sequence_dna_reverse_complement({index_read})"
         conn.execute(
-            "CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, "
-            "sequence_dna_reverse_complement("
-            f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])) AS index_read "
-            f"FROM read_fastx('{i1}')"
+            f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
+            f"AS index_read FROM read_fastx('{i1}')"
         )
+        _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
         # per-record R1(+R2), keyed by record order (matches I1's order).
         conn.execute(
             "CREATE OR REPLACE VIEW fr_reads AS "
@@ -366,6 +398,47 @@ def _run_demux(
                 keep_key=True,
             )
     return sorted((idx, rows) for idx, (_, rows) in split.items())
+
+
+def _check_index_orientation(conn, *, index_reads_are_rc: bool) -> None:
+    """Refuse a run whose index reads match the roster's barcodes more often in the
+    other orientation.
+
+    Counts, over up to `_ORIENTATION_CHECK_READS` index reads, those the demux would
+    assign as it matches them (`idx_reads.index_read` in `golay_codes`, the roster's
+    barcodes within the error threshold) and those it would assign if each index read
+    were reverse-complemented once more, and refuses when the other orientation has more
+    and at least `_ORIENTATION_REFUSAL_MIN_MATCHES`. Counting through the same cloud the
+    assignment uses keeps a lane whose correctly oriented reads carry correctable errors
+    from being judged on its exact matches alone. A wrong orientation does not otherwise
+    fail: most reads decode to no barcode, and the few within the correctable distance
+    of another prep_sample's barcode are assigned to it. A run that is not refused ends
+    `no_data` if nothing is assigned. The refusal names the `qiita submit-golay-demux`
+    flag to resubmit with or without."""
+    chosen, opposite = conn.execute(
+        f"WITH head AS (SELECT index_read FROM idx_reads LIMIT {_ORIENTATION_CHECK_READS}) "
+        "SELECT count(a.raw), count(b.raw) FROM head "
+        "LEFT JOIN golay_codes a ON a.raw = head.index_read "
+        "LEFT JOIN golay_codes b ON b.raw = sequence_dna_reverse_complement(head.index_read)"
+    ).fetchone()
+    if opposite <= chosen or opposite < _ORIENTATION_REFUSAL_MIN_MATCHES:
+        return
+    counts = (
+        f"index reads match the roster's barcodes in the other orientation: of up to"
+        f" {_ORIENTATION_CHECK_READS:,} index reads, {opposite:,} decode to a roster barcode when"
+        f" {'not ' if index_reads_are_rc else ''}reverse-complemented and {chosen:,} as"
+        " this ticket matches them"
+    )
+    if index_reads_are_rc:
+        fix = (
+            f"resubmit with {GOLAY_INDEX_READS_NOT_RC_FLAG} ({GOLAY_INDEX_READS_ARE_RC_KEY} false)"
+        )
+    else:
+        fix = (
+            f"resubmit without {GOLAY_INDEX_READS_NOT_RC_FLAG}"
+            f" ({GOLAY_INDEX_READS_ARE_RC_KEY} true)"
+        )
+    raise ValueError(f"{counts}; {fix}")
 
 
 def _log_cleanup_failure(_function, path, exc: BaseException) -> None:
