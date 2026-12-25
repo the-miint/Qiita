@@ -62,6 +62,7 @@ from qiita_common.models import (
     REDRIVABLE_WORK_TICKET_STATES,
     STORABLE_ACCESS_TIERS,
     STUDY_EXPORT_PREFIX,
+    UI_COLOR_SCHEME_UNSET_LABEL,
     BiosamplePatchRequest,
     BiosampleStudyFieldCreateRequest,
     FailureType,
@@ -541,8 +542,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_profile_set = p_profile_sub.add_parser(
         "set",
         help=(
-            "Update affiliation / address / phone / orcid / mail prefs / web UI"
-            " preferences (PATCH /user/me)"
+            "Update affiliation / address / phone / orcid / mail prefs / the web"
+            " interface's Settings (PATCH /user/me)"
         ),
     )
     # All optional; argparse default None lets main() prune unset fields out
@@ -567,7 +568,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # The dests are the UserUpdate field names, which _build_body reads.
     for flag, dest, enum, unset_shown_as in (
         ("--language", "ui_language", UiLanguage, None),
-        ("--color-scheme", "ui_color_scheme", UiColorScheme, "Match my device"),
+        ("--color-scheme", "ui_color_scheme", UiColorScheme, UI_COLOR_SCHEME_UNSET_LABEL),
         ("--density", "ui_density", UiDensity, None),
     ):
         chosen = [v.value for v in enum if v is not enum.UNSET]
@@ -577,9 +578,9 @@ def _build_parser() -> argparse.ArgumentParser:
             choices=[v.value for v in enum],
             metavar="{" + ",".join(chosen) + ",''}",
             help=(
-                f"The web UI's {flag.removeprefix('--').replace('-', ' ')}; ''"
-                " clears it"
-                + (f", which the web UI shows as {unset_shown_as}" if unset_shown_as else "")
+                f"The {flag.removeprefix('--').replace('-', ' ')} the web interface's"
+                " Settings store in your profile (nothing else in Qiita reads it);"
+                " '' clears it" + (f", labeled {unset_shown_as!r}" if unset_shown_as else "")
             ),
         )
     p_profile_set.add_argument(
@@ -588,8 +589,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Show (--show-cli-commands) or hide (--no-show-cli-commands) the CLI"
-            " command under each web UI view; omit to leave the current value unchanged"
+            "Whether the web interface shows the CLI command under each view"
+            " (--show-cli-commands) or not (--no-show-cli-commands), stored in your"
+            " profile from its Settings; nothing else in Qiita reads it. Omit to"
+            " leave the current value unchanged"
         ),
     )
     p_profile_set.set_defaults(handler=_handle_profile_set)

@@ -38,8 +38,8 @@ _USER_RETURNING_COLS = (
 )
 
 # The qiita.user columns PATCH /user/me may write. patch_me composes its SET
-# clause from UserUpdate's field names with an f-string, so it asserts the
-# names are a subset of this set before the names reach the SQL.
+# clause from UserUpdate's field names with an f-string, so it raises unless
+# the names are a subset of this set before the names reach the SQL.
 _USER_UPDATABLE_COLS = frozenset(
     {
         "affiliation",
@@ -141,7 +141,11 @@ async def patch_me(
     updates = body.model_dump(exclude_unset=True)
     if updates:
         cols = list(updates.keys())
-        assert set(cols) <= _USER_UPDATABLE_COLS, sorted(set(cols) - _USER_UPDATABLE_COLS)
+        if not set(cols) <= _USER_UPDATABLE_COLS:
+            raise RuntimeError(
+                "UserUpdate fields missing from _USER_UPDATABLE_COLS:"
+                f" {sorted(set(cols) - _USER_UPDATABLE_COLS)}"
+            )
         set_clause = ", ".join(f"{c} = ${i + 2}" for i, c in enumerate(cols))
         values = [updates[c] for c in cols]
         result = await pool.execute(

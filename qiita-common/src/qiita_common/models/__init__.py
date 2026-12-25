@@ -539,6 +539,7 @@ from qiita_common.models.upload import (
 )
 from qiita_common.models.user import (
     ORCID_PATTERN,
+    UI_COLOR_SCHEME_UNSET_LABEL,
     UiColorScheme,
     UiDensity,
     UiLanguage,
@@ -870,6 +871,7 @@ __all__ = [
     "UploadResponse",
     "UploadStatus",
     # User.
+    "UI_COLOR_SCHEME_UNSET_LABEL",
     "UiColorScheme",
     "UiDensity",
     "UiLanguage",

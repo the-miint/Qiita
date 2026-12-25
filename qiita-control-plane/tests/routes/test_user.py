@@ -379,9 +379,9 @@ async def test_patch_me_rejects_bad_preference(fresh_user_app, body):
         assert after.json()[key] == value, key
 
 
-async def test_patch_me_asserts_columns_are_in_the_allowlist(fresh_user_app, monkeypatch):
-    """A UserUpdate field missing from _USER_UPDATABLE_COLS trips the assert
-    above the SET builder before any SQL runs."""
+async def test_patch_me_refuses_columns_outside_the_allowlist(fresh_user_app, monkeypatch):
+    """A UserUpdate field missing from _USER_UPDATABLE_COLS raises above the
+    SET builder before any SQL runs."""
     from qiita_control_plane.routes import user as user_routes
 
     monkeypatch.setattr(
@@ -389,7 +389,7 @@ async def test_patch_me_asserts_columns_are_in_the_allowlist(fresh_user_app, mon
         "_USER_UPDATABLE_COLS",
         user_routes._USER_UPDATABLE_COLS - {"ui_density"},
     )
-    with pytest.raises(AssertionError, match="ui_density"):
+    with pytest.raises(RuntimeError, match="ui_density"):
         await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
     after = await fresh_user_app.get(URL_USER_ME)
     assert after.json()["ui_density"] == UiDensity.UNSET

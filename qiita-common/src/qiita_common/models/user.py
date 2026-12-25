@@ -4,6 +4,7 @@ from enum import StrEnum
 from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, EmailStr, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from qiita_common.auth_constants import MAX_NAME_LENGTH
 
@@ -13,17 +14,20 @@ from qiita_common.auth_constants import MAX_NAME_LENGTH
 ORCID_PATTERN = r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$"
 
 
-# The three display-preference StrEnums below mirror the CHECK constraints
-# on `qiita.user.ui_language`, `ui_color_scheme` and `ui_density` in
-# db/migrations/20261225000002_user_ui_preferences.sql. Stored as TEXT/CHECK,
-# not a Postgres ENUM; see CLAUDE.md "Enum parity". Keep both sides in sync by
-# hand (qiita-control-plane/tests/test_user_ui_preferences_schema.py compares
-# them). Each has an explicit '' member, the column default, meaning the user
-# has not chosen one, so a fresh user's row validates.
+# The three StrEnums below hold the values the web interface's Settings store
+# in the profile; nothing else in Qiita reads them. Each mirrors a CHECK on
+# qiita.user (`user_ui_language_check`, `user_ui_color_scheme_check`,
+# `user_ui_density_check`), and a db-tier test compares them. They are
+# TEXT/CHECK, not Postgres ENUMs: see CLAUDE.md "Enum parity". Each has an
+# explicit '' member, the column default, meaning not set, so a fresh user's
+# row validates.
+
+# What a user sees for UiColorScheme.UNSET.
+UI_COLOR_SCHEME_UNSET_LABEL = "Match my device"
 
 
 class UiLanguage(StrEnum):
-    """The web UI's language; mirrors the `user_ui_language_check` CHECK."""
+    """The interface language; mirrors `user_ui_language_check`."""
 
     UNSET = ""
     EN_US = "en-US"
@@ -31,8 +35,8 @@ class UiLanguage(StrEnum):
 
 
 class UiColorScheme(StrEnum):
-    """The web UI's color scheme; mirrors the `user_ui_color_scheme_check`
-    CHECK. UNSET is shown as "Match my device"."""
+    """The color scheme; mirrors `user_ui_color_scheme_check`. UNSET is shown
+    as UI_COLOR_SCHEME_UNSET_LABEL."""
 
     UNSET = ""
     LIGHT = "light"
@@ -42,7 +46,7 @@ class UiColorScheme(StrEnum):
 
 
 class UiDensity(StrEnum):
-    """The web UI's layout density; mirrors the `user_ui_density_check` CHECK."""
+    """The layout density; mirrors `user_ui_density_check`."""
 
     UNSET = ""
     COMFORTABLE = "comfortable"
@@ -71,10 +75,12 @@ class UserUpdate(BaseModel):
     phone: str | None = None
     orcid: Annotated[str | None, Field(pattern=ORCID_PATTERN)] = None
     receive_processing_emails: bool | None = None
-    ui_language: UiLanguage | None = None
-    ui_color_scheme: UiColorScheme | None = None
-    ui_density: UiDensity | None = None
-    ui_show_cli_commands: bool | None = None
+    # None is the omitted-field default, never a value the caller may send
+    # (the validator below refuses it), so the JSON schema leaves it out.
+    ui_language: UiLanguage | SkipJsonSchema[None] = None
+    ui_color_scheme: UiColorScheme | SkipJsonSchema[None] = None
+    ui_density: UiDensity | SkipJsonSchema[None] = None
+    ui_show_cli_commands: bool | SkipJsonSchema[None] = None
 
     @field_validator(
         "ui_language", "ui_color_scheme", "ui_density", "ui_show_cli_commands", mode="before"

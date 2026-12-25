@@ -1,9 +1,6 @@
-"""Schema-level checks for qiita.user's web UI preference columns, plus a
-StrEnum <-> CHECK parity guard for the three text ones.
-
-The CHECKs are TEXT/CHECK (not Postgres ENUMs), so they are out of scope for
-ENUM_PAIRS; this file reads pg_get_constraintdef and asserts each CHECK's
-values equal its StrEnum's, as test_email_receipt_schema.py does.
+"""qiita.user's preference columns: each is NOT NULL with its default, and
+each text column's CHECK, read through pg_get_constraintdef, allows exactly
+its StrEnum's values.
 """
 
 import re

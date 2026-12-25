@@ -1,12 +1,11 @@
 -- migrate:up
 
--- A user's display preferences, read by the web UI and set through
--- PATCH /user/me (`qiita profile set`). The three text columns follow the
--- other free-form profile columns' NOT NULL DEFAULT '' shape; '' means the
--- user has not chosen one. Each CHECK lists the allowed values plus '', and
--- is mirrored by a StrEnum in qiita_common.models.user (UiLanguage,
--- UiColorScheme, UiDensity). TEXT/CHECK, not a Postgres ENUM, so out of
--- scope for ENUM_PAIRS: keep both sides in sync by hand.
+-- The web interface's Settings, stored in the user's profile and set through
+-- PATCH /user/me (`qiita profile set`); nothing else in Qiita reads them. The
+-- three text columns follow the other free-form profile columns' NOT NULL
+-- DEFAULT '' shape; '' means not set. Each CHECK lists the allowed values plus
+-- '', and is mirrored by a StrEnum in qiita_common.models.user (UiLanguage,
+-- UiColorScheme, UiDensity).
 
 ALTER TABLE qiita.user
     ADD COLUMN ui_language TEXT NOT NULL DEFAULT ''
@@ -21,14 +20,13 @@ ALTER TABLE qiita.user
     ADD COLUMN ui_show_cli_commands BOOLEAN NOT NULL DEFAULT false;
 
 COMMENT ON COLUMN qiita.user.ui_language IS
-    'The web UI''s language; '''' means not chosen.';
+    'Interface language from the web interface''s Settings; '''' means not set.';
 COMMENT ON COLUMN qiita.user.ui_color_scheme IS
-    'The web UI''s color scheme; '''' means not chosen, which the web UI shows'
-    ' as "Match my device".';
+    'Color scheme from the web interface''s Settings; '''' means not set.';
 COMMENT ON COLUMN qiita.user.ui_density IS
-    'The web UI''s layout density; '''' means not chosen.';
+    'Layout density from the web interface''s Settings; '''' means not set.';
 COMMENT ON COLUMN qiita.user.ui_show_cli_commands IS
-    'Whether the web UI shows the CLI command under each view.';
+    'Whether the web interface shows the CLI command under each view, from its Settings.';
 
 
 -- migrate:down

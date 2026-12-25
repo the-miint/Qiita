@@ -1,0 +1,46 @@
+"""PATCH /user/me's body contract, checked without a database: the SET-clause
+allowlist covers every UserUpdate field, and the served OpenAPI schema offers
+no null for a field whose explicit null the route refuses.
+"""
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from qiita_common.models import UserUpdate
+
+from qiita_control_plane.root_paths import OPENAPI_PATH
+
+# UserUpdate fields backed by NOT NULL columns: an explicit null is a 422, so
+# the schema must not advertise one.
+_NOT_NULL_FIELDS = ("ui_language", "ui_color_scheme", "ui_density", "ui_show_cli_commands")
+
+
+def test_updatable_cols_equal_user_update_fields():
+    from qiita_control_plane.routes.user import _USER_UPDATABLE_COLS
+
+    assert _USER_UPDATABLE_COLS == set(UserUpdate.model_fields)
+
+
+def _branches(prop: dict) -> list[dict]:
+    return prop.get("anyOf", prop.get("oneOf", [prop]))
+
+
+@pytest.fixture
+async def user_update_schema() -> dict:
+    from qiita_control_plane.main import app
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        resp = await ac.get(OPENAPI_PATH)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["components"]["schemas"]["UserUpdate"]["properties"]
+
+
+@pytest.mark.parametrize("field", _NOT_NULL_FIELDS)
+async def test_openapi_offers_no_null_for_not_null_field(user_update_schema, field):
+    prop = user_update_schema[field]
+    assert {"type": "null"} not in _branches(prop), prop
+    assert prop.get("type") != "null", prop
+
+
+async def test_openapi_keeps_null_for_orcid(user_update_schema):
+    """orcid is the one nullable column; null clears it."""
+    assert {"type": "null"} in _branches(user_update_schema["orcid"])
