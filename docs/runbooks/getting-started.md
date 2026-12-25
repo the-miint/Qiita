@@ -784,11 +784,14 @@ loaded, so nothing is stored twice.
 ## 6. Watch it run
 
 ```bash
+qiita ticket summary          # counts by state, what is running, what needs your attention
 qiita ticket list --active
 qiita ticket status <idx>
+qiita ticket steps <idx>      # each step attempt, with the failure kind and reason of a failed one
 qiita ticket logs <idx> --step-index 0
 qiita ticket run <idx>        # re-drive a failed job, resuming at the first unfinished step
 qiita ticket redrive --sequenced-pool-idx <pool>   # list your failed jobs in the pool; --execute re-drives each
+qiita ticket dismiss <idx>    # take a job off "needs your attention" once you have handled it
 qiita pool-completion --sequencing-run-idx <run> --sequenced-pool-idx <pool>
 ```
 

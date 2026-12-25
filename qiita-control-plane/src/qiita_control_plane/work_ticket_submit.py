@@ -130,29 +130,47 @@ async def _fetch_action_for_submission(
     }
 
 
-def _check_audience(principal: Principal, audience: Audience) -> None:
-    """403 unless the caller is in the action's audience.
+def in_audience(principal: Principal, audience: Audience) -> bool:
+    """Whether the caller is in the action's audience.
 
     `audience.service=True` permits service-account principals.
     `audience.human_roles` is the set of system_role values that may
     submit. An action with `service=False` and an empty `human_roles`
     is unsubmittable by anyone — by design (e.g. a workflow that only
-    the runner itself invokes via an internal call path)."""
+    the runner itself invokes via an internal call path). Anonymous and any
+    other principal kind is in no audience."""
     if isinstance(principal, ServiceAccount):
-        if not audience.service:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="this action is not in your audience (service accounts not permitted)",
-            )
-        return
+        return audience.service
     if isinstance(principal, HumanUser):
-        if principal.system_role not in audience.human_roles:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="this action is not in your audience (system_role not permitted)",
-            )
+        return principal.system_role in audience.human_roles
+    return False
+
+
+def missing_action_scopes(principal: Principal, required_scopes: list[str]) -> list[str]:
+    """The scopes of `required_scopes` the caller's token does not carry.
+
+    AND-composition: every scope in `action.scopes` must be present.
+    OIDC-resolved principals carry their role's full ceiling; PAT-resolved
+    principals carry the token's own scope set. `Principal.scopes` reads
+    from whichever source applies."""
+    return [s for s in required_scopes if not principal.has_scope(s)]
+
+
+def _check_audience(principal: Principal, audience: Audience) -> None:
+    """403 unless the caller is in the action's audience (`in_audience`); 401 for
+    Anonymous and any future principal kind."""
+    if in_audience(principal, audience):
         return
-    # Anonymous and any future kinds.
+    if isinstance(principal, ServiceAccount):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="this action is not in your audience (service accounts not permitted)",
+        )
+    if isinstance(principal, HumanUser):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="this action is not in your audience (system_role not permitted)",
+        )
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="authentication required",
@@ -160,13 +178,9 @@ def _check_audience(principal: Principal, audience: Audience) -> None:
 
 
 def _check_scopes(principal: Principal, required_scopes: list[str]) -> None:
-    """403 unless the caller's token carries every required scope.
-
-    AND-composition: every scope in `action.scopes` must be present.
-    OIDC-resolved principals carry their role's full ceiling; PAT-resolved
-    principals carry the token's own scope set. `Principal.scopes` reads
-    from whichever source applies."""
-    missing = [s for s in required_scopes if not principal.has_scope(s)]
+    """403 unless the caller's token carries every required scope
+    (`missing_action_scopes`)."""
+    missing = missing_action_scopes(principal, required_scopes)
     if missing:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

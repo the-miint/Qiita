@@ -154,6 +154,13 @@ REDRIVABLE_WORK_TICKET_STATES: frozenset[str] = frozenset(
     {WorkTicketState.FAILED.value, WorkTicketState.CANCELLED.value}
 )
 
+# The states `POST /work-ticket/{idx}/run` accepts: a PENDING ticket, whose lost
+# create-time dispatch it re-sends, and the redrivable ones above. The control plane
+# refuses every other state, and the web UI offers a rerun only on these.
+RUN_APPLICABLE_WORK_TICKET_STATES: frozenset[str] = (
+    frozenset({WorkTicketState.PENDING.value}) | REDRIVABLE_WORK_TICKET_STATES
+)
+
 
 class FailureType(StrEnum):
     """Discriminates retriable from permanent work-ticket failures.
@@ -346,6 +353,10 @@ class WorkTicket(BaseModel):
     on_success: WorkTicketFollowOn | None = None
     follow_on_work_ticket_idx: int | None = None
     follow_on_error: str | None = None
+    # When the runner's fresh claim moved the ticket from PENDING to PROCESSING;
+    # NULL until then, and again after a rerun resets it. Mirrors
+    # qiita.work_ticket.started_at, whose column comment says who writes it.
+    started_at: AwareDatetime | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -699,6 +710,78 @@ class WorkTicketStepLogs(BaseModel):
     stderr: str = ""
     stdout_truncated: bool = False
     stderr_truncated: bool = False
+
+
+class WorkTicketStep(BaseModel):
+    """One attempt of one step entry of a ticket: a `qiita.work_ticket_step` row.
+
+    `failure_kind` is the `qiita_common.backend_failure.FailureKind` value the
+    attempt failed with, and `failure_reason` its text; both are set on a `failed`
+    row only. The retry loop's reclassified kinds (`retries_exhausted`,
+    `resource_ceiling_exhausted`) are not written back to the row, so the row holds
+    the kind that triggered them; the ticket's own `failure_reason` carries the
+    reclassified text.
+
+    `compute_target` and `slurm_job_id` are what `GET /work-ticket` already returns
+    for a ticket's current step. `job_name` is returned to wet_lab_admin+ only and
+    is None for every other caller (`routes/work_ticket.py`, the step read)."""
+
+    step_index: Annotated[int, Field(ge=0)]
+    step_name: str
+    attempt: Annotated[int, Field(ge=0)]
+    state: StepProgressState
+    failure_kind: str | None = None
+    failure_reason: str | None = None
+    compute_target: ComputeTarget
+    slurm_job_id: int | None = None
+    job_name: str | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class WorkTicketStepListResponse(BaseModel):
+    """Returned by `GET /api/v1/work-ticket/{idx}/step`: every recorded attempt of
+    every step entry, ordered by `(step_index, attempt)`. A redrive deletes the
+    `failed` rows (`ticket_redrive.drop_dead_step_rows`), so the list covers the
+    current run's attempts and the completed rows an earlier run left."""
+
+    work_ticket_idx: Annotated[int, Field(gt=0)]
+    steps: list[WorkTicketStep]
+
+
+class WorkTicketDismissal(BaseModel):
+    """Returned by `POST /api/v1/work-ticket/{idx}/dismiss`: the dismissal recorded.
+    The ticket is left out of "needs your attention" while its state is
+    `dismissed_state`; a rerun from FAILED or CANCELLED removes the record."""
+
+    work_ticket_idx: Annotated[int, Field(gt=0)]
+    dismissed_state: WorkTicketState
+    dismissed_at: AwareDatetime
+
+
+class WorkTicketGroup(BaseModel):
+    """One list of `WorkTicketHomeSummary`: the newest tickets of the group, at most
+    the ticket list's cap. `total` counts every ticket in the group, so `truncated`
+    is True when `total` exceeds the tickets returned."""
+
+    tickets: list[WorkTicketSummary]
+    total: Annotated[int, Field(ge=0)]
+    truncated: bool
+
+
+class WorkTicketHomeSummary(BaseModel):
+    """Returned by `GET /api/v1/work-ticket/summary`: the caller's own tickets, read
+    in one transaction so the three parts agree.
+
+    `counts_by_state` holds every `WorkTicketState`, zero included. `running_now`
+    holds the PENDING, QUEUED and PROCESSING tickets; `needs_attention` the FAILED
+    retriable tickets and the COMPLETED tickets with a `follow_on_error`, each
+    unless the originator dismissed it. Every other ticket appears in the counts
+    only."""
+
+    counts_by_state: dict[WorkTicketState, Annotated[int, Field(ge=0)]]
+    running_now: WorkTicketGroup
+    needs_attention: WorkTicketGroup
 
 
 # Upper bound on an explicit cancel idx list, so one request can't fan a cancel

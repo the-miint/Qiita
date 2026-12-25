@@ -4,8 +4,8 @@ import stat
 
 import pytest
 from qiita_common.log_tail import read_text_tail
+from qiita_common.models import RUN_APPLICABLE_WORK_TICKET_STATES
 
-from qiita_control_plane.routes.work_ticket import _RUN_APPLICABLE_STATES
 from qiita_control_plane.scratch_reclaim import (
     RECLAIMABLE_STATES,
     compress_log,
@@ -21,7 +21,7 @@ from qiita_control_plane.workspace import (
 
 
 def test_no_reclaimable_state_can_be_run_again():
-    assert not set(RECLAIMABLE_STATES) & set(_RUN_APPLICABLE_STATES)
+    assert not set(RECLAIMABLE_STATES) & set(RUN_APPLICABLE_WORK_TICKET_STATES)
 
 
 def _make_ticket(root, idx, *, attempts=2):

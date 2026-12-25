@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 from qiita_common.auth_constants import API_PREFIX
 
+from .action import router as action_router
 from .admin import router as admin_router
 from .alignment import alignment_definition_router, alignment_router
 from .assembly import assembly_router
@@ -92,4 +93,5 @@ api_router.include_router(output_equivalence_router)
 api_router.include_router(definition_group_router)
 api_router.include_router(definition_settings_router)
 api_router.include_router(work_ticket_router)
+api_router.include_router(action_router)
 api_router.include_router(ena_import_batch_router)

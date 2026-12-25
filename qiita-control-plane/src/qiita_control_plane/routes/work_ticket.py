@@ -8,6 +8,16 @@ is in a non-terminal state (disallow-without-delete). On success: INSERT
 the row, fire `schedule_dispatch` to start the workflow in the background,
 return 202 with the ticket id and state.
 
+`GET /api/v1/work-ticket/summary` — the caller's own tickets in the web UI home
+page's three groups (counts by state, running now, needs your attention), from one
+transaction.
+
+`GET /api/v1/work-ticket/{idx}/step` — the ticket's step attempts, with each failed
+attempt's failure kind and reason. Same visibility as the single-ticket read.
+
+`POST /api/v1/work-ticket/{idx}/dismiss` — the originator takes a ticket off "needs
+your attention" (`ticket_dismissal`).
+
 `GET /api/v1/work-ticket/{idx}` — read a single ticket. Returns the full
 WorkTicket model (state, action info, scope target, action context, retry
 accounting, failure surface, timestamps) so a polling CLI can render
@@ -52,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 import asyncpg
@@ -64,6 +75,7 @@ from qiita_common.actions import (
 from qiita_common.api_paths import (
     PATH_WORK_TICKET_BY_IDX,
     PATH_WORK_TICKET_CANCEL,
+    PATH_WORK_TICKET_DISMISS,
     PATH_WORK_TICKET_DISPATCH_CAP,
     PATH_WORK_TICKET_FANOUT,
     PATH_WORK_TICKET_FANOUT_COHORT,
@@ -71,13 +83,18 @@ from qiita_common.api_paths import (
     PATH_WORK_TICKET_PREFIX,
     PATH_WORK_TICKET_ROOT,
     PATH_WORK_TICKET_RUN,
+    PATH_WORK_TICKET_STEP,
     PATH_WORK_TICKET_STEP_LOGS,
+    PATH_WORK_TICKET_SUMMARY,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import (
     DISPATCH_MAX_INFLIGHT_CHOICES,
+    LEGACY_IDX_RESERVED_CEILING,
     NON_TERMINAL_WORK_TICKET_STATES,
     REDRIVABLE_WORK_TICKET_STATES,
+    RUN_APPLICABLE_WORK_TICKET_STATES,
+    STUDY_EXPORT_PREFIX,
     DispatchCapOverrideRequest,
     DispatchCapStatus,
     FailureType,
@@ -92,15 +109,26 @@ from qiita_common.models import (
     WorkTicketCancelResponse,
     WorkTicketCancelResult,
     WorkTicketCreateRequest,
+    WorkTicketDismissal,
+    WorkTicketGroup,
+    WorkTicketHomeSummary,
     WorkTicketListResponse,
     WorkTicketReadOutcome,
     WorkTicketResponse,
     WorkTicketState,
+    WorkTicketStep,
+    WorkTicketStepListResponse,
     WorkTicketStepLogs,
     WorkTicketSummary,
+    handle_pattern,
 )
 
-from ..auth.guards import require_scope, resource_not_found_detail
+from ..auth.guards import (
+    check_scope,
+    require_readable_study,
+    require_scope,
+    resource_not_found_detail,
+)
 from ..auth.principal import Anonymous, Principal, get_current_principal
 from ..deps import get_db_pool
 from ..dispatch import (
@@ -124,11 +152,13 @@ from ..repositories.alignment_definition import (
     lock_active_alignment,
 )
 from ..repositories.block import BLOCK_ABANDONED
+from ..repositories.exported_entity import fetch_study_idx_by_export_entity_id
 from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active_mask
 from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import removed_build_of_ticket
 from ..runner import _fetch_action
 from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
+from ..ticket_dismissal import dismiss_work_ticket, dismissed_sql
 from ..ticket_redrive import (
     ReapPending,
     drop_dead_step_rows,
@@ -136,6 +166,7 @@ from ..ticket_redrive import (
     sees_reap_note,
 )
 from ..work_ticket_cancel import WorkTicketNotFound, cancel_work_ticket
+from ..work_ticket_home import HomeGroup, home_group
 from ..work_ticket_submit import (
     _reset_failed_reference_scope_for_dispatch,
     authorize_redrive,
@@ -153,8 +184,7 @@ _log = logging.getLogger(__name__)
 _STEP_LOGS_DEFAULT_TAIL_LINES = 200
 _STEP_LOGS_MAX_TAIL_LINES = 5000
 
-# /run applies to a PENDING ticket that was never dispatched and the redrivable
-# terminal states (REDRIVABLE_WORK_TICKET_STATES). Everything else is refused. The
+# /run applies to RUN_APPLICABLE_WORK_TICKET_STATES. Everything else is refused. The
 # not-applicable set is the COMPLEMENT of the applicable set, so a new
 # WorkTicketState defaults to REFUSED — the safe direction; listing the refused
 # states positively would silently make a new state runnable.
@@ -165,11 +195,8 @@ _STEP_LOGS_MAX_TAIL_LINES = 5000
 # live with a real slurm_job_id. The redrive's step-row cleanup keys off exactly that
 # difference — see the DELETE in the redrive branch. PENDING just (re)dispatches a
 # lost create-time task.
-_RUN_APPLICABLE_STATES = frozenset({WorkTicketState.PENDING.value}) | (
-    REDRIVABLE_WORK_TICKET_STATES
-)
 _RUN_NOT_APPLICABLE_STATES = tuple(
-    state.value for state in WorkTicketState if state.value not in _RUN_APPLICABLE_STATES
+    state.value for state in WorkTicketState if state.value not in RUN_APPLICABLE_WORK_TICKET_STATES
 )
 
 # /run's guarded UPDATEs bind the state they read; a concurrent change loses the race.
@@ -179,10 +206,88 @@ router = APIRouter(prefix=PATH_WORK_TICKET_PREFIX, tags=["work-ticket"])
 
 
 # Page-size bounds for GET /work-ticket, mirroring the audit-log query's
-# ge=1 / le=max shape (routes/admin.py). Local to this route — its only
-# consumer; the CLI just passes `--limit N` and the server enforces here.
+# ge=1 / le=max shape (routes/admin.py). The max also caps each list of
+# GET /work-ticket/summary. The CLI just passes `--limit N` and the server
+# enforces here.
 _WORK_TICKET_LIST_DEFAULT_LIMIT = 50
 _WORK_TICKET_LIST_MAX_LIMIT = 500
+
+
+# How a ticket's target reaches a study, per target kind, for GET /work-ticket's
+# `study` filter: a SQL boolean over the ticket row `wt`, with `{study}` the bound
+# study idx. A study_prep ticket names its study; a prep_sample, pool or block
+# ticket reaches the studies its prep_samples are linked to (retired links
+# included, as the list keeps a retired sample's tickets); a reference ticket
+# reaches none. Checked against ScopeTargetKind below, so a new kind fails at
+# import until it is given an arm.
+_STUDY_ARM_BY_TARGET_KIND: dict[ScopeTargetKind, str | None] = {
+    ScopeTargetKind.STUDY_PREP: "wt.study_idx = {study}",
+    ScopeTargetKind.PREP_SAMPLE: (
+        "EXISTS (SELECT 1 FROM qiita.prep_sample_to_study pst"
+        " WHERE pst.prep_sample_idx = wt.prep_sample_idx AND pst.study_idx = {study})"
+    ),
+    ScopeTargetKind.SEQUENCED_POOL: (
+        "EXISTS (SELECT 1 FROM qiita.sequenced_sample pss"
+        " JOIN qiita.prep_sample_to_study pst ON pst.prep_sample_idx = pss.prep_sample_idx"
+        " WHERE pss.sequenced_pool_idx = wt.sequenced_pool_idx AND pst.study_idx = {study})"
+    ),
+    ScopeTargetKind.BLOCK: (
+        "EXISTS (SELECT 1 FROM qiita.block_member bm"
+        " JOIN qiita.prep_sample_to_study pst ON pst.prep_sample_idx = bm.prep_sample_idx"
+        " WHERE bm.block_idx = wt.block_idx AND pst.study_idx = {study})"
+    ),
+    ScopeTargetKind.REFERENCE: None,
+}
+if set(_STUDY_ARM_BY_TARGET_KIND) != set(ScopeTargetKind):
+    raise RuntimeError(
+        "_STUDY_ARM_BY_TARGET_KIND does not name every ScopeTargetKind:"
+        f" {sorted(set(ScopeTargetKind) ^ set(_STUDY_ARM_BY_TARGET_KIND))}"
+    )
+
+_STUDY_HANDLE_RE = re.compile(handle_pattern(STUDY_EXPORT_PREFIX))
+_CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
+
+
+def _study_filter_condition(placeholder: str) -> str:
+    """The `study` filter's WHERE condition, `placeholder` binding the study idx."""
+    arms = [
+        f"(wt.scope_target_kind = '{kind.value}' AND {arm.format(study=placeholder)})"
+        for kind, arm in _STUDY_ARM_BY_TARGET_KIND.items()
+        if arm is not None
+    ]
+    return "(" + " OR ".join(arms) + ")"
+
+
+async def _resolve_study_filter(pool: asyncpg.Pool, principal: Principal, study: str) -> int:
+    """The idx of the study `study` names, its handle (`QS<n>`) or a classic id (an
+    integer below `LEGACY_IDX_RESERVED_CEILING`), after the readability check
+    `GET /study/{idx}` makes, so a study the caller cannot read is refused before
+    any ticket is read. An integer at or above the ceiling is an internal idx and
+    answers 404, as a missing study does. 422 for any other spelling."""
+    # Before the lookup, as GET /study/{idx} checks the scope before existence, so a
+    # caller without it cannot tell a handle that exists from one that does not.
+    check_scope(principal, Scope.STUDY_READ)
+    if _STUDY_HANDLE_RE.fullmatch(study):
+        study_idx = await fetch_study_idx_by_export_entity_id(pool, study)
+        named_as: int | str = study
+    elif _CLASSIC_STUDY_ID_RE.fullmatch(study):
+        named_as = int(study)
+        study_idx = named_as if 0 < named_as < LEGACY_IDX_RESERVED_CEILING else None
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"study must be a study handle ({STUDY_EXPORT_PREFIX}<digits>) or a classic"
+                f" study id below {LEGACY_IDX_RESERVED_CEILING}, got {study!r}"
+            ),
+        )
+    if study_idx is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=resource_not_found_detail("study", named_as),
+        )
+    await require_readable_study(pool, principal, study_idx, named_as=named_as)
+    return study_idx
 
 
 # =============================================================================
@@ -253,7 +358,7 @@ _WORK_TICKET_COLUMNS = (
     " wt.failure_type, wt.failure_stage, wt.failure_step_name, wt.failure_reason,"
     " wt.transient_reason, wt.transient_since, wt.reap_pending_since, wt.reap_note,"
     " wt.on_success, wt.follow_on_work_ticket_idx, wt.follow_on_error,"
-    " wt.created_at, wt.updated_at"
+    " wt.started_at, wt.created_at, wt.updated_at"
 )
 _WORK_TICKET_FROM = (
     " FROM qiita.work_ticket wt LEFT JOIN qiita.sequenced_pool sp ON sp.idx = wt.sequenced_pool_idx"
@@ -638,6 +743,86 @@ async def set_dispatch_cap(
     return _dispatch_cap_status(request)
 
 
+# The home summary's grouping columns, read per ticket: the inputs of
+# `work_ticket_home.home_group`.
+_HOME_KEY_COLUMNS = (
+    "wt.state::text AS state, wt.failure_type::text AS failure_type,"
+    " wt.follow_on_error IS NOT NULL AS has_follow_on_error,"
+    f" {dismissed_sql('wt')} AS dismissed"
+)
+
+
+# Declared before `GET /{work_ticket_idx}`, for the reason the fan-out block gives.
+@router.get(PATH_WORK_TICKET_SUMMARY, response_model=WorkTicketHomeSummary)
+async def get_work_ticket_summary(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    principal: Principal = Depends(get_current_principal),
+) -> WorkTicketHomeSummary:
+    """The caller's own tickets, as the web UI's home page shows them: counts by
+    state, the tickets running now, and the tickets that need the caller's
+    attention (`WorkTicketHomeSummary`). Own tickets for every role, as
+    `GET /work-ticket` answers without `all`; 401 on Anonymous.
+
+    One read-only REPEATABLE READ transaction, so the counts and both lists come from
+    one snapshot. The tickets are grouped by the columns `home_group` reads, each
+    combination is mapped by it (raising on a state it does not name), and each
+    list is fetched by the combinations that mapped to it, newest first, capped at
+    the ticket list's maximum page."""
+    if isinstance(principal, Anonymous):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
+        )
+    counts_by_state = {state: 0 for state in WorkTicketState}
+    keys: dict[HomeGroup, list[asyncpg.Record]] = {group: [] for group in HomeGroup}
+    totals = dict.fromkeys(HomeGroup, 0)
+    groups: dict[HomeGroup, WorkTicketGroup] = {}
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        combinations = await conn.fetch(
+            f"SELECT {_HOME_KEY_COLUMNS}, count(*) AS n FROM qiita.work_ticket wt"
+            " WHERE wt.originator_principal_idx = $1 GROUP BY 1, 2, 3, 4",
+            principal.principal_idx,
+        )
+        for combination in combinations:
+            group = home_group(
+                combination["state"],
+                combination["failure_type"],
+                has_follow_on_error=combination["has_follow_on_error"],
+                dismissed=combination["dismissed"],
+            )
+            counts_by_state[WorkTicketState(combination["state"])] += combination["n"]
+            totals[group] += combination["n"]
+            keys[group].append(combination)
+        for group in (HomeGroup.RUNNING_NOW, HomeGroup.NEEDS_ATTENTION):
+            rows = await conn.fetch(
+                f"SELECT {_WORK_TICKET_SUMMARY_COLUMNS}"
+                f"{_WORK_TICKET_SUMMARY_FROM_WITH_READ_OUTCOME}"
+                " WHERE wt.originator_principal_idx = $1"
+                "   AND (wt.state::text, COALESCE(wt.failure_type::text, ''),"
+                f"        wt.follow_on_error IS NOT NULL, {dismissed_sql('wt')})"
+                "       IN (SELECT * FROM unnest($2::text[], $3::text[], $4::boolean[],"
+                "                                $5::boolean[]))"
+                " ORDER BY wt.work_ticket_idx DESC LIMIT $6",
+                principal.principal_idx,
+                [k["state"] for k in keys[group]],
+                [k["failure_type"] or "" for k in keys[group]],
+                [k["has_follow_on_error"] for k in keys[group]],
+                [k["dismissed"] for k in keys[group]],
+                _WORK_TICKET_LIST_MAX_LIMIT,
+            )
+            groups[group] = WorkTicketGroup(
+                tickets=[
+                    visible_reap_note(_row_to_work_ticket_summary(row), principal) for row in rows
+                ],
+                total=totals[group],
+                truncated=totals[group] > len(rows),
+            )
+    return WorkTicketHomeSummary(
+        counts_by_state=counts_by_state,
+        running_now=groups[HomeGroup.RUNNING_NOW],
+        needs_attention=groups[HomeGroup.NEEDS_ATTENTION],
+    )
+
+
 async def _fetch_visible_work_ticket(
     pool: asyncpg.Pool, principal: Principal, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record]:
@@ -686,9 +871,73 @@ async def get_work_ticket(
 
 
 @router.get(
+    PATH_WORK_TICKET_STEP,
+    response_model=WorkTicketStepListResponse,
+    responses=error_responses(404),
+)
+async def list_work_ticket_steps(
+    work_ticket_idx: int,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    principal: Principal = Depends(get_current_principal),
+) -> WorkTicketStepListResponse:
+    """The ticket's step attempts (`qiita.work_ticket_step`), ordered by
+    `(step_index, attempt)`, each with its state and, on a failed attempt, the
+    failure kind and reason.
+
+    Auth mirrors `GET /work-ticket/{idx}`: 401 on Anonymous, the originator or
+    wet_lab_admin+, 404 for anyone else. `compute_target` and `slurm_job_id` go to
+    every caller who may read the ticket, as `GET /work-ticket` returns them for its
+    current step; `job_name` goes to wet_lab_admin+ only, as no ticket read gives it
+    to the originator."""
+    await _fetch_visible_work_ticket(pool, principal, work_ticket_idx)
+    shows_job_name = principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
+    return WorkTicketStepListResponse(
+        work_ticket_idx=work_ticket_idx,
+        steps=[
+            WorkTicketStep(
+                step_index=row.step_index,
+                step_name=row.step_name,
+                attempt=row.attempt,
+                state=row.state,
+                failure_kind=row.failure_kind,
+                failure_reason=row.failure_reason,
+                compute_target=row.compute_target,
+                slurm_job_id=row.slurm_job_id,
+                job_name=row.job_name if shows_job_name else None,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
+            for row in await load_step_progress(pool, work_ticket_idx)
+        ],
+    )
+
+
+@router.post(
+    PATH_WORK_TICKET_DISMISS,
+    response_model=WorkTicketDismissal,
+    responses=error_responses(403, 404, 409),
+)
+async def dismiss_work_ticket_route(
+    work_ticket_idx: int,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    principal: Principal = Depends(get_current_principal),
+) -> WorkTicketDismissal:
+    """The originator takes the ticket off "needs your attention": a FAILED ticket
+    with `failure_type` retriable, or a COMPLETED ticket with a `follow_on_error`
+    (`ticket_dismissal.dismiss_work_ticket` holds the refusals and the row lock).
+    The ticket and its failure text stay readable. 401 on Anonymous."""
+    if isinstance(principal, Anonymous):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
+        )
+    async with pool.acquire() as conn, conn.transaction():
+        return await dismiss_work_ticket(conn, work_ticket_idx=work_ticket_idx, principal=principal)
+
+
+@router.get(
     PATH_WORK_TICKET_ROOT,
     response_model=WorkTicketListResponse,
-    responses=error_responses(403),
+    responses=error_responses(403, 404),
 )
 async def list_work_tickets(
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -727,6 +976,30 @@ async def list_work_tickets(
     ),
     failure_type: FailureType | None = Query(
         default=None, description="Filter to FAILED tickets whose failure was of this type."
+    ),
+    study: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description=(
+            "Filter to tickets whose target reaches this study: its handle"
+            f" ({STUDY_EXPORT_PREFIX}<digits>) or a classic study id. A study the caller"
+            " cannot read is refused as GET /study/{idx} refuses it."
+        ),
+    ),
+    follow_on_error: bool = Query(
+        default=False,
+        description=(
+            "Filter to COMPLETED tickets whose follow-on was refused (follow_on_error"
+            " set) and that their originator has not dismissed."
+        ),
+    ),
+    dismissed: bool | None = Query(
+        default=None,
+        description=(
+            "true: only tickets their originator dismissed in their current state;"
+            " false: leave those out. Omitted: no filter."
+        ),
     ),
     limit: int = Query(
         default=_WORK_TICKET_LIST_DEFAULT_LIMIT, ge=1, le=_WORK_TICKET_LIST_MAX_LIMIT
@@ -770,6 +1043,15 @@ async def list_work_tickets(
     tickets while the pool roster drops the sample itself — a ticket is a
     record of work that ran, the roster is the pool's live membership.
 
+    `study` matches a ticket whose target reaches the study (`_STUDY_ARM_BY_TARGET_KIND`
+    says how each kind does). It is checked first, as `GET /study/{idx}` checks a
+    read: a study the caller cannot read, or that does not exist, gets that route's
+    refusal whatever the caller's tickets are, so the answer cannot tell whether the
+    caller's own targets link to it.
+
+    `follow_on_error` and `dismissed=false` leave out a ticket its originator
+    dismissed (`ticket_dismissal`); `dismissed=true` keeps only those.
+
     An idx that matches nothing (including one that does not exist) returns
     an empty list rather than 404 — these are filters on a list, and the
     route stays enumeration-safe like the single-ticket GET above."""
@@ -782,6 +1064,7 @@ async def list_work_tickets(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="listing all tickets (?all=true) requires wet_lab_admin or higher",
         )
+    study_idx = None if study is None else await _resolve_study_filter(pool, principal, study)
 
     # Build the WHERE incrementally so each filter binds its own $n; the
     # placeholder index is always len(args) right after the append.
@@ -805,6 +1088,17 @@ async def list_work_tickets(
     if failure_type is not None:
         args.append(failure_type.value)
         conditions.append(f"wt.failure_type = ${len(args)}::qiita.failure_type")
+    if study_idx is not None:
+        args.append(study_idx)
+        conditions.append(_study_filter_condition(f"${len(args)}"))
+    if follow_on_error:
+        args.append(WorkTicketState.COMPLETED.value)
+        conditions.append(
+            f"wt.state = ${len(args)}::qiita.work_ticket_state"
+            f" AND wt.follow_on_error IS NOT NULL AND NOT {dismissed_sql('wt')}"
+        )
+    if dismissed is not None:
+        conditions.append(dismissed_sql("wt") if dismissed else f"NOT {dismissed_sql('wt')}")
     if sequenced_pool_idx is not None:
         args.append(sequenced_pool_idx)
         n = len(args)

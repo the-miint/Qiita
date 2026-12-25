@@ -14,6 +14,12 @@ from .auth.principal import Principal
 from .repositories import require_transaction
 from .work_ticket_cancel import REAP_IN_FLIGHT
 
+# A reset from these states deletes the ticket's dismissal (`ticket_dismissal`), so
+# the next run's failure is listed again. A reset from COMPLETED (an alignment
+# `rerun-block` re-arm) keeps it: the reset does not clear `follow_on_error`, and
+# the dismissed follow-on error would be listed again when the ticket completes.
+_DISMISSAL_CLEARED_FROM = frozenset({WorkTicketState.FAILED.value, WorkTicketState.CANCELLED.value})
+
 
 def sees_reap_note(principal: Principal) -> bool:
     """Whether `principal` is shown a failed reap's note: a system_admin only. The
@@ -61,11 +67,12 @@ class ReapPending(Exception):
 async def reset_ticket_to_pending(
     conn: asyncpg.Connection, *, work_ticket_idx: int, from_state: str
 ) -> bool:
-    """Set the ticket PENDING and clear what its last outcome left on it. Guarded on
-    `from_state`, so a ticket that changed state since the caller read it is left
-    alone: returns False then, True when the row was updated. Raises `ReapPending`
-    while a cancel's reap of the ticket has not succeeded, so every
-    redrive path refuses it."""
+    """Set the ticket PENDING and clear what its last outcome left on it: the failure
+    columns, the notification mark, `started_at`, and from FAILED or CANCELLED its
+    dismissal. Guarded on `from_state`, so a ticket that changed state since the
+    caller read it is left alone: returns False then, True when the row was updated.
+    Raises `ReapPending` while a cancel's reap of the ticket has not succeeded, so
+    every redrive path refuses it."""
     require_transaction(conn)
     updated = await conn.fetchval(
         "UPDATE qiita.work_ticket"
@@ -82,7 +89,9 @@ async def reset_ticket_to_pending(
         # The caller dispatches the ticket itself, so it is no longer held: the
         # pump must not release it a second time, and abandon-plan must see it as
         # running (`actions/align_abandon.py`).
-        "     dispatch_held = false"
+        "     dispatch_held = false,"
+        # The next claim starts a new run's clock.
+        "     started_at = NULL"
         " WHERE work_ticket_idx = $2"
         "   AND state = $3::qiita.work_ticket_state"
         "   AND reap_pending_since IS NULL"
@@ -92,8 +101,17 @@ async def reset_ticket_to_pending(
         from_state,
     )
     if updated is not None:
+        # Its own statement, after the UPDATE: a dismissal committed while the UPDATE
+        # waited for the row lock (`ticket_dismissal.dismiss_work_ticket`) is in this
+        # statement's snapshot and not in the UPDATE's. Run from every state, so each
+        # redrive path runs the same statements (`actions/align_rerun._MAX_STATEMENTS`).
+        await conn.execute(
+            "DELETE FROM qiita.work_ticket_dismissal WHERE work_ticket_idx = $1 AND $2::boolean",
+            work_ticket_idx,
+            from_state in _DISMISSAL_CLEARED_FROM,
+        )
         return True
-    # Read only on refusal, so a redrive that goes through runs one statement here.
+    # Read only on refusal, so a redrive that goes through runs two statements here.
     reap = await conn.fetchrow(
         "SELECT reap_pending_since, reap_note FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         work_ticket_idx,

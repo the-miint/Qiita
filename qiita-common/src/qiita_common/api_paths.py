@@ -422,6 +422,13 @@ PATH_WORK_TICKET_CANCEL = "/cancel"
 # Read a single step attempt's stdout/stderr tail (operator diagnosis without
 # a host shell — the logs live under PATH_SCRATCH/ticket, served by the CP).
 PATH_WORK_TICKET_STEP_LOGS = "/{work_ticket_idx}/step/{step_index}/logs"
+# A ticket's step attempts, one row per (step_index, attempt) progress row.
+PATH_WORK_TICKET_STEP = "/{work_ticket_idx}/step"
+# The originator takes a ticket off "needs your attention" (`ticket_dismissal`).
+# `dismiss` is a verb segment, the naming carve-out.
+PATH_WORK_TICKET_DISMISS = "/{work_ticket_idx}/dismiss"
+# The caller's own tickets in the three groups of the web UI's home page.
+PATH_WORK_TICKET_SUMMARY = "/summary"
 # Fan-out throttle control (system_admin, work_ticket:cancel). GET the collection
 # lists every cohort with held or in-flight children; PATCH one cohort retunes its
 # in-flight cap AND pumps it in the same call; POST .../pump re-triggers a pump
@@ -443,12 +450,24 @@ URL_WORK_TICKET_BY_IDX = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_BY_IDX}"
 URL_WORK_TICKET_RUN = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_RUN}"
 URL_WORK_TICKET_CANCEL = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_CANCEL}"
 URL_WORK_TICKET_STEP_LOGS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP_LOGS}"
+URL_WORK_TICKET_STEP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP}"
+URL_WORK_TICKET_DISMISS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISMISS}"
+URL_WORK_TICKET_SUMMARY = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_SUMMARY}"
 URL_WORK_TICKET_FANOUT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT}"
 URL_WORK_TICKET_FANOUT_COHORT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT}"
 URL_WORK_TICKET_FANOUT_COHORT_PUMP = (
     f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT_PUMP}"
 )
 URL_WORK_TICKET_DISPATCH_CAP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
+
+# =============================================================================
+# /action — the workflow actions the caller may submit a work ticket for
+# =============================================================================
+PATH_ACTION_PREFIX = "/action"
+PATH_ACTION_ROOT = ""  # GET (list) against the prefix itself
+
+URL_ACTION_PREFIX = f"{API_PREFIX}{PATH_ACTION_PREFIX}"
+URL_ACTION_LIST = f"{URL_ACTION_PREFIX}{PATH_ACTION_ROOT}"
 
 
 # =============================================================================

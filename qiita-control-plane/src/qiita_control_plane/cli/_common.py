@@ -674,6 +674,22 @@ def handle_arg(handle_type: object, prefix: str) -> Callable[[str], str]:
 
 
 study_handle_arg = handle_arg(StudyExportEntityId, STUDY_EXPORT_PREFIX)
+
+
+def study_handle_or_classic_id_arg(value: str) -> str:
+    """argparse `type=` for a study named by its handle (`QS<digits>`) or a classic
+    study id (digits), the two forms `GET /work-ticket?study=` takes. The server
+    decides whether a classic id is in the legacy range; this checks the spelling."""
+    if value.isascii() and value.isdigit():
+        return value
+    try:
+        return study_handle_arg(value)
+    except argparse.ArgumentTypeError:
+        raise argparse.ArgumentTypeError(
+            f"expected {STUDY_EXPORT_PREFIX}<digits> or a classic study id, got {value!r}"
+        ) from None
+
+
 biosample_handle_arg = handle_arg(BiosampleExportEntityId, BIOSAMPLE_EXPORT_PREFIX)
 
 

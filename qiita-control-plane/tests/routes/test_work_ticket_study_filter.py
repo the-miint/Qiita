@@ -1,0 +1,268 @@
+"""`GET /work-ticket?study=`: tickets whose target reaches a study, for each target
+kind, and the refusals a study the caller cannot read gets, before any filtering."""
+
+import secrets
+import types
+
+import pytest
+import pytest_asyncio
+from qiita_common.api_paths import URL_STUDY_BY_IDX, URL_WORK_TICKET_LIST
+from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, ScopeTargetKind, Tier
+
+from qiita_control_plane.repositories.exported_entity import EntityKind
+from qiita_control_plane.testing.db_seeds import (
+    fetch_export_entity_id,
+    seed_biosample_to_study_link,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_prep_sample_to_study_link,
+    seed_sequenced_sample_subtype,
+    seed_study,
+)
+from qiita_control_plane.testing.db_teardown import delete_idxs, teardown_entity_graph
+
+pytestmark = pytest.mark.db
+
+
+@pytest_asyncio.fixture
+async def graph(ticket_env):
+    """Two studies owned by the caller, each with one prep_sample linked to it, that
+    prep_sample in a pool of its own and in a block of its own; and a third study,
+    not the caller's and not public, with a prep_sample of the caller's linked to it.
+    Returns the caller, the targets of each kind per study, and the handles."""
+    caller = await ticket_env.caller()
+    owner = await ticket_env.caller()
+    pool = ticket_env.pool
+    studies, biosamples, samples, pools, runs, blocks = [], [], [], [], [], []
+    target_by_study: dict[int, dict[ScopeTargetKind, dict]] = {}
+
+    async def study_with_sample(owner_idx: int, sample_owner_idx: int, *, tier=None) -> int:
+        study_idx = await seed_study(
+            pool,
+            owner_idx=owner_idx,
+            title=f"study-filter-{secrets.token_hex(4)}",
+            default_tier=tier,
+        )
+        studies.append(study_idx)
+        biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+            pool, owner_idx=sample_owner_idx
+        )
+        biosamples.append(biosample_idx)
+        samples.append(prep_sample_idx)
+        await seed_biosample_to_study_link(
+            pool, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=owner_idx
+        )
+        await seed_prep_sample_to_study_link(
+            pool, prep_sample_idx=prep_sample_idx, study_idx=study_idx, created_by_idx=owner_idx
+        )
+        run_idx, pool_idx, _ = await seed_sequenced_sample_subtype(
+            pool,
+            prep_sample_idx=prep_sample_idx,
+            owner_idx=sample_owner_idx,
+            sequenced_pool_item_id=f"item-{secrets.token_hex(4)}",
+        )
+        runs.append(run_idx)
+        pools.append(pool_idx)
+        block_idx = await pool.fetchval(
+            "INSERT INTO qiita.block (state) VALUES ('completed') RETURNING block_idx"
+        )
+        blocks.append(block_idx)
+        await pool.execute(
+            "INSERT INTO qiita.block_member"
+            " (block_idx, prep_sample_idx, min_sequence_idx, max_sequence_idx)"
+            " VALUES ($1, $2, 1, 10)",
+            block_idx,
+            prep_sample_idx,
+        )
+        target_by_study[study_idx] = {
+            ScopeTargetKind.STUDY_PREP: {
+                "scope_target_kind": "study_prep",
+                "study_idx": study_idx,
+                "prep_idx": 1,
+            },
+            ScopeTargetKind.PREP_SAMPLE: {
+                "scope_target_kind": "prep_sample",
+                "prep_sample_idx": prep_sample_idx,
+            },
+            ScopeTargetKind.SEQUENCED_POOL: {
+                "scope_target_kind": "sequenced_pool",
+                "sequenced_pool_idx": pool_idx,
+            },
+            ScopeTargetKind.BLOCK: {"scope_target_kind": "block", "block_idx": block_idx},
+        }
+        return study_idx
+
+    mine = await study_with_sample(caller.principal_idx, caller.principal_idx)
+    other_mine = await study_with_sample(caller.principal_idx, caller.principal_idx)
+    hidden = await study_with_sample(owner.principal_idx, caller.principal_idx, tier=Tier.MEMBER)
+
+    yield types.SimpleNamespace(
+        caller=caller,
+        mine=mine,
+        other_mine=other_mine,
+        hidden=hidden,
+        targets=target_by_study,
+        handle={
+            s: await fetch_export_entity_id(pool, kind=EntityKind.STUDY, entity_idx=s)
+            for s in studies
+        },
+    )
+
+    await ticket_env.delete_tickets()
+    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", blocks)
+    await teardown_entity_graph(
+        pool, study_idxs=studies, biosample_idxs=biosamples, prep_sample_idxs=samples
+    )
+    await delete_idxs(pool, "sequenced_pool", pools)
+    await delete_idxs(pool, "sequencing_run", runs)
+
+
+async def _listed(client, study) -> list[int]:
+    resp = await client.get(URL_WORK_TICKET_LIST, params={"study": study, "limit": 500})
+    assert resp.status_code == 200, resp.text
+    return [t["work_ticket_idx"] for t in resp.json()["tickets"]]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        ScopeTargetKind.STUDY_PREP,
+        ScopeTargetKind.PREP_SAMPLE,
+        ScopeTargetKind.SEQUENCED_POOL,
+        ScopeTargetKind.BLOCK,
+    ],
+)
+async def test_a_ticket_of_each_kind_is_listed_under_the_study_its_target_reaches(
+    ticket_env, graph, kind
+):
+    on_mine = await ticket_env.ticket(
+        graph.caller.principal_idx, target=graph.targets[graph.mine][kind]
+    )
+    on_other = await ticket_env.ticket(
+        graph.caller.principal_idx, target=graph.targets[graph.other_mine][kind]
+    )
+
+    assert await _listed(graph.caller.client, graph.handle[graph.mine]) == [on_mine]
+    assert await _listed(graph.caller.client, graph.handle[graph.other_mine]) == [on_other]
+
+
+async def test_a_reference_ticket_reaches_no_study(ticket_env, graph):
+    await ticket_env.ticket(graph.caller.principal_idx)  # reference-scoped
+
+    assert await _listed(graph.caller.client, graph.handle[graph.mine]) == []
+
+
+async def test_the_study_filter_keeps_to_the_callers_own_tickets(ticket_env, graph):
+    someone = await ticket_env.caller()
+    await ticket_env.ticket(
+        someone.principal_idx, target=graph.targets[graph.mine][ScopeTargetKind.PREP_SAMPLE]
+    )
+
+    assert await _listed(graph.caller.client, graph.handle[graph.mine]) == []
+
+
+async def test_a_classic_study_id_names_a_legacy_study(ticket_env, graph):
+    legacy_idx = await ticket_env.pool.fetchval(
+        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
+        " WHERE NOT EXISTS (SELECT 1 FROM qiita.study WHERE idx = i)"
+        " ORDER BY random() LIMIT 1",
+        LEGACY_IDX_RESERVED_CEILING,
+    )
+    await ticket_env.pool.execute(
+        "INSERT INTO qiita.study (idx, owner_idx, title, created_by_idx) OVERRIDING SYSTEM VALUE"
+        " VALUES ($1, $2, $3, $2)",
+        legacy_idx,
+        graph.caller.principal_idx,
+        f"study-filter-legacy-{secrets.token_hex(4)}",
+    )
+    try:
+        idx = await ticket_env.ticket(
+            graph.caller.principal_idx,
+            target={"scope_target_kind": "study_prep", "study_idx": legacy_idx, "prep_idx": 1},
+        )
+        handle = await fetch_export_entity_id(
+            ticket_env.pool, kind=EntityKind.STUDY, entity_idx=legacy_idx
+        )
+        assert await _listed(graph.caller.client, str(legacy_idx)) == [idx]
+        assert await _listed(graph.caller.client, handle) == [idx]
+    finally:
+        await ticket_env.delete_tickets()
+        await teardown_entity_graph(
+            ticket_env.pool, study_idxs=[legacy_idx], biosample_idxs=[], prep_sample_idxs=[]
+        )
+
+
+# ---------------------------------------------------------------------------
+# A study the caller cannot read gets GET /study/{idx}'s refusal, before filtering
+# ---------------------------------------------------------------------------
+
+
+async def test_an_unreadable_study_is_refused_though_the_callers_targets_reach_it(
+    ticket_env, graph
+):
+    """The caller's own prep_sample is linked to the hidden study; the answer is the
+    403 GET /study/{idx} gives, not the caller's ticket, and the handle is named as
+    the caller sent it."""
+    await ticket_env.ticket(
+        graph.caller.principal_idx,
+        target=graph.targets[graph.hidden][ScopeTargetKind.PREP_SAMPLE],
+    )
+    handle = graph.handle[graph.hidden]
+
+    by_handle = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": handle})
+    direct = await graph.caller.client.get(URL_STUDY_BY_IDX.format(study_idx=graph.hidden))
+
+    assert direct.status_code == 403, direct.text
+    assert by_handle.status_code == 403, by_handle.text
+    assert by_handle.json()["detail"] == direct.json()["detail"].replace(str(graph.hidden), handle)
+    assert str(graph.hidden) not in by_handle.text
+
+
+async def test_without_study_read_the_refusal_is_the_one_get_study_gives(ticket_env, graph):
+    reader = await ticket_env.caller(scopes=[Scope.SELF_PROFILE])
+    handle = graph.handle[graph.mine]
+
+    listed = await reader.client.get(URL_WORK_TICKET_LIST, params={"study": handle})
+    direct = await reader.client.get(URL_STUDY_BY_IDX.format(study_idx=graph.mine))
+    missing = await reader.client.get(URL_WORK_TICKET_LIST, params={"study": "QS999999999999"})
+
+    assert listed.status_code == direct.status_code == 403
+    assert listed.json()["detail"] == direct.json()["detail"]
+    # Before the lookup, so a missing handle cannot be told from an existing one.
+    assert missing.status_code == 403
+    assert missing.json()["detail"] == direct.json()["detail"]
+
+
+async def test_a_handle_no_study_holds_is_404(graph):
+    resp = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": "QS999999999999"})
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "study QS999999999999 not found"
+
+
+async def test_an_integer_at_or_above_the_legacy_ceiling_is_404_even_for_a_readable_study(graph):
+    assert graph.mine >= LEGACY_IDX_RESERVED_CEILING
+
+    resp = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": str(graph.mine)})
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == f"study {graph.mine} not found"
+
+
+@pytest.mark.parametrize("spelling", ["QB12", "qs12", "QS", "12a", "-3", "QS1 "])
+async def test_any_other_spelling_is_422(graph, spelling):
+    resp = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": spelling})
+
+    assert resp.status_code == 422, resp.text
+
+
+async def test_a_wet_lab_admin_reads_any_study_and_sees_only_their_own_tickets(ticket_env, graph):
+    admin = await ticket_env.caller(SystemRole.WET_LAB_ADMIN)
+    await ticket_env.ticket(
+        graph.caller.principal_idx, target=graph.targets[graph.hidden][ScopeTargetKind.BLOCK]
+    )
+    own = await ticket_env.ticket(
+        admin.principal_idx, target=graph.targets[graph.hidden][ScopeTargetKind.STUDY_PREP]
+    )
+
+    assert await _listed(admin.client, graph.handle[graph.hidden]) == [own]

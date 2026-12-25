@@ -49,6 +49,7 @@ from ..repositories.ena_import_batch import (
     fetch_partial_download_counts,
     fetch_reads_source_counts,
 )
+from ..ticket_dismissal import dismissed_sql
 from .render import (
     WORK_TICKET_DIGEST_TEMPLATE,
     render_work_ticket_digest,
@@ -127,14 +128,17 @@ _ACTIVE_COUNT_SELECT = (
 # line would tell a recipient everything is accounted for while N of their
 # tickets sit dead on infra waiting for someone to redrive them. Exactly the
 # blind spot the digest exists to close. `notified_at IS NULL` is what makes it
-# the complement of the owed set's carve-out rather than all-time history.
+# the complement of the owed set's carve-out rather than all-time history. A
+# ticket its originator dismissed is left out, as from "needs your attention"
+# (`ticket_dismissal`).
 _HELD_COUNT_SELECT = (
     "SELECT count(*)"
-    "  FROM qiita.work_ticket"
-    " WHERE originator_principal_idx = $1"
-    "   AND notified_at IS NULL"
-    "   AND state = 'failed'"
-    "   AND failure_type = 'retriable'"
+    "  FROM qiita.work_ticket wt"
+    " WHERE wt.originator_principal_idx = $1"
+    "   AND wt.notified_at IS NULL"
+    "   AND wt.state = 'failed'"
+    "   AND wt.failure_type = 'retriable'"
+    f"  AND NOT {dismissed_sql('wt')}"
 )
 
 

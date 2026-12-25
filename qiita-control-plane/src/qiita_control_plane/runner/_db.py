@@ -330,22 +330,24 @@ async def _claim_for_dispatch(
     start.
 
     The claim clears `transient_reason`: a reason that a cancelled wait could not
-    clear describes a run that no longer exists."""
+    clear describes a run that no longer exists. A fresh claim also sets
+    `started_at`; a resume leaves it, as the run it resumes started before the stop."""
     claim = (
         "UPDATE qiita.work_ticket SET state = $1::qiita.work_ticket_state,"
         " transient_reason = NULL, transient_since = NULL"
-        " WHERE work_ticket_idx = $2"
     )
     if resume_from is None:
         claimed = await pool.fetchval(
-            claim + " AND state = $3::qiita.work_ticket_state RETURNING work_ticket_idx",
+            claim + ", started_at = now() WHERE work_ticket_idx = $2"
+            " AND state = $3::qiita.work_ticket_state RETURNING work_ticket_idx",
             WorkTicketState.PROCESSING.value,
             work_ticket_idx,
             WorkTicketState.PENDING.value,
         )
     else:
         claimed = await pool.fetchval(
-            claim + " AND state = ANY($3::qiita.work_ticket_state[]) AND updated_at = $4"
+            claim + " WHERE work_ticket_idx = $2"
+            " AND state = ANY($3::qiita.work_ticket_state[]) AND updated_at = $4"
             " RETURNING work_ticket_idx",
             WorkTicketState.PROCESSING.value,
             work_ticket_idx,

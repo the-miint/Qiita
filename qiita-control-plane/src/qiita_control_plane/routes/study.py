@@ -60,6 +60,7 @@ from ..auth.guards import (
     require_complete_profile,
     require_eligible_owner,
     require_human,
+    require_readable_study,
     require_scope,
     require_study_access,
     require_study_exists,
@@ -88,7 +89,7 @@ from ..repositories.study import (
     set_study_traditional_knowledge,
     update_study,
 )
-from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
+from ..repositories.study_access import CallerStudyAccessRow
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
@@ -407,18 +408,8 @@ async def get_study(
     require_study_exists answers 404 first, for every caller including the
     wet_lab_admin+ that `study_record_view` admits without a lookup.
     """
-    access = await fetch_caller_study_access(
-        pool, principal_idx=principal.principal_idx, study_idx=study_idx
-    )
-    if access is None:
-        # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
-    view = study_record_view(access, caller=principal)
-    if view is None:
-        raise HTTPException(
-            status_code=403,
-            detail=f"requires a grant on study {study_idx}",
-        )
+    # A 404 here is a study deleted between the existence guard and the read.
+    view = await require_readable_study(pool, principal, study_idx, named_as=study_idx)
     row = await fetch_study(pool, study_idx)
     if row is None:
         # Deleted between the existence guard and here.

@@ -1,0 +1,107 @@
+"""The originator's dismissal of a ticket from "needs your attention"
+(`qiita.work_ticket_dismissal`).
+
+"Needs your attention" holds a FAILED ticket with `failure_type` retriable and a
+COMPLETED ticket with a `follow_on_error`. A rerun may never take such a ticket off
+the list (its action version was disabled, the caller's access to its target was
+lowered, or `/run` refuses a COMPLETED ticket and nothing clears `follow_on_error`),
+so its originator dismisses it once handled.
+
+A ticket counts as dismissed while a dismissal row names it with its current state
+(`dismissed_sql`), so a dismissed follow-on error does not hide a later failure of
+the same ticket. A rerun from FAILED or CANCELLED deletes the row
+(`ticket_redrive.reset_ticket_to_pending`).
+"""
+
+from __future__ import annotations
+
+import asyncpg
+from fastapi import HTTPException, status
+from qiita_common.auth_constants import SystemRole
+from qiita_common.models import FailureType, WorkTicketDismissal, WorkTicketState
+
+from .auth.guards import resource_not_found_detail
+from .auth.principal import Principal
+from .repositories import require_transaction
+
+
+def dismissed_sql(alias: str) -> str:
+    """A SQL boolean: the `qiita.work_ticket` row aliased `alias` counts as dismissed."""
+    if not alias.isidentifier():
+        raise ValueError(f"dismissed_sql rejects a non-identifier alias: {alias!r}")
+    return (
+        "EXISTS (SELECT 1 FROM qiita.work_ticket_dismissal wtd"
+        f" WHERE wtd.work_ticket_idx = {alias}.work_ticket_idx"
+        f" AND wtd.dismissed_state = {alias}.state)"
+    )
+
+
+def is_dismissable(state: str, failure_type: str | None, follow_on_error: str | None) -> bool:
+    """Whether a ticket in this state may be dismissed: FAILED with `failure_type`
+    retriable, or COMPLETED with a `follow_on_error`."""
+    if state == WorkTicketState.FAILED.value:
+        return failure_type == FailureType.RETRIABLE.value
+    if state == WorkTicketState.COMPLETED.value:
+        return follow_on_error is not None
+    return False
+
+
+async def dismiss_work_ticket(
+    conn: asyncpg.Connection, *, work_ticket_idx: int, principal: Principal
+) -> WorkTicketDismissal:
+    """Record that the ticket's originator dismissed it in its current state.
+
+    The ticket row is taken `FOR UPDATE` before its state is read, in the caller's
+    transaction, which also writes the dismissal. A rerun's reset updates the same
+    row and deletes the dismissal in its own transaction, so it runs wholly before
+    this one (which then refuses the PENDING ticket) or after it (and deletes what
+    this one wrote).
+
+    404 when the caller may not read the ticket, as `GET /work-ticket/{idx}`
+    answers; 403 for a wet_lab_admin+ who reads it but did not submit it; 409 when
+    the ticket is not dismissable (`is_dismissable`). Dismissing a ticket again
+    replaces the earlier record."""
+    require_transaction(conn)
+    row = await conn.fetchrow(
+        "SELECT originator_principal_idx, state, failure_type, follow_on_error"
+        " FROM qiita.work_ticket WHERE work_ticket_idx = $1 FOR UPDATE",
+        work_ticket_idx,
+    )
+    is_originator = row is not None and row["originator_principal_idx"] == principal.principal_idx
+    if row is None or not (is_originator or principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=resource_not_found_detail("work_ticket", work_ticket_idx),
+        )
+    if not is_originator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"only the originator of work_ticket {work_ticket_idx} may dismiss it",
+        )
+    state = row["state"]
+    if not is_dismissable(state, row["failure_type"], row["follow_on_error"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason": (
+                    f"work_ticket {work_ticket_idx} is not dismissable: only a failed ticket"
+                    " with failure_type retriable, or a completed ticket with a"
+                    " follow_on_error, may be dismissed"
+                ),
+                "current_state": state,
+            },
+        )
+    recorded = await conn.fetchrow(
+        "INSERT INTO qiita.work_ticket_dismissal"
+        " (work_ticket_idx, dismissed_state, dismissed_by_idx)"
+        " VALUES ($1, $2::qiita.work_ticket_state, $3)"
+        " ON CONFLICT (work_ticket_idx) DO UPDATE"
+        " SET dismissed_state = EXCLUDED.dismissed_state,"
+        "     dismissed_by_idx = EXCLUDED.dismissed_by_idx,"
+        "     dismissed_at = now()"
+        " RETURNING work_ticket_idx, dismissed_state, dismissed_at",
+        work_ticket_idx,
+        state,
+        principal.principal_idx,
+    )
+    return WorkTicketDismissal.model_validate(dict(recorded))

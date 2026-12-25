@@ -139,3 +139,15 @@ async def fetch_export_entity_ids_by_idx(
     )
     export_id_by_idx = {row[column]: row["export_entity_id"] for row in rows}
     return export_id_by_idx
+
+
+async def fetch_study_idx_by_export_entity_id(
+    pool: asyncpg.Pool | asyncpg.Connection, export_entity_id: str
+) -> int | None:
+    """Return the idx of the study whose handle is `export_entity_id`, or None when
+    no study holds it (a biosample's handle included)."""
+    return await pool.fetchval(
+        "SELECT study_idx FROM qiita.exported_entity"
+        " WHERE export_entity_id = $1 AND study_idx IS NOT NULL",
+        export_entity_id,
+    )

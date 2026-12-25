@@ -113,6 +113,7 @@ from ._helpers import (
     _proportion_arg,
     _proportion_or_none_arg,
 )
+from .action import _handle_action_list
 from .alignment import _handle_alignment_cohort, _handle_alignment_list
 from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
@@ -212,12 +213,15 @@ from .study import (
 )
 from .terms import _handle_terms_accept, _handle_terms_show
 from .ticket import (
+    _handle_ticket_dismiss,
     _handle_ticket_list,
     _handle_ticket_logs,
     _handle_ticket_redrive,
     _handle_ticket_run,
     _handle_ticket_status,
+    _handle_ticket_steps,
     _handle_ticket_submit,
+    _handle_ticket_summary,
 )
 
 
@@ -2536,11 +2540,85 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Only tickets for this action_id (e.g. read-mask), across every version.",
     )
     p_ticket_list.add_argument(
+        "--failure-type",
+        choices=[t.value for t in FailureType],
+        help="Only FAILED tickets whose failure was of this type.",
+    )
+    p_ticket_list.add_argument(
+        "--study",
+        type=_common.study_handle_or_classic_id_arg,
+        metavar=f"{STUDY_EXPORT_PREFIX}<n>|CLASSIC_ID",
+        help=(
+            "Only tickets whose target reaches this study: on the study itself, or on"
+            " a prep_sample, pool or block whose prep_samples are linked to it."
+            f" Takes the study's handle ({STUDY_EXPORT_PREFIX}<n>) or a classic study id."
+            " A study you cannot read is refused, as `GET /study/{idx}` refuses it."
+        ),
+    )
+    p_ticket_list.add_argument(
+        "--follow-on-error",
+        action="store_true",
+        help=(
+            "Only completed tickets whose follow-on was refused (follow_on_error set),"
+            " leaving out those you dismissed with `qiita ticket dismiss`."
+        ),
+    )
+    p_ticket_list.add_argument(
+        "--dismissed",
+        choices=["yes", "no"],
+        help=(
+            "yes: only tickets you dismissed with `qiita ticket dismiss` in their"
+            " current state; no: leave those out. Default: no filter."
+        ),
+    )
+    p_ticket_list.add_argument(
         "--limit",
         type=int,
         help="Max tickets to return (server default 50, max 500).",
     )
     p_ticket_list.set_defaults(handler=_handle_ticket_list)
+
+    p_ticket_steps = p_ticket_sub.add_parser(
+        "steps",
+        help=(
+            "List a work-ticket's step attempts, each with its state and, when it"
+            " failed, its failure kind and reason (GET /work-ticket/{idx}/step)"
+        ),
+    )
+    p_ticket_steps.add_argument(
+        "work_ticket_idx",
+        type=int,
+        help="Work-ticket idx returned by `qiita ticket submit`.",
+    )
+    p_ticket_steps.set_defaults(handler=_handle_ticket_steps)
+
+    p_ticket_dismiss = p_ticket_sub.add_parser(
+        "dismiss",
+        help=(
+            'Take one of your tickets off "needs your attention": a failed ticket'
+            " held for a redrive (failure_type retriable), or a completed ticket whose"
+            " follow-on was refused (POST /work-ticket/{idx}/dismiss). The ticket and"
+            " its failure stay readable; a rerun of a failed or cancelled ticket lists"
+            " it again if it fails again. Only the ticket's originator may dismiss it."
+        ),
+    )
+    p_ticket_dismiss.add_argument(
+        "work_ticket_idx",
+        type=int,
+        help="Work-ticket idx to dismiss.",
+    )
+    p_ticket_dismiss.set_defaults(handler=_handle_ticket_dismiss)
+
+    p_ticket_summary = p_ticket_sub.add_parser(
+        "summary",
+        help=(
+            "Print your own tickets' counts by state, the tickets running now, and the"
+            " tickets that need your attention (GET /work-ticket/summary). Each list"
+            " holds at most 500 tickets, newest first, and says when it holds fewer"
+            " than its total."
+        ),
+    )
+    p_ticket_summary.set_defaults(handler=_handle_ticket_summary)
 
     p_ticket_redrive = p_ticket_sub.add_parser(
         "redrive",
@@ -2651,6 +2729,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Max lines of each stream to return (server default 200, max 5000).",
     )
     p_ticket_logs.set_defaults(handler=_handle_ticket_logs)
+
+    p_action = sub.add_parser("action", help="Workflow actions")
+    p_action_sub = p_action.add_subparsers(dest="action_cmd", required=True)
+    p_action_list = p_action_sub.add_parser(
+        "list",
+        help=(
+            "List the actions you may submit a work ticket for, with the action_id and"
+            " action_version `qiita ticket submit` takes (GET /action)"
+        ),
+    )
+    p_action_list.set_defaults(handler=_handle_action_list)
 
     p_reference = sub.add_parser("reference", help="Reference-data lifecycle operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
