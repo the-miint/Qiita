@@ -30,6 +30,7 @@ from qiita_control_plane.ena_import import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.ena_import.batch import build_ena_import_study_semaphore
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 from qiita_control_plane.testing.db_teardown import (
+    delete_auth_events,
     resolve_ena_study_idxs,
     teardown_ena_import_batch,
     teardown_ena_study_graph,
@@ -150,31 +151,16 @@ async def eib_client(postgres_pool, stub_compute_backend_client):
 
     await teardown_ena_import_batch(postgres_pool, created_batches)
     if created_principals:
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            for table in ("api_token", "user_identity", "user", "service_account"):
                 await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
+                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
+                    created_principals,
                 )
-                try:
-                    for table in ("api_token", "user_identity", "user", "service_account"):
-                        await conn.execute(
-                            f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                            created_principals,
-                        )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+            await delete_auth_events(conn, created_principals)
+            await conn.execute(
+                "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created_principals
+            )
 
     pending = list(app.state.running_dispatches) + list(app.state.running_ena_import_batches)
     if pending:

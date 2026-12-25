@@ -53,7 +53,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study,
     seed_study_access,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import delete_auth_events, teardown_entity_graph
 from qiita_control_plane.testing.dispatch import (
     closed_data_plane_gate,
     opened_data_plane_gate,
@@ -129,31 +129,16 @@ async def wt_client(postgres_pool, stub_compute_backend_client, ingest_root):
             created_tickets,
         )
     if created_principals:
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            for table in ("api_token", "user_identity", "user", "service_account"):
                 await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
+                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
+                    created_principals,
                 )
-                try:
-                    for table in ("api_token", "user_identity", "user", "service_account"):
-                        await conn.execute(
-                            f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                            created_principals,
-                        )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+            await delete_auth_events(conn, created_principals)
+            await conn.execute(
+                "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created_principals
+            )
 
     # Drain any tasks the routes scheduled (the no-op `_run_and_log`
     # finishes quickly, but make sure none leak across tests).

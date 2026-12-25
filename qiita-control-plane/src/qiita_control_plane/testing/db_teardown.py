@@ -363,6 +363,47 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
     await delete_idxs(pool, "principal", named)
 
 
+_AUTH_EVENT = "qiita.auth_event"
+_AUTH_EVENT_NO_DELETE = "auth_event_no_delete"
+
+
+async def delete_auth_events(
+    db: _Executor,
+    principal_idxs: int | Iterable[int],
+    *,
+    study_access_events_of: Iterable[int] = (),
+) -> None:
+    """Delete the `qiita.auth_event` rows that name these principals, as subject or
+    as actor, and the `study_access_*` events of the studies in
+    `study_access_events_of`.
+
+    `qiita.auth_event` refuses DELETE by trigger, so nothing but a test removes a row.
+    This disables the trigger around the DELETE inside a transaction (a savepoint
+    when `db` is a connection already in one); ALTER TABLE is transactional, so the
+    trigger is back however the transaction ends. A principal row is deleted after
+    this, as its auth_event rows reference it."""
+    principals = _as_idx_list(principal_idxs)
+    studies = _as_idx_list(study_access_events_of)
+    if not principals and not studies:
+        return
+    if isinstance(db, asyncpg.Pool):
+        async with db.acquire() as conn:
+            await delete_auth_events(conn, principals, study_access_events_of=studies)
+        return
+    async with db.transaction():
+        await db.execute(f"ALTER TABLE {_AUTH_EVENT} DISABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
+        await db.execute(
+            f"DELETE FROM {_AUTH_EVENT}"
+            " WHERE principal_idx = ANY($1::bigint[])"
+            "    OR actor_principal_idx = ANY($1::bigint[])"
+            "    OR (event_type LIKE 'study_access_%'"
+            "        AND (detail->>'study_idx')::bigint = ANY($2::bigint[]))",
+            principals,
+            studies,
+        )
+        await db.execute(f"ALTER TABLE {_AUTH_EVENT} ENABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
+
+
 _EQUIVALENCE_EVENT = "qiita.output_equivalence_event"
 _EQUIVALENCE_EVENT_NO_DELETE = "output_equivalence_event_no_delete"
 
@@ -390,7 +431,7 @@ async def delete_output_equivalences(
 
     `qiita.output_equivalence_event` refuses DELETE by trigger and RESTRICTs the delete of
     its output equivalence, so nothing but a test removes one. This disables the trigger for one
-    transaction, as the `auth_event` cleanups do; ALTER TABLE is transactional, so the
+    transaction, as `delete_auth_events` does; ALTER TABLE is transactional, so the
     trigger is back however the transaction ends."""
     idxs = _as_idx_list(output_equivalence_idxs)
     if not idxs:

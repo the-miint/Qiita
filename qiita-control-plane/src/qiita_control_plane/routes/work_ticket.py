@@ -131,7 +131,7 @@ from ..auth.guards import (
     require_scope,
     resource_not_found_detail,
 )
-from ..auth.principal import Anonymous, Principal, get_current_principal
+from ..auth.principal import Principal, get_current_principal
 from ..deps import get_db_pool
 from ..dispatch import (
     dispatch_semaphore,
@@ -879,11 +879,8 @@ async def _fetch_visible_work_ticket(
     pool: asyncpg.Pool | asyncpg.Connection, principal: Principal, work_ticket_idx: int
 ) -> tuple[WorkTicket, asyncpg.Record]:
     """`fetch_work_ticket_row` for the ticket's originator or a wet_lab_admin+;
-    404 for anyone else, as for a missing idx."""
-    if isinstance(principal, Anonymous):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
-        )
+    404 for anyone else, as for a missing idx. The caller's route depends on
+    `require_authenticated`."""
     fetched = await fetch_work_ticket_row(pool, work_ticket_idx)
     if fetched is None or not (
         fetched[0].originator_principal_idx == principal.principal_idx
@@ -904,7 +901,7 @@ async def _fetch_visible_work_ticket(
 async def get_work_ticket(
     work_ticket_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(get_current_principal),
+    principal: Principal = Depends(require_authenticated),
 ) -> WorkTicket:
     """Read a single ticket. Returns the full WorkTicket record so the
     caller-side CLI can render state, retry accounting, and the failure
@@ -982,7 +979,7 @@ async def dismiss_work_ticket_route(
 )
 async def list_work_tickets(
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(get_current_principal),
+    principal: Principal = Depends(require_authenticated),
     state: WorkTicketState | None = Query(
         default=None, description="Filter to a single lifecycle state."
     ),
@@ -1102,10 +1099,6 @@ async def list_work_tickets(
     An idx that matches nothing (including one that does not exist) returns
     an empty list rather than 404 — these are filters on a list, and the
     route stays enumeration-safe like the single-ticket GET above."""
-    if isinstance(principal, Anonymous):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
-        )
     if all_tickets and not principal.has_role_at_least(SystemRole.WET_LAB_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1192,7 +1185,7 @@ async def get_work_ticket_step_logs(
     step_index: int,
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(get_current_principal),
+    principal: Principal = Depends(require_authenticated),
     attempt: int | None = Query(
         default=None,
         ge=0,
@@ -1224,29 +1217,27 @@ async def get_work_ticket_step_logs(
     `attempt` defaults to the latest recorded attempt for the step — the run an
     operator most likely just watched fail. A stream the job never wrote comes
     back as an empty string, not an error."""
-    if isinstance(principal, Anonymous):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="authentication required"
-        )
     not_found = HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"work_ticket {work_ticket_idx} step {step_index} logs not found",
     )
-    owner_row = await pool.fetchrow(
-        "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-        work_ticket_idx,
-    )
-    if owner_row is None:
-        raise not_found
-    is_originator = owner_row["originator_principal_idx"] == principal.principal_idx
-    is_bypass = principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
-    if not (is_originator or is_bypass):
-        raise not_found
-
-    # Resolve the (step_index, attempt) -> step_name from the write-ahead spine.
-    # Without a progress row the step never reached a backend, so there is no
-    # log path to read — a 404, indistinguishable from an out-of-range index.
-    all_rows = await load_step_progress(pool, work_ticket_idx)
+    # The visibility check and the progress rows come from one read-only snapshot,
+    # so the rows belong to the ticket that was checked.
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        owner_row = await conn.fetchrow(
+            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            work_ticket_idx,
+        )
+        if owner_row is None:
+            raise not_found
+        is_originator = owner_row["originator_principal_idx"] == principal.principal_idx
+        is_bypass = principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
+        if not (is_originator or is_bypass):
+            raise not_found
+        # Resolve the (step_index, attempt) -> step_name from the write-ahead spine.
+        # Without a progress row the step never reached a backend, so there is no
+        # log path to read — a 404, indistinguishable from an out-of-range index.
+        all_rows = await load_step_progress(conn, work_ticket_idx)
     rows = [r for r in all_rows if r.step_index == step_index]
     if not rows:
         raise not_found
@@ -1337,7 +1328,7 @@ async def run_work_ticket(
     work_ticket_idx: int,
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(get_current_principal),
+    principal: Principal = Depends(require_authenticated),
     _: None = Depends(require_compute_backend_client_dependency),
 ) -> WorkTicketResponse:
     """Operator override — restart a FAILED ticket or resume a PENDING

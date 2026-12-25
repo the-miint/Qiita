@@ -76,6 +76,7 @@ from qiita_control_plane.testing.db_seeds import (
     set_study_default_tier,
 )
 from qiita_control_plane.testing.db_teardown import (
+    delete_auth_events,
     delete_output_equivalences,
     delete_principal,
     teardown_entity_graph,
@@ -1983,23 +1984,10 @@ class TicketEnv:
                 self.references,
             )
         if self.principals:
-            async with self.pool.acquire() as conn, conn.transaction():
-                await conn.execute(
-                    "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1)", self.principals
-                )
-                # auth_event is append-only (a BEFORE DELETE trigger raises), so the
-                # trigger is disabled around the one DELETE, inside its transaction.
-                await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
-                )
-                await conn.execute(
-                    "DELETE FROM qiita.auth_event"
-                    " WHERE principal_idx = ANY($1::bigint[]) OR actor_principal_idx = ANY($1)",
-                    self.principals,
-                )
-                await conn.execute(
-                    "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                )
+            await self.pool.execute(
+                "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1)", self.principals
+            )
+            await delete_auth_events(self.pool, self.principals)
             await delete_principal(self.pool, self.principals)
 
 

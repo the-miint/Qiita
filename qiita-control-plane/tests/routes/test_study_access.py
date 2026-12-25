@@ -21,7 +21,11 @@ from qiita_common.models import Tier
 
 from qiita_control_plane.routes.study_access import _MSG_ACCOUNT_INACTIVE, _MSG_CONCURRENT
 from qiita_control_plane.testing.db_seeds import seed_user_principal
-from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import (
+    delete_auth_events,
+    delete_principal,
+    teardown_entity_graph,
+)
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
 from .conftest import (
@@ -45,22 +49,9 @@ async def ctx(role_keyed_clients):
 
 async def _cleanup(pool, created: dict) -> None:
     """The study_access_* auth_events on these studies → the study graph →
-    seeded principals. auth_event is append-only (a BEFORE DELETE trigger raises),
-    so the trigger is disabled around the one DELETE and re-enabled after."""
+    seeded principals."""
     studies = created["study"]
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.execute("ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete")
-        try:
-            await conn.execute(
-                "DELETE FROM qiita.auth_event"
-                " WHERE (event_type LIKE 'study_access_%'"
-                "        AND (detail->>'study_idx')::bigint = ANY($1::bigint[]))"
-                "    OR principal_idx = ANY($2::bigint[])",
-                studies,
-                created["user_principals"],
-            )
-        finally:
-            await conn.execute("ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete")
+    await delete_auth_events(pool, created["user_principals"], study_access_events_of=studies)
     await teardown_entity_graph(pool, study_idxs=studies, biosample_idxs=[], prep_sample_idxs=[])
     await delete_principal(pool, created["user_principals"])
 

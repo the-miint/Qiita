@@ -57,7 +57,7 @@ from qiita_control_plane.testing.db_seeds import (
     record_terms_acceptance,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_principal
+from qiita_control_plane.testing.db_teardown import delete_auth_events, delete_principal
 
 pytestmark = pytest.mark.db
 
@@ -93,18 +93,6 @@ def terms_unavailable():
     app.state.terms = prior
 
 
-async def _delete_auth_events(pool, principal_idxs: list[int]) -> None:
-    """auth_event is append-only (a BEFORE DELETE trigger raises), so the trigger is
-    disabled around the one DELETE, inside its transaction."""
-    async with pool.acquire() as conn, conn.transaction():
-        await conn.execute("ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete")
-        await conn.execute(
-            "DELETE FROM qiita.auth_event WHERE principal_idx = ANY($1::bigint[])",
-            principal_idxs,
-        )
-        await conn.execute("ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete")
-
-
 @pytest_asyncio.fixture
 async def unaccepted(postgres_pool, terms_settings):
     """A user who has not accepted the terms, with a user-ceiling token, and a client
@@ -127,7 +115,7 @@ async def unaccepted(postgres_pool, terms_settings):
     ) as client:
         yield {"pool": postgres_pool, "idx": idx, "token_idx": token_idx, "client": client}
     await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", idx)
-    await _delete_auth_events(postgres_pool, [idx])
+    await delete_auth_events(postgres_pool, [idx])
     await delete_principal(postgres_pool, idx)
 
 

@@ -2576,7 +2576,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ticket_list.add_argument(
         "--limit",
         type=int,
-        help="Max tickets to return (server default 50, max 500).",
+        help=(
+            "Max tickets to return (server default 50). The server refuses a value"
+            " above its maximum page size."
+        ),
     )
     p_ticket_list.set_defaults(handler=_handle_ticket_list)
 

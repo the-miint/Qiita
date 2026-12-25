@@ -100,9 +100,15 @@ async def _seed_block_ticket(
 
 
 async def _cleanup_block_ticket(pool, wt_idx, block_idx, action_id, version):
+    """Delete the ticket and its action, and the block when it has no members. A block
+    with members is deleted by `env`'s teardown, after the sweep has deleted its
+    block_member rows."""
     await pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx)
-    await pool.execute("DELETE FROM qiita.block_member WHERE block_idx = $1", block_idx)
-    await pool.execute("DELETE FROM qiita.block WHERE block_idx = $1", block_idx)
+    await pool.execute(
+        "DELETE FROM qiita.block b WHERE b.block_idx = $1"
+        " AND NOT EXISTS (SELECT 1 FROM qiita.block_member bm WHERE bm.block_idx = b.block_idx)",
+        block_idx,
+    )
     await pool.execute(
         "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2", action_id, version
     )
@@ -208,8 +214,18 @@ async def env(postgres_pool):
         "alignment_idx": alignment["alignment_idx"],
     }
 
+    # Resolved through block_member, which the sweep clears, and deleted after it.
+    blocks = await postgres_pool.fetch(
+        "SELECT DISTINCT block_idx FROM qiita.block_member"
+        " WHERE prep_sample_idx = ANY($1::bigint[])",
+        [ps1, ps2],
+    )
     await teardown_entity_graph(
         postgres_pool, study_idxs=[], biosample_idxs=[bs1, bs2], prep_sample_idxs=[ps1, ps2]
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])",
+        [row["block_idx"] for row in blocks],
     )
     await postgres_pool.execute(
         "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1",

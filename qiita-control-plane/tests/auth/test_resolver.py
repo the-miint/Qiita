@@ -15,6 +15,8 @@ from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
+from qiita_control_plane.testing.db_teardown import delete_auth_events
+
 pytestmark = pytest.mark.db
 
 
@@ -121,46 +123,15 @@ async def resolver_client(postgres_pool, jwks_harness):
 
     if created:
         # Cleanup must fully reset state so reruns don't see stale email/sub
-        # collisions. qiita.auth_event is append-only by design — UPDATE/DELETE
-        # are blocked by triggers — so we temporarily disable those triggers
-        # for the cleanup transaction. Production never does this; it's
-        # test-only infrastructure.
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
+        # collisions.
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            for table in ("api_token", "user_identity", "user", "service_account"):
                 await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
+                    f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
+                    created,
                 )
-                try:
-                    await conn.execute(
-                        "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.user_identity WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+            await delete_auth_events(conn, created)
+            await conn.execute("DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])", created)
 
 
 def _track(client, principal_idx: int):
