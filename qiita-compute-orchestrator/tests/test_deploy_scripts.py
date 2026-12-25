@@ -1561,6 +1561,29 @@ def test_preflight_identical_across_envs_row_names_an_unreadable_env_file(
     assert "no env files present" not in row
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_names_an_unreadable_env_file_beside_readable_ones(
+    tmp_path: Path, row_name: str
+) -> None:
+    """With CP and DP readable and agreeing, an unreadable CO skips the row, naming
+    it, rather than passing on the two the caller can read."""
+    value = "PATH_SCRATCH=/scratch\nMIINT_EXTENSION_DIRECTORY=/opt/miint\n"
+    cp_env = tmp_path / "control-plane.env"
+    dp_env = tmp_path / "data-plane.env"
+    cp_env.write_text(value)
+    dp_env.write_text(value)
+    co_env = _unreadable_env_file(tmp_path, "CO_ENV")
+    try:
+        row = _preflight_env_row(
+            tmp_path, row_name, {"CP_ENV": cp_env, "DP_ENV": dp_env, "CO_ENV": co_env}
+        )
+    finally:
+        co_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "compute-orchestrator.env exists but is not readable" in row
+
+
 @pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
 def test_preflight_identical_across_envs_row_skips_absent_env_files_as_a_first_deploy(
     tmp_path: Path, row_name: str
@@ -1570,11 +1593,50 @@ def test_preflight_identical_across_envs_row_skips_absent_env_files_as_a_first_d
     assert "no env files present (first deploy)" in row
 
 
+def _env_file_state(path: Path) -> str:
+    result = _run_common('qiita_env_file_state "$1"', str(path))
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_env_file_state_reads_a_dangling_symlink_as_unreadable(tmp_path: Path) -> None:
+    link = tmp_path / "control-plane.env"
+    link.symlink_to(tmp_path / "absent" / "control-plane.env")
+    assert _env_file_state(link) == "unreadable"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+def test_env_file_state_reads_a_symlink_into_an_unsearchable_directory_as_unreadable(
+    tmp_path: Path,
+) -> None:
+    locked = tmp_path / "etc-qiita"
+    locked.mkdir()
+    (locked / "control-plane.env").write_text("UNUSED=1\n")
+    link = tmp_path / "control-plane.env"
+    link.symlink_to(locked / "control-plane.env")
+    locked.chmod(0o600)
+    try:
+        state = _env_file_state(link)
+    finally:
+        locked.chmod(0o700)
+    assert state == "unreadable"
+
+
+def test_env_file_state_reads_a_path_under_a_regular_file_as_absent(tmp_path: Path) -> None:
+    """No file can exist under a path that is not a directory, so the answer is
+    absent whatever the caller may search."""
+    blocker = tmp_path / "etc-qiita"
+    blocker.write_text("")
+    blocker.chmod(0o600)
+    assert _env_file_state(blocker / "sub" / "control-plane.env") == "absent"
+
+
 # verify.sh's rows that skip when their env file is unreadable: (row, hatch, file).
 _VERIFY_ENV_SKIP_ROWS = (
     ("actions", "SKIP_ACTIONS", "CP_ENV"),
     ("compute-readiness", "SKIP_COMPUTE_READINESS", "CO_ENV"),
     ("cp-miint", "SKIP_CP_MIINT", "CP_ENV"),
+    ("dp-memory-max", "SKIP_DP_MEMORY_MAX", "DP_ENV"),
     ("catalog-connections", "SKIP_CATALOG_CONNECTIONS", "DP_ENV"),
 )
 _VERIFY_HATCHES = (

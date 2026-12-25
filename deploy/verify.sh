@@ -12,10 +12,11 @@
 # Run as root (it sudo's to the right service account per check and reads the
 # 0440 env files):  sudo deploy/verify.sh   (or: make verify-deploy)
 #
-# Read-only. Exit non-zero iff any ATTEMPTED check failed; an env file the
-# caller cannot read (absent on a first deploy) degrades its rows to skips, which
-# say which (skip_env_file in _common.sh) — except ena-reachability, which asks a
-# question the env file is optional to and runs either way (see below).
+# Read-only. Exit non-zero iff any ATTEMPTED check failed. A row that reads an
+# env file directly skips when it cannot, saying whether the file is absent,
+# cannot be read, or sits behind a directory the caller cannot search
+# (skip_env_file in _common.sh) — except ena-reachability, which asks a question
+# the env file is optional to and runs either way (see below).
 #
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
 # SKIP_SLURM_PROBE, SKIP_CP_MIINT, SKIP_DP_POOL, SKIP_DP_UNITS,
@@ -158,6 +159,8 @@ fi
 # A mismatch means the drop-in was not written or not loaded.
 if [ -n "${SKIP_DP_MEMORY_MAX:-}" ]; then
     skip "dp-memory-max" "SKIP_DP_MEMORY_MAX=1"
+elif [ ! -r "$DP_ENV" ]; then
+    skip_env_file "dp-memory-max" "$DP_ENV"
 elif ! command -v systemctl >/dev/null 2>&1; then
     skip "dp-memory-max" "systemctl not on PATH"
 else

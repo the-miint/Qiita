@@ -15,9 +15,6 @@
   // The health path comes from the page: the template sets it on this
   // script's tag from root_paths.HEALTH_PATH.
   var healthPath = document.currentScript.getAttribute("data-health-path");
-  if (!healthPath) {
-    throw new Error("landing.js: its script tag carries no data-health-path");
-  }
 
   function findBadge(key) {
     return document.getElementById("status-badge-" + key);

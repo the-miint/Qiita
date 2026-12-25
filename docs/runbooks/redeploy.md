@@ -352,8 +352,12 @@ then the checkout's venv, then the deployed one). It passes with the version the
 loader read, fails with the loader's cause and path, and skips, naming the
 interpreter, when that interpreter has no `qiita_control_plane.terms`; set
 `CP_PY` to one built from this checkout to run it. Its `endpoint-url` row fails
-when `control-plane.env` does not set `QIITA_ENDPOINT_URL`, and skips when the
-file is absent or not readable by the caller, saying which.
+when `control-plane.env` does not set `QIITA_ENDPOINT_URL`.
+
+A preflight or verify row that reads an env file directly skips when the caller
+cannot read it, saying which of three holds: the file is absent (a first
+deploy), it exists but cannot be read, or it sits behind a directory the caller
+cannot search.
 
 **Escape hatches.** Each row has one, set in the environment of the
 `make verify-deploy` call; use them only to get past a check you have already

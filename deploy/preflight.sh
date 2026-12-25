@@ -17,8 +17,9 @@
 # but the token fingerprints degrade to "n/a" since the operator can't read the
 # token contents. No sudo needed for that path.
 #
-# Exit: non-zero iff any ATTEMPTED check failed. Unreadable env files (first
-# deploy, or an unprivileged caller without the ACL) degrade to skip rows, exit
+# Exit: non-zero iff any ATTEMPTED check failed. A row whose env file the caller
+# cannot read skips, saying whether the file is absent (a first deploy), exists but
+# cannot be read, or sits behind a directory the caller cannot search; skips exit
 # 0. SKIP_PREFLIGHT=1 bypasses entirely (logged). See docs/runbooks/redeploy.md.
 
 set -euo pipefail
@@ -81,16 +82,17 @@ check_identical_across_envs() {
     local var="$1" label="$2"
     local present_envs=()
     local ef v first="" mismatch="" details="" n_set=0
+    # An env file that may exist but cannot be read skips the row, naming it: the
+    # files this caller can read are not the whole comparison.
     for ef in "$CP_ENV" "$DP_ENV" "$CO_ENV"; do
-        [ -r "$ef" ] && present_envs+=("$ef")
+        if [ -r "$ef" ]; then
+            present_envs+=("$ef")
+        elif [ "$(qiita_env_file_state "$ef")" != absent ]; then
+            skip_env_file "$label" "$ef" "$ENV_READ_ADVICE"
+            return
+        fi
     done
     if [ "${#present_envs[@]}" -eq 0 ]; then
-        for ef in "$CP_ENV" "$DP_ENV" "$CO_ENV"; do
-            if [ "$(qiita_env_file_state "$ef")" != absent ]; then
-                skip_env_file "$label" "$ef" "$ENV_READ_ADVICE"
-                return
-            fi
-        done
         skip "$label" "no env files present (first deploy)"
         return
     fi

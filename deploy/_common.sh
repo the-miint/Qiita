@@ -1056,13 +1056,15 @@ pass() { printf '  \xe2\x9c\x93 %s: %s\n' "$1" "$2"; n_pass=$((${n_pass:-0} + 1)
 fail() { printf '  \xe2\x9c\x97 %s: %s\n' "$1" "$2"; n_fail=$((${n_fail:-0} + 1)); }
 skip() { printf '  \xc2\xb7 %s: %s\n' "$1" "$2"; n_skip=$((${n_skip:-0} + 1)); }
 
-# What a caller that cannot read env file $1 can say about it. Prints `absent`
-# only when the nearest directory above it that exists is searchable by the
-# caller, so that `[ -e ]` saying no means the file is not there; `unreadable`
-# when the file exists; otherwise `unsearchable <dir>`, naming that directory.
+# What a caller that cannot read env file $1 can say about it. Prints
+# `unreadable` when the file exists, or is a symlink whose target does not resolve
+# or cannot be reached. Prints `absent` when the nearest path above it that exists
+# is a directory the caller can search, so that `[ -e ]` saying no means the file
+# is not there, or is not a directory, so that no file can be there. Otherwise
+# prints `unsearchable <dir>`, naming that directory.
 qiita_env_file_state() {
     local ef="$1" dir
-    if [ -e "$ef" ]; then
+    if [ -e "$ef" ] || [ -L "$ef" ]; then
         echo unreadable
         return
     fi
@@ -1070,7 +1072,7 @@ qiita_env_file_state() {
     while [ ! -e "$dir" ] && [ "$dir" != / ] && [ "$dir" != . ]; do
         dir=$(dirname "$dir")
     done
-    if [ -d "$dir" ] && [ -x "$dir" ]; then
+    if [ ! -d "$dir" ] || [ -x "$dir" ]; then
         echo absent
     else
         echo "unsearchable $dir"
