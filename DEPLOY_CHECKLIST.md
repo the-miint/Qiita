@@ -15,22 +15,36 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 ### 1. Env vars — set BEFORE the deploy (most are `from_env()` fail-fast; a missing one keeps the unit down)
 
-_None yet._
+- `[admin]` (#TBD) **`QIITA_ENDPOINT_URL` set in `control-plane.env`.** First-deploy step 1 sets it, and `/auth/login` already answers 503 without it; now `GET /api/v1/terms` does too, so no user can accept the terms with the CLI and every export that writes the data-user notice fails, and `make preflight`'s `endpoint-url` row fails. The control plane still starts without it. Check it prints `https://<fqdn>`, and add it if it prints nothing:
+  ```
+  sudo grep '^QIITA_ENDPOINT_URL=' /etc/qiita/control-plane.env
+  sudo bash -c 'grep -q "^QIITA_ENDPOINT_URL=" /etc/qiita/control-plane.env || echo "QIITA_ENDPOINT_URL=https://qiita-miint.ucsd.edu" >> /etc/qiita/control-plane.env'
+  ```
 
 ### 2. One-time host setup
 
-_None yet._
+- `[admin]` (#TBD) **Before the migration gate: no API token may belong to a principal that is neither a user nor a service account.** `20261223000000_api_token_origin` backfills `api_token.origin` from the token's principal and raises on such a token, so the migration does not apply. Must print 0 (it printed 0 on 2026-12-23, per the owner):
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+      psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.api_token t WHERE NOT EXISTS (SELECT 1 FROM qiita.user u WHERE u.principal_idx = t.principal_idx) AND NOT EXISTS (SELECT 1 FROM qiita.service_account s WHERE s.principal_idx = t.principal_idx);"'
+  ```
 
 ### 3. Migrations
 
-- `[operator]` (#1095) Run `make migrate` — adds `20261221120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+- `[operator]` Run `make migrate` — adds:
+  - (#1095) `20261221120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+  - (#TBD) `20261223000000_api_token_origin`: `api_token.origin`, backfilled and then `NOT NULL`, and a trigger that fills it for a token the old code mints before the restart. Needs bucket 2's count of 0 first.
+  - (#TBD) `20261224000000_terms_acceptance`, `20261224000001_study_traditional_knowledge`, `20261225000000_work_ticket_started_at`, `20261225000001_work_ticket_dismissal`, `20261225000002_user_ui_preferences`: a new table each for terms acceptances and ticket dismissals, and new columns on `study`, `work_ticket` and `user`, each with a default or nullable. No out-of-band setup.
 
 ### 4. Deploy
 
-_None yet._
+- `[operator]` (#TBD) **Before the restart, tell the users:** a sign-in in progress at the restart does not complete (the login cookie is renamed; the browser goes back to `/auth/login`, and a waiting `qiita login` times out), so sign in again; after the restart the API refuses every human, operators and admins included, with a 403 naming `qiita terms accept`, until they accept the terms of use (version `2027-01-01`) with `qiita terms accept` or at the prompt after `qiita login`; and upgrade `qiita` / `qiita-admin` with the deploy, because an older CLI has no `qiita terms accept` (until then it can accept with the two `curl` calls in [first-deploy.md](docs/runbooks/first-deploy.md) §6).
+- `[operator]` (#TBD) **Upgrade every shared install of `qiita` / `qiita-admin` with the deploy.** `redeploy.sh` refreshes the CLI venv of the checkout it pulls ([redeploy.md](docs/runbooks/redeploy.md) §6); upgrade any other shared install by hand. An older `qiita-admin alignment rerun-blocks` reports `unknown_decide_after_s` 40 against this server's 44 s bound.
 
 ### 5. Verify
 
+- `[operator]` (#TBD) **First, sign in and accept the terms.** `qiita login` with the upgraded CLI must complete: that also re-checks that LoginRocket keeps the return address's `n` ([authrocket-realm-setup.md](docs/runbooks/authrocket-realm-setup.md), "App or login URL"). If every sign-in fails with a 401 and `[admin]` `sudo journalctl -u qiita-control-plane` shows `login handoff refused: refusal=missing_n`, it does not. Accept at the login's prompt (or run `qiita terms accept`); `qiita whoami` then shows `"terms_acceptance": "accepted"`. Until then every other HTTP check here, #1095's included, answers 403.
+- `[admin]` (#TBD) In `make verify-deploy`'s output: the `terms` row passes and prints version `2027-01-01` (red: [redeploy.md](docs/runbooks/redeploy.md) §7; `SKIP_TERMS` skips it), and the preflight rows `terms-file` (version `2027-01-01`; a `skip` that names the interpreter means it predates the terms module, so set `CP_PY` as §7 says) and `endpoint-url` pass.
 - `[operator]` (#1095) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples, and to every account when all of the run's prep_samples are retired or ENA-flagged), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Pick `<M>` from the masks already published (`SELECT DISTINCT mask_idx FROM qiita.exported_processing WHERE mask_idx IS NOT NULL AND NOT retired`): the export publishes a `QP` for each mask of `<M>`'s group that the run's exported prep_samples resolve to, which locks that mask's settings. Remove `/tmp/mask-export-check` after.
 
 ### 6. After the deploy verifies green
@@ -49,6 +63,7 @@ _None yet._
 ### Notes (no host action)
 
 - (#1095) `qiita mask export` replaces `qiita-admin masked-read-export`: any signed-in user exports the masked reads of the prep_samples they may read, named by `--study QS<n>`, `--biosample QB<n>` or `--run <instrument_run_id>` (`--sequenced-pool-idx` is gone). Its scope, `read_masked:export`, is on every human role; a token minted before this deploy lacks it, so users `qiita login` again (or mint a new PAT) before their first export, as the stale-token 403 tells them. Removed: `GET /admin/sequenced-pool/{idx}/masked-read-export`, `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`, `POST /exported-processing/mask` and the `admin:masked_read_export` scope; a token still carrying that scope keeps working. New: `GET /read-masked/export`, `POST /read-masked/export/ticket`.
+- (#TBD) Client-facing changes (each in `docs/changelog-pending/web-ui-api.md`): a human who has not accepted the current terms gets 403 naming `qiita terms accept` from every route but whoami, `GET`/`POST /terms…`, their own token list and revocation, and the anonymous-OK reads; service accounts are not asked. New routes: `GET /terms`, `POST /terms/acceptance`, `POST /auth/token/revoke-all?origin=`, `PUT /study/{idx}/traditional-knowledge`, `GET /work-ticket/{idx}/step`, `POST /work-ticket/{idx}/dismiss`, `GET /work-ticket/summary`, `GET /action`; `?origin=` on the admin revoke-all route; `?study=`, `?follow_on_error=`, `?dismissed=` on `GET /work-ticket`. New response fields: `origin` (`GET /auth/token`), `terms_acceptance` (whoami), the study's `traditional_knowledge*`, a ticket's `started_at`, the profile's `ui_*`. `PATCH /user/me` answers 422, not 500, for an explicit `null` on a NOT NULL profile field. A system-role change revokes the user's `browser` tokens. `rerun-block`'s commit bound is 44 s (was 40 s). The CLIs print "canceled"; the wire value stays `cancelled`. Against an older server a new CLI's new filters and `--origin` are ignored (`qiita-admin token revoke-all --origin` then revokes every token) and its new profile fields are dropped without an error.
 
 ## Deployed history
 
