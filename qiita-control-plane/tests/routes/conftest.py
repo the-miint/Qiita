@@ -42,7 +42,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
-from qiita_common.models.reference import Tier
+from qiita_common.models.reference import ReferenceStatus, Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
@@ -1918,9 +1918,10 @@ class TicketEnv:
         if target is None:
             reference_idx = await self.pool.fetchval(
                 "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-                " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2) RETURNING reference_idx",
+                " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
                 f"ticket-env-{uuid.uuid4()}",
                 originator,
+                ReferenceStatus.PENDING.value,
             )
             self.references.append(reference_idx)
             target = {"scope_target_kind": "reference", "reference_idx": reference_idx}

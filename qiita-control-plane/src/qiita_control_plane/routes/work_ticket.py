@@ -63,6 +63,8 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any
 
@@ -131,7 +133,7 @@ from ..auth.guards import (
     require_scope,
     resource_not_found_detail,
 )
-from ..auth.principal import Principal, get_current_principal
+from ..auth.principal import HumanUser, Principal, ServiceAccount, get_current_principal
 from ..deps import get_db_pool
 from ..dispatch import (
     dispatch_semaphore,
@@ -221,7 +223,7 @@ _WORK_TICKET_LIST_MAX_LIMIT = 500
 # idx. A study_prep ticket names its study. A prep_sample, pool or block ticket
 # reaches every study that its prep_samples are linked to, retired links included, as
 # the list keeps a retired prep_sample's tickets. A reference ticket reaches none.
-# Each query is uncorrelated, so it runs once (`_study_filter_condition`). Checked
+# Each query is uncorrelated, so it runs once per list query (`_study_arms`). Checked
 # against ScopeTargetKind below, so a new kind fails at import until it has an entry.
 _STUDY_ARM_BY_TARGET_KIND: dict[ScopeTargetKind, tuple[str, str | None] | None] = {
     ScopeTargetKind.STUDY_PREP: ("study_idx", None),
@@ -232,13 +234,13 @@ _STUDY_ARM_BY_TARGET_KIND: dict[ScopeTargetKind, tuple[str, str | None] | None] 
     ),
     ScopeTargetKind.SEQUENCED_POOL: (
         "sequenced_pool_idx",
-        "SELECT pss.sequenced_pool_idx FROM qiita.sequenced_sample pss"
+        "SELECT DISTINCT pss.sequenced_pool_idx FROM qiita.sequenced_sample pss"
         " JOIN qiita.prep_sample_to_study pst ON pst.prep_sample_idx = pss.prep_sample_idx"
-        " WHERE pst.study_idx = {study} AND pss.sequenced_pool_idx IS NOT NULL",
+        " WHERE pst.study_idx = {study}",
     ),
     ScopeTargetKind.BLOCK: (
         "block_idx",
-        "SELECT bm.block_idx FROM qiita.block_member bm"
+        "SELECT DISTINCT bm.block_idx FROM qiita.block_member bm"
         " JOIN qiita.prep_sample_to_study pst ON pst.prep_sample_idx = bm.prep_sample_idx"
         " WHERE pst.study_idx = {study}",
     ),
@@ -258,30 +260,101 @@ _CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
 _STUDY_FILTER_MAX_LENGTH = len(STUDY_EXPORT_PREFIX) + len(str(2**63 - 1))
 
 
-def _study_filter_condition(placeholder: str) -> str:
-    """The `study` filter's WHERE condition on the ticket row `wt`, `placeholder`
-    binding the study idx.
-
-    The tickets that reach the study are collected first, by an uncorrelated
-    subquery that the target columns' indexes serve, and `wt` is matched against
-    them by `work_ticket_idx`. If the arms were a condition on `wt` itself, the
-    planner would walk the whole table backwards by `work_ticket_idx` to fill the
-    page under `all=true`: EXPLAIN ANALYZE on 100,020 tickets, 16 of them on the
-    study, Postgres 17, measured 15 ms for that plan and 0.5 ms for this one."""
+def _study_arms(alias: str, placeholder: str, *, collect: bool) -> str:
+    """The OR of `_STUDY_ARM_BY_TARGET_KIND`'s arms over the ticket row `alias`,
+    `placeholder` binding the study idx. `collect` matches a target column against an
+    array of the targets (`= ANY(ARRAY(...))`), which the target columns' indexes
+    serve as a bitmap scan; otherwise against the subquery (`IN (...)`), which the
+    planner hashes and tests row by row."""
     arms = []
     for kind, arm in _STUDY_ARM_BY_TARGET_KIND.items():
         if arm is None:
             continue
         column, targets = arm
-        match = (
-            f"t.{column} = {placeholder}"
-            if targets is None
-            else f"t.{column} = ANY(ARRAY({targets.format(study=placeholder)}))"
-        )
-        arms.append(f"(t.scope_target_kind = '{kind.value}' AND {match})")
+        if targets is None:
+            match = f"{alias}.{column} = {placeholder}"
+        elif collect:
+            match = f"{alias}.{column} = ANY(ARRAY({targets.format(study=placeholder)}))"
+        else:
+            match = f"{alias}.{column} IN ({targets.format(study=placeholder)})"
+        arms.append(f"({alias}.scope_target_kind = '{kind.value}' AND {match})")
+    return "(" + " OR ".join(arms) + ")"
+
+
+def _work_ticket_list_sql(conditions: list[str], limit_placeholder: str) -> str:
+    """GET /work-ticket's query: the ticket rows matching every condition, newest
+    first, at most the limit that `limit_placeholder` binds."""
+    where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
     return (
-        "wt.work_ticket_idx = ANY(ARRAY(SELECT t.work_ticket_idx FROM qiita.work_ticket t"
-        f" WHERE {' OR '.join(arms)}))"
+        f"SELECT {_WORK_TICKET_SUMMARY_COLUMNS}{_WORK_TICKET_SUMMARY_FROM_WITH_READ_OUTCOME}"
+        f"{where} ORDER BY wt.work_ticket_idx DESC LIMIT {limit_placeholder}"
+    )
+
+
+# The study filter's walk reads the tickets whose work_ticket_idx is within this many
+# per row of the page of the newest one (`_fetch_tickets_reaching_study`).
+_STUDY_WALK_TICKETS_PER_ROW = 40
+
+
+async def _fetch_tickets_reaching_study(
+    conn: asyncpg.Connection,
+    conditions: list[str],
+    args: list[Any],
+    *,
+    limit_placeholder: str,
+    study_placeholder: str,
+    limit: int,
+) -> list[asyncpg.Record]:
+    """GET /work-ticket's rows under the `study` filter, `conditions` and `args`
+    holding every other filter, the limit and the study idx; at most `limit + 1`
+    rows, newest first.
+
+    Two plans serve the filter, each fast at one end. Walking the tickets newest
+    first and testing each against the study's targets stops once the page is full,
+    so it is fast when many of the newest tickets reach the study and reads the whole
+    table when few do. Collecting the tickets that reach the study through the target
+    columns' indexes reads only those, then joins and sorts all of them, so it is fast
+    when few tickets reach the study and slow when many do. Each query shape gets its
+    own plan whatever the study's size. So the walk runs first, over the tickets whose
+    work_ticket_idx is within `(limit + 1) * _STUDY_WALK_TICKETS_PER_ROW` of the newest
+    one; if it fills the page, those rows are the page, as every ticket outside that
+    range is older than every ticket in it. Otherwise the collecting query answers.
+
+    Measured with EXPLAIN ANALYZE on a developer Mac (Apple silicon), Postgres 17.12 in
+    the test container, `all=true`, limit 50, the median of 7 runs, each plan's
+    execution time summed over the statements it runs. 120,120 tickets: 20,004
+    study_prep, 20,004 reference, and 26,704 each of prep_sample, sequenced_pool and
+    block, over 1,103 prep_samples in 42 studies. A study reached by 16 tickets:
+    walking 18.5 ms, collecting 0.5 ms, this function 1.0 ms. A study reached by
+    20,100 tickets (6,700 of each of prep_sample, sequenced_pool and block, inserted
+    interleaved with the others): walking 0.3 ms, collecting 39.6 ms, this function
+    0.3 ms."""
+    window = (limit + 1) * _STUDY_WALK_TICKETS_PER_ROW
+    args = [*args, window]
+    walked = await conn.fetch(
+        _work_ticket_list_sql(
+            [
+                *conditions,
+                _study_arms("wt", study_placeholder, collect=False),
+                "wt.work_ticket_idx > (SELECT max(newest.work_ticket_idx)"
+                f" FROM qiita.work_ticket newest) - ${len(args)}",
+            ],
+            limit_placeholder,
+        ),
+        *args,
+    )
+    if len(walked) > limit:
+        return walked
+    return await conn.fetch(
+        _work_ticket_list_sql(
+            [
+                *conditions,
+                "wt.work_ticket_idx = ANY(ARRAY(SELECT t.work_ticket_idx FROM qiita.work_ticket t"
+                f" WHERE {_study_arms('t', study_placeholder, collect=True)}))",
+            ],
+            limit_placeholder,
+        ),
+        *args[:-1],
     )
 
 
@@ -813,7 +886,7 @@ _SUMMARY_KEY_COLUMNS = (
 @router.get(PATH_WORK_TICKET_SUMMARY, response_model=WorkTicketHomeSummary)
 async def get_work_ticket_summary(
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
 ) -> WorkTicketHomeSummary:
     """The caller's own tickets: counts by state, the tickets running now, and the
     tickets that need the caller's attention (`WorkTicketHomeSummary`). Own tickets
@@ -875,8 +948,25 @@ async def get_work_ticket_summary(
     )
 
 
+@asynccontextmanager
+async def _checked_read(pool: asyncpg.Pool) -> AsyncIterator[asyncpg.Connection]:
+    """A connection in one read-only REPEATABLE READ transaction, for a route that
+    checks what the caller may read and then reads the rows under it. Both reads see
+    the snapshot that the check's statement took, so a commit by another connection
+    between the two cannot reach the rows. A ticket deleted after its visibility check
+    (deleting a study, a reference or a pool deletes its tickets, and their step rows
+    with them) is read as it was when checked, where at READ COMMITTED the step read
+    would find no rows and answer an empty list for the ticket that was checked; the
+    tickets listed under a study are those of the study as it was when its
+    readability was checked."""
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        yield conn
+
+
 async def _fetch_visible_work_ticket(
-    pool: asyncpg.Pool | asyncpg.Connection, principal: Principal, work_ticket_idx: int
+    pool: asyncpg.Pool | asyncpg.Connection,
+    principal: HumanUser | ServiceAccount,
+    work_ticket_idx: int,
 ) -> tuple[WorkTicket, asyncpg.Record]:
     """`fetch_work_ticket_row` for the ticket's originator or a wet_lab_admin+;
     404 for anyone else, as for a missing idx. The caller's route depends on
@@ -901,7 +991,7 @@ async def _fetch_visible_work_ticket(
 async def get_work_ticket(
     work_ticket_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
 ) -> WorkTicket:
     """Read a single ticket. Returns the full WorkTicket record so the
     caller-side CLI can render state, retry accounting, and the failure
@@ -927,20 +1017,20 @@ async def get_work_ticket(
 async def list_work_ticket_steps(
     work_ticket_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
 ) -> WorkTicketStepListResponse:
     """The ticket's step attempts (`qiita.work_ticket_step`), ordered by
     `(step_index, attempt)`, each with its state and, on a failed attempt, the
     failure kind and reason.
 
     Auth mirrors `GET /work-ticket/{idx}`: the originator or wet_lab_admin+, 404 for
-    anyone else. The visibility check and the step rows are read in one read-only
-    REPEATABLE READ transaction, so the rows belong to the ticket that was checked.
+    anyone else. The visibility check and the step rows are read in one snapshot
+    (`_checked_read`).
     `compute_target` and `slurm_job_id` go to every caller who may read the ticket,
     as `GET /work-ticket` returns them for its current step; `job_name` goes to
     wet_lab_admin+ only, as no ticket read gives it to the originator."""
     shows_job_name = principal.has_role_at_least(SystemRole.WET_LAB_ADMIN)
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    async with _checked_read(pool) as conn:
         await _fetch_visible_work_ticket(conn, principal, work_ticket_idx)
         rows = await load_step_progress(conn, work_ticket_idx)
     return WorkTicketStepListResponse(
@@ -962,7 +1052,7 @@ async def list_work_ticket_steps(
 async def dismiss_work_ticket_route(
     work_ticket_idx: int,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
 ) -> WorkTicketDismissal:
     """The originator takes the ticket off "needs your attention": a FAILED ticket
     with `failure_type` retriable, or a COMPLETED ticket with a `follow_on_error`
@@ -979,7 +1069,7 @@ async def dismiss_work_ticket_route(
 )
 async def list_work_tickets(
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
     state: WorkTicketState | None = Query(
         default=None, description="Filter to a single lifecycle state."
     ),
@@ -1086,11 +1176,12 @@ async def list_work_tickets(
     record of work that ran, the roster is the pool's live membership.
 
     `study` matches a ticket whose target reaches the study (`_STUDY_ARM_BY_TARGET_KIND`
-    says how each kind does). It is checked first, as `GET /study/{idx}` checks a
+    says how each kind does). After the `all` and `follow_on_error` refusals and
+    before any ticket is read, the study is checked as `GET /study/{idx}` checks a
     read: a study that the caller cannot read, or that does not exist, gets that
     route's refusal whatever the caller's tickets are, so the answer cannot tell
-    whether the caller's own targets link to it. The check and the list are read in
-    one read-only REPEATABLE READ transaction.
+    whether the caller's own targets link to it. The check and the tickets are read
+    in one snapshot (`_checked_read`); without `study` the list is one statement.
 
     `follow_on_error` and `dismissed=false` leave out a ticket that its originator
     dismissed in its current state (`ticket_dismissal`); `dismissed=true` keeps only
@@ -1157,16 +1248,19 @@ async def list_work_tickets(
     # Over-fetch by one so cap_rows can tell a full page from a cut one.
     args.append(limit + 1)
     limit_placeholder = f"${len(args)}"
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        if study is not None:
+    if study is None:
+        rows = await pool.fetch(_work_ticket_list_sql(conditions, limit_placeholder), *args)
+    else:
+        async with _checked_read(pool) as conn:
             args.append(await _resolve_study_filter(conn, principal, study))
-            conditions.append(_study_filter_condition(f"${len(args)}"))
-        where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
-        rows = await conn.fetch(
-            f"SELECT {_WORK_TICKET_SUMMARY_COLUMNS}{_WORK_TICKET_SUMMARY_FROM_WITH_READ_OUTCOME}"
-            f"{where} ORDER BY wt.work_ticket_idx DESC LIMIT {limit_placeholder}",
-            *args,
-        )
+            rows = await _fetch_tickets_reaching_study(
+                conn,
+                conditions,
+                args,
+                limit_placeholder=limit_placeholder,
+                study_placeholder=f"${len(args)}",
+                limit=limit,
+            )
     rows, truncated = cap_rows(rows, limit)
     return WorkTicketListResponse(
         tickets=[visible_reap_note(_row_to_work_ticket_summary(row), principal) for row in rows],
@@ -1185,7 +1279,7 @@ async def get_work_ticket_step_logs(
     step_index: int,
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
     attempt: int | None = Query(
         default=None,
         ge=0,
@@ -1221,9 +1315,8 @@ async def get_work_ticket_step_logs(
         status_code=status.HTTP_404_NOT_FOUND,
         detail=f"work_ticket {work_ticket_idx} step {step_index} logs not found",
     )
-    # The visibility check and the progress rows come from one read-only snapshot,
-    # so the rows belong to the ticket that was checked.
-    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+    # The visibility check and the progress rows come from one snapshot (`_checked_read`).
+    async with _checked_read(pool) as conn:
         owner_row = await conn.fetchrow(
             "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
             work_ticket_idx,
@@ -1328,7 +1421,7 @@ async def run_work_ticket(
     work_ticket_idx: int,
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
     _: None = Depends(require_compute_backend_client_dependency),
 ) -> WorkTicketResponse:
     """Operator override — restart a FAILED ticket or resume a PENDING

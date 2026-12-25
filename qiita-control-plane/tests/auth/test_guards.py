@@ -80,7 +80,7 @@ def _anon():
 
 
 # ---------------------------------------------------------------------------
-# require_human / require_service
+# require_human / require_service / require_authenticated
 # ---------------------------------------------------------------------------
 
 
@@ -128,6 +128,28 @@ def test_require_service_403_on_human():
     with pytest.raises(HTTPException) as exc:
         require_service(_human())
     assert exc.value.status_code == 403
+
+
+def test_require_authenticated_returns_human():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    h = _human()
+    assert require_authenticated(h) is h
+
+
+def test_require_authenticated_returns_service():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    s = _service()
+    assert require_authenticated(s) is s
+
+
+def test_require_authenticated_401_on_anonymous():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    with pytest.raises(HTTPException) as exc:
+        require_authenticated(_anon())
+    assert exc.value.status_code == 401
 
 
 # ---------------------------------------------------------------------------

@@ -2833,6 +2833,20 @@ async def test_run_unknown_idx_returns_404(wt_client, admin_token):
     assert resp.status_code == 404
 
 
+async def test_run_anonymous_gets_401_before_the_compute_backend_check(wt_client):
+    """The principal dependency resolves before the compute-backend one, so an
+    anonymous caller gets 401 even when no compute backend is configured (503)."""
+    from qiita_control_plane.main import app
+
+    saved = app.state.compute_backend_client
+    app.state.compute_backend_client = None
+    try:
+        resp = await wt_client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=999999999))
+    finally:
+        app.state.compute_backend_client = saved
+    assert resp.status_code == 401, resp.text
+
+
 async def test_run_on_completed_returns_409(
     wt_client, postgres_pool, admin_token, reference_action, reference_idx
 ):

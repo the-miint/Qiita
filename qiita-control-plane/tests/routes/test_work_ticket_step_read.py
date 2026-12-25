@@ -1,11 +1,17 @@
 """`GET /work-ticket/{idx}/step`: a ticket's step attempts, with each failed attempt's
 failure kind and reason, and who sees which fields."""
 
+import asyncio
+import threading
+
+import asyncpg
 import pytest
 from qiita_common.api_paths import URL_WORK_TICKET_STEP
 from qiita_common.auth_constants import SystemRole
 from qiita_common.backend_failure import FailureKind
 from qiita_common.models import StepProgressState
+
+from qiita_control_plane.routes import work_ticket as work_ticket_routes
 
 pytestmark = pytest.mark.db
 
@@ -137,3 +143,57 @@ async def test_anonymous_gets_401(ticket_env):
     resp = await _steps(owner.client, idx)
 
     assert resp.status_code == 401, resp.text
+
+
+async def test_a_ticket_deleted_after_its_visibility_check_still_reads_its_steps(
+    ticket_env, postgres_url, monkeypatch
+):
+    """Another connection deletes the ticket, and its step rows with it, after the
+    route has checked that the caller may read it and before the route reads the
+    steps. The steps come from the check's snapshot (`_checked_read`); at READ
+    COMMITTED the route would answer an empty list for the ticket it checked."""
+    user = await ticket_env.caller()
+    idx = await ticket_env.ticket(user.principal_idx, state="processing")
+    await _seed_steps(ticket_env.pool, idx)
+    deleted: list[str] = []
+
+    async def _delete() -> None:
+        conn = await asyncpg.connect(postgres_url)
+        try:
+            deleted.append(
+                await conn.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
+            )
+        finally:
+            await conn.close()
+
+    fetch_work_ticket_row = work_ticket_routes.fetch_work_ticket_row
+
+    async def _fetch_then_delete_concurrently(*args, **kwargs):
+        fetched = await fetch_work_ticket_row(*args, **kwargs)
+        # The delete commits on a connection of its own, in a thread with its own
+        # event loop, before the route reads the steps.
+        thread = threading.Thread(target=asyncio.run, args=(_delete(),))
+        thread.start()
+        thread.join()
+        return fetched
+
+    monkeypatch.setattr(
+        work_ticket_routes, "fetch_work_ticket_row", _fetch_then_delete_concurrently
+    )
+
+    resp = await _steps(user.client, idx)
+
+    assert deleted == ["DELETE 1"]
+    assert resp.status_code == 200, resp.text
+    assert [(s["step_index"], s["attempt"]) for s in resp.json()["steps"]] == [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (2, 0),
+    ]
+    assert (
+        await ticket_env.pool.fetchval(
+            "SELECT count(*) FROM qiita.work_ticket_step WHERE work_ticket_idx = $1", idx
+        )
+        == 0
+    )

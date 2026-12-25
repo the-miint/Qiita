@@ -16,6 +16,7 @@ from qiita_common.models import (
 )
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
+from qiita_control_plane.routes import work_ticket as work_ticket_routes
 from qiita_control_plane.routes.work_ticket import _STUDY_FILTER_MAX_LENGTH
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
@@ -154,6 +155,77 @@ async def test_a_ticket_of_each_kind_is_listed_under_the_study_its_target_reache
 
     assert await _listed(graph.caller.client, graph.handle[graph.mine]) == [on_mine]
     assert await _listed(graph.caller.client, graph.handle[graph.other_mine]) == [on_other]
+
+
+async def test_the_walk_and_the_collecting_query_answer_the_same_page(
+    ticket_env, graph, monkeypatch
+):
+    """A page that the walk over the newest tickets fills is its answer; with the walk
+    reading no ticket, the collecting query answers the same page."""
+    kinds = [
+        ScopeTargetKind.STUDY_PREP,
+        ScopeTargetKind.PREP_SAMPLE,
+        ScopeTargetKind.SEQUENCED_POOL,
+        ScopeTargetKind.BLOCK,
+    ]
+    on_mine = []
+    for kind in kinds:
+        on_mine.append(
+            await ticket_env.ticket(
+                graph.caller.principal_idx, target=graph.targets[graph.mine][kind]
+            )
+        )
+        await ticket_env.ticket(
+            graph.caller.principal_idx, target=graph.targets[graph.other_mine][kind]
+        )
+    study_arms = work_ticket_routes._study_arms
+    collected: list[bool] = []
+
+    def _recording_study_arms(alias, placeholder, *, collect):
+        collected.append(collect)
+        return study_arms(alias, placeholder, collect=collect)
+
+    monkeypatch.setattr(work_ticket_routes, "_study_arms", _recording_study_arms)
+
+    async def _page():
+        resp = await graph.caller.client.get(
+            URL_WORK_TICKET_LIST, params={"study": graph.handle[graph.mine], "limit": 3}
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        return [t["work_ticket_idx"] for t in body["tickets"]], body["truncated"]
+
+    walked = await _page()
+    assert collected == [False]
+    collected.clear()
+    monkeypatch.setattr(work_ticket_routes, "_STUDY_WALK_TICKETS_PER_ROW", 0)
+    collected_page = await _page()
+    assert collected == [False, True]
+
+    assert walked == collected_page == (sorted(on_mine, reverse=True)[:3], True)
+
+
+async def test_a_page_the_walk_does_not_fill_comes_from_the_collecting_query(
+    ticket_env, graph, monkeypatch
+):
+    """With the walk reading only the newest three tickets, it finds the newest
+    ticket on the study and not the oldest; the page holds both."""
+    target = graph.targets[graph.mine][ScopeTargetKind.PREP_SAMPLE]
+    elsewhere = graph.targets[graph.other_mine][ScopeTargetKind.PREP_SAMPLE]
+    oldest = await ticket_env.ticket(graph.caller.principal_idx, target=target)
+    for _ in range(2):
+        await ticket_env.ticket(graph.caller.principal_idx, target=elsewhere)
+    newest = await ticket_env.ticket(graph.caller.principal_idx, target=target)
+    # A page of 2 makes the walk read the tickets within 3 of the newest one.
+    monkeypatch.setattr(work_ticket_routes, "_STUDY_WALK_TICKETS_PER_ROW", 1)
+
+    resp = await graph.caller.client.get(
+        URL_WORK_TICKET_LIST, params={"study": graph.handle[graph.mine], "limit": 2}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [t["work_ticket_idx"] for t in resp.json()["tickets"]] == [newest, oldest]
+    assert resp.json()["truncated"] is False
 
 
 @pytest.mark.parametrize(

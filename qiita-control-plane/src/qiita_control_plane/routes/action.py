@@ -16,7 +16,7 @@ from qiita_common.api_paths import PATH_ACTION_PREFIX, PATH_ACTION_ROOT
 from qiita_common.models import ActionListResponse, ActionSummary
 
 from ..auth.guards import require_authenticated
-from ..auth.principal import Principal
+from ..auth.principal import HumanUser, ServiceAccount
 from ..deps import get_db_pool
 from ..work_ticket_submit import in_audience, missing_action_scopes
 
@@ -26,7 +26,7 @@ router = APIRouter(prefix=PATH_ACTION_PREFIX, tags=["action"])
 @router.get(PATH_ACTION_ROOT, response_model=ActionListResponse)
 async def list_actions(
     pool: asyncpg.Pool = Depends(get_db_pool),
-    principal: Principal = Depends(require_authenticated),
+    principal: HumanUser | ServiceAccount = Depends(require_authenticated),
 ) -> ActionListResponse:
     """The enabled action versions that the caller may submit, ordered by
     `(action_id, action_version)`.

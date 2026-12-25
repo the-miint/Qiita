@@ -22,6 +22,7 @@ teardown_ena_import_batch for ENA import batches and their items.
 from collections.abc import Iterable
 
 import asyncpg
+from qiita_common.auth_constants import AuthEventType
 
 _Executor = asyncpg.Pool | asyncpg.Connection
 
@@ -365,6 +366,11 @@ async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[in
 
 _AUTH_EVENT = "qiita.auth_event"
 _AUTH_EVENT_NO_DELETE = "auth_event_no_delete"
+_STUDY_ACCESS_EVENT_TYPES = [
+    AuthEventType.STUDY_ACCESS_GRANT.value,
+    AuthEventType.STUDY_ACCESS_TIER_CHANGE.value,
+    AuthEventType.STUDY_ACCESS_REVOKE.value,
+]
 
 
 async def delete_auth_events(
@@ -374,8 +380,8 @@ async def delete_auth_events(
     study_access_events_of: Iterable[int] = (),
 ) -> None:
     """Delete the `qiita.auth_event` rows that name these principals, as subject or
-    as actor, and the `study_access_*` events of the studies in
-    `study_access_events_of`.
+    as actor, and the study-access events (`_STUDY_ACCESS_EVENT_TYPES`) of the
+    studies in `study_access_events_of`.
 
     `qiita.auth_event` refuses DELETE by trigger, so nothing but a test removes a row.
     This disables the trigger around the DELETE inside a transaction (a savepoint
@@ -396,10 +402,11 @@ async def delete_auth_events(
             f"DELETE FROM {_AUTH_EVENT}"
             " WHERE principal_idx = ANY($1::bigint[])"
             "    OR actor_principal_idx = ANY($1::bigint[])"
-            "    OR (event_type LIKE 'study_access_%'"
+            "    OR (event_type = ANY($3::text[])"
             "        AND (detail->>'study_idx')::bigint = ANY($2::bigint[]))",
             principals,
             studies,
+            _STUDY_ACCESS_EVENT_TYPES,
         )
         await db.execute(f"ALTER TABLE {_AUTH_EVENT} ENABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
 

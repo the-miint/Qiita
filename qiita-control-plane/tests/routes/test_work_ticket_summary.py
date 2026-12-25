@@ -11,7 +11,7 @@ import asyncpg
 import pytest
 from qiita_common.api_paths import URL_WORK_TICKET_DISMISS, URL_WORK_TICKET_SUMMARY
 from qiita_common.auth_constants import SystemRole
-from qiita_common.models import FailureType, ScopeTargetKind, WorkTicketState
+from qiita_common.models import FailureType, ReferenceStatus, ScopeTargetKind, WorkTicketState
 
 from qiita_control_plane import work_ticket_summary
 from qiita_control_plane.routes import work_ticket as work_ticket_routes
@@ -150,9 +150,10 @@ async def test_the_counts_and_the_lists_come_from_one_snapshot(
     action_id, version = await ticket_env.action()
     reference_idx = await ticket_env.pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"summary-snapshot-{uuid.uuid4()}",
         caller.principal_idx,
+        ReferenceStatus.PENDING.value,
     )
     ticket_env.references.append(reference_idx)
     inserted: list[int] = []

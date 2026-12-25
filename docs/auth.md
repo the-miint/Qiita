@@ -335,6 +335,7 @@ The hierarchical claim is enforced by a unit test (`test_role_ceilings_are_hiera
 |---|---|
 | `require_human(p)` | 401 on Anonymous, 403 on ServiceAccount; returns `HumanUser` |
 | `require_service(p)` | 401 on Anonymous, 403 on HumanUser; returns `ServiceAccount` |
+| `require_authenticated(p)` | 401 on Anonymous, 403 on any other principal kind; returns `HumanUser \| ServiceAccount` |
 | `require_role_at_least(role)` | factory; 401 on Anonymous, 403 on insufficient role (always 403 for ServiceAccount because they don't fit the hierarchy) |
 | `require_scope(scope)` | factory; 401 on Anonymous, 403 if `scope` not in the principal's scope set. Works for both kinds. |
 | `check_scope(p, scope)` | the check that `require_scope` makes, called in a handler that learns the scope from the body or from the row that it acts on (the output-equivalence routes). |
