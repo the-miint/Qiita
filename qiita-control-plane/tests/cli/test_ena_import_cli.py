@@ -604,7 +604,7 @@ def test_post_connect_error_names_url_and_base_url_flag(monkeypatch, patch_async
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "https://q.example.test/api/v1/ena-import-batch" in err
+    assert f"https://q.example.test{URL_ENA_IMPORT_BATCH_PREFIX}" in err
     assert "--base-url" in err
 
 

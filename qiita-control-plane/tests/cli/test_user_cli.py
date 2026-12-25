@@ -14,6 +14,7 @@ import sys
 import types
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -38,6 +39,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
+    URL_RUN_FOLDER_INSPECT,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
     URL_SEQUENCED_SAMPLE_BY_IDX,
     URL_SEQUENCED_SAMPLE_FROM_RUN,
@@ -3810,7 +3812,7 @@ def test_submit_bcl_convert_surfaces_a_run_folder_rejection(
     assert reason in capsys.readouterr().err
     # Inspect is the only call: nothing was minted before the folder was known
     # to be usable.
-    assert [r["url"].split("/api/v1")[-1] for r in captured["requests"]] == ["/run-folder/inspect"]
+    assert [urlsplit(r["url"]).path for r in captured["requests"]] == [URL_RUN_FOLDER_INSPECT]
 
 
 def test__read_preflight_rows_round_trips_library_records(preflight_stub):
