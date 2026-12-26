@@ -237,13 +237,19 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
 def read_token(token_file: Path | None = None) -> str:
     """Read PAT from $QIITA_TOKEN env or from a token file (default ~/.qiita/token).
-    Empty or whitespace-only counts as unset, for both, as in `read_optional_token`.
-    Raises with a clear actionable message if neither is set."""
+    Empty or whitespace-only counts as unset, for both, and a token file that cannot
+    be read raises naming its path, as in `read_optional_token`. Raises with a clear
+    actionable message if neither is set."""
     env = os.environ.get(QIITA_TOKEN_ENV, "").strip()
     if env:
         return env
     path = token_file or TOKEN_FILE_DEFAULT
-    token = path.read_text().strip() if path.is_file() else ""
+    try:
+        token = path.read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the token file {path}: {exc}") from exc
     if token:
         return token
     raise RuntimeError(
