@@ -1,8 +1,7 @@
 """The pages' languages: choosing one per request, and translating into it.
 
 Catalogs are gettext `.po` files (`languages.catalog_file`), compiled to `.mo` by
-`compile_catalogs` (the Makefile's `build-control-plane` and
-`deploy/activate.sh`). en-US is the source language: its catalog lists every
+`compile_catalogs`. en-US is the source language: its catalog lists every
 string with no translation, and a string the es-MX catalog lacks renders in
 en-US, marked `lang="en"`.
 

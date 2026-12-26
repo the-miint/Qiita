@@ -5,8 +5,11 @@ the browser's CSRF value, in the `csrf_token` form field or the `X-Qiita-CSRF`
 header, compared in constant time. The value is the browser session's when the
 session cookie names a live session (`session.load_page_viewer`), otherwise the
 preferences cookie's (`preferences`); a browser with neither has none, so its post
-is refused. A refusal is the 403 page; a body that is not a form, or is over the
-form limits, is the 400 page. A method and path no route answers pass through to
+is refused. A refusal is the 403 page, except an anonymous Settings form whose
+value is not the cookie's although the cookie has one, which gets the form again
+with the cookie's value (`settings.render_form_again`; two pages loaded before the
+browser had the cookie). A body that is not a form, or is over the form limits, is
+the 400 page. A method and path no route answers pass through to
 the router's 404 or 405 page, since no handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
@@ -17,18 +20,20 @@ session's value, on every method (`auth.browser_session`), and a request with an
 
 import logging
 
+from qiita_common.page_paths import PAGE_SETTINGS
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..auth.browser_session import csrf_values_match
+from ..auth.browser_session import CSRF_HEADER, csrf_values_match
 from .errors import render_error_page
 from .forms import is_form, parse_form_body, read_bounded_body
-from .names import CSRF_FORM_FIELD, CSRF_HEADER
+from .names import CSRF_FORM_FIELD
 from .paths import is_page_path
 from .preferences import read_preferences
-from .session import load_page_viewer
+from .session import cached_viewer, load_page_viewer
+from .settings import render_form_again
 
 _log = logging.getLogger(__name__)
 
@@ -94,6 +99,14 @@ class CsrfMiddleware:
             await response(scope, receive, send)
             return
         if not csrf_values_match(expected, form.get(CSRF_FORM_FIELD)):
+            if (
+                request.url.path == PAGE_SETTINGS
+                and expected is not None
+                and cached_viewer(request).session is None
+            ):
+                response = await render_form_again(request)
+                await response(scope, receive, send)
+                return
             await self._refuse(request, scope, receive, send)
             return
         await self.app(scope, _replay(body, receive), send)

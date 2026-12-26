@@ -383,6 +383,25 @@ async def test_handle_read_signed_in_callers_keep_their_views_and_the_403(env):
     assert view.json()["view"] == StudyRecordView.PUBLIC
 
 
+async def test_a_study_deleted_between_reads_is_named_alike_on_both_paths(env, monkeypatch):
+    """The record read after the view was decided finds no study: the 404 names a
+    classic id the same way (as an integer) for an anonymous caller and for one with
+    `study:read`, however the caller wrote it."""
+    from qiita_control_plane.routes import study as study_routes
+
+    base = await _free_legacy_band(env["pool"], 1)
+    await env["study"](Tier.PUBLIC, idx=base)
+
+    async def gone(_pool, _study_idx):
+        return None
+
+    monkeypatch.setattr(study_routes, "fetch_study", gone)
+    for client in (env["anon"], env["wet"]):
+        resp = await client.get(URL_STUDY_BY_HANDLE.format(handle=f"0{base}"))
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == f"study {base} not found"
+
+
 @pytest_asyncio.fixture
 async def without_study_read(env):
     """Clients for a regular user's and a wet_lab_admin's tokens minted without

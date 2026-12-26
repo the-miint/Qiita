@@ -971,8 +971,7 @@ PATH_STUDY_BY_IDX = "/{study_idx}"
 # list rides in the body, which has no URL-line cap.
 PATH_STUDY_LOOKUP = "/lookup"
 # The public studies, for any caller including an anonymous one, paged by a study
-# handle cursor (GET). Its router declares it before PATH_STUDY_BY_IDX, which would
-# otherwise take "public" as a study_idx.
+# handle cursor (GET).
 PATH_STUDY_PUBLIC = "/public"
 # One study by its handle (QS<n>) or a classic study id, for any caller including an
 # anonymous one (GET).

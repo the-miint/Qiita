@@ -10,6 +10,8 @@
   var slack = Number(script.getAttribute("data-idle-slack-seconds")) * 1000;
   var lead = Number(script.getAttribute("data-idle-warning-lead-seconds")) * 1000;
   var csrfHeader = script.getAttribute("data-csrf-header");
+  var refreshHeader = script.getAttribute("data-refresh-header");
+  var whoamiUrl = script.getAttribute("data-whoami-url");
 
   var warning = document.getElementById("idle-warning");
   var expired = document.getElementById("idle-expired");
@@ -18,6 +20,7 @@
 
   var warnAt = 0;
   var expireAt = 0;
+  var checking = false;
 
   // `from` is when the server last recorded the session's use, at the latest.
   function schedule(from) {
@@ -32,24 +35,66 @@
     window.clearInterval(timer);
   }
 
+  function showWarning() {
+    if (!warning.hidden) return;
+    warning.hidden = false;
+    var button = form.querySelector("button");
+    if (button) button.focus();
+  }
+
+  function csrfValue() {
+    return form.querySelector("input[type=hidden]").value;
+  }
+
+  // At the limit, ask the server whether the session still lives before saying
+  // it ended: another tab of the same session may have kept it alive. The
+  // refresh header keeps this check from counting as activity. While the session
+  // lives, or the answer does not come, the warning stays and the check repeats
+  // after `slack`.
+  function checkSession() {
+    checking = true;
+    var headers = {};
+    headers[csrfHeader] = csrfValue();
+    headers[refreshHeader] = "1";
+    fetch(whoamiUrl, { headers: headers, credentials: "same-origin" })
+      .then(function (response) {
+        return response.ok ? response.json() : { kind: "anonymous" };
+      })
+      .then(function (body) {
+        if (body.kind === "human") {
+          expireAt = Date.now() + slack;
+          showWarning();
+        } else {
+          showExpired();
+        }
+      })
+      .catch(function () {
+        expireAt = Date.now() + slack;
+        showWarning();
+      })
+      .then(function () {
+        checking = false;
+      });
+  }
+
   function tick() {
     var now = Date.now();
+    if (checking) return;
     if (now >= expireAt) {
-      showExpired();
-    } else if (now >= warnAt && warning.hidden) {
-      warning.hidden = false;
-      var button = form.querySelector("button");
-      if (button) button.focus();
+      checkSession();
+    } else if (now >= warnAt) {
+      showWarning();
     }
   }
 
   // "Stay signed in" posts the form in the background, with the CSRF value in
-  // the header as well; the server answers 204 while the session lives.
+  // the header as well; the server answers 204 while the session lives and 401
+  // once it has ended. Without an answer, the session check decides.
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     var body = new URLSearchParams(new FormData(form));
     var headers = {};
-    headers[csrfHeader] = body.get(form.querySelector("input[type=hidden]").name);
+    headers[csrfHeader] = csrfValue();
     var sent = Date.now();
     fetch(form.action, {
       method: "POST",
@@ -65,7 +110,7 @@
         }
       })
       .catch(function () {
-        showExpired();
+        checkSession();
       });
   });
 

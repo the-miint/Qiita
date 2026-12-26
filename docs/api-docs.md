@@ -46,7 +46,7 @@ external-CDN references.
 The files ride along in the wheel like any other package data (hatchling
 packages everything under `src/qiita_control_plane/`), so there is
 **nothing to script at deploy time** — `make build` + restart picks them up
-exactly as it does `landing.css`.
+exactly as it does the pages' own assets under `static/pages/`.
 
 ## Vendored asset provenance & refreshing
 

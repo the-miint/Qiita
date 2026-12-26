@@ -90,7 +90,7 @@
   <span>{{ _("Need help?") }} <a href="mailto:{{ contact_email }}?subject=qiita-miint%20help" translate="no">{{ contact_email }}</a></span>
 </footer>
 {% if session_active %}
-<script src="{{ asset_url('pages/session.js') }}" data-idle-limit-seconds="{{ idle_limit_seconds }}" data-idle-slack-seconds="{{ idle_slack_seconds }}" data-idle-warning-lead-seconds="{{ idle_warning_lead_seconds }}" data-csrf-header="{{ csrf_header }}"></script>
+<script src="{{ asset_url('pages/session.js') }}" data-idle-limit-seconds="{{ idle_limit_seconds }}" data-idle-slack-seconds="{{ idle_slack_seconds }}" data-idle-warning-lead-seconds="{{ idle_warning_lead_seconds }}" data-csrf-header="{{ csrf_header }}" data-refresh-header="{{ refresh_header }}" data-whoami-url="{{ whoami_url }}"></script>
 {% endif %}
 {% block scripts %}{% endblock %}
 </body>

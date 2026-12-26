@@ -490,8 +490,8 @@ def _access_row_allows(
     default admits signed-in callers to a study's data only. Each gate answers
     `Anonymous` with its own 401 before it calls here; this refusal keeps a gate
     that forgets to from admitting it. What an anonymous caller may read is a
-    public study's own record, in its public view, through the two routes that
-    `study_record_view` names, and nothing reached through a study.
+    public study's own record, in its public view (`study_record_view`), and
+    nothing reached through a study.
     """
     if isinstance(caller, Anonymous):
         return False
@@ -532,9 +532,8 @@ def study_record_view(
     PUBLIC: no grant on a public-default study, which only that default
     admits the caller to. None: no grant on a study that is not public.
     `Anonymous` holds no role, ownership or grant: PUBLIC on a public-default
-    study, None otherwise. Only the study-record reads that answer anonymous
-    callers (`GET /study/public`, `GET /study/handle/{handle}`) reach this arm;
-    every gate on a study's data refuses `Anonymous` (`_access_row_allows`).
+    study, None otherwise. Every gate on a study's data refuses `Anonymous`
+    (`_access_row_allows`).
     """
     if isinstance(caller, Anonymous):
         return StudyRecordView.PUBLIC if row.default_tier is Tier.PUBLIC else None

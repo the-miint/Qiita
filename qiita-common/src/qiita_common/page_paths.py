@@ -6,9 +6,9 @@ decorator and by every link to the page. A path with a `{placeholder}` segment i
 filled with `str.format`. `PAGE_PATHS` lists every constant; a parity test fails
 on a constant missing from it.
 
-A later release puts portals in folders on the same host (`/emp/study/QS41`), so a
-portal's folder name must not be the first segment of a page path or of a path the
-control plane serves outside the pages. `RESERVED_PORTAL_FOLDER_NAMES` is that list.
+`RESERVED_PORTAL_FOLDER_NAMES` lists the first segment of every page path and of
+every path the control plane serves outside the pages: names a portal served from
+a folder on the same host (`/emp/study/QS41`) may not take.
 """
 
 from qiita_common.auth_constants import API_PREFIX

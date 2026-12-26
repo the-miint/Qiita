@@ -4,11 +4,13 @@ is stubbed (`as_viewer`) and the pages' in-process API calls are recorded
 the same paths with real tokens."""
 
 import re
+import time
 from http.cookies import SimpleCookie
 
 import pytest
 from fastapi.routing import APIRoute
 from qiita_common.api_paths import (
+    URL_AUTH_HANDOFF,
     URL_AUTH_LOGIN,
     URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_TOKEN_REVOKE_CURRENT,
@@ -31,21 +33,24 @@ from qiita_common.page_paths import (
 )
 from starlette.routing import Mount
 
+from qiita_control_plane.auth.browser_session import (
+    CSRF_HEADER,
+    REFRESH_HEADER,
+    SESSION_COOKIE_NAME,
+)
 from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
 from qiita_control_plane.pages.access import PageAccess
 from qiita_control_plane.pages.api_client import ApiAnswer
-from qiita_control_plane.pages.csrf import SAFE_METHODS, csrf_checked
+from qiita_control_plane.pages.csrf import SAFE_METHODS, CsrfMiddleware, csrf_checked
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
 from qiita_control_plane.pages.names import (
     CSRF_FORM_FIELD,
-    CSRF_HEADER,
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
     FIELD_LANGUAGE,
     FIELD_RETURN_TO,
     FIELD_SHOW_CLI_COMMANDS,
     PREFERENCES_COOKIE_NAME,
-    SESSION_COOKIE_NAME,
 )
 from qiita_control_plane.pages.preferences import (
     Preferences,
@@ -117,6 +122,93 @@ def test_sign_in_and_terms_locations_carry_the_return_path():
     assert terms_prompt_location("/ticket") == f"{PAGE_TERMS_ACCEPT}?next=/ticket"
 
 
+_LOGIN_SECRET = b"\x22" * 32
+_HANDOFF_JWT = "eyJSECRETJWT.payload.sig"
+
+
+@pytest.fixture
+def handoff_app(main_app, monkeypatch):
+    """The production app with the settings the handoff's cookie checks read, and
+    placeholders for the pool and verifier its dependencies fetch. The refusals
+    answer before the JWT is read or the database is reached."""
+    from .conftest import page_settings
+
+    monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
+    monkeypatch.setattr(main_app.state, "oidc_verifier", object(), raising=False)
+
+    main_app.state.settings = page_settings(
+        login_cookie_secret_key=_LOGIN_SECRET,
+        authrocket_loginrocket_url="https://test-realm.example/lr",
+        qiita_endpoint_url="https://test-qiita.example",
+        auth_handoff_freshness_seconds=60,
+    )
+    return main_app
+
+
+def _stale_login_cookie() -> str:
+    from qiita_control_plane.auth.handoff import (
+        LOGIN_NONCE_KEY,
+        LOGIN_RETURN_TO_KEY,
+        sign_login_cookie,
+    )
+
+    payload = {
+        "timestamp_ms": int(time.time() * 1000) - 5 * 60 * 1000,
+        LOGIN_NONCE_KEY: "n",
+        "cli": False,
+        LOGIN_RETURN_TO_KEY: "/study",
+    }
+    return sign_login_cookie(payload, _LOGIN_SECRET)
+
+
+@pytest.mark.parametrize("case", ["stale", "forged"])
+@pytest.mark.parametrize("with_prefs_csrf", [False, True])
+async def test_the_sign_in_problem_pages_never_carry_the_handoff_query(
+    handoff_app, case, with_prefs_csrf
+):
+    """The handoff's refusal pages render under the API path, whose query holds the
+    sign-in's JWT. A visitor with a CSRF value in the preferences cookie gets the
+    language switch form; its return field is the home page, not that URL."""
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME, LOGIN_NONCE_KEY
+
+    login_cookie = _stale_login_cookie()
+    if case == "forged":
+        login_cookie = login_cookie.split(".")[0] + ".AAAA"
+    async with client_for(handoff_app) as client:
+        if with_prefs_csrf:
+            client.cookies.set(
+                PREFERENCES_COOKIE_NAME,
+                preferences_cookie_value(Preferences(csrf_value=new_csrf_value())),
+            )
+        client.cookies.set(LOGIN_COOKIE_NAME, login_cookie)
+        response = await client.get(
+            URL_AUTH_HANDOFF, params={LOGIN_NONCE_KEY: "n", "token": _HANDOFF_JWT}
+        )
+    assert response.status_code == 401
+    assert "<h1>The sign-in" in response.text
+    assert _HANDOFF_JWT not in response.text
+    assert "auth/handoff?" not in response.text
+    has_switch = f'name="{FIELD_RETURN_TO}" value="{PAGE_HOME}"' in response.text
+    assert has_switch is with_prefs_csrf
+
+
+def test_a_page_path_with_dot_segments_is_not_a_return_path():
+    for value in (
+        "/foo/../api/v1/auth/whoami",
+        "/%2e%2e/api/v1/auth/whoami",
+        "/%2E%2E/api/v1/auth/whoami",
+        "/.//evil.example",
+        "/x/..//evil.example",
+        "/study/.",
+        "/study/%2e?x=1",
+        "/%252e%252e/api",
+    ):
+        assert safe_return_path(value) is None, value
+    # A dot inside a segment is not a dot segment.
+    assert safe_return_path("/study/QS1.json") == "/study/QS1.json"
+    assert safe_return_path("/study?q=..") == "/study?q=.."
+
+
 # ---------------------------------------------------------------------------
 # Access and gating
 # ---------------------------------------------------------------------------
@@ -186,30 +278,39 @@ def _filled(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "QS1", path)
 
 
-def test_every_unsafe_route_is_behind_a_csrf_rule(main_app):
-    """A non-GET route on a page path is checked by the pages' middleware; one under
-    the API takes the session cookie only with the CSRF header (the resolver). A
-    non-GET route anywhere else would be behind neither."""
-    unsafe = [
+def _unsafe_routes(app) -> list[tuple[str, str]]:
+    return [
         (method, route.path)
-        for route in main_app.routes
+        for route in app.routes
         if not isinstance(route, Mount)
         for method in route.methods - SAFE_METHODS
     ]
+
+
+def test_every_unsafe_route_is_behind_a_csrf_rule(main_app):
+    """A non-GET route on a page path is checked by the pages' middleware, which the
+    app installs; one under the API takes the session cookie only with the CSRF
+    header (the resolver). A non-GET route anywhere else would be behind neither.
+    The next test sends each checked route a request the middleware refuses."""
+    assert CsrfMiddleware in [middleware.cls for middleware in main_app.user_middleware]
+    unsafe = _unsafe_routes(main_app)
     assert unsafe
     for method, path in unsafe:
         assert csrf_checked(method, path) or path.startswith(f"{API_PREFIX}/"), (method, path)
 
 
 async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(main_app):
-    """Each non-GET page route, posted to without the value (no cookie, a cookie
-    without a value, a wrong value), answers the 403 page before its handler runs."""
+    """Each non-GET route on a page path, page router or not, posted to without the
+    value (no cookie, a cookie without a value, a wrong value), answers the 403 page
+    before its handler runs."""
     routes = [
+        (method, path) for method, path in _unsafe_routes(main_app) if csrf_checked(method, path)
+    ]
+    assert {
         (method, route.path)
         for route in _page_routes(main_app)
         for method in route.methods - SAFE_METHODS
-    ]
-    assert routes
+    } <= set(routes)
     prefs = preferences_cookie_value(Preferences(csrf_value=new_csrf_value()))
     async with client_for(main_app) as client:
         for method, path in routes:
@@ -220,7 +321,11 @@ async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(mai
                 data = {CSRF_FORM_FIELD: field} if field else {"other": "1"}
                 response = await client.request(method, _filled(path), data=data, headers=_FORM)
                 assert response.status_code == 403, (method, path, cookie, field)
-                assert "<h1>This form cannot be accepted</h1>" in response.text
+                if (method, path, cookie is None) == ("POST", PAGE_SETTINGS, False):
+                    # The anonymous Settings form again (`settings.render_form_again`).
+                    assert "Nothing was saved" in response.text
+                else:
+                    assert "<h1>This form cannot be accepted</h1>" in response.text
 
 
 async def test_a_session_form_must_carry_the_sessions_value_not_the_cookies(
@@ -244,6 +349,24 @@ async def test_a_session_form_must_carry_the_sessions_value_not_the_cookies(
     assert refused.status_code == 403
     assert by_field.status_code == 303
     assert by_header.status_code == 303
+
+
+@pytest.mark.parametrize("header_value", ["x" * 43, "", "c" * 42])
+async def test_a_wrong_csrf_header_is_refused_even_with_the_right_field(
+    main_app, as_viewer, api_stub, header_value
+):
+    """A present header decides alone: a wrong or empty one is the 403 page, though
+    the form field carries the session's value, and the handler does not run."""
+    as_viewer(stub_session(accepted=True))
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_DENSITY: "compact"},
+            headers={CSRF_HEADER: header_value},
+        )
+    assert response.status_code == 403
+    assert "<h1>This form cannot be accepted</h1>" in response.text
+    assert api_stub.calls == []
 
 
 async def test_a_wrong_method_on_a_page_still_answers_405(main_app):
@@ -276,6 +399,7 @@ async def test_a_session_page_carries_the_sign_out_form_and_the_idle_limit(main_
     assert (
         f'data-idle-limit-seconds="{idle}" data-idle-slack-seconds="{slack}"'
         f' data-idle-warning-lead-seconds="{lead}" data-csrf-header="{CSRF_HEADER}"'
+        f' data-refresh-header="{REFRESH_HEADER}" data-whoami-url="{URL_AUTH_WHOAMI}"'
     ) in body
     assert 'id="idle-warning"' in body and f'action="{PAGE_STAY_SIGNED_IN}"' in body
 
@@ -289,7 +413,13 @@ def test_the_idle_warning_comes_at_least_20_seconds_before_the_server_refuses():
 
 def test_the_idle_script_takes_its_limits_from_the_page():
     script = (STATIC_DIR / "pages" / "session.js").read_text()
-    for name in ("data-idle-limit-seconds", "data-idle-slack-seconds", "data-idle-warning-lead"):
+    for name in (
+        "data-idle-limit-seconds",
+        "data-idle-slack-seconds",
+        "data-idle-warning-lead",
+        "data-refresh-header",
+        "data-whoami-url",
+    ):
         assert name in script
     assert "1800" not in script and "30 *" not in script
 
@@ -372,6 +502,56 @@ async def test_sign_out_revokes_the_sessions_token_and_clears_both_cookies(
             "json": None,
         }
     ]
+
+
+@pytest.fixture
+def profile_read_raises(main_app, monkeypatch, api_stub):
+    """A live accepted session from the cookie, whose in-process `GET /user/me`
+    raises (a stored row the response model rejects, say); every other in-process
+    call goes to `api_stub`."""
+    from qiita_common.auth_constants import TokenOrigin
+
+    from qiita_control_plane.auth.token import VerifiedToken
+    from qiita_control_plane.pages import session as session_module
+
+    async def verify(pool, plaintext, *, record_use):
+        return VerifiedToken(
+            principal_idx=2,
+            token_idx=1,
+            scopes=frozenset(),
+            origin=TokenOrigin.BROWSER,
+            csrf_value=SESSION_CSRF,
+        )
+
+    async def accepted(*_args, **_kwargs):
+        return TermsAcceptanceState.ACCEPTED
+
+    async def call(request, method, url, **kwargs):
+        if (method, url) == ("GET", URL_USER_ME):
+            raise ValueError("1 validation error for UserResponse")
+        return await api_stub(request, method, url, **kwargs)
+
+    monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
+    monkeypatch.setattr(session_module, "verify_session_token", verify)
+    monkeypatch.setattr(session_module, "terms_acceptance_state", accepted)
+    monkeypatch.setattr(session_module, "load_app_terms", lambda _app: None)
+    monkeypatch.setattr(session_module, "call_api", call)
+    return api_stub
+
+
+async def test_a_profile_read_that_raises_leaves_a_session_that_can_sign_out(
+    main_app, profile_read_raises, caplog
+):
+    profile_read_raises.answers[("POST", URL_AUTH_TOKEN_REVOKE_CURRENT)] = ApiAnswer(204, None)
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        page = await client.get(PAGE_SETTINGS)
+        response = await client.post(PAGE_LOGOUT, data={CSRF_FORM_FIELD: SESSION_CSRF})
+    assert page.status_code == 200
+    assert f'action="{PAGE_LOGOUT}"' in page.text
+    assert "profile read for a page raised" in caplog.text
+    _assert_signed_out(response)
+    assert [call["url"] for call in profile_read_raises.calls] == [URL_AUTH_TOKEN_REVOKE_CURRENT]
 
 
 async def test_sign_out_without_a_session_still_clears_the_cookies(main_app, api_stub):
@@ -536,6 +716,32 @@ async def test_accepting_records_the_shown_version_merges_preferences_and_goes_o
         "params": None,
         "json": {"ui_language": "es-MX"},
     }
+
+
+async def test_re_accepting_after_a_terms_change_leaves_the_profile_alone(
+    main_app, as_viewer, api_stub
+):
+    """An empty profile field may be a choice ("Match my browser", "Default") once the
+    user has accepted before; only a first acceptance fills it from the cookie."""
+    as_viewer(stub_session(accepted=False, accepted_earlier_terms=True))
+    api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
+        200, {"ui_language": "", "ui_color_scheme": "", "ui_density": ""}
+    )
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark")
+        response = await client.post(
+            PAGE_TERMS_ACCEPT,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                "version": "2027-01-01",
+                "next": "/settings",
+                "confirm_abs": "yes",
+            },
+        )
+    assert (response.status_code, response.headers["location"]) == (303, "/settings")
+    assert [(call["method"], call["url"]) for call in api_stub.calls] == [
+        ("POST", URL_TERMS_ACCEPTANCE)
+    ]
 
 
 @pytest.mark.parametrize("next_value", ["//evil.example", "https://evil.example/", ""])

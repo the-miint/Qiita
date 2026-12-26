@@ -19,6 +19,7 @@ from qiita_common.api_paths import (
     URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
     URL_AUTH_WHOAMI,
 )
 from qiita_common.auth_constants import (
@@ -33,6 +34,7 @@ from qiita_common.page_paths import PAGE_TERMS_ACCEPT
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.sessions import mint_token_of_origin
 
 pytestmark = pytest.mark.db
 
@@ -583,7 +585,7 @@ async def test_post_pat_writes_audit_event(auth_client, postgres_pool, jwks_harn
 
 
 async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jwks_harness):
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
 
     pidx = await _seed_user(
         postgres_pool,
@@ -599,13 +601,9 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
         scopes=[Scope.SELF_TOKEN],
         origin=TokenOrigin.CLI,
     )
-    _, browser_token_idx = await mint_api_token(
-        postgres_pool,
-        principal_idx=pidx,
-        label="a-browser",
-        scopes=[],
-        origin=TokenOrigin.BROWSER,
-    )
+    browser_token_idx = (
+        await mint_browser_token(postgres_pool, principal_idx=pidx, label="a-browser", scopes=[])
+    ).token_idx
 
     resp = await auth_client.get(
         URL_AUTH_TOKEN,
@@ -986,9 +984,9 @@ async def test_handoff_browser_flow_sets_a_session_cookie_and_redirects(
     handoff mints a browser session token, sets it in the session cookie, clears
     the login cookie and redirects. A first sign-in has not accepted the terms, so
     the redirect is to the prompt. No token is shown."""
+    from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
     from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
     from qiita_control_plane.main import app
-    from qiita_control_plane.pages.names import SESSION_COOKIE_NAME
 
     saved_verifier = app.state.oidc_verifier
     app.state.oidc_verifier = _lr_verifier(jwks_harness)
@@ -2022,14 +2020,14 @@ async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
     )
     active = {}
     for origin in TokenOrigin:
-        _, active[origin] = await mint_api_token(
+        _, active[origin] = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[origin],
             label=f"a-{origin}",
             scopes=[],
             origin=origin,
         )
-        _, pre = await mint_api_token(
+        _, pre = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[origin],
             label=f"p-{origin}",
@@ -2129,7 +2127,7 @@ async def test_self_revoke_all_cli_revokes_the_calling_token_too(auth_client, po
 
 
 async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_pool):
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
 
     pidx = await _seed_user(postgres_pool, email="self-revoke-noscope@example.com")
     _track(auth_client, pidx)
@@ -2140,9 +2138,9 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
         scopes=[Scope.SELF_PROFILE],
         origin=TokenOrigin.CLI,
     )
-    _, browser_idx = await mint_api_token(
-        postgres_pool, principal_idx=pidx, label="b", scopes=[], origin=TokenOrigin.BROWSER
-    )
+    browser_idx = (
+        await mint_browser_token(postgres_pool, principal_idx=pidx, label="b", scopes=[])
+    ).token_idx
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
         params={"origin": TokenOrigin.BROWSER},
@@ -2152,3 +2150,30 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
     assert browser_idx in await _active_token_idxs(postgres_pool, pidx)
     anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"origin": TokenOrigin.BROWSER})
     assert anon.status_code == 401
+
+
+async def test_revoke_current_refuses_a_jwt_caller_with_400(
+    auth_client, postgres_pool, jwks_harness
+):
+    """A request authenticated by a JWT has no token row to revoke."""
+    pidx = await _seed_user(
+        postgres_pool,
+        email="revoke-current-jwt@example.com",
+        issuer=jwks_harness.issuer,
+        subject="revoke-current-jwt",
+    )
+    _track(auth_client, pidx)
+    jwt = jwks_harness.sign(
+        _claims(jwks_harness, sub="revoke-current-jwt", email="revoke-current-jwt@example.com")
+    )
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_CURRENT, headers={"Authorization": f"Bearer {jwt}"}
+    )
+    assert resp.status_code == 400, resp.text
+    assert "not authenticated by an API token" in resp.json()["detail"]
+    revokes = await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.auth_event WHERE principal_idx = $1 AND event_type = $2",
+        pidx,
+        AuthEventType.TOKEN_REVOKE,
+    )
+    assert revokes == 0

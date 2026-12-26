@@ -394,10 +394,8 @@ AUDIT_QUERY_DEFAULT_LIMIT = 100
 AUDIT_QUERY_MAX_LIMIT = 1000
 
 
-# Coalesces repeated last_used_at writes on api_token: within this window the
-# UPDATE is skipped to avoid hot-row contention on a frequently-validated token.
-# Bound into SQL as an `interval` parameter, and rendered into the pages' idle
-# warning, which counts it as how far the server's idle clock can trail.
+# The window within which a repeated `api_token.last_used_at` write for the same
+# token is skipped (the control plane's `auth.token.record_token_use`).
 LAST_USED_AT_COALESCE_INTERVAL = timedelta(minutes=1)
 
 

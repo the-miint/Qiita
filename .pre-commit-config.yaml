@@ -8,7 +8,7 @@ repos:
       #  - Swagger UI / ReDoc docs assets (see docs/api-docs.md). Minified, so a
       #    whitespace fixer would corrupt them, and large by nature (the 500 KB
       #    cap catches accidental blobs, not deliberate bundles).
-      #    landing.css / landing.js in the same dir are NOT exempt.
+      #    landing.js and pages/ in the same dir are NOT exempt.
       #  - The Twist adapter FASTA the lima image bakes in. Its md5 is pinned
       #    into the read-mask identity hash (`_LIMA_ADAPTER_SET_MD5`), and
       #    end-of-file-fixer WOULD append the trailing newline PacBio's published

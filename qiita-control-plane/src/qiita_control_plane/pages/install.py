@@ -8,7 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import landing, settings, sign_out, terms
 from .csrf import CsrfMiddleware
 from .errors import ValidationErrorHandler, handle_http_exception, validation_error_handler
-from .rendering import startup_static_hash
+from .rendering import load_page_templates, startup_static_hash
 from .security import PageHeadersMiddleware
 
 PAGE_ROUTERS = (
@@ -26,6 +26,7 @@ def install_pages(app: FastAPI, *, api_validation_handler: ValidationErrorHandle
     path (FastAPI's default when None)."""
     # Taken now, so every page of this process names the same asset version.
     startup_static_hash()
+    load_page_templates()
     for router in PAGE_ROUTERS:
         app.include_router(router)
     # Added first, so it runs inside the headers middleware: its refusal pages get

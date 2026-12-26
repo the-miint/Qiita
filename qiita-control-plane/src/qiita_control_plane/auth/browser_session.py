@@ -23,8 +23,18 @@ import asyncpg
 from qiita_common.auth_constants import TokenOrigin
 from starlette.requests import HTTPConnection
 
-from ..pages.names import REFRESH_HEADER, SESSION_COOKIE_NAME
 from .token import VerifiedToken, verify_api_token
+
+# Holds a signed-in browser's opaque session token.
+SESSION_COOKIE_NAME = "__Host-qiita_session"
+
+# The header a page script sends its CSRF value in on a request it makes itself,
+# and that a cookie-authenticated `/api/v1` request must carry.
+CSRF_HEADER = "X-Qiita-CSRF"
+
+# The header a page script sets on a background refresh, so the request is not
+# counted as the user's activity.
+REFRESH_HEADER = "X-Qiita-Refresh"
 
 
 def csrf_values_match(expected: str | None, submitted: object) -> bool:
@@ -48,11 +58,8 @@ async def verify_session_token(
     pool: asyncpg.Pool, plaintext: str, *, record_use: bool
 ) -> VerifiedToken | None:
     """The live browser token the session cookie names, or None: an unknown,
-    revoked, expired or idle token, a token of another origin, or one without a CSRF
-    value."""
-    verified = await verify_api_token(
+    revoked, expired or idle token, or a token of another origin. A browser token's
+    `csrf_value` is set (`api_token_csrf_value_browser_only_check`)."""
+    return await verify_api_token(
         pool, plaintext, origin=TokenOrigin.BROWSER, record_use=record_use
     )
-    if verified is None or verified.csrf_value is None:
-        return None
-    return verified

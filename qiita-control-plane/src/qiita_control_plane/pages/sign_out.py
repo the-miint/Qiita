@@ -6,9 +6,11 @@
   - `POST /settings/sign-out-all-browsers`, after the confirmation page its GET
     shows, revokes every browser token of the user's
     (`POST /auth/token/revoke-all?origin=browser`) and answers as `/logout`.
-  - `POST /stay-signed-in` makes an in-process `whoami` with the session's token
-    and writes nothing itself: that verified call records the token's use, which
-    moves the idle clock (`auth.token.BROWSER_SESSION_IDLE_LIMIT`). The idle
+  - `POST /stay-signed-in` writes nothing itself. The CSRF check before it
+    verifies the session cookie (`pages.session.load_page_viewer`), and that verify
+    records the token's use, which moves the idle clock
+    (`auth.token.BROWSER_SESSION_IDLE_LIMIT`). The handler makes an in-process
+    `whoami` with the session's token to answer whether the session lives. The idle
     warning (`static/pages/session.js`) posts it with the CSRF header and gets 204
     while the session lives, 401 once it has ended; a plain form post goes back to
     its return page.
@@ -32,11 +34,12 @@ from qiita_common.page_paths import (
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from ..auth.browser_session import CSRF_HEADER
 from .access import PageAccess
 from .api_client import ApiAnswer, call_api
 from .forms import is_form, read_page_form
 from .locations import sign_in_location
-from .names import CSRF_HEADER, FIELD_RETURN_TO
+from .names import FIELD_RETURN_TO
 from .rendering import render_page
 from .return_path import safe_return_path
 from .routing import page_router
@@ -111,7 +114,7 @@ async def stay_signed_in(request: Request) -> Response:
     alive = False
     if session is not None:
         answer = await call_api(request, "GET", URL_AUTH_WHOAMI, token=session.token)
-        alive = answer.ok and isinstance(answer.body, dict) and answer.body.get("kind") == "human"
+        alive = answer.ok
     if from_script:
         return Response(status_code=204 if alive else 401)
     return_path = None

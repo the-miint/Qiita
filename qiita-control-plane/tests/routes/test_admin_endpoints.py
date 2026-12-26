@@ -28,6 +28,7 @@ from qiita_common.auth_constants import (
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+from qiita_control_plane.testing.sessions import mint_token_of_origin
 
 pytestmark = pytest.mark.db
 
@@ -409,7 +410,6 @@ async def _mint_one_of_each_origin(
     sites give it to: `cli` and `browser` on the user `user_idx`, `service` on a
     fresh service account. Returns the token_idxs and the holders, keyed by
     origin."""
-    from qiita_control_plane.auth.token import mint_api_token
 
     service_account = await seed_service_principal(
         postgres_pool, prefix="each-origin-svc", suffix=str(user_idx)
@@ -422,7 +422,7 @@ async def _mint_one_of_each_origin(
     }
     tokens = {}
     for origin in TokenOrigin:
-        _, tokens[origin] = await mint_api_token(
+        _, tokens[origin] = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[origin],
             label=f"each-{origin}",
@@ -977,7 +977,7 @@ async def test_revoke_all_tokens_unknown_principal_404(admin_client, postgres_po
 
 
 async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_client, postgres_pool):
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
 
     admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
     target = await _seed_human(postgres_pool, email="bulk-revoke@example.com")
@@ -986,9 +986,9 @@ async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_clie
     _, t1 = await mint_api_token(
         postgres_pool, principal_idx=target, label="a", scopes=[], origin=TokenOrigin.CLI
     )
-    _, t2 = await mint_api_token(
-        postgres_pool, principal_idx=target, label="b", scopes=[], origin=TokenOrigin.BROWSER
-    )
+    t2 = (
+        await mint_browser_token(postgres_pool, principal_idx=target, label="b", scopes=[])
+    ).token_idx
     # One pre-revoked token: counted without `?origin=`.
     _, t3 = await mint_api_token(
         postgres_pool, principal_idx=target, label="pre", scopes=[], origin=TokenOrigin.CLI
@@ -1035,7 +1035,6 @@ async def test_revoke_tokens_with_origin_revokes_only_that_origin(
     request goes to both the user (holding `cli` and `browser` tokens) and the
     service account (holding `service` ones); the one that holds no token of
     `origin` keeps every token."""
-    from qiita_control_plane.auth.token import mint_api_token
 
     admin_token, admin_idx = await _admin_token(postgres_pool, admin_client)
     user = await _seed_human(postgres_pool, email=f"origin-revoke-{origin}@example.com")
@@ -1044,7 +1043,7 @@ async def test_revoke_tokens_with_origin_revokes_only_that_origin(
     # One earlier-revoked token of every origin, on its holder, so the user's
     # count over every origin (2) differs from its count over one (1).
     for pre_origin in TokenOrigin:
-        _, pre = await mint_api_token(
+        _, pre = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[pre_origin],
             label=f"pre-{pre_origin}",
@@ -1183,18 +1182,16 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
     audit write: the revocation runs and revokes the token, and afterwards the
     token is active and no `token_revoke` event for it remains."""
     from qiita_control_plane.auth import system_role
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_browser_token
 
     admin_token, _ = await _admin_token(postgres_pool, admin_client)
     target = await _seed_human(postgres_pool, email="rollback-role@example.com")
     _track(admin_client, target)
-    _, browser_token = await mint_api_token(
-        postgres_pool,
-        principal_idx=target,
-        label="rollback-role-browser",
-        scopes=[],
-        origin=TokenOrigin.BROWSER,
-    )
+    browser_token = (
+        await mint_browser_token(
+            postgres_pool, principal_idx=target, label="rollback-role-browser", scopes=[]
+        )
+    ).token_idx
 
     revoked_in_transaction: list[int] = []
     revoke = system_role.revoke_browser_tokens_on_role_change

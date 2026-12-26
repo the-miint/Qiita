@@ -11,7 +11,9 @@ the cookie fills the profile's empty settings when the user accepts the terms
 
 The pages' CSRF check (`pages.csrf`) has passed before the POST runs: an anonymous
 form echoes the cookie's random value, which every page sets when it has none
-(`rendering.render_page`); a session's form echoes the session's. The POST saves
+(`rendering.render_page`); a session's form echoes the session's. An anonymous
+form refused with a value other than the cookie's gets the form again
+(`render_form_again`). The POST saves
 the choices and redirects: back to Settings with a "saved" notice, or, for the
 header's language switch, to the page it was sent from.
 
@@ -35,7 +37,7 @@ from ..languages import INTERFACE_LANGUAGES
 from .access import PageAccess
 from .api_client import call_api
 from .forms import read_page_form
-from .i18n import page_text
+from .i18n import page_language, page_text, resolve_page_language
 from .names import (
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
@@ -54,7 +56,7 @@ from .preferences import (
 from .rendering import language_flag, language_name, render_page
 from .return_path import safe_return_path
 from .routing import page_router
-from .session import PageViewer, cached_viewer
+from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer
 
 router = page_router(PageAccess.PUBLIC)
 
@@ -64,8 +66,8 @@ SAVED_LOCATION = f"{PAGE_SETTINGS}?{SAVED_QUERY}=true"
 
 # The Settings form sends up to six fields (`csrf_token`, language, color scheme,
 # density, and the CLI-command toggle's hidden "false" and checked "true"), the
-# language switch three (`csrf_token`, language, return path); the limit leaves
-# room for a field a later release adds before the page changes.
+# language switch three (`csrf_token`, language, return path); a post with more
+# than this many is refused.
 _MAX_FORM_FIELDS = 10
 
 # The CLI-command toggle sends a hidden "false" and, when checked, a "true" after
@@ -192,6 +194,24 @@ async def _render(
         },
         status_code=status_code,
     )
+
+
+async def render_form_again(request: Request) -> HTMLResponse:
+    """The Settings form again, status 403, for an anonymous post the CSRF check
+    refused although the browser's cookie has a value (`pages.csrf`): two pages
+    loaded before the browser had the cookie each minted a value, and the cookie
+    kept the other page's. Nothing is saved; the form carries the cookie's value,
+    so submitting it again succeeds."""
+    with page_language(resolve_page_language(request)):
+        return await _render(
+            request,
+            ANONYMOUS_VIEWER,
+            message=page_text(
+                "Nothing was saved, because the form was out of date. Choose your settings"
+                " again and save."
+            ),
+            status_code=403,
+        )
 
 
 @router.get(PAGE_SETTINGS, response_class=HTMLResponse)

@@ -8,9 +8,11 @@
     accepts the version shown. Its language follows the preferences cookie, then
     the browser (the profile's setting applies only once they have accepted).
   - `POST /terms/accept` records the acceptance through `POST /api/v1/terms/acceptance`
-    with the version the form showed, fills the profile's still empty language,
-    color scheme and density from the preferences cookie, and goes on to `next`
-    (checked as a path on this host) or `/`.
+    with the version the form showed and goes on to `next` (checked as a path on
+    this host) or `/`. At a user's first acceptance it also fills the profile's
+    still empty language, color scheme and density from the preferences cookie; a
+    re-acceptance after the terms change leaves the profile alone, since an empty
+    field may then be a choice to follow the browser or the default.
 
 While the terms are unavailable the API answers 503, and each page says so with the
 server's reason, which names `CONTACT_EMAIL`.
@@ -169,7 +171,8 @@ async def accept_terms(request: Request) -> Response:
             message=answer.error_message(),
             status_code=answer.status_code,
         )
-    await merge_preferences_into_profile(request, session, read_preferences(request))
+    if not session.accepted_earlier_terms:
+        await merge_preferences_into_profile(request, session, read_preferences(request))
     return RedirectResponse(checked_next or PAGE_HOME, status_code=303)
 
 
@@ -193,7 +196,8 @@ def profile_fill(profile: dict[str, Any], cookie: Preferences) -> dict[str, str]
 async def merge_preferences_into_profile(
     request: Request, session: BrowserSession, cookie: Preferences
 ) -> None:
-    """At acceptance, copy the anonymous choices into the profile where it has none.
+    """At a first acceptance, copy the anonymous choices into the profile where it
+    has none.
     The acceptance stands if this fails; it is logged and the profile keeps its
     values."""
     if cookie == Preferences(csrf_value=cookie.csrf_value):

@@ -91,6 +91,7 @@ def stub_session(
     accepted: bool = True,
     profile: dict[str, object] | None = None,
     terms: TermsAcceptanceState | None = None,
+    accepted_earlier_terms: bool = False,
 ) -> PageViewer:
     """A viewer with a browser session, for page tests without a database."""
     state = terms or (
@@ -102,6 +103,7 @@ def stub_session(
         principal_idx=2,
         csrf_value=SESSION_CSRF,
         terms=state,
+        accepted_earlier_terms=accepted_earlier_terms,
     )
     if state is TermsAcceptanceState.ACCEPTED and profile is None:
         profile = {

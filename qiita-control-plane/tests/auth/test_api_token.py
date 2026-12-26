@@ -100,3 +100,18 @@ def test_module_exports():
     assert callable(verify_api_token)
     assert callable(record_token_use)
     assert VerifiedToken is not None
+
+
+async def test_mint_api_token_refuses_a_browser_token():
+    """A browser token is minted only by `mint_browser_token` (its CSRF value and
+    the session lifetime); the refusal comes before any database call."""
+    from qiita_control_plane.auth.token import mint_api_token
+
+    with pytest.raises(ValueError, match="mint_browser_token"):
+        await mint_api_token(
+            object(),  # type: ignore[arg-type]
+            principal_idx=1,
+            label="x",
+            scopes=[Scope.SELF_TOKEN],
+            origin=TokenOrigin.BROWSER,
+        )

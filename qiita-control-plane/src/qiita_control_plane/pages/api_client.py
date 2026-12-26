@@ -14,10 +14,11 @@ from typing import Any
 
 import httpx
 from markupsafe import Markup
+from qiita_common.auth_constants import BEARER_PREFIX
 from starlette.requests import Request
 
+from ..auth.browser_session import REFRESH_HEADER
 from .i18n import page_text
-from .names import REFRESH_HEADER
 
 # The host name in-process requests carry; nothing resolves it.
 IN_PROCESS_BASE_URL = "http://qiita-in-process"
@@ -69,7 +70,7 @@ async def call_api(
     json: Any = None,
 ) -> ApiAnswer:
     """Call an `/api/v1` route through this app, as the bearer of `token`."""
-    headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+    headers = {"Authorization": f"{BEARER_PREFIX}{token}"} if token is not None else {}
     if REFRESH_HEADER in request.headers:
         headers[REFRESH_HEADER] = request.headers[REFRESH_HEADER]
     transport = httpx.ASGITransport(app=request.app, raise_app_exceptions=True)

@@ -20,11 +20,13 @@ from typing import assert_never
 from babel import Locale
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, Template
 from qiita_common import page_paths
+from qiita_common.api_paths import URL_AUTH_WHOAMI
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
+from ..auth.browser_session import CSRF_HEADER, REFRESH_HEADER
 from ..auth.token import BROWSER_SESSION_IDLE_LIMIT
 from ..config import Settings
 from ..deps import get_settings
@@ -32,7 +34,7 @@ from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
 from .i18n import current_translations, install_page_gettext
 from .locations import sign_in_location, terms_prompt_location
-from .names import CSRF_FORM_FIELD, CSRF_HEADER, FIELD_LANGUAGE, FIELD_RETURN_TO
+from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
 from .preferences import (
     Preferences,
     parse_color_scheme,
@@ -75,9 +77,15 @@ def _autoescape(template_name: str | None) -> bool:
     return True
 
 
-def build_environment() -> Environment:
+def build_environment(templates_dir: Path = TEMPLATES_DIR) -> Environment:
+    """The pages' environment. `auto_reload=False`: a template, once loaded, is not
+    read from disk again. A deploy writes the new templates into the installed tree
+    before the restart (`deploy/activate.sh`), and the running process must keep
+    rendering the templates its code was written for (`load_page_templates` loads
+    every one at startup)."""
     environment = Environment(
-        loader=FileSystemLoader(str(TEMPLATES_DIR)),
+        loader=FileSystemLoader(str(templates_dir)),
+        auto_reload=False,
         autoescape=_autoescape,
         undefined=StrictUndefined,
         extensions=["jinja2.ext.i18n"],
@@ -89,6 +97,17 @@ def build_environment() -> Environment:
 
 
 PAGE_ENVIRONMENT = build_environment()
+
+
+def load_page_templates(environment: Environment = PAGE_ENVIRONMENT) -> None:
+    """Load and compile every page template, so a template that does not parse fails
+    the boot, and every later render uses the template read here."""
+    names = environment.list_templates()
+    if not names:
+        raise RuntimeError(f"no page templates in {environment.loader!r}")
+    for name in names:
+        environment.get_template(name)
+
 
 try:
     _PACKAGE_VERSION = version("qiita-control-plane")
@@ -199,21 +218,28 @@ def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
     )
 
 
-def _session_context(request: Request, viewer: PageViewer) -> dict[str, object]:
+def page_return_path(request: Request) -> str | None:
+    """The request's path and query when a page answers it (`safe_return_path`),
+    else None. Every value a page carries from its own URL (the sign-in and terms
+    links, the forms' return field) comes from here: a page rendered under the API
+    (the sign-in handoff's) has a query, the sign-in's token included, that must
+    not be copied into the page."""
+    return safe_return_path(request_page_path(request))
+
+
+def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, object]:
     """What the header and the idle warning need: the sign-in link without a
     session; with one, the sign-out form, the terms prompt link before acceptance,
     and the idle limit for `session.js`, from the constants the server enforces."""
     session = viewer.session
-    # Only a page path is carried: a page rendered under the API (the sign-in
-    # handoff's) has a query, the sign-in's token included, that must not be copied
-    # into a link.
-    return_to = safe_return_path(request_page_path(request))
     return {
         "session_active": session is not None,
         "signed_in": viewer.signed_in,
         "sign_in_href": sign_in_location(return_to),
         "terms_prompt_href": terms_prompt_location(return_to),
         "csrf_header": CSRF_HEADER,
+        "refresh_header": REFRESH_HEADER,
+        "whoami_url": URL_AUTH_WHOAMI,
         "idle_limit_seconds": int(BROWSER_SESSION_IDLE_LIMIT.total_seconds()),
         "idle_slack_seconds": int(LAST_USED_AT_COALESCE_INTERVAL.total_seconds()),
         "idle_warning_lead_seconds": int(IDLE_WARNING_LEAD.total_seconds()),
@@ -225,8 +251,9 @@ def _base_context(
 ) -> dict[str, object]:
     language = current_translations().language
     logo, logo_dark_device = logo_sources(preferences.color_scheme)
+    return_to = page_return_path(request)
     return {
-        **_session_context(request, viewer),
+        **_session_context(viewer, return_to),
         "page_lang": language.value,
         "page_language": language,
         "scheme": scheme_attribute(preferences.color_scheme),
@@ -248,7 +275,7 @@ def _base_context(
         "csrf_value": preferences.csrf_value,
         "field_language": FIELD_LANGUAGE,
         "field_return_to": FIELD_RETURN_TO,
-        "return_to": request_page_path(request),
+        "return_to": return_to or page_paths.PAGE_HOME,
         "language_switch": [
             (option, language_name(option), language_flag(option)) for option in INTERFACE_LANGUAGES
         ],

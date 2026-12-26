@@ -11,6 +11,7 @@ _MAX_RETURN_PATH_LENGTH = 2048
 # How many times a return path is percent-decoded and checked again, for a path
 # encoded more than once.
 _DECODE_ROUNDS = 3
+_DOT_SEGMENTS = frozenset({".", ".."})
 
 
 def safe_return_path(value: object) -> str | None:
@@ -18,8 +19,9 @@ def safe_return_path(value: object) -> str | None:
 
     Refused: anything not starting with one `/` (an absolute URL, `//host`), a
     backslash or control character anywhere (the WHATWG URL parser reads `\\` as
-    `/` in an http(s) URL, so `/\\host` is `//host`), and the same forms
-    percent-encoded (`/%2F%2Fhost`, `/%5Chost`)."""
+    `/` in an http(s) URL, so `/\\host` is `//host`), a `.` or `..` path segment
+    (RFC 3986 dot-segment removal resolves `/x/../api` to `/api`), and the same
+    forms percent-encoded (`/%2F%2Fhost`, `/%5Chost`, `/%2e%2e/api`)."""
     if not isinstance(value, str) or len(value) > _MAX_RETURN_PATH_LENGTH:
         return None
     decoded = value
@@ -29,6 +31,7 @@ def safe_return_path(value: object) -> str | None:
             or decoded.startswith("//")
             or "\\" in decoded
             or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
+            or _DOT_SEGMENTS.intersection(urlsplit(decoded).path.split("/"))
         ):
             return None
         decoded = unquote(decoded)

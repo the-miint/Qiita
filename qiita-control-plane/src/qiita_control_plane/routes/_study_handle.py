@@ -52,12 +52,13 @@ async def resolve_study_handle(
 
 async def require_readable_study_by_handle(
     conn: asyncpg.Pool | asyncpg.Connection, caller: Principal, handle: str
-) -> tuple[int, StudyRecordView]:
-    """The idx of the study that `handle` names and the view of its record that a
-    signed-in `caller` reads, or the refusal `GET /study/{idx}` answers, naming the
-    study as the caller did: 401 for Anonymous, 403 without `study:read`, 422 for a
-    value of neither form, 404 when no study answers to it (an integer at or above
-    the ceiling included), 403 for a study the caller has no view of."""
+) -> tuple[int, StudyRecordView, int | str]:
+    """The idx of the study that `handle` names, the view of its record that a
+    signed-in `caller` reads, and the form a refusal names it by
+    (`resolve_study_handle`); or the refusal `GET /study/{idx}` answers, naming the
+    study that way: 401 for Anonymous, 403 without `study:read`, 422 for a value of
+    neither form, 404 when no study answers to it (an integer at or above the
+    ceiling included), 403 for a study the caller has no view of."""
     # Before the lookup, as GET /study/{idx} checks the scope before existence, so a
     # caller without it cannot tell a handle that exists from one that does not.
     check_scope(caller, Scope.STUDY_READ)
@@ -68,4 +69,4 @@ async def require_readable_study_by_handle(
             detail=resource_not_found_detail("study", named_as),
         )
     view = await require_readable_study(conn, caller, study_idx, named_as=named_as)
-    return study_idx, view
+    return study_idx, view, named_as

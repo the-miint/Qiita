@@ -182,11 +182,13 @@ chmod 0644 /opt/qiita/control-plane/build.env
 # environment, before any restart: the `.mo` files are not committed, and the
 # control plane is installed editable, so it reads them from its source tree.
 # `compile_catalogs` says which outcomes fail (its module docstring); a failure
-# aborts the deploy here (set -e). By then the rsync above has replaced the source
-# tree and, since INCOMING carries no `.mo`, removed the previous ones. The old
-# process keeps running on the code it imported and the catalogs it has already
-# loaded (`i18n.load_translations` loads a language on first use), but a page in
-# a language it has not loaded yet answers a bare 500 until a deploy succeeds.
+# aborts the deploy here (set -e). The rsyncs exclude `*.mo` (RSYNC_EXCLUDES), so
+# INCOMING carries no `.mo` and the rsync above has left the previous build's in
+# place beside the new `.po` files, until `compile_catalogs` removes and rewrites
+# them. The old process keeps running on the code it imported and the catalogs it
+# has already loaded (`i18n.load_translations` loads a language on first use); a
+# page in a language it has not loaded yet reads whichever `.mo` is on disk then,
+# and answers a bare 500 if a failed compile left none.
 ( cd /opt/qiita/control-plane && .venv/bin/python -m qiita_control_plane.pages.compile_catalogs )
 
 # Upsert YAML-authoritative action columns into qiita.action. Runs as

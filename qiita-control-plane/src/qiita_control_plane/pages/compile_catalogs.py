@@ -1,8 +1,7 @@
 """Compile the pages' gettext catalogs: `python -m qiita_control_plane.pages.compile_catalogs`.
 
-The Makefile's `build-control-plane` and `deploy/activate.sh` run it. It runs
-`pybabel compile` over `locale/` and then decides the exit status itself, because
-`pybabel compile`'s own does not match what the pages need (Babel 2.19.0):
+It runs `pybabel compile` over `locale/` and then decides the exit status itself,
+because `pybabel compile`'s own does not match what the pages need (Babel 2.19.0):
 
 - A translation that names a placeholder its message lacks makes `pybabel compile`
   exit 1, though it writes the `.mo`. The page renders that one string in en-US

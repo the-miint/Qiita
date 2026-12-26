@@ -90,7 +90,7 @@ async def test_mint_persists_to_db(postgres_pool, principal_idx):
     assert row["revoked_at"] is None
 
 
-@pytest.mark.parametrize("origin", list(TokenOrigin))
+@pytest.mark.parametrize("origin", [o for o in TokenOrigin if o is not TokenOrigin.BROWSER])
 async def test_mint_persists_origin(postgres_pool, principal_idx, origin):
     from qiita_control_plane.auth.token import mint_api_token
 
@@ -101,6 +101,23 @@ async def test_mint_persists_origin(postgres_pool, principal_idx, origin):
         "SELECT origin FROM qiita.api_token WHERE token_idx = $1", token_idx
     )
     assert stored == origin
+
+
+async def test_mint_browser_token_persists_origin_csrf_value_and_lifetime(
+    postgres_pool, principal_idx
+):
+    from qiita_control_plane.auth.token import BROWSER_SESSION_LIFETIME, mint_browser_token
+
+    minted = await mint_browser_token(
+        postgres_pool, principal_idx=principal_idx, label="b", scopes=[]
+    )
+    row = await postgres_pool.fetchrow(
+        "SELECT origin, csrf_value, expires_at - created_at AS lifetime"
+        " FROM qiita.api_token WHERE token_idx = $1",
+        minted.token_idx,
+    )
+    assert (row["origin"], row["csrf_value"]) == (TokenOrigin.BROWSER, minted.csrf_value)
+    assert abs(row["lifetime"] - BROWSER_SESSION_LIFETIME) < timedelta(minutes=1)
 
 
 async def test_mint_refuses_unknown_origin_before_writing(postgres_pool, principal_idx):

@@ -36,7 +36,8 @@ address.
 
 ## 0. Get the CLI and log in
 
-Qiita has no web interface. Everything below uses the `qiita` command-line program.
+Qiita's web pages cover signing in, the terms of use and your settings; every step
+below uses the `qiita` command-line program.
 Run `qiita --help` to see whether it is installed. On a shared analysis host it
 usually is; if the command is not found there, ask your operator where it is
 installed and run it by that path. Do not put `uv run` in front of a `qiita` that

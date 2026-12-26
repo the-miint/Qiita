@@ -756,10 +756,7 @@ def test_activate_tests_the_nginx_config_before_restarting_services() -> None:
 def test_activate_compiles_the_page_catalogs_after_sync_and_before_restarting() -> None:
     """The pages' `.mo` catalogs are not committed; they are compiled with the control
     plane's own environment once its sync has installed Babel, and before the
-    restart, so a failed compile (under `set -e`) aborts before any restart. The
-    rsync before it has already replaced the source tree and removed the previous
-    `.mo` files, so the old process, until a deploy succeeds, answers a 500 for a
-    page in a language it had not loaded yet (the comment above the call says so)."""
+    restart, so a failed compile (under `set -e`) aborts before any restart."""
     src = (_DEPLOY / "activate.sh").read_text()
     sync = _first_command(src, r'\( cd /opt/qiita/control-plane\s+&& "\$UV" sync ')
     compiled = _first_command(
@@ -769,6 +766,31 @@ def test_activate_compiles_the_page_catalogs_after_sync_and_before_restarting() 
     )
     first_restart = _first_command(src, r"restart_if_env_present qiita-control-plane")
     assert sync < compiled < first_restart
+
+
+def test_the_deploy_rsyncs_carry_no_compiled_catalog_and_keep_the_deployed_ones(
+    tmp_path: Path,
+) -> None:
+    """A clone that ran `make build` has `.mo` files; the rsyncs with
+    RSYNC_EXCLUDES neither copy them nor, under `--delete`, remove the ones already
+    in the target, which `compile_catalogs` replaces (activate.sh's comment)."""
+    source = tmp_path / "clone" / "LC_MESSAGES"
+    target = tmp_path / "deployed" / "LC_MESSAGES"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "messages.po").write_text("new po")
+    (source / "messages.mo").write_text("clone mo")
+    (target / "messages.mo").write_text("deployed mo")
+    (target / "stale.po").write_text("removed by --delete")
+    result = _run_common(
+        'rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$1/" "$2/"',
+        str(tmp_path / "clone"),
+        str(tmp_path / "deployed"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (target / "messages.po").read_text() == "new po"
+    assert (target / "messages.mo").read_text() == "deployed mo"
+    assert not (target / "stale.po").exists()
 
 
 def test_activate_and_make_compile_the_catalogs_through_compile_catalogs() -> None:

@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 from .locations import sign_in_location, terms_prompt_location
-from .rendering import request_page_path
+from .rendering import page_return_path
 from .session import PageViewer
 
 
@@ -37,7 +37,7 @@ def access_redirect(
     none to return to, so it goes on to the home page afterwards."""
     if access is PageAccess.PUBLIC:
         return None
-    return_path = request_page_path(request) if request.method in ("GET", "HEAD") else None
+    return_path = page_return_path(request) if request.method in ("GET", "HEAD") else None
     if viewer.session is None:
         return RedirectResponse(sign_in_location(return_path), status_code=303)
     if access is PageAccess.SIGNED_IN and not viewer.session.accepted:

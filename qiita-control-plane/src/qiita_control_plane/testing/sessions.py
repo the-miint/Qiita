@@ -58,6 +58,29 @@ COMPUTE_WORKER_FIXTURE_SCOPES: frozenset[Scope] = frozenset(
 )
 
 
+async def mint_token_of_origin(
+    pool: asyncpg.Pool,
+    *,
+    principal_idx: int,
+    label: str,
+    scopes: list[str],
+    origin: TokenOrigin,
+) -> tuple[str, int]:
+    """(plaintext, token_idx) of a new token of `origin`, through the mint that
+    production uses for it: `mint_browser_token` for `browser`, `mint_api_token`
+    for the others. For a test that mints one token of each origin."""
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
+
+    if origin is TokenOrigin.BROWSER:
+        minted = await mint_browser_token(
+            pool, principal_idx=principal_idx, label=label, scopes=scopes
+        )
+        return minted.plaintext, minted.token_idx
+    return await mint_api_token(
+        pool, principal_idx=principal_idx, label=label, scopes=scopes, origin=origin
+    )
+
+
 @dataclass(frozen=True)
 class BrowserSessionFixture:
     principal_idx: int

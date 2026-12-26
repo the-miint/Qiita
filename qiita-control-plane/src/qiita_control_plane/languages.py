@@ -1,9 +1,4 @@
-"""The interface languages and where their gettext catalogs live.
-
-The pages (`pages.i18n`), the catalog compile (`pages.compile_catalogs`), the
-missing-translations report (`translation_catalog`) and CONTENT_LANGUAGE
-(`config`) all read the language set and the catalog layout from here.
-"""
+"""The interface languages and where their gettext catalogs live."""
 
 from pathlib import Path
 
@@ -19,7 +14,7 @@ CATALOG_DOMAIN = "messages"
 SOURCE_LANGUAGE = UiLanguage.EN_US
 
 # Every language the interface offers: `UiLanguage` without its "not set" member.
-# Each has a catalog under LOCALE_DIR (`tests/test_languages.py`).
+# Each has a catalog under LOCALE_DIR.
 INTERFACE_LANGUAGES: tuple[UiLanguage, ...] = tuple(
     language for language in UiLanguage if language is not UiLanguage.UNSET
 )

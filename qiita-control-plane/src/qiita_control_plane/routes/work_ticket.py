@@ -369,7 +369,7 @@ async def _resolve_study_filter(conn: asyncpg.Connection, principal: Principal, 
     """The idx of the study that `study` names, refused as `GET /study/handle/{handle}`
     refuses a signed-in caller (`require_readable_study_by_handle`), so a study that the
     caller cannot read is refused before any ticket is read."""
-    study_idx, _view = await require_readable_study_by_handle(conn, principal, study)
+    study_idx, _view, _named_as = await require_readable_study_by_handle(conn, principal, study)
     return study_idx
 
 

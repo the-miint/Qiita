@@ -522,8 +522,7 @@ async def get_study_by_handle(
             raise _unknown_study(named_as)
         view = anonymous[1]
     else:
-        study_idx, view = await require_readable_study_by_handle(pool, principal, handle)
-        named_as = handle
+        study_idx, view, named_as = await require_readable_study_by_handle(pool, principal, handle)
     return await _study_record_response(pool, study_idx, view, response, named_as=named_as)
 
 

@@ -23,8 +23,12 @@
 #                 rsync target; excluded so a `--delete` rsync never
 #                 wipes it. activate.sh (re)writes it every deploy, so
 #                 the write no longer has to be ordered after the rsync.
+#   *.mo        — the pages' compiled gettext catalogs. A clone that ran
+#                 `make build` or `make test` has them; activate.sh compiles
+#                 the deployed ones itself, so a clone's are never carried,
+#                 and the deployed tree's are not deleted by the rsync.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts (activate.sh, local-deploy.sh)
-RSYNC_EXCLUDES=(--exclude='.venv/' --exclude='target/' --exclude='__pycache__/' --exclude='build.env')
+RSYNC_EXCLUDES=(--exclude='.venv/' --exclude='target/' --exclude='__pycache__/' --exclude='build.env' --exclude='*.mo')
 
 # /etc/qiita service env-file paths. Overridable for tests / alternate layouts;
 # every script that reads them gets the same definitions instead of redeclaring.

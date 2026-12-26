@@ -3,18 +3,27 @@ per-request translation callables."""
 
 import asyncio
 import logging
+import os
+import re
 import threading
 from html.parser import HTMLParser
+from pathlib import Path
 
 import pytest
-from jinja2 import DictLoader, UndefinedError
+from jinja2 import DictLoader, TemplateSyntaxError, UndefinedError
 from qiita_common.models.user import UiLanguage
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.pages import i18n
 from qiita_control_plane.pages.i18n import PageTranslations, page_language
-from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, TEMPLATES_DIR, render_page
+from qiita_control_plane.pages.rendering import (
+    PAGE_ENVIRONMENT,
+    TEMPLATES_DIR,
+    build_environment,
+    load_page_templates,
+    render_page,
+)
 from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
 from .conftest import client_for
@@ -225,3 +234,42 @@ def test_python_and_attribute_text_fall_back_to_marked_en_us_on_a_format_error(c
     finally:
         i18n._page_translations.reset(token)
     assert caplog.text.count("failed to format") == 2
+
+
+def test_a_loaded_template_is_not_read_from_disk_again(tmp_path):
+    """A deploy writes new templates under the running process before its restart;
+    the process keeps the ones it loaded at startup."""
+    template = tmp_path / "page.html"
+    template.write_text("old")
+    environment = build_environment(tmp_path)
+    load_page_templates(environment)
+    template.write_text("new")
+    later = template.stat().st_mtime + 10
+    os.utime(template, (later, later))
+    assert environment.get_template("page.html").render() == "old"
+    assert PAGE_ENVIRONMENT.auto_reload is False
+
+
+def test_a_template_that_does_not_parse_fails_the_load(tmp_path):
+    (tmp_path / "good.html").write_text("fine")
+    (tmp_path / "broken.html").write_text("{% if %}")
+    with pytest.raises(TemplateSyntaxError):
+        load_page_templates(build_environment(tmp_path))
+
+
+def test_an_empty_template_directory_fails_the_load(tmp_path):
+    with pytest.raises(RuntimeError, match="no page templates"):
+        load_page_templates(build_environment(tmp_path))
+
+
+def test_every_template_a_page_module_names_exists():
+    """The page modules name their templates as string literals; each is a file the
+    startup load reads."""
+    pages_dir = Path(__file__).resolve().parents[2] / "src" / "qiita_control_plane" / "pages"
+    named = {
+        name
+        for module in pages_dir.glob("*.py")
+        for name in re.findall(r'"([a-z_]+\.html)"', module.read_text())
+    }
+    assert named
+    assert named <= set(PAGE_ENVIRONMENT.list_templates())

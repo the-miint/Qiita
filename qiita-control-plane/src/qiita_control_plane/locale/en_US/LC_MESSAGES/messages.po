@@ -161,6 +161,9 @@ msgstr ""
 msgid "Need help?"
 msgstr ""
 
+msgid "Nothing was saved, because the form was out of date. Choose your settings again and save."
+msgstr ""
+
 msgid "Notice for data users"
 msgstr ""
 

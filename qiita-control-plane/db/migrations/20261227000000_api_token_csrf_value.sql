@@ -28,6 +28,10 @@ COMMENT ON COLUMN qiita.api_token.csrf_value IS
 -- there.
 SET LOCAL lock_timeout = '3s';
 
+-- A browser token without its CSRF value is no session, and the up half's check
+-- refuses one, so the down half deletes them: every browser is signed out.
+DELETE FROM qiita.api_token WHERE origin = 'browser';
+
 ALTER TABLE qiita.api_token
     DROP CONSTRAINT api_token_csrf_value_browser_only_check,
     DROP COLUMN csrf_value;

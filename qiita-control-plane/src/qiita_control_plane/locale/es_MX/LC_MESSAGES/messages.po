@@ -177,6 +177,9 @@ msgstr "Igual que mi dispositivo"
 msgid "Need help?"
 msgstr "¿Necesitas ayuda?"
 
+msgid "Nothing was saved, because the form was out of date. Choose your settings again and save."
+msgstr "No se guardó nada porque el formulario estaba desactualizado. Vuelve a elegir tu configuración y guarda."
+
 msgid "Notice for data users"
 msgstr "Aviso para quienes usan los datos"
 

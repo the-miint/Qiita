@@ -105,10 +105,10 @@ async def mint_api_token(
     origin: TokenOrigin,
     expires_at: datetime | None = None,
 ) -> tuple[str, int]:
-    """Mint a new opaque API token, recording the mint path in `origin`.
-
-    A `browser` token gets a fresh CSRF value, which the table requires of it;
-    `mint_browser_token` mints one and returns the value.
+    """Mint a new opaque `cli` or `service` token, recording the mint path in
+    `origin`. A `browser` token is minted only by `mint_browser_token`, which
+    gives it its CSRF value and the session lifetime; `origin=browser` here raises
+    ValueError.
 
     Returns (plaintext, token_idx). Plaintext must be returned to the caller
     exactly once and never logged. Raises ValueError on unknown scopes;
@@ -121,7 +121,8 @@ async def mint_api_token(
     an existing transaction by passing the connection.
     """
     origin = TokenOrigin(origin)
-    csrf_value = new_csrf_value() if origin is TokenOrigin.BROWSER else None
+    if origin is TokenOrigin.BROWSER:
+        raise ValueError("a browser token is minted by mint_browser_token")
     return await _insert_token(
         pool_or_conn,
         principal_idx=principal_idx,
@@ -129,7 +130,7 @@ async def mint_api_token(
         scopes=scopes,
         origin=origin,
         expires_at=expires_at,
-        csrf_value=csrf_value,
+        csrf_value=None,
     )
 
 
@@ -357,9 +358,7 @@ async def verify_api_token(
         return None
 
     if record_use:
-        task = asyncio.create_task(record_token_use(pool, row["token_idx"]))
-        _background_tasks.add(task)
-        task.add_done_callback(_background_tasks.discard)
+        schedule_token_use(pool, row["token_idx"])
 
     return VerifiedToken(
         principal_idx=row["principal_idx"],
@@ -370,9 +369,19 @@ async def verify_api_token(
     )
 
 
+def schedule_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
+    """Start a fire-and-forget `record_token_use` for the token, for a caller that
+    verified with `record_use=False` and decides afterwards that the request
+    counts as a use."""
+    task = asyncio.create_task(record_token_use(pool, token_idx))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 async def record_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     """Coalesce last_used_at writes to one per LAST_USED_AT_COALESCE_INTERVAL per
-    token.
+    token, so a token verified on every request does not make its row a hot spot
+    of writes.
 
     Skipped on the row level (predicate) and on the connection level
     (try/except). Never blocks verify: it runs after verify answered, and a

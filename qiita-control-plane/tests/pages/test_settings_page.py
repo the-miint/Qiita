@@ -107,18 +107,54 @@ async def test_post_with_the_matching_value_saves_and_redirects(main_app):
     ) in page.text
 
 
-@pytest.mark.parametrize("submitted", [None, "", "wrong-value"])
-async def test_post_without_the_matching_value_is_refused(main_app, submitted):
+_FORM_AGAIN = "Nothing was saved, because the form was out of date."
+
+
+@pytest.mark.parametrize("submitted", [None, "", "wrong-value", "z" * 43])
+async def test_post_without_the_matching_value_is_refused_and_shows_the_form_again(
+    main_app, submitted
+):
+    """With the cookie holding a value, a post carrying another (or none) saves
+    nothing and gets the form again, carrying the cookie's value."""
     async with client_for(main_app) as client:
-        await client.get(PAGE_SETTINGS)
+        cookie_csrf = _hidden_csrf((await client.get(PAGE_SETTINGS)).text)
         form = {"color_scheme": "dark"}
         if submitted is not None:
             form[CSRF_FORM_FIELD] = submitted
         response = await _post(client, form)
     assert response.status_code == 403
     assert response.headers["content-type"].startswith("text/html")
-    assert "This form cannot be accepted" in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert _FORM_AGAIN in response.text
+    assert "<h1>Settings</h1>" in response.text
+    assert _hidden_csrf(response.text) == cookie_csrf
+    assert 'data-scheme="system"' in response.text
     assert "set-cookie" not in response.headers
+
+
+async def test_two_pages_loaded_before_the_cookie_existed_recover_with_one_more_submit(main_app):
+    """Two tabs load with no cookie; each mints a value and the browser keeps the
+    second's cookie. The first tab's post is refused with the form again; posting
+    that form succeeds."""
+    async with client_for(main_app) as client:
+        tab_a = await client.get("/")
+        client.cookies.clear()
+        tab_b = await client.get(PAGE_SETTINGS)
+        assert _hidden_csrf(tab_a.text) != _hidden_csrf(tab_b.text)
+        refused = await _post(
+            client,
+            {CSRF_FORM_FIELD: _hidden_csrf(tab_a.text), "language": "es-MX", "return_to": "/"},
+        )
+        assert refused.status_code == 403
+        assert _FORM_AGAIN in refused.text
+        assert "set-cookie" not in refused.headers
+        again = await _post(
+            client, {CSRF_FORM_FIELD: _hidden_csrf(refused.text), "language": "es-MX"}
+        )
+    assert again.status_code == 303
+    assert parse_preferences_cookie(_set_cookie(again)[PREFERENCES_COOKIE_NAME].value).language == (
+        "es-MX"
+    )
 
 
 async def test_post_without_the_cookie_is_refused(main_app):

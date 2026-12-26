@@ -41,10 +41,10 @@ from qiita_common.auth_constants import (
 
 from ..deps import get_db_pool
 from ..error_responses import raises
-from ..pages.names import CSRF_HEADER
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
 from .browser_session import (
+    CSRF_HEADER,
     csrf_values_match,
     records_use,
     session_cookie,
@@ -54,7 +54,7 @@ from .db import insert_principal
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
 from .terms_gate import TermsGateOutcome, gate_human
-from .token import VerifiedToken, verify_api_token
+from .token import VerifiedToken, schedule_token_use, verify_api_token
 
 
 def _human_user_from_row(row, *, scopes: frozenset[str]) -> HumanUser:
@@ -264,18 +264,20 @@ async def _resolve_session_cookie(request: Request) -> Principal:
     session's, when the session cookie names a live browser token and the
     `X-Qiita-CSRF` header carries its CSRF value; Anonymous otherwise. A cookie that
     does not count is not an authentication attempt (the browser sends it on every
-    request), so it never answers 401."""
+    request), so it never answers 401. The token's use is recorded only once the
+    header matches."""
     cookie = session_cookie(request)
     submitted = request.headers.get(CSRF_HEADER)
     if cookie is None or not submitted:
         return Anonymous()
-    verified = await verify_session_token(
-        get_db_pool(request), cookie, record_use=records_use(request)
-    )
+    pool = get_db_pool(request)
+    verified = await verify_session_token(pool, cookie, record_use=False)
     if verified is None or not csrf_values_match(verified.csrf_value, submitted):
         return Anonymous()
+    if records_use(request):
+        schedule_token_use(pool, verified.token_idx)
     setattr(request.state, REQUEST_TOKEN_IDX_STATE, verified.token_idx)
-    return await _principal_for_token(get_db_pool(request), verified)
+    return await _principal_for_token(pool, verified)
 
 
 async def _resolve_token(request: Request, pool: asyncpg.Pool, plaintext: str) -> Principal:

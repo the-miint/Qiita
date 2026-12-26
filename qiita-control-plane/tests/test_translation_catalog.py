@@ -135,8 +135,8 @@ def test_the_report_lists_missing_messages_and_placeholder_mismatches(locale_dir
         (m.message.msgid, m.reference_placeholders, m.placeholders, m.format_error)
         for m in gaps.placeholder_mismatches
     ] == [
-        ("Hello %(name)s", ["name"], ["nombre"], "KeyError: 'nombre'"),
-        ("Signed in as %(email)s", ["email"], [], None),
+        ("Hello %(name)s", ["%(name)s"], ["%(nombre)s"], "KeyError: 'nombre'"),
+        ("Signed in as %(email)s", ["%(email)s"], [], None),
     ]
 
 
@@ -163,7 +163,10 @@ def test_a_plural_translation_is_compared_across_its_forms(tmp_path):
         _ES_PLURAL,
     )
     (mismatch,) = translation_report(tmp_path).languages[0].placeholder_mismatches
-    assert (mismatch.reference_placeholders, mismatch.placeholders) == (["count"], ["count", "n"])
+    assert (mismatch.reference_placeholders, mismatch.placeholders) == (
+        ["%(count)s"],
+        ["%(count)s", "%(n)s"],
+    )
 
 
 def test_the_reference_text_is_its_translation_where_one_is_written(tmp_path):
@@ -171,7 +174,7 @@ def test_the_reference_text_is_its_translation_where_one_is_written(tmp_path):
     _write(tmp_path, UiLanguage.EN_US, 'msgid "greeting"\nmsgstr "Hello %(name)s"\n', _EN_PLURAL)
     _write(tmp_path, UiLanguage.ES_MX, 'msgid "greeting"\nmsgstr "Hola"\n', _ES_PLURAL)
     (mismatch,) = translation_report(tmp_path).languages[0].placeholder_mismatches
-    assert (mismatch.reference_placeholders, mismatch.placeholders) == (["name"], [])
+    assert (mismatch.reference_placeholders, mismatch.placeholders) == (["%(name)s"], [])
 
 
 def test_a_dropped_repeat_of_a_placeholder_is_a_mismatch(tmp_path):
@@ -208,6 +211,22 @@ def test_a_bare_percent_sign_in_a_translation_is_a_mismatch(tmp_path, msgid, msg
     (mismatch,) = _single_mismatch(tmp_path, msgid, msgstr)
     assert mismatch.format_error is not None
     assert mismatch.format_error.split(":")[0] in {"TypeError", "ValueError"}
+
+
+def test_a_changed_conversion_is_a_mismatch_and_fails_to_format(tmp_path):
+    """The pages pass text (`Markup`) where the reference formats `%(contact)s`; a
+    translation with `%(contact)d` raises on it at render and falls back to en-US."""
+    (mismatch,) = _single_mismatch(tmp_path, "write to %(contact)s.", "escribe a %(contact)d.")
+    assert (mismatch.reference_placeholders, mismatch.placeholders) == (
+        ["%(contact)s"],
+        ["%(contact)d"],
+    )
+    assert mismatch.format_error is not None
+    assert mismatch.format_error.startswith("TypeError")
+
+
+def test_a_number_placeholder_formats_with_a_number(tmp_path):
+    assert _single_mismatch(tmp_path, "%(n)d samples", "%(n)d muestras") == []
 
 
 def test_an_escaped_percent_sign_in_a_translation_is_not_a_mismatch(tmp_path):
@@ -252,11 +271,12 @@ def test_format_error(text, variables, error):
     ("text", "expected"),
     [
         ("plain", {}),
-        ("%(a)s and %(b)d", {"a": 1, "b": 1}),
+        ("%(a)s and %(b)d", {"%(a)s": 1, "%(b)d": 1}),
         ("%s of %d", {"%s": 1, "%d": 1}),
         ("%s and %s", {"%s": 2}),
         ("100%% sure", {}),
-        ("%(rate).2f%%", {"rate": 1}),
+        ("%(rate).2f%%", {"%(rate)f": 1}),
+        ("%(n)s and %(n)d", {"%(n)s": 1, "%(n)d": 1}),
     ],
 )
 def test_placeholders(text, expected):

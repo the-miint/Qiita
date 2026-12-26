@@ -35,6 +35,11 @@ from qiita_common.page_paths import (
     PAGE_TERMS_ACCEPT,
 )
 
+from qiita_control_plane.auth.browser_session import (
+    CSRF_HEADER,
+    REFRESH_HEADER,
+    SESSION_COOKIE_NAME,
+)
 from qiita_control_plane.auth.handoff import (
     LOGIN_COOKIE_NAME,
     LOGIN_NONCE_KEY,
@@ -49,13 +54,7 @@ from qiita_control_plane.auth.token import (
     verify_api_token,
 )
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
-from qiita_control_plane.pages.names import (
-    CSRF_FORM_FIELD,
-    CSRF_HEADER,
-    PREFERENCES_COOKIE_NAME,
-    REFRESH_HEADER,
-    SESSION_COOKIE_NAME,
-)
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD, PREFERENCES_COOKIE_NAME
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
 from qiita_control_plane.testing.db_seeds import current_terms_version
 from qiita_control_plane.testing.db_teardown import teardown_principals
@@ -426,6 +425,25 @@ async def test_a_refresh_request_records_no_use_and_an_ordinary_one_does(client,
     assert after_visit is not None
 
 
+async def test_an_api_call_with_a_wrong_csrf_header_records_no_use(client, postgres_pool):
+    """On `/api/v1` the cookie's use is recorded only once the header matches."""
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    wrong = await client.get(URL_AUTH_WHOAMI, headers={CSRF_HEADER: "x" * 43})
+    await _drain_use_writes()
+    after_wrong = await postgres_pool.fetchval(
+        "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", session.token_idx
+    )
+    right = await client.get(URL_AUTH_WHOAMI, headers={CSRF_HEADER: session.csrf_value})
+    await _drain_use_writes()
+    after_right = await postgres_pool.fetchval(
+        "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", session.token_idx
+    )
+    assert (wrong.json()["kind"], right.json()["kind"]) == ("anonymous", "human")
+    assert after_wrong is None
+    assert after_right is not None
+
+
 async def test_refreshing_past_the_idle_limit_ends_the_session(client, postgres_pool):
     """A page left refreshing does not keep the session: refreshes up to the limit
     pass and record nothing, and the first one past it finds no session."""
@@ -585,6 +603,43 @@ async def test_accepting_through_the_prompt_records_it_and_merges_the_cookie(cli
     home = await client.get(PAGE_HOME)
     assert '<html lang="es-MX"' in home.text
     assert "<h1>Inicio</h1>" in home.text
+
+
+async def test_re_accepting_after_a_terms_change_keeps_a_follow_the_browser_choice(
+    client, postgres_pool
+):
+    """The user accepted an earlier version and later chose "Match my browser"
+    (profile `''`); a stale cookie from before sign-in does not overwrite that
+    choice when they accept the new version."""
+    session = await _session(client, postgres_pool, accept_terms=False)
+    await postgres_pool.execute(
+        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)",
+        session.principal_idx,
+        "an-earlier-version",
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark")
+    response = await client.post(
+        PAGE_TERMS_ACCEPT,
+        data={
+            CSRF_FORM_FIELD: session.csrf_value,
+            "version": current_terms_version(),
+            "next": "/settings",
+            "confirm_abs": "yes",
+        },
+        follow_redirects=False,
+    )
+    assert (response.status_code, response.headers["location"]) == (303, "/settings")
+    accepted = await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    profile = await postgres_pool.fetchrow(
+        "SELECT ui_language, ui_color_scheme FROM qiita.user WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    assert accepted == 2
+    assert dict(profile) == {"ui_language": "", "ui_color_scheme": ""}
 
 
 async def test_a_signed_in_settings_save_writes_the_profile(client, postgres_pool):

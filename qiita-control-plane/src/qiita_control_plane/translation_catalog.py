@@ -1,14 +1,14 @@
 """The web interface's gettext catalogs as data: the strings the pages use, and how
-each language's catalog covers them (the missing-translations report,
-`GET /admin/translation`, and the catalog tests).
+each language's catalog covers them.
 
 The source language's catalog (`languages.SOURCE_LANGUAGE`) is the reference: its
 messages are every string the interface writes. Each other interface language is
 compared against it, message by message, keyed by msgid and msgctxt: a message the
 language's catalog lacks, leaves empty in any plural form, or marks fuzzy is
 missing. A translation is a placeholder mismatch when it names other placeholders
-than the reference text does, or names one fewer or more times, or when it fails to
-format the way the pages format it (`format_error`). A translation that fails to
+than the reference text does (by name and conversion character), or names one fewer
+or more times, or when it fails to format the way the pages format it
+(`format_error`). A translation that fails to
 format renders the reference text instead (`pages.i18n`); one that drops a
 placeholder renders without its value.
 
@@ -29,6 +29,7 @@ compiles them.
 import logging
 import re
 from collections import Counter
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,14 +111,22 @@ def read_catalog(path: Path) -> Catalog:
         raise TranslationCatalogError(f"{path}: {type(exc).__name__}: {exc}") from exc
 
 
-def placeholders(text: str) -> Counter[str]:
-    """The placeholders `text` names, each with how many times: a named one by its
-    name, an unnamed one as written (`%s`)."""
-    found: Counter[str] = Counter()
+def _conversions(text: str) -> Iterator[tuple[str | None, str]]:
+    """Each placeholder of `text` as (name, conversion character); name None for an
+    unnamed one. `%%` is skipped."""
     for match in _PLACEHOLDER_RE.finditer(text):
-        if match["conversion"] == "%":
-            continue
-        found[match["name"] if match["name"] is not None else match[0]] += 1
+        if match["conversion"] != "%":
+            yield match["name"], match["conversion"]
+
+
+def placeholders(text: str) -> Counter[str]:
+    """The placeholders `text` names, each with how many times, written as name and
+    conversion (`%(count)s`, `%(rate)f`; an unnamed one `%s`). Flags, width and
+    precision are left out; the conversion is kept, since `%(contact)d` raises on
+    the text value the pages pass where the reference has `%(contact)s`."""
+    found: Counter[str] = Counter()
+    for name, conversion in _conversions(text):
+        found[f"%({name}){conversion}" if name is not None else f"%{conversion}"] += 1
     return found
 
 
@@ -131,16 +140,30 @@ def _message_placeholders(forms: tuple[str, ...]) -> Counter[str]:
     return found
 
 
-def _format_variables(reference: tuple[str, ...], plural: bool) -> dict[str, int]:
-    """The variables the pages fill a message with: one per named placeholder of the
-    reference text, plus `num` for a plural message (Jinja's `ngettext`)."""
-    names = {name for text in reference for name in placeholders(text) if not name.startswith("%")}
+# The conversions that format any value (`str()`, `repr()`, `ascii()`); every other
+# one needs a number.
+_TEXT_CONVERSIONS = frozenset("sra")
+
+
+def _format_variables(reference: tuple[str, ...], plural: bool) -> dict[str, object]:
+    """Values like the ones the pages fill a message with: one per named placeholder
+    of the reference text, text where the reference formats it only as text (the
+    pages pass `Markup` there, such as the contact link) and a number otherwise,
+    plus the number `num` for a plural message (Jinja's `ngettext`)."""
+    conversions: dict[str, set[str]] = {}
+    for text in reference:
+        for name, conversion in _conversions(text):
+            if name is not None:
+                conversions.setdefault(name, set()).add(conversion)
+    variables: dict[str, object] = {
+        name: "text" if used <= _TEXT_CONVERSIONS else 1 for name, used in conversions.items()
+    }
     if plural:
-        names.add(_PLURAL_COUNT_VARIABLE)
-    return dict.fromkeys(names, 1)
+        variables[_PLURAL_COUNT_VARIABLE] = 1
+    return variables
 
 
-def format_error(text: str, variables: dict[str, int]) -> str | None:
+def format_error(text: str, variables: Mapping[str, object]) -> str | None:
     """Why `text % variables` raises, as the pages format every translation (Jinja's
     newstyle gettext, `i18n.page_text`, `i18n.attribute_text`), or None when it
     formats. A `%` that is neither `%%` nor a complete conversion raises."""

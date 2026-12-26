@@ -604,8 +604,7 @@ async def fetch_study_list_candidates(
     a row with no view for that caller (so `all_studies` does not return the hidden
     ones). The prefilter's owner and grant terms match nothing with no principal, so
     the caller gets rows only with `include_ungranted_public=True` or
-    `all_studies=True`. A page of public studies is therefore filled from public
-    studies only, and the caller's cursor never moves past a hidden one.
+    `all_studies=True`.
 
     Keyset paging on idx (`after_study_idx`) never re-reads a skipped row, but
     a page scans down from the highest idx until it has `limit` candidates or

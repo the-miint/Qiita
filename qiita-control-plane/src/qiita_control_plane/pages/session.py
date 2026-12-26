@@ -21,13 +21,17 @@ from qiita_common.models import TermsAcceptanceState
 from starlette.requests import Request
 from starlette.responses import Response
 
-from ..auth.browser_session import records_use, session_cookie, verify_session_token
-from ..auth.terms_gate import terms_acceptance_state
+from ..auth.browser_session import (
+    SESSION_COOKIE_NAME,
+    records_use,
+    session_cookie,
+    verify_session_token,
+)
+from ..auth.terms_gate import has_accepted_any_terms, terms_acceptance_state
 from ..auth.token import BROWSER_SESSION_LIFETIME, BrowserToken
 from ..deps import get_db_pool
 from ..terms import load_app_terms
 from .api_client import call_api
-from .names import SESSION_COOKIE_NAME
 from .preferences import clear_preferences_cookie
 
 _log = logging.getLogger(__name__)
@@ -54,6 +58,9 @@ class BrowserSession:
     principal_idx: int
     csrf_value: str
     terms: TermsAcceptanceState
+    # Whether the user accepted an earlier version of the terms; read only while
+    # they have not accepted the current one (False once they have).
+    accepted_earlier_terms: bool = False
 
     @property
     def accepted(self) -> bool:
@@ -105,7 +112,7 @@ async def _read_viewer(request: Request) -> PageViewer:
         return ANONYMOUS_VIEWER
     pool = get_db_pool(request)
     verified = await verify_session_token(pool, plaintext, record_use=records_use(request))
-    if verified is None or verified.csrf_value is None:
+    if verified is None:
         return ANONYMOUS_VIEWER
     terms = await terms_acceptance_state(pool, load_app_terms(request.app), verified.principal_idx)
     session = BrowserSession(
@@ -114,13 +121,23 @@ async def _read_viewer(request: Request) -> PageViewer:
         principal_idx=verified.principal_idx,
         csrf_value=verified.csrf_value,
         terms=terms,
+        accepted_earlier_terms=(
+            terms is not TermsAcceptanceState.ACCEPTED
+            and await has_accepted_any_terms(pool, verified.principal_idx)
+        ),
     )
     if not session.accepted:
         return PageViewer(session=session)
-    answer = await call_api(request, "GET", URL_USER_ME, token=plaintext)
+    # A failed profile read, an error status or an exception the route raised,
+    # leaves the viewer a session without a profile: the page renders with the
+    # cookie's and the browser's preferences, and the CSRF check and sign-out need
+    # only the session.
+    try:
+        answer = await call_api(request, "GET", URL_USER_ME, token=plaintext)
+    except Exception:
+        _log.exception("profile read for a page raised")
+        return PageViewer(session=session)
     if not answer.ok or not isinstance(answer.body, dict):
-        # The page still renders as the session; the preferences fall back to the
-        # cookie and the browser.
         _log.warning("profile read for a page failed: status=%s", answer.status_code)
         return PageViewer(session=session)
     return PageViewer(session=session, profile=answer.body)

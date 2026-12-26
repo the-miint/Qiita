@@ -239,7 +239,7 @@ async def test_landing_footer_renders_build_version(app):
 
 async def test_landing_footer_falls_back_to_package_version_when_build_version_absent(app):
     """A from-source / first-deploy boot leaves build_version None. The
-    footer must then fall back to the static package version (landing.py
+    footer must then fall back to the static package version (pages/rendering.py
     renders `settings.build_version or _PACKAGE_VERSION`), not the literal
     'None' or empty parens. This is the #309 fallback arm."""
     app.state.settings = _build_minimal_settings(build_version=None)

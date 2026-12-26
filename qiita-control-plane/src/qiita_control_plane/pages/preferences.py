@@ -4,8 +4,8 @@ It holds an anonymous visitor's language, color scheme and density, which the
 server reads when it renders, and a random value the Settings form echoes back as
 its CSRF token. It carries no credential. Value: `key:value` pairs joined by `|`,
 characters a cookie carries unquoted, e.g. `lang:es-MX|scheme:dark|csrf:…`. A value
-outside a setting's allowed set (an edited cookie, a language a later release
-removes) reads as unset.
+outside a setting's allowed set (an edited cookie, a language no longer offered)
+reads as unset.
 """
 
 import re
