@@ -77,6 +77,33 @@ def test_read_token_raises_with_actionable_message(monkeypatch, tmp_path):
         read_token(token_file=nonexistent)
 
 
+@pytest.mark.parametrize("env_value", [None, "", "   "])
+@pytest.mark.parametrize("file_text", [None, "", " \n"])
+def test_read_token_treats_an_empty_token_as_unset(monkeypatch, tmp_path, env_value, file_text):
+    """An empty or whitespace-only ${QIITA_TOKEN} or token file is no token: the
+    call is refused here rather than sent as `Authorization: Bearer `."""
+    from qiita_control_plane.cli._common import read_token
+
+    if env_value is None:
+        monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
+    else:
+        monkeypatch.setenv(QIITA_TOKEN_ENV, env_value)
+    path = tmp_path / "token"
+    if file_text is not None:
+        path.write_text(file_text)
+    with pytest.raises(RuntimeError, match=QIITA_TOKEN_ENV):
+        read_token(token_file=path)
+
+
+def test_read_token_falls_through_an_empty_env_to_the_file(monkeypatch, tmp_path):
+    from qiita_control_plane.cli._common import read_token
+
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "  ")
+    path = tmp_path / "token"
+    path.write_text("qk_from_file\n")
+    assert read_token(token_file=path) == "qk_from_file"
+
+
 def test_whoami_calls_correct_url(monkeypatch):
     """`_common.whoami` round-trips through the unified `call` helper:
     base-url trimmed, API_PREFIX prepended, BEARER_PREFIX in the auth
