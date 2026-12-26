@@ -1,6 +1,6 @@
 ### Fixed
 
-- **The `bcl_convert` step no longer turns BCL files it cannot open into no-calls (#TBD).**
+- **The `bcl_convert` step no longer turns BCL files it cannot open into no-calls (#1128).**
   In `bcl-convert` and `golay-demux` alike, the step now raises its open-file soft limit
   to the hard limit before running bcl-convert, and runs it with `--strict-mode true`. On
   the first tile of a 318-cycle HiSeq 2500 run, with one parallel tile, bcl-convert 4.5.4

@@ -54,7 +54,7 @@ _None yet._
   - `failed`, `no_data` or `cancelled`: resubmit only.
   - `completed`: the pool's reads were demuxed in the wrong orientation. First a system_admin runs `qiita delete-sequenced-pool --sequencing-run-idx <sequencing_run_idx> --sequenced-pool-idx <sequenced_pool_idx> --force`; the resubmit's `--preflight-blob` creates the pool again.
 
-- `[operator]` (#TBD) The rebuilt `bcl-convert-4.5.4.sif` (used by `bcl-convert` and `golay-demux`) carries the new entrypoint, with `<derived>` the `PATH_DERIVED` in `/etc/qiita/compute-orchestrator.env`:
+- `[operator]` (#1128) The rebuilt `bcl-convert-4.5.4.sif` (used by `bcl-convert` and `golay-demux`) carries the new entrypoint, with `<derived>` the `PATH_DERIVED` in `/etc/qiita/compute-orchestrator.env`:
 
   ```bash
   cd /tmp && sudo -u qiita-orch apptainer exec --no-home <derived>/images/bcl-convert-4.5.4.sif grep -c -e '--strict-mode true' -e 'ulimit -Sn' /opt/qiita/entrypoint.sh
@@ -81,7 +81,7 @@ _None yet._
 
 - (#1123) `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 each gain an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. Before the deploy's action sync, the running 1.0.0s accept the field and map it to nothing, so a ticket carrying it runs with index reads reverse-complemented (bucket 5 finds any). Both workflows' `golay_demux` step now fails a ticket (bad input) when, on up to `_ORIENTATION_CHECK_READS` index reads, more decode through the Golay cloud to a roster barcode in the other orientation than in the one the ticket uses, and at least `_ORIENTATION_REFUSAL_MIN_MATCHES` do (both in `jobs/golay_demux.py`); both 1.0.0 descriptions say so, synced in place; a ticket redriven after the deploy runs the check too.
 
-- (#TBD) The `bcl-convert-4.5.4.sif` image rebuilds on deploy (its `entrypoint.sh` changed). It runs the `bcl_convert` step of both `bcl-convert` and `golay-demux`: the step raises its open-file soft limit to the hard limit and runs bcl-convert with `--strict-mode true`, so a BCL file it cannot open fails the ticket instead of becoming no-calls.
+- (#1128) The `bcl-convert-4.5.4.sif` image rebuilds on deploy (its `entrypoint.sh` changed). It runs the `bcl_convert` step of both `bcl-convert` and `golay-demux`: the step raises its open-file soft limit to the hard limit and runs bcl-convert with `--strict-mode true`, so a BCL file it cannot open fails the ticket instead of becoming no-calls.
 
 ## Deployed history
 
