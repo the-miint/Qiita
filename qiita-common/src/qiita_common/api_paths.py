@@ -422,6 +422,14 @@ PATH_WORK_TICKET_CANCEL = "/cancel"
 # Read a single step attempt's stdout/stderr tail (operator diagnosis without
 # a host shell — the logs live under PATH_SCRATCH/ticket, served by the CP).
 PATH_WORK_TICKET_STEP_LOGS = "/{work_ticket_idx}/step/{step_index}/logs"
+# A ticket's step attempts, one row per (step_index, attempt) progress row.
+PATH_WORK_TICKET_STEP = "/{work_ticket_idx}/step"
+# The originator takes a ticket off "needs your attention" (`ticket_dismissal`).
+# `dismiss` is a verb segment, the naming carve-out.
+PATH_WORK_TICKET_DISMISS = "/{work_ticket_idx}/dismiss"
+# The caller's own tickets: counts by state, those running now, and those that need
+# the caller's attention.
+PATH_WORK_TICKET_SUMMARY = "/summary"
 # Fan-out throttle control (system_admin, work_ticket:cancel). GET the collection
 # lists every cohort with held or in-flight children; PATCH one cohort retunes its
 # in-flight cap AND pumps it in the same call; POST .../pump re-triggers a pump
@@ -443,12 +451,24 @@ URL_WORK_TICKET_BY_IDX = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_BY_IDX}"
 URL_WORK_TICKET_RUN = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_RUN}"
 URL_WORK_TICKET_CANCEL = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_CANCEL}"
 URL_WORK_TICKET_STEP_LOGS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP_LOGS}"
+URL_WORK_TICKET_STEP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP}"
+URL_WORK_TICKET_DISMISS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISMISS}"
+URL_WORK_TICKET_SUMMARY = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_SUMMARY}"
 URL_WORK_TICKET_FANOUT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT}"
 URL_WORK_TICKET_FANOUT_COHORT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT}"
 URL_WORK_TICKET_FANOUT_COHORT_PUMP = (
     f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT_PUMP}"
 )
 URL_WORK_TICKET_DISPATCH_CAP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
+
+# =============================================================================
+# /action — the workflow actions that the caller may submit a work ticket for
+# =============================================================================
+PATH_ACTION_PREFIX = "/action"
+PATH_ACTION_ROOT = ""  # GET (list) against the prefix itself
+
+URL_ACTION_PREFIX = f"{API_PREFIX}{PATH_ACTION_PREFIX}"
+URL_ACTION_LIST = f"{URL_ACTION_PREFIX}{PATH_ACTION_ROOT}"
 
 
 # =============================================================================
@@ -834,6 +854,8 @@ PATH_AUTH_WHOAMI = "/whoami"
 PATH_AUTH_PAT = "/pat"
 PATH_AUTH_TOKEN = "/token"
 PATH_AUTH_TOKEN_BY_IDX = "/token/{token_idx}"
+# Revoke the caller's own tokens of one origin (POST, `?origin=` required).
+PATH_AUTH_TOKEN_REVOKE_ALL = "/token/revoke-all"
 PATH_AUTH_LOGIN = "/login"
 PATH_AUTH_HANDOFF = "/handoff"
 PATH_AUTH_CLI_EXCHANGE = "/cli-exchange"
@@ -843,9 +865,23 @@ URL_AUTH_WHOAMI = f"{URL_AUTH_PREFIX}{PATH_AUTH_WHOAMI}"
 URL_AUTH_PAT = f"{URL_AUTH_PREFIX}{PATH_AUTH_PAT}"
 URL_AUTH_TOKEN = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN}"
 URL_AUTH_TOKEN_BY_IDX = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_BY_IDX}"
+URL_AUTH_TOKEN_REVOKE_ALL = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_REVOKE_ALL}"
 URL_AUTH_LOGIN = f"{URL_AUTH_PREFIX}{PATH_AUTH_LOGIN}"
 URL_AUTH_HANDOFF = f"{URL_AUTH_PREFIX}{PATH_AUTH_HANDOFF}"
 URL_AUTH_CLI_EXCHANGE = f"{URL_AUTH_PREFIX}{PATH_AUTH_CLI_EXCHANGE}"
+
+
+# =============================================================================
+# /terms — the terms of use (anonymous read) and the caller's acceptance
+# =============================================================================
+
+PATH_TERMS_PREFIX = "/terms"
+PATH_TERMS_ROOT = ""  # GET against the prefix itself
+PATH_TERMS_ACCEPTANCE = "/acceptance"
+
+URL_TERMS_PREFIX = f"{API_PREFIX}{PATH_TERMS_PREFIX}"
+URL_TERMS = f"{URL_TERMS_PREFIX}{PATH_TERMS_ROOT}"
+URL_TERMS_ACCEPTANCE = f"{URL_TERMS_PREFIX}{PATH_TERMS_ACCEPTANCE}"
 
 
 # =============================================================================
@@ -928,12 +964,15 @@ PATH_STUDY_LOOKUP = "/lookup"
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
 PATH_STUDY_ACCESS_BY_PRINCIPAL = "/{study_idx}/access/{principal_idx}"
+# The owner's traditional-knowledge answer (PUT).
+PATH_STUDY_TRADITIONAL_KNOWLEDGE = "/{study_idx}/traditional-knowledge"
 
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
+URL_STUDY_TRADITIONAL_KNOWLEDGE = f"{URL_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}"
 
 
 # =============================================================================

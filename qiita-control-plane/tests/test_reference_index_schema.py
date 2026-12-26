@@ -6,6 +6,7 @@ and the `qiita.reference_index` table.
 """
 
 import pytest
+from qiita_common.models import ReferenceStatus
 
 pytestmark = pytest.mark.db
 
@@ -42,7 +43,9 @@ async def test_status_check_accepts_indexing(postgres_pool):
     idx = await _make_reference(postgres_pool, "schema-indexing")
     try:
         await postgres_pool.execute(
-            "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1", idx
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            idx,
+            ReferenceStatus.INDEXING.value,
         )
         assert (
             await postgres_pool.fetchval(

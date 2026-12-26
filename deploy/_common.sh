@@ -38,6 +38,13 @@ CO_ENV="${CO_ENV:-/etc/qiita/compute-orchestrator.env}"
 QIITA_API_USER="${QIITA_API_USER:-qiita-api}"
 QIITA_ORCH_USER="${QIITA_ORCH_USER:-qiita-orch}"
 
+# The control plane's own listener on the deploy host, which the verify rows reach
+# without nginx or TLS: the port `deploy/systemd/qiita-control-plane.service` passes
+# to uvicorn (`--port`), and the `qiita_control_plane` upstream in
+# `deploy/nginx/qiita.conf`.
+# shellcheck disable=SC2034  # consumed by the sourcing scripts (verify.sh)
+QIITA_CP_LOCAL_URL=http://localhost:8080
+
 # Abort unless running as root. $1 = a reason appended to the error so each
 # caller keeps its own "why root is needed" message.
 require_root() {
@@ -1055,6 +1062,74 @@ qiita_buckets_12() {
 pass() { printf '  \xe2\x9c\x93 %s: %s\n' "$1" "$2"; n_pass=$((${n_pass:-0} + 1)); }
 fail() { printf '  \xe2\x9c\x97 %s: %s\n' "$1" "$2"; n_fail=$((${n_fail:-0} + 1)); }
 skip() { printf '  \xc2\xb7 %s: %s\n' "$1" "$2"; n_skip=$((${n_skip:-0} + 1)); }
+
+# What a caller that cannot read env file $1 can say about it. Prints
+# `unreadable` when the file exists, or is a symlink whose target does not resolve
+# or cannot be reached. Prints `absent` when the nearest path above it that exists
+# is a directory the caller can search, so that `[ -e ]` saying no means the file
+# is not there, or is not a directory, so that no file can be there. Otherwise
+# prints `unsearchable <dir>`, naming that directory.
+qiita_env_file_state() {
+    local ef="$1" dir
+    if [ -e "$ef" ] || [ -L "$ef" ]; then
+        echo unreadable
+        return
+    fi
+    dir=$(dirname "$ef")
+    while [ ! -e "$dir" ] && [ "$dir" != / ] && [ "$dir" != . ]; do
+        dir=$(dirname "$dir")
+    done
+    if [ ! -d "$dir" ] || [ -x "$dir" ]; then
+        echo absent
+    else
+        echo "unsearchable $dir"
+    fi
+}
+
+# The skip row ($1) of a check whose env file ($2) this caller cannot read, saying
+# which of qiita_env_file_state's answers holds: absent is a first deploy; the
+# other two name the account, followed by $3 when given (what to run as instead).
+skip_env_file() {
+    local label="$1" ef="$2" advice="${3:+ — $3}" state
+    state=$(qiita_env_file_state "$ef")
+    case "$state" in
+        absent) skip "$label" "$(basename "$ef") absent (first deploy)" ;;
+        unreadable) skip "$label" "$(basename "$ef") exists but is not readable as $(id -un)${advice}" ;;
+        *) skip "$label" "$(basename "$ef") cannot be checked: ${state#unsearchable } is not searchable as $(id -un)${advice}" ;;
+    esac
+}
+
+# verify.sh's `terms` row, judged from the answer to GET /api/v1/terms. $1 = the
+# python that parses the body; $2 = curl's output under `-w '\n%{http_code}'`: the
+# body, a newline, then the HTTP status. Passes only a 200 whose body carries
+# `version` as a non-empty string, printing it. Anything else fails: with the status
+# and the body's `detail`; with the body itself when the field it looked for is not
+# a non-empty string there; or naming the python when it cannot run.
+qiita_verify_terms_row() {
+    local python="$1" resp="$2" status body field=detail value rc=0
+    status=${resp##*$'\n'}
+    body=${resp%$'\n'*}
+    [ "$status" = 200 ] && field=version
+    value=$(printf '%s' "$body" | "$python" -c '
+import json, sys
+try:
+    value = json.load(sys.stdin)[sys.argv[1]]
+except (ValueError, KeyError, TypeError):
+    sys.exit(3)
+if not isinstance(value, str) or not value:
+    sys.exit(3)
+print(value)
+' "$field" 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 3 ]; then
+        fail "terms" "GET /api/v1/terms → ${status}, no ${field} in the body: ${body:0:200}"
+    elif [ "$rc" -ne 0 ]; then
+        fail "terms" "GET /api/v1/terms → ${status}, but ${python} cannot run to read the body (exit ${rc})"
+    elif [ "$status" = 200 ]; then
+        pass "terms" "GET /api/v1/terms → 200, version ${value}"
+    else
+        fail "terms" "GET /api/v1/terms → ${status}: ${value}"
+    fi
+}
 
 # ATTACH takes no bind parameters, so connection strings and paths are
 # interpolated into SQL. Reject the same characters

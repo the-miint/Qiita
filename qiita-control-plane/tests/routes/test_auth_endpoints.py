@@ -18,6 +18,7 @@ from qiita_common.api_paths import (
     URL_AUTH_PAT,
     URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
+    URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_WHOAMI,
 )
 from qiita_common.auth_constants import (
@@ -25,7 +26,12 @@ from qiita_common.auth_constants import (
     AuthEventType,
     Scope,
     SystemRole,
+    TokenOrigin,
+    TokenRevokeReason,
 )
+
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -108,39 +114,7 @@ async def auth_client(postgres_pool, jwks_harness):
         ac._created_principals = created
         yield ac
 
-    # Cleanup with auth_event trigger temporarily disabled.
-    if created:
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
-                )
-                try:
-                    for table in (
-                        "cli_login_code",
-                        "api_token",
-                        "user_identity",
-                        "user",
-                        "service_account",
-                    ):
-                        await conn.execute(
-                            f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                            created,
-                        )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+    await teardown_principals(postgres_pool, created)
 
 
 async def _seed_user(
@@ -167,12 +141,14 @@ async def _seed_user(
             pidx,
             email,
         )
+        await record_terms_acceptance(postgres_pool, pidx)
     else:
         await postgres_pool.execute(
             "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
             pidx,
             email,
         )
+        await record_terms_acceptance(postgres_pool, pidx)
     if issuer and subject:
         await postgres_pool.execute(
             "INSERT INTO qiita.user_identity (principal_idx, issuer, subject) VALUES ($1, $2, $3)",
@@ -234,22 +210,23 @@ async def test_auth_whoami_human_returns_profile_and_role_and_scopes(
 async def test_auth_whoami_service_returns_service_summary(auth_client, postgres_pool):
     from qiita_control_plane.auth.token import mint_api_token
 
-    pidx = await postgres_pool.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ('whoami-svc', $1, $2) RETURNING idx",
-        SystemRole.USER,
-        SYSTEM_PRINCIPAL_IDX,
-    )
+    pidx = await seed_service_principal(postgres_pool, prefix="whoami", suffix="svc")
     _track(auth_client, pidx)
+    name = await postgres_pool.fetchval(
+        "SELECT name FROM qiita.service_account WHERE principal_idx = $1", pidx
+    )
+    # The seed writes one string to both names; set the display name apart so
+    # the answer shows which of the two whoami reports.
+    display_name = f"{name}-display"
     await postgres_pool.execute(
-        "INSERT INTO qiita.service_account (principal_idx, name) VALUES ($1, 'whoami-svc-name')",
-        pidx,
+        "UPDATE qiita.principal SET display_name = $1 WHERE idx = $2", display_name, pidx
     )
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
         label="whoami-svc",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     resp = await auth_client.get(
         URL_AUTH_WHOAMI,
@@ -259,7 +236,7 @@ async def test_auth_whoami_service_returns_service_summary(auth_client, postgres
     body = resp.json()
     assert body["kind"] == "service"
     assert body["principal_idx"] == pidx
-    assert body["name"] == "whoami-svc-name"
+    assert body["name"] == name
     assert body["scopes"] == [Scope.FEATURE_MINT]
 
 
@@ -306,6 +283,7 @@ async def test_post_pat_requires_oidc_jwt_not_pat(auth_client, postgres_pool, jw
         principal_idx=pidx,
         label="existing",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
     resp = await auth_client.post(
         URL_AUTH_PAT,
@@ -586,9 +564,14 @@ async def test_post_pat_writes_audit_event(auth_client, postgres_pool, jwks_harn
     assert rows
     detail = _detail(rows[-1])
     assert detail["token_idx"] == token_idx
+    assert detail["origin"] == TokenOrigin.CLI
     # Plaintext NOT in audit detail.
     raw = json.dumps(detail)
     assert resp.json()["token"] not in raw
+    origin = await postgres_pool.fetchval(
+        "SELECT origin FROM qiita.api_token WHERE token_idx = $1", token_idx
+    )
+    assert origin == TokenOrigin.CLI
 
 
 # ---------------------------------------------------------------------------
@@ -611,6 +594,14 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
         principal_idx=pidx,
         label="for-listing",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
+    )
+    _, browser_token_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=pidx,
+        label="a-browser",
+        scopes=[],
+        origin=TokenOrigin.BROWSER,
     )
 
     resp = await auth_client.get(
@@ -619,7 +610,10 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert any(t["token_idx"] == token_idx for t in body)
+    assert {t["token_idx"]: t["origin"] for t in body} == {
+        token_idx: TokenOrigin.CLI,
+        browser_token_idx: TokenOrigin.BROWSER,
+    }
     # Plaintext / hash NEVER returned.
     raw = json.dumps(body)
     assert plaintext not in raw
@@ -651,12 +645,14 @@ async def test_get_own_tokens_cannot_see_others(auth_client, postgres_pool, jwks
         principal_idx=pa,
         label="A",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
     pb_token, pb_idx = await mint_api_token(
         postgres_pool,
         principal_idx=pb,
         label="B",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
 
     resp = await auth_client.get(
@@ -689,6 +685,7 @@ async def test_list_tokens_403_without_self_tokens_scope(auth_client, postgres_p
         principal_idx=pidx,
         label="no-tokens-scope",
         scopes=[Scope.SELF_PROFILE],  # no self:tokens
+        origin=TokenOrigin.CLI,
     )
     resp = await auth_client.get(
         URL_AUTH_TOKEN,
@@ -719,12 +716,14 @@ async def test_delete_own_token_revokes_and_writes_audit_event(
         principal_idx=pidx,
         label="auth-token",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
     _, target_idx = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
         label="will-revoke",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
 
     resp = await auth_client.delete(
@@ -744,9 +743,9 @@ async def test_delete_own_token_revokes_and_writes_audit_event(
         " WHERE event_type = 'token_revoke' AND principal_idx = $1",
         pidx,
     )
-    assert rows
-    detail = _detail(rows[-1])
-    assert detail["token_idx"] == target_idx
+    assert [_detail(r) for r in rows] == [
+        {"token_idx": target_idx, "reason": TokenRevokeReason.SELF_REVOKE}
+    ]
 
 
 async def test_delete_others_token_returns_404_not_403(auth_client, postgres_pool, jwks_harness):
@@ -773,12 +772,14 @@ async def test_delete_others_token_returns_404_not_403(auth_client, postgres_poo
         principal_idx=pa,
         label="attacker",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
     _, victim_token_idx = await mint_api_token(
         postgres_pool,
         principal_idx=pb,
         label="victim",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
 
     resp_other = await auth_client.delete(
@@ -869,17 +870,65 @@ def _lr_verifier(jwks_harness):
     )
 
 
-def _make_login_cookie(*, cli: bool = False, port: int | None = None, age_ms: int = 0) -> str:
-    """Sign a login cookie with the same key the auth_client fixture verifies it
-    under — `login_cookie_secret_key` (b'\\x11' * 32), which this PR split off the
-    Flight-ticket secret. `age_ms` shifts the timestamp into the past so tests can
-    exercise the freshness window."""
-    from qiita_control_plane.auth.handoff import sign_login_cookie
+# The `n` that `_make_login_cookie` signs and `_handoff_url` sends by default.
+_TEST_NONCE = "test-nonce-value"
 
-    payload = {"timestamp_ms": int(time.time() * 1000) - age_ms, "cli": cli}
+
+def _make_login_cookie(
+    *,
+    cli: bool = False,
+    port: int | None = None,
+    age_ms: int = 0,
+    nonce: str = _TEST_NONCE,
+) -> str:
+    """Sign a login cookie with the same key the auth_client fixture verifies it
+    under — `login_cookie_secret_key` (b'\\x11' * 32), distinct from the
+    Flight-ticket secret. `age_ms` shifts the timestamp into the past (negative:
+    into the future) so tests can exercise the freshness window."""
+    from qiita_control_plane.auth.handoff import LOGIN_NONCE_KEY, sign_login_cookie
+
+    payload = {
+        "timestamp_ms": int(time.time() * 1000) - age_ms,
+        LOGIN_NONCE_KEY: nonce,
+        "cli": cli,
+    }
     if cli and port is not None:
         payload["port"] = port
     return sign_login_cookie(payload, b"\x11" * 32)
+
+
+def _handoff_url(token: str | None = None, *, nonce: str | None = _TEST_NONCE) -> str:
+    """The handoff return address with `n` (unless None) and `token` (unless None)."""
+    from urllib.parse import urlencode
+
+    from qiita_control_plane.auth.handoff import LOGIN_NONCE_KEY
+
+    params = {}
+    if nonce is not None:
+        params[LOGIN_NONCE_KEY] = nonce
+    if token is not None:
+        params["token"] = token
+    return f"{URL_AUTH_HANDOFF}?{urlencode(params)}" if params else URL_AUTH_HANDOFF
+
+
+async def _origins_and_mint_details(postgres_pool, pidx: int) -> tuple[list, list[dict]]:
+    """The principal's token origins and its token_mint details (without the
+    token_idx), each in mint order."""
+    origins = await postgres_pool.fetch(
+        "SELECT origin FROM qiita.api_token WHERE principal_idx = $1 ORDER BY token_idx", pidx
+    )
+    events = await postgres_pool.fetch(
+        "SELECT detail FROM qiita.auth_event"
+        " WHERE event_type = $1 AND principal_idx = $2 ORDER BY event_idx",
+        AuthEventType.TOKEN_MINT,
+        pidx,
+    )
+    details = []
+    for e in events:
+        d = _detail(e)
+        d.pop("token_idx")
+        details.append(d)
+    return [r["origin"] for r in origins], details
 
 
 def _cookie_jar(cookie: str) -> dict[str, str]:
@@ -944,7 +993,7 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
         )
         cookie = _make_login_cookie(cli=False)
         resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -968,6 +1017,10 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
         )
         assert pidx is not None
         _track(auth_client, pidx)
+        assert await _origins_and_mint_details(postgres_pool, pidx) == (
+            [TokenOrigin.CLI],
+            [{"origin": TokenOrigin.CLI, "kind": "pat", "via": "browser_login"}],
+        )
     finally:
         app.state.oidc_verifier = saved_verifier
 
@@ -988,7 +1041,7 @@ async def test_handoff_cli_flow_redirects_to_loopback_with_ot_code(
         )
         cookie = _make_login_cookie(cli=True, port=14077)
         resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -1008,6 +1061,10 @@ async def test_handoff_cli_flow_redirects_to_loopback_with_ot_code(
             "handoff-cli",
         )
         _track(auth_client, pidx)
+        assert await _origins_and_mint_details(postgres_pool, pidx) == (
+            [TokenOrigin.CLI],
+            [{"origin": TokenOrigin.CLI, "kind": "pat", "via": "cli_login"}],
+        )
     finally:
         app.state.oidc_verifier = saved_verifier
 
@@ -1175,7 +1232,7 @@ async def test_handoff_rejects_expired_cookie(auth_client, jwks_harness):
         # Cookie timestamp 5 minutes in the past — well outside the 60s window.
         cookie = _make_login_cookie(cli=False, age_ms=5 * 60 * 1000)
         resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -1206,7 +1263,7 @@ async def test_handoff_rejects_tampered_cookie(auth_client, jwks_harness):
         body, _sig = valid.split(".")
         tampered = f"{body}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(tampered),
             follow_redirects=False,
         )
@@ -1220,11 +1277,12 @@ async def test_handoff_rejects_missing_token_param(auth_client):
     so this is an *authenticated* missing-param error."""
     cookie = _make_login_cookie(cli=False)
     resp = await auth_client.get(
-        URL_AUTH_HANDOFF,
+        _handoff_url(),
         cookies=_cookie_jar(cookie),
         follow_redirects=False,
     )
     assert resp.status_code == 400
+    assert resp.headers.get("set-cookie") is None
 
 
 async def test_handoff_rejects_invalid_jwt(auth_client, jwks_harness):
@@ -1240,11 +1298,13 @@ async def test_handoff_rejects_invalid_jwt(auth_client, jwks_harness):
         bad_token = jwks_harness.sign(_lr_claims(jwks_harness), key=rogue_key)
         cookie = _make_login_cookie(cli=False)
         resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={bad_token}",
+            _handoff_url(bad_token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
         assert resp.status_code == 401
+        assert resp.json()["detail"] == "invalid jwt"
+        assert resp.headers.get("set-cookie") is None
     finally:
         app.state.oidc_verifier = saved_verifier
 
@@ -1262,7 +1322,7 @@ async def test_cli_exchange_returns_pat_once(auth_client, postgres_pool, jwks_ha
         )
         cookie = _make_login_cookie(cli=True, port=15000)
         handoff_resp = await auth_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -1341,7 +1401,11 @@ async def test_cli_login_code_sweeper_deletes_dead_rows(auth_client, postgres_po
     pidx = await _seed_user(postgres_pool, email="sweeper@example.com")
     _track(auth_client, pidx)
     _, token_idx = await mint_api_token(
-        postgres_pool, principal_idx=pidx, label="sweeper", scopes=[Scope.SELF_TOKEN]
+        postgres_pool,
+        principal_idx=pidx,
+        label="sweeper",
+        scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
 
     now = datetime.now(UTC)
@@ -1450,6 +1514,7 @@ async def test_delete_token_rolls_back_when_audit_fails(
         principal_idx=pidx,
         label="will-survive",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
 
     monkeypatch.setattr("qiita_control_plane.routes.auth.record_event", audit_failure)
@@ -1502,7 +1567,7 @@ async def test_handoff_cli_rolls_back_when_audit_fails(
         )
         cookie = _make_login_cookie(cli=True, port=16001)
         resp = await fail_safe_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -1551,6 +1616,7 @@ async def test_handoff_cli_rolls_back_when_cli_login_code_insert_fails(
         principal_idx=pidx,
         label="otcode-squatter",
         scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
     )
     collide_hash = b"\x42" * 32
     await postgres_pool.execute(
@@ -1581,7 +1647,7 @@ async def test_handoff_cli_rolls_back_when_cli_login_code_insert_fails(
         )
         cookie = _make_login_cookie(cli=True, port=16002)
         resp = await fail_safe_client.get(
-            f"{URL_AUTH_HANDOFF}?token={token}",
+            _handoff_url(token),
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
@@ -1604,3 +1670,471 @@ async def test_handoff_cli_rolls_back_when_cli_login_code_insert_fails(
     actual = (resp.status_code, token_count, code_count, mint_audit_count)
     expected = (500, 1, 1, 0)
     assert actual == expected
+
+
+# ---------------------------------------------------------------------------
+# Login CSRF binding: /auth/login's `n` and the handoff's check of it
+# ---------------------------------------------------------------------------
+
+
+def _login_cookie_and_nonce(resp) -> tuple[str, str]:
+    """The login cookie value that a /auth/login response sets, and the `n` in
+    the return address it hands AuthRocket."""
+    from urllib.parse import parse_qs, urlparse
+
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME, LOGIN_NONCE_KEY
+
+    redirect_uri = parse_qs(urlparse(resp.headers["location"]).query)["redirect_uri"][0]
+    parsed = urlparse(redirect_uri)
+    assert parsed.path == URL_AUTH_HANDOFF
+    nonce = parse_qs(parsed.query)[LOGIN_NONCE_KEY][0]
+    cookie = resp.cookies[LOGIN_COOKIE_NAME]
+    return cookie, nonce
+
+
+@pytest.mark.parametrize("login_query", ["", "?cli=1&port=12345"])
+async def test_auth_login_binds_cookie_and_return_address_with_one_nonce(auth_client, login_query):
+    """Both branches put one random `n` in the signed cookie and in the return
+    address, and a second sign-in gets a different one."""
+    from qiita_control_plane.auth.handoff import LOGIN_NONCE_KEY, verify_login_cookie
+
+    nonces = []
+    for _ in range(2):
+        resp = await auth_client.get(f"{URL_AUTH_LOGIN}{login_query}", follow_redirects=False)
+        assert resp.status_code == 302
+        cookie, nonce = _login_cookie_and_nonce(resp)
+        payload = verify_login_cookie(cookie, b"\x11" * 32, max_age_seconds=60)
+        assert payload[LOGIN_NONCE_KEY] == nonce
+        assert payload["cli"] is bool(login_query)
+        nonces.append(nonce)
+    assert nonces[0] != nonces[1]
+
+
+async def test_auth_login_cookie_has_host_prefix_attributes(auth_client):
+    """The `__Host-` cookie is Secure, Path=/ and carries no Domain."""
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
+
+    resp = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    set_cookie = resp.headers["set-cookie"]
+    assert set_cookie.startswith(f"{LOGIN_COOKIE_NAME}=")
+    attributes = {a.strip().split("=")[0].lower() for a in set_cookie.split(";")[1:]}
+    assert {"secure", "path", "httponly", "samesite"} <= attributes
+    assert "domain" not in attributes
+    assert "Path=/;" in set_cookie or set_cookie.endswith("Path=/")
+
+
+@pytest.mark.parametrize("cli", [False, True])
+async def test_handoff_accepts_the_nonce_from_its_own_login(
+    auth_client, postgres_pool, jwks_harness, cli
+):
+    """The cookie and `n` from one /auth/login call pass the handoff, on both
+    branches."""
+    from qiita_control_plane.main import app
+
+    login = await auth_client.get(
+        f"{URL_AUTH_LOGIN}{'?cli=1&port=14555' if cli else ''}", follow_redirects=False
+    )
+    cookie, nonce = _login_cookie_and_nonce(login)
+    saved_verifier = app.state.oidc_verifier
+    app.state.oidc_verifier = _lr_verifier(jwks_harness)
+    subject = f"nonce-match-{int(cli)}-{time.time_ns()}"
+    try:
+        token = jwks_harness.sign(
+            _lr_claims(jwks_harness, sub=subject, email=f"{subject}@example.com")
+        )
+        resp = await auth_client.get(
+            _handoff_url(token, nonce=nonce),
+            cookies=_cookie_jar(cookie),
+            follow_redirects=False,
+        )
+        pidx = await postgres_pool.fetchval(
+            "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+            jwks_harness.issuer,
+            subject,
+        )
+        _track(auth_client, pidx)
+        assert resp.status_code == (302 if cli else 200), resp.text
+        n_tokens = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+        )
+        assert n_tokens == 1
+    finally:
+        app.state.oidc_verifier = saved_verifier
+
+
+async def _old_nonce_cookie(auth_client) -> tuple[str, str]:
+    """A fresh cookie from a second /auth/login, and the `n` of the first."""
+    first = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    _, old_nonce = _login_cookie_and_nonce(first)
+    second = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    cookie, _ = _login_cookie_and_nonce(second)
+    return cookie, old_nonce
+
+
+def _break_signature(cookie: str) -> str:
+    return cookie.split(".")[0] + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+
+# Each case: `_make_login_cookie` arguments, a change applied to the signed
+# cookie (or None), the `n` the request sends, and the refusal the handoff logs.
+_REFUSAL_CASES = {
+    "mismatched_n": ({"nonce": "cookie-n"}, None, "other-n", "mismatched_n"),
+    "missing_n": ({}, None, None, "missing_n"),
+    "stale": ({"age_ms": 5 * 60 * 1000}, None, _TEST_NONCE, "stale"),
+    "future_dated": ({"age_ms": -60 * 1000}, None, _TEST_NONCE, "future_dated"),
+    "forged": ({}, _break_signature, _TEST_NONCE, "forged"),
+    "malformed": ({}, lambda _cookie: "not-a-cookie", _TEST_NONCE, "forged"),
+}
+
+
+# The refusals whose cookie can never pass, which the 401 clears. The two `n`
+# refusals keep the cookie.
+_REFUSALS_THAT_CLEAR_THE_COOKIE = {"stale", "forged", "future_dated"}
+
+
+def _cookie_attributes(set_cookie: str) -> set[str]:
+    """The attributes of one Set-Cookie header, lowercased, without the ones that
+    clearing it changes (`max-age`, `expires`)."""
+    attributes = {a.strip().lower() for a in set_cookie.split(";")[1:]}
+    return {a for a in attributes if not a.startswith(("max-age", "expires"))}
+
+
+@pytest.mark.parametrize("cli", [False, True])
+@pytest.mark.parametrize("case", sorted(_REFUSAL_CASES))
+async def test_handoff_refusal_clears_the_cookie_only_when_it_can_never_pass(
+    auth_client, case, cli
+):
+    """A stale, forged (or malformed) or future-dated cookie is cleared with the
+    attributes /auth/login set it with; a refusal over the return address's `n`
+    leaves the cookie as it is."""
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
+
+    cookie_kwargs, change, nonce, refusal = _REFUSAL_CASES[case]
+    cookie = _make_login_cookie(cli=cli, port=14666 if cli else None, **cookie_kwargs)
+    if change is not None:
+        cookie = change(cookie)
+    resp = await auth_client.get(
+        _handoff_url("not-read", nonce=nonce),
+        cookies=_cookie_jar(cookie),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 401
+    set_cookie = resp.headers.get("set-cookie")
+    if refusal not in _REFUSALS_THAT_CLEAR_THE_COOKIE:
+        assert set_cookie is None
+        return
+    assert set_cookie is not None
+    assert set_cookie.startswith(f'{LOGIN_COOKIE_NAME}="";') or set_cookie.startswith(
+        f"{LOGIN_COOKIE_NAME}=;"
+    )
+    assert "max-age=0" in set_cookie.lower()
+    login = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    assert _cookie_attributes(set_cookie) == _cookie_attributes(login.headers["set-cookie"])
+
+
+@pytest.mark.parametrize("cli", [False, True])
+@pytest.mark.parametrize("case", sorted(_REFUSAL_CASES))
+async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
+    auth_client, postgres_pool, jwks_harness, caplog, case, cli
+):
+    """Each refusal is the same static 401 on both branches, decided before the
+    JWT is read (the JWT's user is not provisioned), and its log line names the
+    check that refused."""
+    from qiita_control_plane.main import app
+
+    cookie_kwargs, change, nonce, refusal = _REFUSAL_CASES[case]
+    cookie = _make_login_cookie(cli=cli, port=14666 if cli else None, **cookie_kwargs)
+    if change is not None:
+        cookie = change(cookie)
+    saved_verifier = app.state.oidc_verifier
+    app.state.oidc_verifier = _lr_verifier(jwks_harness)
+    subject = f"refused-{case}-{int(cli)}-{time.time_ns()}"
+    try:
+        token = jwks_harness.sign(
+            _lr_claims(jwks_harness, sub=subject, email=f"{subject}@example.com")
+        )
+        with caplog.at_level("WARNING", logger="qiita_control_plane.routes.auth"):
+            resp = await auth_client.get(
+                _handoff_url(token, nonce=nonce),
+                cookies=_cookie_jar(cookie),
+                follow_redirects=False,
+            )
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "login session invalid or expired"}
+        provisioned = await postgres_pool.fetchval(
+            "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+            jwks_harness.issuer,
+            subject,
+        )
+        assert provisioned is None
+        refusals = [r.getMessage() for r in caplog.records if "handoff refused" in r.getMessage()]
+        assert len(refusals) == 1
+        assert f"refusal={refusal} " in refusals[0]
+    finally:
+        app.state.oidc_verifier = saved_verifier
+
+
+async def test_handoff_refuses_a_cookie_with_an_older_sign_ins_nonce(
+    auth_client, postgres_pool, jwks_harness, caplog
+):
+    """A return address remembered from an earlier sign-in, arriving beside the
+    cookie of a later one, is refused as a mismatch."""
+    from qiita_control_plane.main import app
+
+    cookie, old_nonce = await _old_nonce_cookie(auth_client)
+    saved_verifier = app.state.oidc_verifier
+    app.state.oidc_verifier = _lr_verifier(jwks_harness)
+    subject = f"old-nonce-{time.time_ns()}"
+    try:
+        token = jwks_harness.sign(
+            _lr_claims(jwks_harness, sub=subject, email=f"{subject}@example.com")
+        )
+        with caplog.at_level("WARNING", logger="qiita_control_plane.routes.auth"):
+            resp = await auth_client.get(
+                _handoff_url(token, nonce=old_nonce),
+                cookies=_cookie_jar(cookie),
+                follow_redirects=False,
+            )
+        assert resp.status_code == 401
+        assert any("refusal=mismatched_n " in r.getMessage() for r in caplog.records)
+        provisioned = await postgres_pool.fetchval(
+            "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+            jwks_harness.issuer,
+            subject,
+        )
+        assert provisioned is None
+    finally:
+        app.state.oidc_verifier = saved_verifier
+
+
+@pytest.mark.parametrize("nonce", [None, "some-old-n"])
+async def test_handoff_without_a_login_cookie_redirects_and_mints_nothing(
+    auth_client, postgres_pool, jwks_harness, nonce
+):
+    """With no login cookie, the handoff takes the no-cookie path whatever `n`
+    the address carries: a 302 to /auth/login and no token."""
+    from qiita_control_plane.main import app
+
+    saved_verifier = app.state.oidc_verifier
+    app.state.oidc_verifier = _lr_verifier(jwks_harness)
+    subject = f"no-cookie-{nonce}-{time.time_ns()}"
+    try:
+        token = jwks_harness.sign(
+            _lr_claims(jwks_harness, sub=subject, email=f"{subject}@example.com")
+        )
+        resp = await auth_client.get(_handoff_url(token, nonce=nonce), follow_redirects=False)
+        pidx = await postgres_pool.fetchval(
+            "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+            jwks_harness.issuer,
+            subject,
+        )
+        _track(auth_client, pidx)
+        assert resp.status_code == 302
+        assert resp.headers["location"] == URL_AUTH_LOGIN
+        n_tokens = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+        )
+        assert n_tokens == 0
+    finally:
+        app.state.oidc_verifier = saved_verifier
+
+
+async def test_handoff_ignores_a_login_cookie_without_the_host_prefix(
+    auth_client, postgres_pool, jwks_harness
+):
+    """A valid cookie and matching `n` under the unprefixed name (one that a
+    sibling host could set) is not read: the handoff takes the no-cookie path."""
+    from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
+    from qiita_control_plane.main import app
+
+    unprefixed = LOGIN_COOKIE_NAME.removeprefix("__Host-")
+    assert unprefixed != LOGIN_COOKIE_NAME
+    saved_verifier = app.state.oidc_verifier
+    app.state.oidc_verifier = _lr_verifier(jwks_harness)
+    subject = f"unprefixed-{time.time_ns()}"
+    try:
+        token = jwks_harness.sign(
+            _lr_claims(jwks_harness, sub=subject, email=f"{subject}@example.com")
+        )
+        resp = await auth_client.get(
+            _handoff_url(token),
+            cookies={unprefixed: _make_login_cookie()},
+            follow_redirects=False,
+        )
+        pidx = await postgres_pool.fetchval(
+            "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+            jwks_harness.issuer,
+            subject,
+        )
+        _track(auth_client, pidx)
+        assert resp.status_code == 302
+        assert resp.headers["location"] == URL_AUTH_LOGIN
+        n_tokens = await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+        )
+        assert n_tokens == 0
+    finally:
+        app.state.oidc_verifier = saved_verifier
+
+
+# ---------------------------------------------------------------------------
+# POST /auth/token/revoke-all?origin=
+# ---------------------------------------------------------------------------
+
+
+async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
+    """A user and a cli token carrying self:token to call with, plus one active
+    and one earlier-revoked token of every origin, each on the kind of principal
+    its mint sites give it to: `cli` and `browser` on the user, `service` on a
+    fresh service account. Returns the user, the calling token and its idx, the
+    active token_idxs keyed by origin, and their holders keyed by origin."""
+    from qiita_control_plane.auth.token import mint_api_token
+
+    pidx = await _seed_user(postgres_pool, email=email)
+    _track(auth_client, pidx)
+    service_account = await seed_service_principal(postgres_pool, prefix="svc", suffix=email)
+    _track(auth_client, service_account)
+    holder = {
+        TokenOrigin.CLI: pidx,
+        TokenOrigin.BROWSER: pidx,
+        TokenOrigin.SERVICE: service_account,
+    }
+    caller, caller_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=pidx,
+        label="caller",
+        scopes=[Scope.SELF_TOKEN],
+        origin=TokenOrigin.CLI,
+    )
+    active = {}
+    for origin in TokenOrigin:
+        _, active[origin] = await mint_api_token(
+            postgres_pool,
+            principal_idx=holder[origin],
+            label=f"a-{origin}",
+            scopes=[],
+            origin=origin,
+        )
+        _, pre = await mint_api_token(
+            postgres_pool,
+            principal_idx=holder[origin],
+            label=f"p-{origin}",
+            scopes=[],
+            origin=origin,
+        )
+        await postgres_pool.execute(
+            "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1", pre
+        )
+    return pidx, caller, caller_idx, active, holder
+
+
+async def _active_token_idxs(postgres_pool, pidx: int) -> set[int]:
+    rows = await postgres_pool.fetch(
+        "SELECT token_idx FROM qiita.api_token WHERE principal_idx = $1 AND revoked_at IS NULL",
+        pidx,
+    )
+    return {r["token_idx"] for r in rows}
+
+
+async def _active_token_idxs_by_holder(postgres_pool, holder) -> dict[int, set[int]]:
+    return {pidx: await _active_token_idxs(postgres_pool, pidx) for pidx in set(holder.values())}
+
+
+async def test_self_revoke_all_requires_origin(auth_client, postgres_pool):
+    """Without `origin` the route refuses (422) and revokes nothing."""
+    pidx, caller, caller_idx, active, holder = await _seed_user_with_each_origin(
+        postgres_pool, auth_client, "self-revoke-noorigin@example.com"
+    )
+    before = await _active_token_idxs_by_holder(postgres_pool, holder)
+    assert before[pidx] == {caller_idx, active[TokenOrigin.CLI], active[TokenOrigin.BROWSER]}
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_ALL, headers={"Authorization": f"Bearer {caller}"}
+    )
+    assert resp.status_code == 422
+    assert await _active_token_idxs_by_holder(postgres_pool, holder) == before
+
+
+async def test_self_revoke_all_browser_revokes_only_own_browser_tokens(auth_client, postgres_pool):
+    """`origin=browser` revokes the caller's browser tokens, one token_revoke
+    event each with the caller as actor, and leaves its cli tokens, another
+    user's browser tokens and the service accounts' tokens active."""
+    pidx, caller, caller_idx, active, holder = await _seed_user_with_each_origin(
+        postgres_pool, auth_client, "self-revoke-browser@example.com"
+    )
+    _, _, _, _, other_holder = await _seed_user_with_each_origin(
+        postgres_pool, auth_client, "self-revoke-bystander@example.com"
+    )
+    service_account = holder[TokenOrigin.SERVICE]
+    other_before = await _active_token_idxs_by_holder(postgres_pool, other_holder)
+
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_ALL,
+        params={"origin": TokenOrigin.BROWSER},
+        headers={"Authorization": f"Bearer {caller}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "revoked_token_idxs": [active[TokenOrigin.BROWSER]],
+        "already_revoked_count": 1,
+    }
+    assert await _active_token_idxs(postgres_pool, pidx) == {caller_idx, active[TokenOrigin.CLI]}
+    assert await _active_token_idxs(postgres_pool, service_account) == {active[TokenOrigin.SERVICE]}
+    assert await _active_token_idxs_by_holder(postgres_pool, other_holder) == other_before
+    rows = await postgres_pool.fetch(
+        "SELECT detail, actor_principal_idx FROM qiita.auth_event"
+        " WHERE event_type = $1 AND principal_idx = $2",
+        AuthEventType.TOKEN_REVOKE,
+        pidx,
+    )
+    assert [(_detail(r), r["actor_principal_idx"]) for r in rows] == [
+        ({"token_idx": active[TokenOrigin.BROWSER], "reason": TokenRevokeReason.SELF_BULK}, pidx)
+    ]
+
+
+async def test_self_revoke_all_cli_revokes_the_calling_token_too(auth_client, postgres_pool):
+    """`origin=cli` includes the cli token that sends the request; the next
+    request with it is anonymous."""
+    _, caller, caller_idx, active, _ = await _seed_user_with_each_origin(
+        postgres_pool, auth_client, "self-revoke-cli@example.com"
+    )
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_ALL,
+        params={"origin": TokenOrigin.CLI},
+        headers={"Authorization": f"Bearer {caller}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(resp.json()["revoked_token_idxs"]) == sorted(
+        [caller_idx, active[TokenOrigin.CLI]]
+    )
+    again = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_ALL,
+        params={"origin": TokenOrigin.CLI},
+        headers={"Authorization": f"Bearer {caller}"},
+    )
+    assert again.status_code == 401
+
+
+async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_pool):
+    from qiita_control_plane.auth.token import mint_api_token
+
+    pidx = await _seed_user(postgres_pool, email="self-revoke-noscope@example.com")
+    _track(auth_client, pidx)
+    plaintext, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=pidx,
+        label="no-self-token",
+        scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
+    )
+    _, browser_idx = await mint_api_token(
+        postgres_pool, principal_idx=pidx, label="b", scopes=[], origin=TokenOrigin.BROWSER
+    )
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_ALL,
+        params={"origin": TokenOrigin.BROWSER},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 403
+    assert browser_idx in await _active_token_idxs(postgres_pool, pidx)
+    anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"origin": TokenOrigin.BROWSER})
+    assert anon.status_code == 401

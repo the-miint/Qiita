@@ -12,14 +12,16 @@
 # Run as root (it sudo's to the right service account per check and reads the
 # 0440 env files):  sudo deploy/verify.sh   (or: make verify-deploy)
 #
-# Read-only. Exit non-zero iff any ATTEMPTED check failed; absent env files
-# (first deploy) degrade to skip rows — except ena-reachability, which asks a
-# question the env file is optional to and runs either way (see below).
+# Read-only. Exit non-zero iff any ATTEMPTED check failed. A row that reads an
+# env file directly skips when it cannot, saying whether the file is absent,
+# cannot be read, or sits behind a directory the caller cannot search
+# (skip_env_file in _common.sh) — except ena-reachability, which asks a question
+# the env file is optional to and runs either way (see below).
 #
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
 # SKIP_SLURM_PROBE, SKIP_CP_MIINT, SKIP_DP_POOL, SKIP_DP_UNITS,
 # SKIP_DP_MEMORY_MAX, SKIP_CATALOG_CONNECTIONS, SKIP_ENA_REACHABILITY,
-# SKIP_PREFLIGHT (the last passes through to preflight.sh).
+# SKIP_TERMS, SKIP_PREFLIGHT (the last passes through to preflight.sh).
 # SKIP_ENA_REACHABILITY skips the CONTROL-PLANE row only; its compute-node
 # counterpart (probe/ena-from-compute) rides the SLURM probe job and goes with
 # SKIP_SLURM_PROBE, which also drops sra-from-compute, native-import, the miint
@@ -29,7 +31,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=deploy/_common.sh
-source "$HERE/_common.sh"  # require_root, CP_ENV/CO_ENV, QIITA_API_USER/QIITA_ORCH_USER, pass/fail/skip
+source "$HERE/_common.sh"  # require_root, CP_ENV/CO_ENV, QIITA_API_USER/QIITA_ORCH_USER, QIITA_CP_LOCAL_URL, pass/fail/skip
 
 require_root "deploy/verify.sh must be run as root (sudo) — it sudo's per service account and reads the 0440 env files."
 
@@ -52,10 +54,10 @@ else
     # Fallback: the localhost component checks `make verify-health` does. Used
     # when QIITA_HOSTNAME is unset or TLS isn't up yet (first deploy).
     [ -n "${QIITA_HOSTNAME:-}" ] && note=" (https aggregate unreachable — localhost fallback)" || note=" (QIITA_HOSTNAME unset — localhost fallback)"
-    if curl -fsS -m 10 http://localhost:8080/health >/dev/null 2>&1; then
-        pass "health/control-plane" "localhost:8080/health → 200${note}"
+    if curl -fsS -m 10 "${QIITA_CP_LOCAL_URL}/health" >/dev/null 2>&1; then
+        pass "health/control-plane" "${QIITA_CP_LOCAL_URL}/health → 200${note}"
     else
-        fail "health/control-plane" "localhost:8080/health unreachable${note}"
+        fail "health/control-plane" "${QIITA_CP_LOCAL_URL}/health unreachable${note}"
     fi
     if curl -fsS -m 10 http://localhost:8081/health >/dev/null 2>&1; then
         pass "health/compute-orchestrator" "localhost:8081/health → 200"
@@ -157,6 +159,8 @@ fi
 # A mismatch means the drop-in was not written or not loaded.
 if [ -n "${SKIP_DP_MEMORY_MAX:-}" ]; then
     skip "dp-memory-max" "SKIP_DP_MEMORY_MAX=1"
+elif [ ! -r "$DP_ENV" ]; then
+    skip_env_file "dp-memory-max" "$DP_ENV"
 elif ! command -v systemctl >/dev/null 2>&1; then
     skip "dp-memory-max" "systemctl not on PATH"
 else
@@ -195,7 +199,7 @@ elif [ -r "$CP_ENV" ]; then
         fail "actions" "failed to query qiita.action: ${out}"
     fi
 else
-    skip "actions" "$CP_ENV absent (first deploy)"
+    skip_env_file "actions" "$CP_ENV"
 fi
 
 # --- 3. compute-readiness (as qiita-orch, compute-orchestrator.env) ---------
@@ -217,7 +221,7 @@ elif [ -r "$CO_ENV" ]; then
         fail "compute-readiness" "reported failures (see rows above); re-run as shown in docs/runbooks/redeploy.md §7"
     fi
 else
-    skip "compute-readiness" "$CO_ENV absent (first deploy)"
+    skip_env_file "compute-readiness" "$CO_ENV"
 fi
 
 # --- 4. CP miint LOAD (as qiita-api, control-plane.env) ---------------------
@@ -247,7 +251,7 @@ elif [ -r "$CP_ENV" ]; then
         fail "cp-miint" "control plane cannot LOAD miint/httpfs — long-read-assembly fails at submission, ENA import at resolve: ${out}"
     fi
 else
-    skip "cp-miint" "$CP_ENV absent (first deploy)"
+    skip_env_file "cp-miint" "$CP_ENV"
 fi
 
 # --- 4a. Data-plane pool, per running instance ------------------------------
@@ -310,7 +314,7 @@ fi
 if [ -n "${SKIP_CATALOG_CONNECTIONS:-}" ]; then
     skip "catalog-connections" "SKIP_CATALOG_CONNECTIONS=1"
 elif [ ! -r "$DP_ENV" ]; then
-    skip "catalog-connections" "$DP_ENV absent (first deploy)"
+    skip_env_file "catalog-connections" "$DP_ENV"
 elif ! command -v psql >/dev/null 2>&1; then
     skip "catalog-connections" "psql not on PATH"
 else
@@ -348,6 +352,20 @@ elif sudo -u "$QIITA_API_USER" bash -c 'command -v curl >/dev/null 2>&1'; then
     fi
 else
     skip "ena-reachability" "curl not available to $QIITA_API_USER"
+fi
+
+# --- 4d. Terms of use, as the running control plane serves them ------------
+# GET /api/v1/terms answers 200 only when the control plane loaded a usable terms
+# file at startup and QIITA_ENDPOINT_URL is set, and 503 otherwise; what each
+# costs is in qiita_control_plane.terms and in QIITA_ENDPOINT_URL's entry under
+# "Configuration" in docs/auth.md. The row fails on anything but a 200 with a
+# version (qiita_verify_terms_row in _common.sh judges the answer).
+if [ -n "${SKIP_TERMS:-}" ]; then
+    skip "terms" "SKIP_TERMS=1"
+elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}/api/v1/terms" 2>&1); then
+    fail "terms" "${QIITA_CP_LOCAL_URL}/api/v1/terms unreachable: ${resp%$'\n'*}"
+else
+    qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "$resp"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

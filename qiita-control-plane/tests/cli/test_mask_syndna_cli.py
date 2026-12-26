@@ -3,14 +3,19 @@ Parquet writers. The route's refusals are `tests/routes/test_syndna_read_count.p
 
 import json
 
+import duckdb
+import httpx
 import pyarrow as pa
 import pytest
 from qiita_common.models import AS_OF_SCOPE, SyndnaReadCountResponse
 
+from qiita_control_plane.cli import _terms
 from qiita_control_plane.cli import user as cli
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.cli.user import mask as mx
 from qiita_control_plane.miint import connect_with_miint
+
+from .conftest import FAKE_TERMS
 
 _H1, _H2 = "synDNA_16SrRNA_seq_1_gc=0.26", "synDNA_16SrRNA_seq_2_gc=0.36"
 
@@ -55,6 +60,8 @@ def _response(
 
 
 _TWO = _response([(1, "SAMEA1", 40, [5, 0]), (2, "SAMEA2", 41, [1, 9])])
+
+_NOTICE = "The notice for data users.\n"
 
 
 def test_samples_are_named_by_accession_or_prefixed_by_pool():
@@ -108,6 +115,7 @@ def test_both_formats_carry_the_same_values(tmp_path, fmt):
             feature_names=[_H1, _H2],
             output=out,
             fmt=fmt,
+            notice=_NOTICE,
         )
     nonzero = [
         ("SAMEA1", _H1, 5.0),
@@ -125,7 +133,13 @@ def test_an_existing_output_is_refused(tmp_path):
     out.write_text("mine")
     with connect_with_miint() as con, pytest.raises(ValueError, match="already exists"):
         mx.write_syndna_table(
-            con, _TWO, sample_names=["a", "b"], feature_names=["x", "y"], output=out, fmt="biom"
+            con,
+            _TWO,
+            sample_names=["a", "b"],
+            feature_names=["x", "y"],
+            output=out,
+            fmt="biom",
+            notice=_NOTICE,
         )
     assert out.read_text() == "mine"
 
@@ -161,6 +175,28 @@ def test_main_writes_a_biom_named_by_species_by_default(monkeypatch, tmp_path, c
     assert {r[0] for r in cells} == {"SAMEA1", "SAMEA2"}
     assert {r[1] for r in cells} == {"s1", "s2"}
     assert "2 sample(s) x 2 insert(s)" in capsys.readouterr().out
+    assert mx.syndna_notice_path(out).read_text() == _terms.data_user_notice_text(FAKE_TERMS)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "syndna.biom",
+        "syndna.biom.metadata.json",
+        "syndna.biom.notice.txt",
+    ]
+
+
+def test_main_stops_before_the_read_when_the_terms_cannot_be_read(monkeypatch, tmp_path, capsys):
+    def unreachable(base_url):
+        raise httpx.ConnectError("refused", request=httpx.Request("GET", "https://cp"))
+
+    monkeypatch.setattr(_terms, "fetch_terms", unreachable)
+    monkeypatch.setattr(
+        mx, "_get_syndna_read_count", lambda *a, **k: pytest.fail("read the counts")
+    )
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "t")
+    out = tmp_path / "syndna.biom"
+    argv = ["--base-url", "https://cp", "mask", "syndna-read-count", "--mask-idx", "3"]
+    assert cli.main([*argv, "--study-idx", "1", "--output", str(out), *_DP]) == 1
+    assert "could not reach" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_main_lists_the_samples_the_table_leaves_out(monkeypatch, tmp_path, capsys):
@@ -380,6 +416,7 @@ def test_the_table_and_its_sidecar_cite_the_mask_handle_and_carry_no_idx(tmp_pat
             feature_names=[_H1, _H2],
             output=out,
             fmt=fmt,
+            notice=_NOTICE,
         )
         if fmt == "parquet":
             columns = [
@@ -426,7 +463,47 @@ def test_an_existing_sidecar_is_refused_and_nothing_is_written(tmp_path):
     mx.syndna_sidecar_path(out).write_text("mine")
     with connect_with_miint() as con, pytest.raises(ValueError, match="already exists"):
         mx.write_syndna_table(
-            con, _TWO, sample_names=["a", "b"], feature_names=["x", "y"], output=out, fmt="biom"
+            con,
+            _TWO,
+            sample_names=["a", "b"],
+            feature_names=["x", "y"],
+            output=out,
+            fmt="biom",
+            notice=_NOTICE,
         )
     assert not out.exists()
     assert mx.syndna_sidecar_path(out).read_text() == "mine"
+
+
+def test_an_existing_notice_is_refused_and_nothing_is_written(tmp_path):
+    out = tmp_path / "t.biom"
+    mx.syndna_notice_path(out).write_text("mine")
+    with connect_with_miint() as con, pytest.raises(ValueError, match="already exists"):
+        mx.write_syndna_table(
+            con,
+            _TWO,
+            sample_names=["a", "b"],
+            feature_names=["x", "y"],
+            output=out,
+            fmt="biom",
+            notice=_NOTICE,
+        )
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["t.biom.notice.txt"]
+    assert mx.syndna_notice_path(out).read_text() == "mine"
+
+
+def test_a_failed_write_leaves_neither_table_nor_sidecar_nor_notice(tmp_path, monkeypatch):
+    out = tmp_path / "t.biom"
+    with connect_with_miint() as con:
+        monkeypatch.setattr(mx, "biom_copy_sql", lambda path: "SELECT no_such_function()")
+        with pytest.raises(duckdb.Error):
+            mx.write_syndna_table(
+                con,
+                _TWO,
+                sample_names=["a", "b"],
+                feature_names=["x", "y"],
+                output=out,
+                fmt="biom",
+                notice=_NOTICE,
+            )
+    assert list(tmp_path.iterdir()) == []

@@ -35,7 +35,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
-    teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
 )
 
 pytestmark = pytest.mark.db
@@ -129,13 +129,10 @@ async def ab(postgres_pool):
         await postgres_pool.execute(
             "DELETE FROM qiita.work_ticket WHERE block_idx = ANY($1::bigint[])", created_blocks
         )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", created_blocks
-        )
     await postgres_pool.execute(
         "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2", action_id, version
     )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         postgres_pool,
         study_idxs=[],
         biosample_idxs=[biosample_idx],

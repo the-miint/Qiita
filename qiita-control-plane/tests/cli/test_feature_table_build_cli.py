@@ -1137,6 +1137,7 @@ def test_no_sidecar_is_written_without_the_flag(monkeypatch, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "table.exported-identifier.json",
         "table.manifest.json",
+        "table.notice.txt",
         "table.parquet",
     ]
 
@@ -1274,7 +1275,7 @@ def test_no_tree_is_written_or_streamed_without_the_flag(monkeypatch, tmp_path):
 
 
 def test_both_companions_land_beside_the_table_when_both_are_asked_for(monkeypatch, tmp_path):
-    """Four files, and the same `feature_id` vocabulary across all three that carry one."""
+    """Five files, and the same `feature_id` vocabulary across all three that carry one."""
     _patched(monkeypatch)
     args = _namespace(tmp_path, taxonomy=True, tree=True)
 
@@ -1282,6 +1283,7 @@ def test_both_companions_land_beside_the_table_when_both_are_asked_for(monkeypat
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "table.exported-identifier.json",
         "table.manifest.json",
+        "table.notice.txt",
         "table.parquet",
         "table.taxonomy.parquet",
         "table.tree.parquet",
@@ -1475,6 +1477,7 @@ def test_the_manifest_lists_every_file_in_the_bundle_including_itself(monkeypatc
         "table.parquet",
         "table.exported-identifier.json",
         "table.manifest.json",
+        "table.notice.txt",
         "table.taxonomy.parquet",
         "table.tree.parquet",
     ]

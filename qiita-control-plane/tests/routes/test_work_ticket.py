@@ -27,7 +27,7 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_RUN,
     URL_WORK_TICKET_STEP_LOGS,
 )
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     ComputeTarget,
@@ -44,6 +44,7 @@ from qiita_common.models import (
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
 from qiita_control_plane.testing.db_seeds import (
+    record_terms_acceptance,
     retire_prep_sample_to_study_link,
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -52,7 +53,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study,
     seed_study_access,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.dispatch import (
     closed_data_plane_gate,
     opened_data_plane_gate,
@@ -127,32 +128,7 @@ async def wt_client(postgres_pool, stub_compute_backend_client, ingest_root):
             "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])",
             created_tickets,
         )
-    if created_principals:
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
-                )
-                try:
-                    for table in ("api_token", "user_identity", "user", "service_account"):
-                        await conn.execute(
-                            f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])",
-                            created_principals,
-                        )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created_principals,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+    await teardown_principals(postgres_pool, created_principals)
 
     # Drain any tasks the routes scheduled (the no-op `_run_and_log`
     # finishes quickly, but make sure none leak across tests).
@@ -181,6 +157,7 @@ async def admin_token(postgres_pool, wt_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
@@ -193,6 +170,7 @@ async def admin_token(postgres_pool, wt_client):
             Scope.REFERENCE_WRITE,
             Scope.ADMIN_USER,
         ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -215,12 +193,14 @@ async def regular_token(postgres_pool, wt_client):
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
         label="wt-user",
         scopes=[Scope.SELF_PROFILE, Scope.SELF_TOKEN, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -234,10 +214,11 @@ async def reference_idx(postgres_pool, admin_token):
     _, admin_idx = admin_token
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"wt-test-{uuid.uuid4()}",
         admin_idx,
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     # work_ticket has FK RESTRICT on reference_idx — drop dependents first.
@@ -783,8 +764,9 @@ async def test_submit_resets_failed_reference_scope_to_pending(
     action_id, version = reference_action_open
     # A prior failed run leaves the reference at `failed`.
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.FAILED.value,
     )
 
     resp = await wt_client.post(
@@ -811,8 +793,9 @@ async def test_submit_leaves_non_failed_reference_untouched(
     token, _ = admin_token
     action_id, version = reference_action_open
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
 
     with caplog.at_level(logging.WARNING, logger="qiita_control_plane.work_ticket_submit"):
@@ -842,8 +825,9 @@ async def test_submit_rolls_back_ticket_if_scope_reset_fails(
     token, _ = admin_token
     action_id, version = reference_action_open
     await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'failed' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         reference_idx,
+        ReferenceStatus.FAILED.value,
     )
 
     async def _boom(*_args, **_kwargs):
@@ -2769,12 +2753,14 @@ async def _seed_wet_lab_admin_token(postgres_pool, wt_client) -> tuple[str, int]
         pidx,
         email,
     )
+    await record_terms_acceptance(postgres_pool, pidx)
     wt_client._created_principals.append(pidx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=pidx,
         label="wt-wla",
         scopes=[Scope.SELF_PROFILE, Scope.SELF_TOKEN, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     return plaintext, pidx
 
@@ -2839,6 +2825,20 @@ async def test_run_unknown_idx_returns_404(wt_client, admin_token):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 404
+
+
+async def test_run_anonymous_gets_401_before_the_compute_backend_check(wt_client):
+    """The principal dependency resolves before the compute-backend one, so an
+    anonymous caller gets 401 even when no compute backend is configured (503)."""
+    from qiita_control_plane.main import app
+
+    saved = app.state.compute_backend_client
+    app.state.compute_backend_client = None
+    try:
+        resp = await wt_client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=999999999))
+    finally:
+        app.state.compute_backend_client = saved
+    assert resp.status_code == 401, resp.text
 
 
 async def test_run_on_completed_returns_409(
@@ -4148,10 +4148,11 @@ async def test_reconcile_schedules_resume_for_non_terminal_only(
     async def _seed(state: str, *, failed: bool = False) -> int:
         ref_idx = await postgres_pool.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-            " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+            " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
             " RETURNING reference_idx",
             f"wt-reconcile-{uuid.uuid4()}",
             admin_idx,
+            ReferenceStatus.PENDING.value,
         )
         created_refs.append(ref_idx)
         if failed:
@@ -4330,10 +4331,11 @@ async def ticket_seeder(postgres_pool):
         action_id, version = action
         ref_idx = await postgres_pool.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-            " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+            " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
             " RETURNING reference_idx",
             f"wt-list-{uuid.uuid4()}",
             originator_idx,
+            ReferenceStatus.PENDING.value,
         )
         refs.append(ref_idx)
         if state == WorkTicketState.FAILED.value:
@@ -5164,10 +5166,10 @@ async def test_list_work_ticket_limit_out_of_range_422(wt_client, admin_token):
     """`limit` is bounded (ge=1, le=max) like the audit-log query param.
     Pin the exact configured boundaries, not arbitrary values, so a change
     to the bound is caught here."""
-    from qiita_control_plane.routes.work_ticket import _WORK_TICKET_LIST_MAX_LIMIT
+    from qiita_common.models.work_ticket import WORK_TICKET_LIST_MAX_LIMIT
 
     admin_tok, _ = admin_token
-    for bad in ("0", str(_WORK_TICKET_LIST_MAX_LIMIT + 1)):
+    for bad in ("0", str(WORK_TICKET_LIST_MAX_LIMIT + 1)):
         resp = await wt_client.get(
             URL_WORK_TICKET_LIST,
             params={"limit": bad},
@@ -5264,6 +5266,108 @@ async def test_get_step_logs_originator_reads_stderr_tail(
     assert "oom_kill event" in body["stderr"]
     assert "starting" in body["stdout"]
     assert body["stderr_truncated"] is False
+
+
+async def test_get_step_logs_reads_the_files_off_the_event_loop(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, tmp_path, monkeypatch
+):
+    """Both stream reads run in a worker thread, not on the event loop's thread, so a
+    slow read of shared scratch does not stall every other request."""
+    import threading
+
+    from qiita_control_plane.routes import work_ticket as work_ticket_routes
+
+    token, _ = admin_token
+    idx = await _seed_ticket_with_step_logs(
+        wt_client,
+        postgres_pool,
+        token,
+        reference_action,
+        reference_idx,
+        tmp_path,
+        stderr_by_attempt={0: "err\n"},
+        stdout_by_attempt={0: "out\n"},
+    )
+    read = work_ticket_routes.read_step_log_tail
+    threads: list[int] = []
+
+    def _recording(log, *, max_lines):
+        threads.append(threading.get_ident())
+        return read(log, max_lines=max_lines)
+
+    monkeypatch.setattr(work_ticket_routes, "read_step_log_tail", _recording)
+    loop_thread = threading.get_ident()
+
+    resp = await wt_client.get(
+        URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=0),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["stdout"], resp.json()["stderr"]) == ("out", "err")
+    assert len(threads) == 2
+    assert loop_thread not in threads
+
+
+async def test_get_step_logs_of_a_ticket_deleted_after_its_visibility_check(
+    wt_client,
+    postgres_pool,
+    postgres_url,
+    admin_token,
+    reference_action,
+    reference_idx,
+    tmp_path,
+    monkeypatch,
+):
+    """Another connection deletes the ticket, and its step rows with it, after the
+    route has checked that the caller may read it and before it reads the step rows.
+    The rows come from the check's snapshot, so the logs are served; at READ
+    COMMITTED the route would find no step row and answer 404."""
+    import threading
+
+    from qiita_control_plane.routes import work_ticket as work_ticket_routes
+
+    token, _ = admin_token
+    idx = await _seed_ticket_with_step_logs(
+        wt_client,
+        postgres_pool,
+        token,
+        reference_action,
+        reference_idx,
+        tmp_path,
+        stderr_by_attempt={0: "err\n"},
+    )
+    deleted: list[str] = []
+
+    async def _delete() -> None:
+        conn = await asyncpg.connect(postgres_url)
+        try:
+            deleted.append(
+                await conn.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
+            )
+        finally:
+            await conn.close()
+
+    load_step_progress = work_ticket_routes.load_step_progress
+
+    async def _delete_concurrently_then_load(*args, **kwargs):
+        # The delete commits on a connection of its own, in a thread with its own
+        # event loop, after the visibility check and before the step rows are read.
+        thread = threading.Thread(target=asyncio.run, args=(_delete(),))
+        thread.start()
+        thread.join()
+        return await load_step_progress(*args, **kwargs)
+
+    monkeypatch.setattr(work_ticket_routes, "load_step_progress", _delete_concurrently_then_load)
+
+    resp = await wt_client.get(
+        URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=0),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert deleted == ["DELETE 1"]
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["attempt"], resp.json()["stderr"]) == (0, "err")
 
 
 async def test_get_step_logs_defaults_to_latest_attempt(

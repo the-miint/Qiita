@@ -7,6 +7,8 @@ Fixture rosters key their samples by `prep_sample_idx`, which is only the fakes'
 key: the wire between the CLI and the fake carries public handles alone.
 """
 
+from pathlib import Path
+
 import httpx
 import pytest
 from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPORT_TICKET
@@ -20,8 +22,11 @@ from qiita_common.models import (
 )
 from qiita_common.testing.flight import DoGetStream
 
+from qiita_control_plane.cli import _terms
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_INVALIDATED
+
+from .conftest import FAKE_TERMS
 
 # ---------------------------------------------------------------------------
 # mask export (parquet path)
@@ -281,7 +286,8 @@ def test_mask_export_writes_parquet_per_prep_sample(monkeypatch, tmp_path):
     )
     assert n_b == 1
     # No .partial temp files left behind.
-    assert sorted(p.suffix for p in out_dir.iterdir()) == [".json", ".parquet", ".parquet"]
+    assert sorted(p.suffix for p in out_dir.iterdir()) == [".json", ".parquet", ".parquet", ".txt"]
+    assert (out_dir / "notice.txt").read_text() == _terms.data_user_notice_text(FAKE_TERMS)
 
 
 # The text pyarrow gives a parquet export whose data plane went away mid-stream
@@ -395,6 +401,7 @@ def test_mask_export_retries_a_prep_sample_whose_stream_dropped(monkeypatch, tmp
         "SAMN_A.QM542.parquet",
         "SAMN_B.QM543.parquet",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -414,12 +421,13 @@ def test_mask_export_does_not_retry_a_failure_of_its_own(monkeypatch, tmp_path, 
     assert _run_parquet_export(cli, out_dir) == 1
     assert client.instances[0].do_get_calls == [42]
     assert "No space left on device" in capsys.readouterr().err
-    assert list(out_dir.iterdir()) == []
+    assert [p.name for p in out_dir.iterdir()] == [_terms.NOTICE_FILENAME]
 
 
 def test_mask_export_gives_up_after_retry_seconds(monkeypatch, tmp_path, capsys):
     """With the retry window spent, a transient failure fails the export, and the
-    prep_sample being written leaves no file."""
+    prep_sample being written leaves no file; the notice, written once its ticket was
+    granted, stays."""
     from qiita_control_plane.cli import user as cli
 
     tickets: list[int] = []
@@ -431,7 +439,7 @@ def test_mask_export_gives_up_after_retry_seconds(monkeypatch, tmp_path, capsys)
     assert _run_parquet_export(cli, out_dir, "--retry-seconds", "0") == 1
     assert client.instances[0].do_get_calls == [42]
     assert "Connection reset by peer" in capsys.readouterr().err
-    assert list(out_dir.iterdir()) == []
+    assert [p.name for p in out_dir.iterdir()] == [_terms.NOTICE_FILENAME]
 
 
 @pytest.mark.parametrize("value", ["-1", "nan", "inf", "abc"])
@@ -527,6 +535,7 @@ def test_mask_export_empty_prep_sample_parquet(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.parquet",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1017,6 +1026,7 @@ def test_mask_export_exports_each_processed_prep_sample_from_its_mask(
         "SAMN_A.QM542.parquet",
         "SAMN_B.QM543.parquet",
         MANIFEST_NAME,
+        _terms.NOTICE_FILENAME,
     ]
     text = (out_dir / MANIFEST_NAME).read_text()
     assert _json.loads(text) == {
@@ -1405,7 +1415,7 @@ def test_mask_export_ignores_a_file_of_the_earlier_naming(monkeypatch, tmp_path,
     new = f"SAMN_A.QM542.{suffix}"
     assert old.read_bytes() == b"old"
     assert sorted(p.name for p in out_dir.iterdir()) == sorted(
-        [new, old.name, "masked-read-export.manifest.json"]
+        [new, old.name, "masked-read-export.manifest.json", "notice.txt"]
     )
     assert sorted(_read_export_manifest(out_dir)) == [new]
 
@@ -1456,6 +1466,112 @@ def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_pa
     empty.mkdir()
     assert cli.main(_export_argv(empty)) == 0
     assert cli.main(_export_argv(tmp_path / "new")) == 0
+
+
+def test_mask_export_writes_the_notice_and_replaces_an_earlier_one(monkeypatch, tmp_path, capsys):
+    """The notice for data users from `GET /terms` lands beside the files, and an
+    export into a directory an earlier export wrote replaces its notice, also when the
+    prep_sample's parquet is found up to date."""
+    from qiita_control_plane.cli import user as cli
+
+    _patch_one_sample(monkeypatch)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 0
+    notice = out_dir / _terms.NOTICE_FILENAME
+    assert notice.read_text() == _terms.data_user_notice_text(FAKE_TERMS)
+    capsys.readouterr()
+
+    newer = FAKE_TERMS.model_copy(update={"version": "test-2"})
+    monkeypatch.setattr(_terms, "fetch_terms", lambda base_url: newer)
+    assert cli.main(_export_argv(out_dir)) == 0
+    assert "exported 0 prep_sample(s) (skipped 1 already up to date)" in capsys.readouterr().out
+    assert notice.read_text() == _terms.data_user_notice_text(newer)
+    assert not any(p.name.endswith(".partial") for p in out_dir.iterdir())
+
+
+def test_mask_export_whose_every_prep_sample_is_refused_writes_no_notice(monkeypatch, tmp_path):
+    """The notice is written once a prep_sample's ticket is granted, so an export
+    whose every ticket is refused (409) writes nothing, the notice included."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import user as cli
+
+    fake_cls = _patch_one_sample(monkeypatch)
+
+    def refusing(method, url, **kw):
+        if method == "POST" and url.endswith(URL_READ_MASKED_EXPORT_TICKET):
+            body = {"detail": {"reason": "withdrawn", "mask_idx": 3}}
+            return httpx.Response(409, json=body, request=httpx.Request(method, url))
+        return fake_cls.served(method, url, **kw)
+
+    monkeypatch.setattr(_common.httpx, "request", refusing)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir, "parquet", "--allow-partial")) == 1
+    assert list(out_dir.iterdir()) == []
+
+
+def test_mask_export_a_failed_notice_write_writes_no_data_file(monkeypatch, tmp_path, capsys):
+    """The notice is written before the first prep_sample's files, so a failed write
+    exits 1 with no data file written and no partial left."""
+    import os
+
+    from qiita_control_plane.cli import user as cli
+
+    _patch_one_sample(monkeypatch)
+    real_replace = os.replace
+
+    def failing_replace(src, dst):
+        if Path(dst).name == _terms.NOTICE_FILENAME:
+            raise OSError("disk full")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 1
+    assert "disk full" in capsys.readouterr().err
+    assert list(out_dir.iterdir()) == []
+
+
+def test_two_concurrent_notice_writes_into_one_directory_both_succeed(monkeypatch, tmp_path):
+    """Two exports writing the notice into one directory at once each write their
+    own partial: both writes succeed, and the notice is one of the two texts,
+    complete. Each write is held at its rename until the other reaches its own, so
+    the two partials exist at the same time."""
+    import os
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    real_replace = os.replace
+    both_at_rename = threading.Barrier(2, timeout=10)
+
+    def replace_together(src, dst):
+        both_at_rename.wait()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace_together)
+    texts = ["first notice\n" * 1000, "second notice\n" * 1000]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        written = list(pool.map(lambda t: _terms.replace_notice_file(tmp_path, t), texts))
+    assert written == [tmp_path / _terms.NOTICE_FILENAME] * 2
+    assert (tmp_path / _terms.NOTICE_FILENAME).read_text() in texts
+    assert [p.name for p in tmp_path.iterdir()] == [_terms.NOTICE_FILENAME]
+
+
+def test_mask_export_stops_before_the_roster_when_the_terms_cannot_be_read(
+    monkeypatch, tmp_path, capsys
+):
+    from qiita_control_plane.cli import user as cli
+
+    fake_cls = _patch_one_sample(monkeypatch)
+
+    def unreachable(base_url):
+        raise httpx.ConnectError("refused", request=httpx.Request("GET", "https://qiita.test"))
+
+    monkeypatch.setattr(_terms, "fetch_terms", unreachable)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 1
+    assert "could not reach" in capsys.readouterr().err
+    assert fake_cls.served.requests == []
+    assert list(out_dir.iterdir()) == []
 
 
 def test_mask_export_manifest_keeps_entries_another_export_recorded(tmp_path):
@@ -1826,6 +1942,7 @@ def test_mask_export_single_end_fastq(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1861,6 +1978,7 @@ def test_mask_export_paired_fastq_r1_r2(monkeypatch, tmp_path):
         "SAMN_A.QM542.R1.fastq.gz",
         "SAMN_A.QM542.R2.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1922,6 +2040,7 @@ def test_mask_export_empty_prep_sample_fastq(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -2008,7 +2127,8 @@ def test_mask_export_data_plane_failure_is_an_error_not_a_traceback(
 ):
     """A data plane failure, whether it refuses the DoGet or cuts the stream after
     its first batch, is a stderr message and exit 1, and the prep_sample being
-    written leaves no partial file behind."""
+    written leaves no partial file behind; the notice, written once its ticket was
+    granted, stays."""
     import pyarrow as pa
     import pyarrow.flight as flight
 
@@ -2066,7 +2186,7 @@ def test_mask_export_data_plane_failure_is_an_error_not_a_traceback(
     err = capsys.readouterr().err
     assert err.startswith(prefix), err
     assert message in err
-    assert list(out_dir.iterdir()) == []
+    assert [p.name for p in out_dir.iterdir()] == [_terms.NOTICE_FILENAME]
 
 
 def test_mask_export_miint_load_failure_is_an_error_not_a_traceback(monkeypatch, tmp_path, capsys):

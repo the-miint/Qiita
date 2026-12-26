@@ -43,7 +43,9 @@ from qiita_common.api_paths import (
     PATH_STUDY_ACCESS_BY_PRINCIPAL,
     PATH_STUDY_BY_IDX,
     PATH_STUDY_PREFIX,
+    PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
+from qiita_common.auth_constants import TokenOrigin
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
@@ -75,11 +77,20 @@ from qiita_common.models import (
     StudyAccessTierUpdate,
     StudyPatchRequest,
     Tier,
+    TraditionalKnowledgeAnswer,
+    TraditionalKnowledgeUpdate,
+    UiColorScheme,
+    UiDensity,
+    UiLanguage,
     WorkTicketState,
 )
 from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_DEFAULT_LIMIT,
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
+)
+from qiita_common.models.work_ticket import (
+    WORK_TICKET_LIST_DEFAULT_LIMIT,
+    WORK_TICKET_LIST_MAX_LIMIT,
 )
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
 from qiita_common.sylph_constants import SYLPH_REFERENCE_PARAMETER
@@ -110,10 +121,16 @@ from ._helpers import (
     _proportion_arg,
     _proportion_or_none_arg,
 )
+from .action import _handle_action_list
 from .alignment import _handle_alignment_cohort, _handle_alignment_list
 from .amplicon import _handle_submit_golay_demux
 from .assembly import DEFAULT_EXPORT_KINDS, EXPORT_KINDS, _handle_assembly_export
-from .auth import _handle_login, _handle_profile_set, _handle_whoami
+from .auth import (
+    _handle_login,
+    _handle_profile_set,
+    _handle_token_revoke_all,
+    _handle_whoami,
+)
 from .biosample import (
     _APPROVAL_CODE_FLAG,
     _BIOSAMPLE_KEY_CHOICES,
@@ -202,14 +219,22 @@ from .study import (
     _handle_study_delete,
     _handle_study_list,
 )
+from .terms import _handle_terms_accept, _handle_terms_show
 from .ticket import (
+    _handle_ticket_dismiss,
     _handle_ticket_list,
     _handle_ticket_logs,
     _handle_ticket_redrive,
     _handle_ticket_run,
     _handle_ticket_status,
+    _handle_ticket_steps,
     _handle_ticket_submit,
+    _handle_ticket_summary,
 )
+
+# The CLI help's label for UiColorScheme.UNSET; the web interface keeps its
+# own translated copy.
+UI_COLOR_SCHEME_UNSET_LABEL = "Match my device"
 
 
 def _add_global_internal_names_arg(
@@ -520,7 +545,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_profile_sub = p_profile.add_subparsers(dest="profile_cmd", required=True)
     p_profile_set = p_profile_sub.add_parser(
         "set",
-        help="Update affiliation / address / phone / orcid / mail prefs (PATCH /user/me)",
+        help=(
+            "Update affiliation / address / phone / orcid / mail prefs / the web"
+            " interface's Settings (PATCH /user/me)"
+        ),
     )
     # All optional; argparse default None lets main() prune unset fields out
     # of the JSON body, matching the server's exclude_unset semantics.
@@ -541,7 +569,77 @@ def _build_parser() -> argparse.ArgumentParser:
             " value unchanged"
         ),
     )
+    # The dests are the UserUpdate field names, which _build_body reads.
+    for flag, dest, enum, unset_shown_as in (
+        ("--language", "ui_language", UiLanguage, None),
+        ("--color-scheme", "ui_color_scheme", UiColorScheme, UI_COLOR_SCHEME_UNSET_LABEL),
+        ("--density", "ui_density", UiDensity, None),
+    ):
+        chosen = [v.value for v in enum if v is not enum.UNSET]
+        p_profile_set.add_argument(
+            flag,
+            dest=dest,
+            choices=[v.value for v in enum],
+            metavar="{" + ",".join(chosen) + ",''}",
+            help=(
+                f"The {flag.removeprefix('--').replace('-', ' ')} from the web"
+                " interface's Settings; '' clears it"
+                + (f"; the web interface shows '' as {unset_shown_as!r}" if unset_shown_as else "")
+            ),
+        )
+    p_profile_set.add_argument(
+        "--show-cli-commands",
+        dest="ui_show_cli_commands",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Whether the web interface shows the CLI command under each view"
+            " (--show-cli-commands) or not (--no-show-cli-commands), from the web"
+            " interface's Settings; omit to leave the current value unchanged"
+        ),
+    )
     p_profile_set.set_defaults(handler=_handle_profile_set)
+
+    p_token = sub.add_parser("token", help="Operations on your own API tokens")
+    p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
+    p_token_revoke_all = p_token_sub.add_parser(
+        "revoke-all",
+        help="Revoke every one of your tokens of one origin: --origin browser signs you"
+        " out of every browser session; --origin cli revokes the tokens `qiita login`"
+        " saved, the token the web sign-in page showed you to save and any minted by"
+        " POST /auth/pat, the one this command uses included, so run `qiita login`"
+        " again afterwards",
+    )
+    p_token_revoke_all.add_argument(
+        "--origin",
+        required=True,
+        type=TokenOrigin,
+        # A user holds no `service` token: service accounts are not users.
+        choices=[TokenOrigin.CLI, TokenOrigin.BROWSER],
+        help="Which tokens to revoke. cli: the tokens `qiita login` saved, the token"
+        " the web sign-in page shows to save to ~/.qiita/token, and any minted by"
+        " POST /auth/pat; browser: your browser sessions (the token the web sign-in"
+        " page shows you to save is a cli token, not one of these)",
+    )
+    p_token_revoke_all.set_defaults(handler=_handle_token_revoke_all)
+
+    p_terms = sub.add_parser("terms", help="Qiita's terms of use")
+    p_terms_sub = p_terms.add_subparsers(dest="terms_cmd", required=True)
+    p_terms_show = p_terms_sub.add_parser(
+        "show",
+        help="Print the terms' link and version, their full text, the"
+        " access-and-benefit-sharing statement that accepting them confirms, and the"
+        " notice for data users (GET /terms; no token)",
+    )
+    p_terms_show.set_defaults(handler=_handle_terms_show)
+    p_terms_accept = p_terms_sub.add_parser(
+        "accept",
+        help="Accept the current terms of use, which confirms the access-and-benefit-sharing"
+        " statement in them (POST /terms/acceptance). Prints the terms' link and the"
+        " statement first; running this command is the acceptance. Qiita refuses your"
+        " other requests until you have accepted the current version",
+    )
+    p_terms_accept.set_defaults(handler=_handle_terms_accept)
 
     p_study = sub.add_parser("study", help="Study operations")
     p_study_sub = p_study.add_subparsers(dest="study_cmd", required=True)
@@ -775,6 +873,36 @@ def _build_parser() -> argparse.ArgumentParser:
         study_call_method="DELETE",
         study_call_path=access_by_principal_path,
         study_call_model=None,
+        study_call_kv_flags=(),
+    )
+
+    p_study_tk = p_study_sub.add_parser(
+        "traditional-knowledge",
+        help="The study owner's answer to whether traditional knowledge was used",
+    )
+    p_study_tk_sub = p_study_tk.add_subparsers(dest="study_tk_cmd", required=True)
+    p_study_tk_set = p_study_tk_sub.add_parser(
+        "set",
+        help="Answer whether traditional knowledge associated with the study's genetic"
+        " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
+        " Qiita records the answer and returns it in the study record; nothing else uses"
+        " it: no route refuses or permits anything by it (PUT /study/{S}/traditional-knowledge)",
+    )
+    _add_study_arg(p_study_tk_set)
+    p_study_tk_set.add_argument(
+        "--answer",
+        required=True,
+        choices=[
+            a.value
+            for a in TraditionalKnowledgeAnswer
+            if a is not TraditionalKnowledgeAnswer.UNANSWERED
+        ],
+    )
+    p_study_tk_set.set_defaults(
+        handler=_handle_study_scoped_call,
+        study_call_method="PUT",
+        study_call_path=f"{PATH_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}",
+        study_call_model=TraditionalKnowledgeUpdate,
         study_call_kv_flags=(),
     )
 
@@ -1603,8 +1731,9 @@ def _build_parser() -> argparse.ArgumentParser:
             " share one. Beside the table, <output>.metadata.json records each"
             " sample_id's mask handle (QP<n>), the left-out prep_samples by biosample"
             " accession with state and reason, and whether the mask read was deprecated"
-            " (BIOM output cannot carry sample metadata). The Parquet table also has a"
-            " mask_export_processing_id column."
+            " (BIOM output cannot carry sample metadata), and <output>.notice.txt carries"
+            " the notice for data users from Qiita's terms of use (GET /terms). The"
+            " Parquet table also has a mask_export_processing_id column."
         ),
     )
     p_mask_syndna.add_argument("--mask-idx", type=int, required=True)
@@ -1622,7 +1751,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         required=True,
-        help="Table file to write; it and <output>.metadata.json must not exist",
+        help=(
+            "Table file to write; it, <output>.metadata.json and <output>.notice.txt must not exist"
+        ),
     )
     p_mask_syndna.add_argument(
         "--format",
@@ -1733,7 +1864,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "Directory to write each prep_sample's files into (created, with"
             " parents, if missing; files are mode 0600), plus"
             " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. An export that would write a file that"
+            " and the mask's public handles, and notice.txt, the notice for data users"
+            " from Qiita's terms of use (GET /terms), written before the first"
+            " prep_sample whose ticket is granted and replacing an earlier export's;"
+            " an export whose every ticket is refused writes none."
+            " An export that would write a file that"
             " the manifest records under a different mask is refused. Otherwise, on"
             " re-export, an"
             " existing parquet file is skipped when its count matches the data"
@@ -2457,11 +2592,90 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Only tickets for this action_id (e.g. read-mask), across every version.",
     )
     p_ticket_list.add_argument(
+        "--failure-type",
+        choices=[t.value for t in FailureType],
+        help="Only FAILED tickets whose failure was of this type.",
+    )
+    p_ticket_list.add_argument(
+        "--study",
+        type=_common.study_handle_or_classic_id_arg,
+        metavar=f"{STUDY_EXPORT_PREFIX}<n>|CLASSIC_ID",
+        help=(
+            "Only tickets whose target reaches this study: on the study itself, or on"
+            " a prep_sample, pool or block whose prep_samples are linked to it."
+            f" Takes the study's handle ({STUDY_EXPORT_PREFIX}<n>) or a classic study id."
+            " A study that you cannot read is refused, as `GET /study/{idx}` refuses it."
+        ),
+    )
+    p_ticket_list.add_argument(
+        "--follow-on-error",
+        action="store_true",
+        help=(
+            "Only completed tickets whose follow-on was refused (follow_on_error set),"
+            " leaving out those you dismissed with `qiita ticket dismiss`. The server"
+            " refuses it with --dismissed yes, --active, --failure-type, or a --state"
+            " other than completed."
+        ),
+    )
+    p_ticket_list.add_argument(
+        "--dismissed",
+        choices=["yes", "no"],
+        help=(
+            "yes: only tickets that you dismissed with `qiita ticket dismiss` in their"
+            " current state; no: leave those out. Default: no filter."
+        ),
+    )
+    p_ticket_list.add_argument(
         "--limit",
         type=int,
-        help="Max tickets to return (server default 50, max 500).",
+        help=(
+            f"Max tickets to return (server default {WORK_TICKET_LIST_DEFAULT_LIMIT},"
+            f" max {WORK_TICKET_LIST_MAX_LIMIT})."
+        ),
     )
     p_ticket_list.set_defaults(handler=_handle_ticket_list)
+
+    p_ticket_steps = p_ticket_sub.add_parser(
+        "steps",
+        help=(
+            "List a work-ticket's step attempts, each with its state and, when it"
+            " failed, its failure kind and reason (GET /work-ticket/{idx}/step)"
+        ),
+    )
+    p_ticket_steps.add_argument(
+        "work_ticket_idx",
+        type=int,
+        help="Work-ticket idx returned by `qiita ticket submit`.",
+    )
+    p_ticket_steps.set_defaults(handler=_handle_ticket_steps)
+
+    p_ticket_dismiss = p_ticket_sub.add_parser(
+        "dismiss",
+        help=(
+            'Take one of your tickets off "needs your attention": a failed ticket'
+            " held for a redrive (failure_type retriable), or a completed ticket whose"
+            " follow-on was refused (POST /work-ticket/{idx}/dismiss). The ticket and"
+            " its failure stay readable; a rerun of a failed or canceled ticket lists"
+            " it again if it fails again. Only the ticket's originator may dismiss it."
+        ),
+    )
+    p_ticket_dismiss.add_argument(
+        "work_ticket_idx",
+        type=int,
+        help="Work-ticket idx to dismiss.",
+    )
+    p_ticket_dismiss.set_defaults(handler=_handle_ticket_dismiss)
+
+    p_ticket_summary = p_ticket_sub.add_parser(
+        "summary",
+        help=(
+            "Print your own tickets' counts by state, the tickets running now, and the"
+            " tickets that need your attention (GET /work-ticket/summary). Each list"
+            f" holds at most {WORK_TICKET_LIST_MAX_LIMIT} tickets, newest first, and says"
+            " when it holds fewer than its total."
+        ),
+    )
+    p_ticket_summary.set_defaults(handler=_handle_ticket_summary)
 
     p_ticket_redrive = p_ticket_sub.add_parser(
         "redrive",
@@ -2511,8 +2725,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         help=(
-            "Max tickets to select (server default 50, max 500). A selection larger"
-            " than this is refused rather than redriven in part."
+            f"Max tickets to select (server default {WORK_TICKET_LIST_DEFAULT_LIMIT},"
+            f" max {WORK_TICKET_LIST_MAX_LIMIT}). A selection larger than this is"
+            " refused rather than redriven in part."
         ),
     )
     p_ticket_redrive.add_argument(
@@ -2572,6 +2787,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Max lines of each stream to return (server default 200, max 5000).",
     )
     p_ticket_logs.set_defaults(handler=_handle_ticket_logs)
+
+    p_action = sub.add_parser("action", help="Workflow actions")
+    p_action_sub = p_action.add_subparsers(dest="action_cmd", required=True)
+    p_action_list = p_action_sub.add_parser(
+        "list",
+        help=(
+            "List the actions that you may submit a work ticket for, with the action_id"
+            " and action_version that `qiita ticket submit` takes (GET /action)"
+        ),
+    )
+    p_action_list.set_defaults(handler=_handle_action_list)
 
     p_reference = sub.add_parser("reference", help="Reference-data lifecycle operations")
     p_reference_sub = p_reference.add_subparsers(dest="reference_cmd", required=True)
@@ -3570,9 +3796,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "GET the pool's completion status. Classifies each non-retired"
             " sequenced_sample into ingest counts (`ingest_*`: completed / in-flight /"
-            " no-data / cancelled / failed / not-submitted) from its newest ingest"
+            " no-data / canceled / failed / not-submitted) from its newest ingest"
             " ticket, and into host-masking counts (`samples_*`: completed /"
-            " invalidated / in-flight / no-data / cancelled / failed / not-submitted)"
+            " invalidated / in-flight / no-data / canceled / failed / not-submitted)"
             " by either masking path, the read-mask fan-out or a block-mask plan."
             " `samples_processed` counts the sequenced_samples done with their last"
             " stage: ingest for an amplicon protocol, host-masking for every other."

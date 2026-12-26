@@ -42,7 +42,17 @@ from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
 from .landing import router as landing_router
 from .notify import build_transport, run_sweeper
+from .root_paths import (
+    DOCS_OAUTH2_REDIRECT_PATH,
+    DOCS_PATH,
+    HEALTH_PATH,
+    HEALTHZ_PATH,
+    OPENAPI_PATH,
+    REDOC_PATH,
+    STATIC_PATH,
+)
 from .routes import api_router
+from .terms import load_app_terms
 
 _log = logging.getLogger(__name__)
 
@@ -87,6 +97,9 @@ async def lifespan(app: FastAPI):
     )
     app.state.pool = await get_pool(settings.database_url, max_size=pool_max_size)
     app.state.settings = settings
+    # Read once here so the outcome is logged at startup. An unusable file does not
+    # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
+    load_app_terms(app)
     # Build the OIDC verifier eagerly when AUTHROCKET_* is set.
     # AuthRocketVerifier.from_settings raises on missing env, which makes
     # a misconfigured prod boot fail fast. Tests inject their own verifier
@@ -223,11 +236,11 @@ async def lifespan(app: FastAPI):
 
 
 # docs_url / redoc_url are disabled here so we can re-serve the Swagger UI
-# and ReDoc shells below from our own /static mount instead of FastAPI's
+# and ReDoc shells below from our own STATIC_PATH mount instead of FastAPI's
 # default jsdelivr CDN. The deploy host (and many viewers' browsers) may
 # have no outbound internet or a strict CSP, which renders the CDN-backed
 # pages blank; the vendored assets in static/ make /docs and /redoc depend
-# only on this service. openapi_url stays at its default (/openapi.json) and
+# only on this service. The OpenAPI document (OPENAPI_PATH, FastAPI's default)
 # is still generated live from the router tree, so new endpoints appear
 # automatically. See docs/api-docs.md.
 app = FastAPI(
@@ -235,6 +248,8 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
+    openapi_url=OPENAPI_PATH,
+    swagger_ui_oauth2_redirect_url=DOCS_OAUTH2_REDIRECT_PATH,
 )
 app.include_router(api_router)
 declare_dependency_errors(app)
@@ -265,18 +280,18 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
 
 
 app.include_router(landing_router)
-app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
-@app.get("/docs", include_in_schema=False)
+@app.get(DOCS_PATH, include_in_schema=False)
 async def swagger_ui() -> HTMLResponse:
     """Interactive Swagger UI, served from vendored assets (no CDN)."""
     return get_swagger_ui_html(
         openapi_url=app.openapi_url,
         title=f"{app.title} — API docs",
         oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,
-        swagger_js_url="/static/swagger-ui-bundle.js",
-        swagger_css_url="/static/swagger-ui.css",
+        swagger_js_url=f"{STATIC_PATH}/swagger-ui-bundle.js",
+        swagger_css_url=f"{STATIC_PATH}/swagger-ui.css",
     )
 
 
@@ -286,18 +301,18 @@ async def swagger_ui_redirect() -> HTMLResponse:
     return get_swagger_ui_oauth2_redirect_html()
 
 
-@app.get("/redoc", include_in_schema=False)
+@app.get(REDOC_PATH, include_in_schema=False)
 async def redoc_ui() -> HTMLResponse:
     """Read-only ReDoc rendering, served from vendored assets (no CDN)."""
     return get_redoc_html(
         openapi_url=app.openapi_url,
         title=f"{app.title} — API docs",
-        redoc_js_url="/static/redoc.standalone.js",
+        redoc_js_url=f"{STATIC_PATH}/redoc.standalone.js",
         with_google_fonts=False,
     )
 
 
-@app.get("/health")
+@app.get(HEALTH_PATH)
 async def health(
     request: Request,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -319,7 +334,7 @@ async def health(
     )
 
 
-@app.get("/healthz")
+@app.get(HEALTHZ_PATH)
 async def healthz() -> HealthResponse:
     """Cheap liveness probe: 200 iff this CP process is up and serving.
 

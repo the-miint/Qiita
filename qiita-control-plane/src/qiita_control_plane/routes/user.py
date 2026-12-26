@@ -32,7 +32,26 @@ router = APIRouter(prefix=PATH_USER_PREFIX, tags=["user"])
 
 _USER_RETURNING_COLS = (
     "email, affiliation, address, phone, orcid,"
-    " receive_processing_emails, profile_complete, created_at, updated_at"
+    " receive_processing_emails, profile_complete,"
+    " ui_language, ui_color_scheme, ui_density, ui_show_cli_commands,"
+    " created_at, updated_at"
+)
+
+# The qiita.user columns PATCH /user/me may write. patch_me composes its SET
+# clause from UserUpdate's field names with an f-string, so before the names
+# reach the SQL, it raises if one is not in this set.
+_USER_UPDATABLE_COLS = frozenset(
+    {
+        "affiliation",
+        "address",
+        "phone",
+        "orcid",
+        "receive_processing_emails",
+        "ui_language",
+        "ui_color_scheme",
+        "ui_density",
+        "ui_show_cli_commands",
+    }
 )
 
 _MSG_NO_USER_PROFILE = "Authenticated principal has no user profile"
@@ -91,6 +110,7 @@ async def get_me(
         "SELECT p.idx AS principal_idx, p.display_name,"
         " u.email, u.affiliation, u.address, u.phone, u.orcid,"
         " u.receive_processing_emails, u.profile_complete,"
+        " u.ui_language, u.ui_color_scheme, u.ui_density, u.ui_show_cli_commands,"
         " u.created_at, u.updated_at"
         " FROM qiita.principal p"
         " JOIN qiita.user u ON u.principal_idx = p.idx"
@@ -121,6 +141,11 @@ async def patch_me(
     updates = body.model_dump(exclude_unset=True)
     if updates:
         cols = list(updates.keys())
+        if not set(cols) <= _USER_UPDATABLE_COLS:
+            raise RuntimeError(
+                "UserUpdate fields missing from _USER_UPDATABLE_COLS:"
+                f" {sorted(set(cols) - _USER_UPDATABLE_COLS)}"
+            )
         set_clause = ", ".join(f"{c} = ${i + 2}" for i, c in enumerate(cols))
         values = [updates[c] for c in cols]
         result = await pool.execute(

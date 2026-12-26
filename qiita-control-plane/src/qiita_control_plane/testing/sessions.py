@@ -7,6 +7,10 @@ non-admin user with a user-ceiling token (for negative-case tests).
 mints a worker-scope token, and writes it to a tmp file path that mirrors
 the production `/etc/qiita/orchestrator.token` location.
 
+Each human fixture records an acceptance of the current terms of use, so the
+API's terms gate lets its requests through; a test of the gate itself uses a
+user without one.
+
 The principal rows persist across pytest sessions because qiita.auth_event
 references them via FK and is append-only by design. Each fixture looks up
 its principal by display_name / service-account name and only creates the
@@ -14,7 +18,7 @@ row when absent.
 """
 
 import pytest_asyncio
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
 # Scopes the `compute_worker_service_account` fixture grants. Module-level
 # so a pure-unit test can assert this set is a subset of
@@ -54,6 +58,7 @@ async def human_admin_session(postgres_pool):
     """
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-human-admin"
     # Look up an existing principal first; auth_events FK keeps rows around
@@ -101,11 +106,13 @@ async def human_admin_session(postgres_pool):
     # never drift from ROLE_IMPLIED_SCOPES (e.g. a newly-added admin scope
     # silently 403ing future admin-route tests). test_human_admin_fixture_
     # scopes_equal_ceiling locks the equality in.
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
         label="session-admin",
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -123,6 +130,7 @@ async def wet_lab_admin_session(postgres_pool):
     a biosample where body.owner_idx names a different principal)."""
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-wet-lab-admin"
     # Look up an existing principal first; auth_events FK keeps rows around
@@ -164,6 +172,7 @@ async def wet_lab_admin_session(postgres_pool):
         " WHERE idx = $1 AND retired = false",
         idx,
     )
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
@@ -172,6 +181,7 @@ async def wet_lab_admin_session(postgres_pool):
         # above; the hand-listed form here was byte-identical to
         # ROLE_IMPLIED_SCOPES[WET_LAB_ADMIN] until ALIGNMENT_DOGET was added.
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.WET_LAB_ADMIN]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -188,6 +198,7 @@ async def regular_user_session(postgres_pool):
     need a non-admin caller (e.g., 403 on admin endpoints)."""
     from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
     from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.testing.db_seeds import record_terms_acceptance
 
     display_name = "test-regular-user"
     idx = await postgres_pool.fetchval(
@@ -212,6 +223,7 @@ async def regular_user_session(postgres_pool):
                     idx,
                     f"{display_name}@example.com",
                 )
+    await record_terms_acceptance(postgres_pool, idx)
     plaintext, _ = await mint_api_token(
         postgres_pool,
         principal_idx=idx,
@@ -222,6 +234,7 @@ async def regular_user_session(postgres_pool):
         # brand-new route that looks like a bug in the route. It was
         # hand-listed and did exactly that when ALIGNMENT_DOGET was added.
         scopes=list(ROLE_IMPLIED_SCOPES[SystemRole.USER]),
+        origin=TokenOrigin.CLI,
     )
     return {
         "principal_idx": idx,
@@ -275,6 +288,7 @@ async def compute_worker_service_account(postgres_pool, tmp_path_factory):
         principal_idx=pidx,
         label="orchestrator-fixture",
         scopes=list(COMPUTE_WORKER_FIXTURE_SCOPES),
+        origin=TokenOrigin.SERVICE,
     )
     token_path = tmp_path_factory.mktemp("orchestrator-token") / "token"
     token_path.write_text(plaintext)

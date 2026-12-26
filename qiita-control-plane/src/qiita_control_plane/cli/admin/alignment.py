@@ -63,7 +63,7 @@ def _render_abandon(body: dict | list) -> None:
     print(
         f"alignment {body.get('alignment_idx')}:"
         f" {len(body.get('abandoned_block_idx', []))} block(s) abandoned,"
-        f" {len(body.get('cancelled_work_ticket_idx', []))} held ticket(s) cancelled,"
+        f" {len(body.get('cancelled_work_ticket_idx', []))} held ticket(s) canceled,"
         f" {len(body.get('cleared_prep_sample_idx', []))} prep_sample(s) cleared,"
         f" {body.get('rows_deleted')} row(s) purged",
         file=sys.stderr,

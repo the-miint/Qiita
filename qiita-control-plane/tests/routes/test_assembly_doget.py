@@ -30,7 +30,7 @@ from qiita_common.assembly_constants import (
     KIND_LCG,
     KIND_MAG,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 from qiita_common.placement_constants import PLACEMENT_GENOME_CANDIDATE_TABLE
 
 from qiita_control_plane.auth.token import mint_api_token
@@ -102,6 +102,7 @@ async def sa_no_scope_client(postgres_pool, compute_worker_service_account):
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-no-assembly-doget-{secrets.token_hex(4)}",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -233,6 +234,7 @@ async def test_assembly_doget_human_user_403(ctx, env, postgres_pool, regular_us
         principal_idx=regular_user_session["principal_idx"],
         label=f"human-assembly-doget-{secrets.token_hex(4)}",
         scopes=[Scope.SELF_PROFILE, Scope.TICKET_DOGET],
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),

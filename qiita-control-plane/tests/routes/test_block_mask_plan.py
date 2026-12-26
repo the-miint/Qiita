@@ -22,6 +22,7 @@ from qiita_common.models import (
     BIOSAMPLE_FIELD_HOST_TAXON_ID,
     HOST_FILTER_INDEX_TYPE_RYPE,
     MISSING_REASON_NOT_APPLICABLE,
+    ReferenceStatus,
 )
 
 from qiita_control_plane import block_planner
@@ -36,7 +37,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_host_reference,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph_and_blocks
 
 pytestmark = pytest.mark.db
 
@@ -133,7 +134,9 @@ async def planned(ctx, monkeypatch):
         db, name=f"blkplan-rype-{suffix}", created_by_idx=owner
     )
     await db.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", ready_reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        ready_reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await db.execute(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params, shard_id)"
@@ -200,13 +203,7 @@ async def planned(ctx, monkeypatch):
         "   WHERE bm.prep_sample_idx = ANY($1::bigint[]))",
         prep_samples,
     )
-    # Resolved through block_member, which the sweep clears, so it runs first.
-    await db.execute(
-        "DELETE FROM qiita.block WHERE block_idx IN"
-        " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = ANY($1::bigint[]))",
-        prep_samples,
-    )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         db, study_idxs=[study_idx], biosample_idxs=biosamples, prep_sample_idxs=prep_samples
     )
     await db.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)

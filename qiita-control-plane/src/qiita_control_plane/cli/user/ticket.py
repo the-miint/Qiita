@@ -1,5 +1,5 @@
-"""qiita user CLI — work-ticket subcommands: submit, status, run, list, redrive
-and logs, each a thin client over the /work-ticket routes."""
+"""qiita user CLI — work-ticket subcommands: submit, status, run, list, redrive,
+logs, steps, dismiss and summary, each a thin client over the /work-ticket routes."""
 
 import argparse
 import json
@@ -9,7 +9,10 @@ import time
 import httpx
 from pydantic import ValidationError
 from qiita_common.api_paths import (
+    PATH_WORK_TICKET_DISMISS,
     PATH_WORK_TICKET_PREFIX,
+    PATH_WORK_TICKET_STEP,
+    PATH_WORK_TICKET_SUMMARY,
 )
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
@@ -76,6 +79,35 @@ def _get_work_ticket_step_logs(
     )
 
 
+def _get_work_ticket_steps(base_url: str, token: str, work_ticket_idx: int) -> dict:
+    """GET /api/v1/work-ticket/{idx}/step. Returns every recorded attempt of every
+    step entry, with each failed attempt's failure_kind and failure_reason. Auth:
+    originator or wet_lab_admin+."""
+    return _common.call(
+        "GET",
+        base_url,
+        token,
+        PATH_WORK_TICKET_PREFIX + PATH_WORK_TICKET_STEP.format(work_ticket_idx=work_ticket_idx),
+    )
+
+
+def _dismiss_work_ticket(base_url: str, token: str, work_ticket_idx: int) -> dict:
+    """POST /api/v1/work-ticket/{idx}/dismiss. No request body. Returns the
+    dismissal recorded. Auth: the originator only."""
+    return _common.call(
+        "POST",
+        base_url,
+        token,
+        PATH_WORK_TICKET_PREFIX + PATH_WORK_TICKET_DISMISS.format(work_ticket_idx=work_ticket_idx),
+    )
+
+
+def _get_work_ticket_summary(base_url: str, token: str) -> dict:
+    """GET /api/v1/work-ticket/summary. Returns the caller's own tickets: counts by
+    state, the tickets running now and the tickets that need attention."""
+    return _common.call("GET", base_url, token, PATH_WORK_TICKET_PREFIX + PATH_WORK_TICKET_SUMMARY)
+
+
 def _list_work_tickets(
     base_url: str,
     token: str,
@@ -88,6 +120,9 @@ def _list_work_tickets(
     action_id: str | None,
     limit: int | None,
     failure_type: str | None = None,
+    study: str | None = None,
+    follow_on_error: bool = False,
+    dismissed: bool | None = None,
 ) -> dict:
     """GET /api/v1/work-ticket. Returns the WorkTicketListResponse envelope:
     `tickets` (each ticket plus its current step's compute_target /
@@ -114,6 +149,12 @@ def _list_work_tickets(
         params["limit"] = str(limit)
     if failure_type is not None:
         params["failure_type"] = failure_type
+    if study is not None:
+        params["study"] = study
+    if follow_on_error:
+        params["follow_on_error"] = "true"
+    if dismissed is not None:
+        params["dismissed"] = "true" if dismissed else "false"
     return _common.call("GET", base_url, token, PATH_WORK_TICKET_PREFIX, params=params)
 
 
@@ -208,7 +249,9 @@ def _handle_ticket_list(args: argparse.Namespace, parser: argparse.ArgumentParse
     tickets; with --action-id read-mask that is the pool's per-sample read
     outcomes, up to --limit rows. A pool masked through the block path has
     read-mask-block tickets instead, which span many samples and carry no
-    read_outcome — read that pool's counts off its sequenced-sample roster."""
+    read_outcome — read that pool's counts off its sequenced-sample roster.
+    --study, --failure-type, --follow-on-error and --dismissed are the server's
+    filters of the same names."""
     return _common.run_http_subcommand(
         lambda t: _list_work_tickets(
             args.base_url,
@@ -220,8 +263,35 @@ def _handle_ticket_list(args: argparse.Namespace, parser: argparse.ArgumentParse
             prep_sample_idx=args.prep_sample_idx,
             action_id=args.action_id,
             limit=args.limit,
+            failure_type=args.failure_type,
+            study=args.study,
+            follow_on_error=args.follow_on_error,
+            dismissed=None if args.dismissed is None else args.dismissed == "yes",
         )
     )
+
+
+def _handle_ticket_steps(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """GET a ticket's step attempts, each with its state and, when it failed, its
+    failure kind and reason."""
+    return _common.run_http_subcommand(
+        lambda t: _get_work_ticket_steps(args.base_url, t, args.work_ticket_idx)
+    )
+
+
+def _handle_ticket_dismiss(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Take one of your tickets off "needs your attention": a failed ticket held for
+    a redrive, or a completed ticket whose follow-on was refused. Prints the
+    dismissal recorded."""
+    return _common.run_http_subcommand(
+        lambda t: _dismiss_work_ticket(args.base_url, t, args.work_ticket_idx)
+    )
+
+
+def _handle_ticket_summary(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Print your own tickets' counts by state, the tickets running now, and the
+    tickets that need your attention."""
+    return _common.run_http_subcommand(lambda t: _get_work_ticket_summary(args.base_url, t))
 
 
 def _handle_ticket_logs(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

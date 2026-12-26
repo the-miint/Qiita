@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -1314,6 +1315,461 @@ def test_preflight_memory_row_accepts_a_pool_within_memory_max(tmp_path: Path) -
     assert "DUCKDB_MEMORY_LIMIT" not in row
     if Path("/proc/meminfo").is_file():
         assert row.lstrip().startswith("\u2713"), row
+
+
+def _preflight_cp_row(
+    tmp_path: Path, row_name: str, cp_env: Path, cp_py: Path | str | None = None
+) -> str:
+    """The `row_name` row of a preflight run whose only env file is `cp_env`, which
+    need not exist. `cp_py` becomes CP_PY, the interpreter the terms-file row runs."""
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    env.update(
+        CP_ENV=str(cp_env),
+        CO_ENV=str(tmp_path / "absent-co.env"),
+        DP_ENV=str(tmp_path / "absent-dp.env"),
+    )
+    env.pop("SKIP_PREFLIGHT", None)
+    env.pop("QIITA_ENDPOINT_URL", None)
+    # A PYTHONPATH reaching a qiita_control_plane would turn the exit-3 skip test
+    # into a run of the real loader.
+    env.pop("PYTHONPATH", None)
+    if cp_py is not None:
+        env["CP_PY"] = str(cp_py)
+    result = subprocess.run(
+        ["bash", str(_DEPLOY / "preflight.sh")], capture_output=True, text=True, env=env
+    )
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+def _stub_python(tmp_path: Path, out: str, rc: int) -> Path:
+    """An executable standing in for the CP interpreter: prints `out`, exits `rc`."""
+    path = tmp_path / f"python-{rc}"
+    path.write_text(f"#!/bin/sh\necho '{out}'\nexit {rc}\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_preflight_terms_file_row_passes_what_the_loader_accepts(tmp_path: Path) -> None:
+    stub = _stub_python(tmp_path, "terms version 2027-01-01 at x", 0)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert row.lstrip().startswith("\u2713"), row
+    assert "terms version 2027-01-01" in row
+
+
+def test_preflight_terms_file_row_fails_what_the_loader_refuses(tmp_path: Path) -> None:
+    stub = _stub_python(tmp_path, "terms unavailable (bad_section) at x", 1)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "bad_section" in row
+
+
+def test_preflight_terms_file_row_runs_its_interpreter_without_writing_bytecode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    stub = tmp_path / "python"
+    stub.write_text('#!/bin/sh\necho "PYTHONDONTWRITEBYTECODE=${PYTHONDONTWRITEBYTECODE:-unset}"\n')
+    stub.chmod(0o755)
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", stub)
+    assert "PYTHONDONTWRITEBYTECODE=1" in row, row
+
+
+def test_preflight_terms_file_row_skips_an_interpreter_without_the_terms(tmp_path: Path) -> None:
+    """This venv has no qiita_control_plane, so the row's own wrapper exits 3."""
+    row = _preflight_cp_row(tmp_path, "terms-file", tmp_path / "absent-cp.env", sys.executable)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "No module named 'qiita_control_plane'" in row
+    assert "set CP_PY" in row
+
+
+def test_preflight_endpoint_url_row_passes_a_set_url(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    assert row.lstrip().startswith("\u2713"), row
+    assert "https://qiita.example.org" in row
+
+
+def test_preflight_endpoint_url_row_fails_an_unset_url(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("CONTACT_EMAIL=a@b.org\n")
+    row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "QIITA_ENDPOINT_URL missing" in row
+
+
+def test_preflight_endpoint_url_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path,
+) -> None:
+    row = _preflight_cp_row(tmp_path, "endpoint-url", tmp_path / "control-plane.env")
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "absent (first deploy)" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_endpoint_url_row_names_an_unreadable_env_file(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    cp_env.chmod(0)
+    try:
+        row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    finally:
+        cp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "exists but is not readable" in row
+    assert "first deploy" not in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_login_cookie_key_row_names_an_unreadable_env_file(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("LOGIN_COOKIE_SECRET_KEY=k\n")
+    cp_env.chmod(0)
+    try:
+        row = _preflight_cp_row(tmp_path, "login-cookie-key", cp_env)
+    finally:
+        cp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "exists but is not readable" in row
+    assert "first deploy" not in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+@pytest.mark.parametrize("depth", [1, 2], ids=["parent", "grandparent"])
+def test_preflight_endpoint_url_row_cannot_check_behind_an_unsearchable_directory(
+    tmp_path: Path, depth: int
+) -> None:
+    """`[ -e ]` is false for a file whose directory the caller cannot search, so the
+    row says the file cannot be checked rather than calling it absent."""
+    locked = tmp_path / "etc-qiita"
+    cp_env = locked / "control-plane.env" if depth == 1 else locked / "sub" / "control-plane.env"
+    cp_env.parent.mkdir(parents=True)
+    cp_env.write_text("QIITA_ENDPOINT_URL=https://qiita.example.org\n")
+    locked.chmod(0o600)
+    try:
+        row = _preflight_cp_row(tmp_path, "endpoint-url", cp_env)
+    finally:
+        locked.chmod(0o700)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"cannot be checked: {locked} is not searchable" in row
+    assert "absent" not in row
+
+
+def test_preflight_login_cookie_key_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path,
+) -> None:
+    row = _preflight_cp_row(tmp_path, "login-cookie-key", tmp_path / "control-plane.env")
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "absent (first deploy)" in row
+
+
+# The preflight rows that skip when one env file is unreadable, with that file's
+# CP_ENV / CO_ENV / DP_ENV name; login-cookie-key and endpoint-url have their own
+# tests above. flight-keypair reads two and names the first it cannot read; with
+# control-plane.env absent here, that is the one under test.
+_PREFLIGHT_ENV_SKIP_ROWS = (
+    ("flight-keypair", "CP_ENV"),
+    ("connstr/database-url", "CP_ENV"),
+    ("token/cp-to-co", "CO_ENV"),
+    ("token/co-to-cp", "CO_ENV"),
+    ("connstr/ducklake", "DP_ENV"),
+    ("dp-memory-max", "DP_ENV"),
+)
+_ENV_FILE_NAMES = {
+    "CP_ENV": "control-plane.env",
+    "CO_ENV": "compute-orchestrator.env",
+    "DP_ENV": "data-plane.env",
+}
+
+
+def _preflight_env_row(tmp_path: Path, row_name: str, env_files: dict[str, Path]) -> str:
+    """The `row_name` row of a preflight run whose env files are `env_files` (by
+    CP_ENV / CO_ENV / DP_ENV); the ones not given are absent."""
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    for var, name in _ENV_FILE_NAMES.items():
+        env[var] = str(env_files.get(var, tmp_path / "absent" / name))
+    env.pop("SKIP_PREFLIGHT", None)
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        ["bash", str(_DEPLOY / "preflight.sh")], capture_output=True, text=True, env=env
+    )
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+def _unreadable_env_file(tmp_path: Path, var: str) -> Path:
+    path = tmp_path / _ENV_FILE_NAMES[var]
+    path.write_text("UNUSED=1\n")
+    path.chmod(0)
+    return path
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize(("row_name", "var"), _PREFLIGHT_ENV_SKIP_ROWS)
+def test_preflight_env_file_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str, var: str
+) -> None:
+    path = _unreadable_env_file(tmp_path, var)
+    try:
+        row = _preflight_env_row(tmp_path, row_name, {var: path})
+    finally:
+        path.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{path.name} exists but is not readable" in row
+    assert "absent" not in row
+
+
+@pytest.mark.parametrize(("row_name", "var"), _PREFLIGHT_ENV_SKIP_ROWS)
+def test_preflight_env_file_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path, row_name: str, var: str
+) -> None:
+    row = _preflight_env_row(tmp_path, row_name, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{_ENV_FILE_NAMES[var]} absent (first deploy)" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_preflight_flight_keypair_row_names_an_unreadable_data_plane_env(tmp_path: Path) -> None:
+    cp_env = tmp_path / "control-plane.env"
+    cp_env.write_text("FLIGHT_TICKET_SIGNING_KEY=k\n")
+    dp_env = _unreadable_env_file(tmp_path, "DP_ENV")
+    try:
+        row = _preflight_env_row(tmp_path, "flight-keypair", {"CP_ENV": cp_env, "DP_ENV": dp_env})
+    finally:
+        dp_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "data-plane.env exists but is not readable" in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str
+) -> None:
+    """With no env file readable, the row names one that exists rather than calling
+    them all absent."""
+    co_env = _unreadable_env_file(tmp_path, "CO_ENV")
+    try:
+        row = _preflight_env_row(tmp_path, row_name, {"CO_ENV": co_env})
+    finally:
+        co_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "compute-orchestrator.env exists but is not readable" in row
+    assert "no env files present" not in row
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_names_an_unreadable_env_file_beside_readable_ones(
+    tmp_path: Path, row_name: str
+) -> None:
+    """With CP and DP readable and agreeing, an unreadable CO skips the row, naming
+    it, rather than passing on the two the caller can read."""
+    value = "PATH_SCRATCH=/scratch\nMIINT_EXTENSION_DIRECTORY=/opt/miint\n"
+    cp_env = tmp_path / "control-plane.env"
+    dp_env = tmp_path / "data-plane.env"
+    cp_env.write_text(value)
+    dp_env.write_text(value)
+    co_env = _unreadable_env_file(tmp_path, "CO_ENV")
+    try:
+        row = _preflight_env_row(
+            tmp_path, row_name, {"CP_ENV": cp_env, "DP_ENV": dp_env, "CO_ENV": co_env}
+        )
+    finally:
+        co_env.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "compute-orchestrator.env exists but is not readable" in row
+
+
+@pytest.mark.parametrize("row_name", ["path-scratch", "miint-extension-dir"])
+def test_preflight_identical_across_envs_row_skips_absent_env_files_as_a_first_deploy(
+    tmp_path: Path, row_name: str
+) -> None:
+    row = _preflight_env_row(tmp_path, row_name, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert "no env files present (first deploy)" in row
+
+
+def _env_file_state(path: Path) -> str:
+    result = _run_common('qiita_env_file_state "$1"', str(path))
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_env_file_state_reads_a_dangling_symlink_as_unreadable(tmp_path: Path) -> None:
+    link = tmp_path / "control-plane.env"
+    link.symlink_to(tmp_path / "absent" / "control-plane.env")
+    assert _env_file_state(link) == "unreadable"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
+def test_env_file_state_reads_a_symlink_into_an_unsearchable_directory_as_unreadable(
+    tmp_path: Path,
+) -> None:
+    locked = tmp_path / "etc-qiita"
+    locked.mkdir()
+    (locked / "control-plane.env").write_text("UNUSED=1\n")
+    link = tmp_path / "control-plane.env"
+    link.symlink_to(locked / "control-plane.env")
+    locked.chmod(0o600)
+    try:
+        state = _env_file_state(link)
+    finally:
+        locked.chmod(0o700)
+    assert state == "unreadable"
+
+
+def test_env_file_state_reads_a_path_under_a_regular_file_as_absent(tmp_path: Path) -> None:
+    """No file can exist under a path that is not a directory, so the answer is
+    absent whatever the caller may search."""
+    blocker = tmp_path / "etc-qiita"
+    blocker.write_text("")
+    blocker.chmod(0o600)
+    assert _env_file_state(blocker / "sub" / "control-plane.env") == "absent"
+
+
+# verify.sh's rows that skip when their env file is unreadable: (row, hatch, file).
+_VERIFY_ENV_SKIP_ROWS = (
+    ("actions", "SKIP_ACTIONS", "CP_ENV"),
+    ("compute-readiness", "SKIP_COMPUTE_READINESS", "CO_ENV"),
+    ("cp-miint", "SKIP_CP_MIINT", "CP_ENV"),
+    ("dp-memory-max", "SKIP_DP_MEMORY_MAX", "DP_ENV"),
+    ("catalog-connections", "SKIP_CATALOG_CONNECTIONS", "DP_ENV"),
+)
+_VERIFY_HATCHES = (
+    "SKIP_HEALTH",
+    "SKIP_ACTIONS",
+    "SKIP_COMPUTE_READINESS",
+    "SKIP_SLURM_PROBE",
+    "SKIP_CP_MIINT",
+    "SKIP_DP_POOL",
+    "SKIP_DP_UNITS",
+    "SKIP_DP_MEMORY_MAX",
+    "SKIP_CATALOG_CONNECTIONS",
+    "SKIP_ENA_REACHABILITY",
+    "SKIP_TERMS",
+)
+
+
+def test_verify_hatch_list_matches_the_script_header() -> None:
+    """Every hatch the verify-row harness sets is one the header lists, and the
+    reverse, so a new row cannot run unskipped in that harness."""
+    header = (_DEPLOY / "verify.sh").read_text().split("set -euo pipefail", 1)[0]
+    listed = set(re.findall(r"\bSKIP_[A-Z_]+", header)) - {"SKIP_PREFLIGHT"}
+    assert listed == set(_VERIFY_HATCHES)
+
+
+def _verify_env_row(tmp_path: Path, row_name: str, hatch: str, env_files: dict[str, Path]) -> str:
+    """The `row_name` row of verify.sh, run unprivileged from a copy beside a copy of
+    _common.sh whose require_root is a no-op and a preflight.sh that exits 0. Every
+    other row's hatch is set, so this row is the only check that runs; it reaches
+    its env-file gate before any sudo, psql or curl."""
+    d = tmp_path / "deploy"
+    d.mkdir()
+    (d / "_common.sh").write_text(_COMMON.read_text() + "\nrequire_root() { :; }\n")
+    (d / "verify.sh").write_text((_DEPLOY / "verify.sh").read_text())
+    (d / "preflight.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (d / "preflight.sh").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in _TOPOLOGY_VARS}
+    env = {k: v for k, v in env.items() if not k.startswith("SKIP_")}
+    env.update({h: "1" for h in _VERIFY_HATCHES if h != hatch})
+    env.pop("QIITA_HOSTNAME", None)
+    for var, name in _ENV_FILE_NAMES.items():
+        env[var] = str(env_files.get(var, tmp_path / "absent" / name))
+    result = subprocess.run(["bash", str(d / "verify.sh")], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [line for line in result.stdout.splitlines() if f" {row_name}: " in line]
+    assert len(rows) == 1, result.stdout + result.stderr
+    return rows[0]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize(("row_name", "hatch", "var"), _VERIFY_ENV_SKIP_ROWS)
+def test_verify_env_file_row_names_an_unreadable_env_file(
+    tmp_path: Path, row_name: str, hatch: str, var: str
+) -> None:
+    path = _unreadable_env_file(tmp_path, var)
+    try:
+        row = _verify_env_row(tmp_path, row_name, hatch, {var: path})
+    finally:
+        path.chmod(0o600)
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{path.name} exists but is not readable" in row
+    assert "absent" not in row
+
+
+@pytest.mark.parametrize(("row_name", "hatch", "var"), _VERIFY_ENV_SKIP_ROWS)
+def test_verify_env_file_row_skips_an_absent_env_file_as_a_first_deploy(
+    tmp_path: Path, row_name: str, hatch: str, var: str
+) -> None:
+    row = _verify_env_row(tmp_path, row_name, hatch, {})
+    assert row.lstrip().startswith("\u00b7"), row
+    assert f"{_ENV_FILE_NAMES[var]} absent (first deploy)" in row
+
+
+def _verify_terms_row(status: str, body: str, python: str = sys.executable) -> str:
+    """verify.sh's `terms` row for an answer of `status` with `body`, passed as curl's
+    `-w '\\n%{http_code}'` output, the form verify.sh hands over."""
+    result = _run_common('qiita_verify_terms_row "$1" "$2"', python, f"{body}\n{status}")
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_terms_row_passes_a_200_with_a_version() -> None:
+    row = _verify_terms_row("200", '{"version": "2027-01-01", "terms_url": "u"}')
+    assert row.lstrip().startswith("\u2713"), row
+    assert "version 2027-01-01" in row
+
+
+def test_verify_terms_row_splits_the_status_off_a_multiline_body() -> None:
+    """The status is what follows the last newline, so a pretty-printed body keeps
+    its own newlines."""
+    row = _verify_terms_row("200", '{\n  "version": "2027-01-01",\n  "terms_url": "u"\n}')
+    assert row.lstrip().startswith("\u2713"), row
+    assert "version 2027-01-01" in row
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"terms_url": "u"}',
+        "not json",
+        "",
+        '{"version": null}',
+        '{"version": ""}',
+        '{"version": 20270101}',
+        '{"version": ["2027-01-01"]}',
+    ],
+)
+def test_verify_terms_row_fails_a_200_without_a_version(body: str) -> None:
+    row = _verify_terms_row("200", body)
+    assert row.lstrip().startswith("\u2717"), row
+    assert "200, no version in the body" in row
+
+
+def test_verify_terms_row_fails_a_503_naming_its_detail() -> None:
+    row = _verify_terms_row("503", '{"detail": "QIITA_ENDPOINT_URL is not set"}')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "503: QIITA_ENDPOINT_URL is not set" in row
+
+
+def test_verify_terms_row_names_an_interpreter_that_is_not_executable(tmp_path: Path) -> None:
+    python = tmp_path / "python"
+    python.write_text("")
+    python.chmod(0o644)
+    row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
+    assert row.lstrip().startswith("\u2717"), row
+    assert f"{python} cannot run to read the body (exit 126)" in row
+
+
+def test_verify_terms_row_names_a_missing_interpreter(tmp_path: Path) -> None:
+    python = tmp_path / "absent" / "python"
+    row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
+    assert row.lstrip().startswith("\u2717"), row
+    assert f"{python} cannot run to read the body (exit 127)" in row
 
 
 def _write_dropins(unitdir: Path, ports: str, value: str) -> subprocess.CompletedProcess[str]:

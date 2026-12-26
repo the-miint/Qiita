@@ -15,22 +15,58 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 ### 1. Env vars — set BEFORE the deploy (most are `from_env()` fail-fast; a missing one keeps the unit down)
 
-_None yet._
+- `[admin]` (#1125) **`QIITA_ENDPOINT_URL` set in `control-plane.env`.** First-deploy step 1 sets it, and `/auth/login` already answers 503 without it; now `GET /api/v1/terms` does too, so no user can accept the terms with the CLI and every export that writes the data-user notice fails, and `make preflight`'s `endpoint-url` row fails. The control plane still starts without it. Check it prints `https://<fqdn>`, and add it if it prints nothing:
+  ```
+  sudo grep '^QIITA_ENDPOINT_URL=' /etc/qiita/control-plane.env
+  sudo bash -c 'grep -q "^QIITA_ENDPOINT_URL=" /etc/qiita/control-plane.env || echo "QIITA_ENDPOINT_URL=https://qiita-miint.ucsd.edu" >> /etc/qiita/control-plane.env'
+  ```
 
 ### 2. One-time host setup
 
-_None yet._
+- `[admin]` (#1125) **Before the migration gate: no API token may belong to a principal that is neither a user nor a service account.** `20261223000000_api_token_origin` backfills `api_token.origin` from the token's principal and raises on such a token, so the migration does not apply. Must print 0 (it printed 0 on 2026-12-23, per the owner):
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; \
+      psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.api_token t WHERE NOT EXISTS (SELECT 1 FROM qiita.user u WHERE u.principal_idx = t.principal_idx) AND NOT EXISTS (SELECT 1 FROM qiita.service_account s WHERE s.principal_idx = t.principal_idx);"'
+  ```
+- `[operator]` (#1125) **Before the restart: LoginRocket keeps the return address's `n`.** After the restart every sign-in carries `n` in its return address, and the handoff refuses one whose `n` is missing. Run the [smoke test in authrocket-realm-setup.md](docs/runbooks/authrocket-realm-setup.md#smoke-test) (`redirect_uri` `https://httpbin.org/get?n=probe123`) and sign in: httpbin's `args` must hold `n` = `probe123` and `token`. If `n` is missing, every sign-in after the restart fails with a 401 (`refusal=missing_n`); do not restart until it holds.
 
 ### 3. Migrations
 
-- `[operator]` (#1095) Run `make migrate` — adds `20261221120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+- `[operator]` Run `make migrate` — adds:
+  - (#1095) `20261221120000_exported_prep_sample`: the `QL<n>` prep_sample handle table and its mint trigger, plus a backfill of one row per existing prep_sample in the same transaction. Inserts into `prep_sample` wait until it commits, and it rolls back whole if any prep_sample is left without a handle. No out-of-band setup.
+  - (#1125) `20261223000000_api_token_origin`: `api_token.origin`, backfilled and then `NOT NULL`, and a trigger that fills it for a token the old code mints before the restart. Needs bucket 2's count of 0 first. `20261224000000_terms_acceptance`, `20261224000001_study_traditional_knowledge`, `20261225000000_work_ticket_started_at`, `20261225000001_work_ticket_dismissal`, `20261225000002_user_ui_preferences`: a new table each for terms acceptances and ticket dismissals, and new columns on `study`, `work_ticket` and `user`, each with a default or nullable; no out-of-band setup. Each of these six sets `lock_timeout` to 3 s for the locks it takes on `api_token`, `user`, `study`, `principal` or `work_ticket`: behind a long transaction on one of those tables, it fails with `canceling statement due to lock timeout`, and nothing of that file is applied. Without the bound, the API would wait behind the migration's own wait: its reads and writes on `api_token`, `work_ticket`, `study` and `user` queue behind an ACCESS EXCLUSIVE wait (each of those tables' `ALTER TABLE`), and its writes on `user`, `work_ticket` and `principal` behind a SHARE ROW EXCLUSIVE wait (the new foreign keys).
+- `[admin]` (#1125) **If `make migrate` fails with a lock timeout:** the first query below prints the newest migration recorded as applied; it is earlier than the one that failed, which shows that the failed file left nothing behind (the files before it in the same run stay applied). The second lists the sessions in this database that hold a lock on those tables or are waiting for one, oldest transaction first. `holds` is `t` for a session that holds a lock on one of them and `f` for one that only waits. A row whose `state` and `open_for` are empty and whose `query` reads `<insufficient privilege>` belongs to another database role, whose session details this role cannot read without `pg_read_all_stats`; those rows sort first. To see them in full, whoever administers the Postgres server runs the same query there as the superuser (a DBA step, as [first-deploy.md](docs/runbooks/first-deploy.md) §0.2 frames such steps); the command is below the first block. The migration's own wait has already ended, so `pg_blocking_pids` has nothing to report. The running API takes short-lived locks on these tables, so its sessions appear as holders with a short `open_for`; they are not what timed the migration out. Rerun `make migrate` once no holder (`holds` = `t`) has an `open_for` near or over the 3 s bound:
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; psql "$DATABASE_URL" -tAc "SELECT max(version) FROM public.schema_migrations"'
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; psql "$DATABASE_URL"' <<'SQL'
+  SELECT a.pid, a.usename, a.application_name, l.holds, a.state, now() - a.xact_start AS open_for, left(a.query, 80) AS query
+    FROM pg_stat_activity a
+    JOIN (SELECT pid, bool_or(granted) AS holds FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation IN ('qiita.api_token'::regclass, 'qiita.user'::regclass, 'qiita.study'::regclass, 'qiita.principal'::regclass, 'qiita.work_ticket'::regclass) GROUP BY pid) l ON l.pid = a.pid
+   WHERE a.pid <> pg_backend_pid()
+   ORDER BY a.xact_start NULLS FIRST;
+  SQL
+  ```
+  On the Postgres server, as its administrator:
+  ```
+  sudo -u postgres psql -d qiita_miint <<'SQL'
+  SELECT a.pid, a.usename, a.application_name, l.holds, a.state, now() - a.xact_start AS open_for, left(a.query, 80) AS query
+    FROM pg_stat_activity a
+    JOIN (SELECT pid, bool_or(granted) AS holds FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation IN ('qiita.api_token'::regclass, 'qiita.user'::regclass, 'qiita.study'::regclass, 'qiita.principal'::regclass, 'qiita.work_ticket'::regclass) GROUP BY pid) l ON l.pid = a.pid
+   WHERE a.pid <> pg_backend_pid()
+   ORDER BY a.xact_start NULLS FIRST;
+  SQL
+  ```
 
 ### 4. Deploy
 
-_None yet._
+- `[operator]` (#1125) **Before the restart, tell the users:** a sign-in in progress at the restart does not complete (the login cookie is renamed; the browser goes back to `/auth/login`, and a waiting `qiita login` times out), so sign in again; after the restart the API refuses every human, operators and admins included, with a 403 naming `qiita terms accept`, until they accept the terms of use (version `2027-01-01`) with `qiita terms accept` or at the prompt after `qiita login`; and upgrade `qiita` / `qiita-admin` with the deploy, because an older CLI has no `qiita terms accept` (until then it can accept with the two `curl` calls in [first-deploy.md](docs/runbooks/first-deploy.md) §6).
+- `[operator]` (#1125) **Upgrade every shared install of `qiita` / `qiita-admin` with the deploy.** `redeploy.sh` refreshes the CLI venv of the checkout it pulls ([redeploy.md](docs/runbooks/redeploy.md) §6); upgrade any other shared install by hand. An older `qiita-admin alignment rerun-blocks` reports `unknown_decide_after_s` 40 against this server's 44 s bound.
+- `[operator]` (#1125) **Right after the restart, before any other HTTP step in buckets 4–5: each person who runs one accepts the terms with their own token.** Acceptance is per person: one operator's acceptance does not cover another operator, or an admin running `qiita-admin` over HTTP. With the upgraded CLI, run `qiita terms accept` with your existing token, or `qiita login` and answer `y` at the prompt; `qiita whoami` then shows `"terms_acceptance": "accepted"`. Every HTTP step after this one, another PR's `qiita ticket submit` or `qiita-admin` call over HTTP and bucket 5's checks included, answers 403 naming `qiita terms accept` to a person who has not accepted.
 
 ### 5. Verify
 
+- `[operator]` (#1125) **Sign in.** `qiita login` with the upgraded CLI must complete, which confirms bucket 2's check that LoginRocket keeps the return address's `n` ([authrocket-realm-setup.md](docs/runbooks/authrocket-realm-setup.md), "App or login URL"). If every sign-in fails with a 401 and `[admin]` `sudo journalctl -u qiita-control-plane` shows `login handoff refused: refusal=missing_n`, it does not.
+- `[admin]` (#1125) In `make verify-deploy`'s output: the `terms` row passes and prints version `2027-01-01` (red: [redeploy.md](docs/runbooks/redeploy.md) §7; `SKIP_TERMS` skips it), and the preflight rows `terms-file` (version `2027-01-01`; a `skip` that names the interpreter means it predates the terms module, so set `CP_PY` as §7 says) and `endpoint-url` pass.
 - `[operator]` (#1095) After a fresh `qiita login` as a wet_lab_admin or system_admin (a token minted before this deploy lacks `read_masked:export`, and a run is `missing` to an account that can read none of its prep_samples, and to every account when all of the run's prep_samples are retired or ENA-flagged), `qiita mask export --run <a recent instrument_run_id> --mask-idx <M> --allow-partial --output-dir /tmp/mask-export-check --data-plane-url grpc+tls://<fqdn>:443` writes at least one `<accession>.QM<n>` file: the new roster and ticket routes, end to end. Pick `<M>` from the masks already published (`SELECT DISTINCT mask_idx FROM qiita.exported_processing WHERE mask_idx IS NOT NULL AND NOT retired`): the export publishes a `QP` for each mask of `<M>`'s group that the run's exported prep_samples resolve to, which locks that mask's settings. Remove `/tmp/mask-export-check` after.
 
 - `[operator]` (#1123) `golay-demux` and `golay-demux-fastq` are edited in place at 1.0.0, so the generic `qiita.action` list cannot tell a fresh sync from a stale row. Assert the new context key in both:
@@ -67,10 +103,29 @@ _None yet._
   over from [the 2026-12-11 archive](docs/deploy-archive/2026-12-11-f02f4c4e.md), bucket 6). The
   ticket completed on 2026-12-11.
 
+### If this deploy is rolled back
+
+- `[admin]` (#1125) **A code-only rollback needs no down migration:** the old code mints tokens without `api_token.origin` and the fill trigger sets it, and the other new columns and tables have defaults, are nullable, or are not read by the old code. **Note the time before the rollback's redeploy starts**: run `date -Iseconds` right before starting it (`make redeploy` does not pause right before its restart) and keep its output with the deploy log; rolling forward again needs it. A time earlier than the restart counts more tickets as changed after it; a dismissal made or a run started between the noted time and the restart is then left in place.
+- `[operator]` (#1125) **Roll back every shared install of `qiita` / `qiita-admin` with the server:** a new CLI's five notice-writing exports stop against the old server, which has no `GET /terms`.
+- `[admin]` (#1125) **When rolling forward again, right after the roll-forward restart: clear what the old code's reruns left.** A ticket that the old code reran (`qiita ticket run`, `qiita ticket redrive`, `qiita-admin alignment rerun-blocks`) keeps the dismissal of its earlier failure, which hides a new failure from "needs your attention", and the `started_at` of its earlier run. `<rollback>` is the time noted right before the rollback's redeploy started, ISO-8601 with its UTC offset (e.g. `2027-01-05T14:03:12-08:00`). If none was noted, this lists the control plane's recent starts and stops; take the timestamp of the `Started` line that matches when the rollback deploy ran. If no line matches either (the journal has rotated past it), use the earliest time the rollback's redeploy could have started (from the shell history or the redeploy log), or accept that the clean-up cannot be bounded: a ticket the old code reran then keeps the dismissal that hides its later failure, and the `started_at` of its earlier run. The lines carry no build SHA (`build.env` and the landing footer show only the build running now), so match by time. A crash restart (`Scheduled restart`) or a reboot adds lines of its own:
+  ```
+  sudo journalctl -u qiita-control-plane -o short-iso | grep -E '(Started|Stopped).*Qiita Control Plane|Scheduled restart' | tail -n 20
+  ```
+  Then run both statements in one transaction, with `<rollback>` substituted:
+  ```
+  sudo -u qiita-api bash -c 'set -a; source /etc/qiita/control-plane.env; set +a; psql "$DATABASE_URL" -v ON_ERROR_STOP=1' <<'SQL'
+  BEGIN;
+  DELETE FROM qiita.work_ticket_dismissal d USING qiita.work_ticket t WHERE t.work_ticket_idx = d.work_ticket_idx AND d.dismissed_state = 'failed' AND d.dismissed_at < '<rollback>' AND t.updated_at >= '<rollback>';
+  UPDATE qiita.work_ticket SET started_at = NULL WHERE started_at < '<rollback>' AND updated_at >= '<rollback>';
+  COMMIT;
+  SQL
+  ```
+  Both also match a ticket that changed after `<rollback>` without a rerun, and the later they run after the roll-forward, the more such tickets there are. The DELETE then puts the ticket back on its originator's list, to dismiss again. The UPDATE clears `started_at`, shown as unknown, on each ticket that was running at the rollback and finished or otherwise changed after it, as well as on the tickets the old code reran, and the `work_ticket_set_updated_at` trigger sets each such ticket's `updated_at` to the time of the UPDATE.
+
 ### Notes (no host action)
 
 - (#1095) `qiita mask export` replaces `qiita-admin masked-read-export`: any signed-in user exports the masked reads of the prep_samples they may read, named by `--study QS<n>`, `--biosample QB<n>` or `--run <instrument_run_id>` (`--sequenced-pool-idx` is gone). Its scope, `read_masked:export`, is on every human role; a token minted before this deploy lacks it, so users `qiita login` again (or mint a new PAT) before their first export, as the stale-token 403 tells them. Removed: `GET /admin/sequenced-pool/{idx}/masked-read-export`, `POST /admin/masked-read-export/ticket`, `POST /exported-identifier/mask`, `POST /exported-processing/mask` and the `admin:masked_read_export` scope; a token still carrying that scope keeps working. New: `GET /read-masked/export`, `POST /read-masked/export/ticket`.
-
+- (#1125) The client-facing changes are in [`docs/changelog-pending/web-ui-api.md`](docs/changelog-pending/web-ui-api.md). What an operator relays to users: every human, admins included, accepts the terms of use (version `2027-01-01`) before the API answers them (bucket 4's notice; `qiita terms show` prints the full text); `qiita` / `qiita-admin` are upgraded with the deploy, since an older CLI has no `qiita terms`; and against an older server a new CLI's new filters and `--origin` are ignored (`qiita-admin token revoke-all --origin` then revokes every token), its new profile fields are dropped without an error, and its five exports that write the data-user notice (`qiita assembly export`, `qiita feature-table build`, `qiita feature-table select`, `qiita mask export`, `qiita mask syndna-read-count`) stop, because the older server has no `GET /terms`.
 - (#1123) `golay-demux` 1.0.0 and `golay-demux-fastq` 1.0.0 each gain an optional `index_reads_are_rc` context field (boolean, default `true`) in place at the deploy's action sync; no version bump. A ticket that omits it runs as before: the `golay_demux` job reverse-complements each index read. `false` matches each index read as read, for a run whose index reads are the Golay codeword itself; `qiita submit-golay-demux --index-reads-not-rc` sets it, so users need an updated `qiita` CLI to use it. Before the deploy's action sync, the running 1.0.0s accept the field and map it to nothing, so a ticket carrying it runs with index reads reverse-complemented (bucket 5 finds any). Both workflows' `golay_demux` step now fails a ticket (bad input) when, on up to `_ORIENTATION_CHECK_READS` index reads, more decode through the Golay cloud to a roster barcode in the other orientation than in the one the ticket uses, and at least `_ORIENTATION_REFUSAL_MIN_MATCHES` do (both in `jobs/golay_demux.py`); both 1.0.0 descriptions say so, synced in place; a ticket redriven after the deploy runs the check too.
 
 ## Deployed history

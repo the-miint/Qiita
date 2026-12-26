@@ -10,14 +10,18 @@ is exercised. The live data plane path is `tests/integration/test_assembly_expor
 import argparse
 import csv
 import random
+from pathlib import Path
 
 import pyarrow as pa
 import pytest
 from qiita_common.assembly_constants import BIN_QUALITY_COLUMN_NAMES
 from qiita_common.testing.flight import DoGetStream
 
+from qiita_control_plane.cli import _terms
 from qiita_control_plane.cli.user import assembly as ax
 from qiita_control_plane.miint import connect_with_miint
+
+from .conftest import FAKE_TERMS
 
 _RUN = 5
 _CHUNK = 7
@@ -184,6 +188,23 @@ def _export(served, tmp_path, **overrides):
         )
 
 
+def test_a_failed_notice_write_leaves_nothing_behind(served, tmp_path, monkeypatch):
+    """The notice is written last; a failure part way through writing it removes the
+    partial and every file already committed."""
+    real_write_text = Path.write_text
+
+    def write_then_fail(self, data, *args, **kwargs):
+        if self.name != f"{_terms.NOTICE_FILENAME}.partial":
+            return real_write_text(self, data, *args, **kwargs)
+        real_write_text(self, data[:5], *args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", write_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        _export(served, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def _fasta(path) -> list[tuple[str, str]]:
     with connect_with_miint() as con:
         return con.execute(
@@ -214,7 +235,9 @@ def test_each_genome_gets_its_contigs_once_and_whole(served, tmp_path):
         "SAMEA1_u7ctg.fasta.gz",
         "contigs.tsv",
         "genomes.tsv",
+        "notice.txt",
     ]
+    assert (tmp_path / "notice.txt").read_text() == _terms.data_user_notice_text(FAKE_TERMS)
     # Longest first; 103 is in both bins and appears once in each.
     assert _fasta(tmp_path / "SAMEA1_bin.1.fasta.gz") == [
         ("SAMEA1_bin.1_1", _SEQ[102]),

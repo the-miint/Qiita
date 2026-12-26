@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_ADMIN_BIOSAMPLE_RETIRED, URL_BIOSAMPLE_LIST_BY_STUDY
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 
 from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
 from qiita_control_plane.auth.token import mint_api_token
@@ -146,6 +146,7 @@ async def test_retire_requires_biosample_write_scope(seeded):
         principal_idx=seeded["admin_session"]["principal_idx"],
         label="biosample-retire-no-write",
         scopes=sorted(scopes),
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),

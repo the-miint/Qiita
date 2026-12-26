@@ -11,8 +11,11 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_WORK_TICKET_DISPATCH_CAP
-from qiita_common.auth_constants import Scope, SystemRole
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.models import DISPATCH_MAX_INFLIGHT_CHOICES
+
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -51,7 +54,10 @@ async def ctx(postgres_pool, monkeypatch):
             idx,
             f"{label}-{suffix}@example.com",
         )
-        tok, _ = await mint_api_token(postgres_pool, principal_idx=idx, label=label, scopes=scopes)
+        await record_terms_acceptance(postgres_pool, idx)
+        tok, _ = await mint_api_token(
+            postgres_pool, principal_idx=idx, label=label, scopes=scopes, origin=TokenOrigin.CLI
+        )
         return idx, tok
 
     admin_idx, admin_tok = await _principal(
@@ -61,10 +67,7 @@ async def ctx(postgres_pool, monkeypatch):
 
     yield {"admin_tok": admin_tok, "user_tok": user_tok, "semaphore": semaphore}
 
-    for pidx in (admin_idx, user_idx):
-        await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+    await teardown_principals(postgres_pool, (admin_idx, user_idx))
 
 
 def _client():

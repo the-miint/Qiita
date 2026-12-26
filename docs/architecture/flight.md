@@ -323,7 +323,7 @@ exported identifiers REST (mint)─────────────>┘     
                                                          relabel + shear <─┘
                                                                            v
    bundle: table (Parquet | BIOM) + .exported-identifier.json + .manifest.json
-                          + [.taxonomy.parquet] + [.tree.parquet]
+           + .notice.txt (GET /terms) + [.taxonomy.parquet] + [.tree.parquet]
 ```
 
 **The row mint is downstream of woltka, not an input to it.** It is keyed on the genomes

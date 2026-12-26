@@ -11,8 +11,13 @@ from qiita_common.auth_constants import SystemRole
 from qiita_common.models import StepProgressState, WorkTicketState
 
 from .auth.principal import Principal
-from .repositories import require_transaction
+from .repositories import READ_COMMITTED, require_transaction, transaction_isolation
 from .work_ticket_cancel import REAP_IN_FLIGHT
+
+# A reset from these states deletes the ticket's dismissal of its FAILED state; a
+# reset from any other state deletes no dismissal. The rule is in `ticket_dismissal`.
+_DISMISSAL_CLEARED_FROM = frozenset({WorkTicketState.FAILED.value, WorkTicketState.CANCELLED.value})
+_CLEARED_DISMISSAL_STATE = WorkTicketState.FAILED.value
 
 
 def sees_reap_note(principal: Principal) -> bool:
@@ -61,12 +66,24 @@ class ReapPending(Exception):
 async def reset_ticket_to_pending(
     conn: asyncpg.Connection, *, work_ticket_idx: int, from_state: str
 ) -> bool:
-    """Set the ticket PENDING and clear what its last outcome left on it. Guarded on
-    `from_state`, so a ticket that changed state since the caller read it is left
-    alone: returns False then, True when the row was updated. Raises `ReapPending`
-    while a cancel's reap of the ticket has not succeeded, so every
-    redrive path refuses it."""
+    """Set the ticket PENDING and clear what its last outcome left on it: the failure
+    columns, the notification mark, `started_at`, and from FAILED or CANCELLED the
+    dismissal of its FAILED state. Guarded on `from_state`, so a ticket that changed
+    state since the caller read it is left alone: returns False then, True when the
+    row was updated. Raises `ReapPending` while a cancel's reap of the ticket has not
+    succeeded, so every redrive path refuses it, and RuntimeError outside a READ
+    COMMITTED transaction."""
     require_transaction(conn)
+    # READ COMMITTED gives each statement its own snapshot, so the dismissal DELETE
+    # below sees a dismissal that committed while the UPDATE waited for the ticket's
+    # row lock (`ticket_dismissal.dismiss_work_ticket` takes it). Under REPEATABLE
+    # READ the DELETE would read the transaction's first snapshot and leave that
+    # dismissal in place.
+    isolation = await transaction_isolation(conn)
+    if isolation != READ_COMMITTED:
+        raise RuntimeError(
+            f"reset_ticket_to_pending needs a READ COMMITTED transaction; this one is {isolation!r}"
+        )
     updated = await conn.fetchval(
         "UPDATE qiita.work_ticket"
         " SET state = $1::qiita.work_ticket_state,"
@@ -82,7 +99,9 @@ async def reset_ticket_to_pending(
         # The caller dispatches the ticket itself, so it is no longer held: the
         # pump must not release it a second time, and abandon-plan must see it as
         # running (`actions/align_abandon.py`).
-        "     dispatch_held = false"
+        "     dispatch_held = false,"
+        # The next claim starts a new run's clock.
+        "     started_at = NULL"
         " WHERE work_ticket_idx = $2"
         "   AND state = $3::qiita.work_ticket_state"
         "   AND reap_pending_since IS NULL"
@@ -92,8 +111,19 @@ async def reset_ticket_to_pending(
         from_state,
     )
     if updated is not None:
+        # Its own statement, after the UPDATE, for the snapshot the isolation check
+        # above explains. Run from every state, so each redrive path runs the same
+        # statements (`actions/align_rerun._MAX_STATEMENTS`).
+        await conn.execute(
+            "DELETE FROM qiita.work_ticket_dismissal"
+            " WHERE work_ticket_idx = $1 AND dismissed_state = $2::qiita.work_ticket_state"
+            "   AND $3::boolean",
+            work_ticket_idx,
+            _CLEARED_DISMISSAL_STATE,
+            from_state in _DISMISSAL_CLEARED_FROM,
+        )
         return True
-    # Read only on refusal, so a redrive that goes through runs one statement here.
+    # Read only on refusal, so a redrive that goes through runs three statements here.
     reap = await conn.fetchrow(
         "SELECT reap_pending_since, reap_note FROM qiita.work_ticket WHERE work_ticket_idx = $1",
         work_ticket_idx,

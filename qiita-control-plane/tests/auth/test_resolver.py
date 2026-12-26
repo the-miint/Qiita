@@ -13,7 +13,9 @@ import time
 import pytest
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
+
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -32,12 +34,14 @@ def _detail(row) -> dict:
 
 def _make_resolver_app(postgres_pool, oidc_verifier=None):
     """Build a tiny FastAPI app whose /resolve endpoint returns the resolved
-    principal as a JSON shape useful for assertions."""
+    principal as a JSON shape useful for assertions. It depends on the resolver
+    itself, ahead of the terms gate that `get_current_principal` adds, so a first
+    OIDC login resolves here."""
     from qiita_control_plane.auth.principal import (
         HumanUser,
         Principal,
         ServiceAccount,
-        get_current_principal,
+        resolve_principal,
     )
 
     app = FastAPI()
@@ -46,7 +50,7 @@ def _make_resolver_app(postgres_pool, oidc_verifier=None):
 
     @app.get("/resolve")
     async def resolve(
-        p: Principal = Depends(get_current_principal),
+        p: Principal = Depends(resolve_principal),
     ):
         if isinstance(p, HumanUser):
             return {
@@ -117,48 +121,8 @@ async def resolver_client(postgres_pool, jwks_harness):
         ac._postgres_pool = postgres_pool
         yield ac
 
-    if created:
-        # Cleanup must fully reset state so reruns don't see stale email/sub
-        # collisions. qiita.auth_event is append-only by design — UPDATE/DELETE
-        # are blocked by triggers — so we temporarily disable those triggers
-        # for the cleanup transaction. Production never does this; it's
-        # test-only infrastructure.
-        async with postgres_pool.acquire() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    "ALTER TABLE qiita.auth_event DISABLE TRIGGER auth_event_no_delete"
-                )
-                try:
-                    await conn.execute(
-                        "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.user_identity WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.auth_event"
-                        " WHERE principal_idx = ANY($1::bigint[])"
-                        "    OR actor_principal_idx = ANY($1::bigint[])",
-                        created,
-                    )
-                    await conn.execute(
-                        "DELETE FROM qiita.principal WHERE idx = ANY($1::bigint[])",
-                        created,
-                    )
-                finally:
-                    await conn.execute(
-                        "ALTER TABLE qiita.auth_event ENABLE TRIGGER auth_event_no_delete"
-                    )
+    # Cleanup must fully reset state so reruns don't see stale email/sub collisions.
+    await teardown_principals(postgres_pool, created)
 
 
 def _track(client, principal_idx: int):
@@ -228,6 +192,7 @@ async def test_resolver_dispatches_qk_prefix_to_token_path(resolver_client, post
         principal_idx=pidx,
         label="resolver-test",
         scopes=[Scope.SELF_PROFILE, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
     assert resp.status_code == 200, resp.text
@@ -257,6 +222,7 @@ async def test_resolver_token_path_for_service_account(resolver_client, postgres
         principal_idx=pidx,
         label="svc-resolver",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
     assert resp.status_code == 200
@@ -290,6 +256,7 @@ async def test_resolver_intersects_scopes_with_current_role_ceiling(resolver_cli
         principal_idx=pidx,
         label="downgrade-test",
         scopes=[Scope.ADMIN_USER, Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     # While SYSTEM_ADMIN, both scopes resolve.
     resp = await resolver_client.get("/resolve", headers={"Authorization": f"Bearer {plaintext}"})
@@ -328,6 +295,7 @@ async def test_resolver_rejects_revoked_token(resolver_client, postgres_pool):
         principal_idx=pidx,
         label="will-revoke",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     await postgres_pool.execute(
         "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1",
@@ -686,5 +654,4 @@ async def test_build_human_user_401_detail_omits_principal_idx(postgres_pool):
         assert exc_info.value.detail == MSG_PRINCIPAL_DISABLED_OR_RETIRED
         assert str(pidx) in str(exc_info.value.__cause__)
     finally:
-        await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+        await teardown_principals(postgres_pool, pidx)

@@ -27,15 +27,17 @@ async def reference(postgres_pool, human_admin_session):
     principal_idx = human_admin_session["principal_idx"]
     ref = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"sylph-test-{uuid.uuid4()}",
         principal_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     other = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"sylph-test-{uuid.uuid4()}",
         principal_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     features = [
         await postgres_pool.fetchval(

@@ -19,9 +19,11 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_CANCEL,
     URL_WORK_TICKET_LIST,
 )
-from qiita_common.auth_constants import Scope, SystemRole
-from qiita_common.models import WorkTicketState
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
+from qiita_common.models import ReferenceStatus, WorkTicketState
 
+from qiita_control_plane.testing.db_seeds import record_terms_acceptance
+from qiita_control_plane.testing.db_teardown import teardown_principals
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 from qiita_control_plane.ticket_redrive import ReapPending, reset_ticket_to_pending
 from qiita_control_plane.work_ticket_cancel import cancel_work_ticket
@@ -80,11 +82,13 @@ async def ctx(postgres_pool):
         admin_idx,
         f"wtc-admin-{suffix}@example.com",
     )
+    await record_terms_acceptance(postgres_pool, admin_idx)
     admin_tok, _ = await mint_api_token(
         postgres_pool,
         principal_idx=admin_idx,
         label="wtc-admin",
         scopes=[Scope.WORK_TICKET_CANCEL],
+        origin=TokenOrigin.CLI,
     )
     # A user-role principal WITHOUT the cancel scope, for the 403 test.
     user_idx = await postgres_pool.fetchval(
@@ -99,8 +103,13 @@ async def ctx(postgres_pool):
         user_idx,
         f"wtc-user-{suffix}@example.com",
     )
+    await record_terms_acceptance(postgres_pool, user_idx)
     user_tok, _ = await mint_api_token(
-        postgres_pool, principal_idx=user_idx, label="wtc-user", scopes=[Scope.SELF_PROFILE]
+        postgres_pool,
+        principal_idx=user_idx,
+        label="wtc-user",
+        scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
 
     action_id = "read-mask"
@@ -124,9 +133,10 @@ async def ctx(postgres_pool):
     async def seed_ticket(state: str = "processing") -> int:
         ref_idx = await postgres_pool.fetchval(
             "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-            " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2) RETURNING reference_idx",
+            " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
             f"wtc-{uuid.uuid4()}",
             admin_idx,
+            ReferenceStatus.PENDING.value,
         )
         refs.append(ref_idx)
         failed = state == "failed"
@@ -168,10 +178,7 @@ async def ctx(postgres_pool):
     await postgres_pool.execute(
         "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2", action_id, action_version
     )
-    for pidx in (admin_idx, user_idx):
-        await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-        await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+    await teardown_principals(postgres_pool, (admin_idx, user_idx))
 
 
 def _client():

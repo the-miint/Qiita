@@ -22,6 +22,7 @@ from qiita_common.auth_constants import MSG_PRINCIPAL_DISABLED_OR_RETIRED, Syste
 from qiita_common.models import (
     NON_TERMINAL_WORK_TICKET_STATES,
     FailureType,
+    ReferenceStatus,
     WorkTicketFailureStage,
     WorkTicketState,
 )
@@ -331,10 +332,11 @@ async def dummy_reference_idx(postgres_pool, admin_principal):
     reference-scoped tickets the rollup tests INSERT directly."""
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"ena-batch-rollup-{uuid.uuid4()}",
         admin_principal.principal_idx,
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", idx)

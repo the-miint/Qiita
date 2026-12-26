@@ -76,6 +76,7 @@ from qiita_common.models._base import (
     handle_pattern,
     names_colliding_on_strip,
 )
+from qiita_common.models.action import ActionListResponse, ActionSummary
 from qiita_common.models.auth import (
     ApiTokenMintRequest,
     ApiTokenMintResponse,
@@ -503,6 +504,8 @@ from qiita_common.models.study import (
     StudyResponse,
     StudySummary,
     StudySummaryListResponse,
+    TraditionalKnowledgeAnswer,
+    TraditionalKnowledgeUpdate,
     check_legacy_idx,
 )
 from qiita_common.models.terminology import (
@@ -518,6 +521,13 @@ from qiita_common.models.terminology import (
     TerminologyTermResponse,
     TerminologyVersion,
 )
+from qiita_common.models.terms import (
+    TERMS_VERSION_MAX_LENGTH,
+    TermsAcceptanceRequest,
+    TermsAcceptanceResponse,
+    TermsAcceptanceState,
+    TermsResponse,
+)
 from qiita_common.models.upload import (
     SHA256_HEX_PATTERN,
     EmailReceiptStatus,
@@ -527,7 +537,15 @@ from qiita_common.models.upload import (
     UploadResponse,
     UploadStatus,
 )
-from qiita_common.models.user import ORCID_PATTERN, UserCreate, UserResponse, UserUpdate
+from qiita_common.models.user import (
+    ORCID_PATTERN,
+    UiColorScheme,
+    UiDensity,
+    UiLanguage,
+    UserCreate,
+    UserResponse,
+    UserUpdate,
+)
 from qiita_common.models.work_ticket import (
     DEFAULT_DISPATCH_MAX_INFLIGHT,
     DISPATCH_MAX_INFLIGHT_CHOICES,
@@ -536,6 +554,7 @@ from qiita_common.models.work_ticket import (
     MAX_FOLLOW_ON_CHAIN_DEPTH,
     NON_TERMINAL_WORK_TICKET_STATES,
     REDRIVABLE_WORK_TICKET_STATES,
+    RUN_APPLICABLE_WORK_TICKET_STATES,
     TERMINAL_STEP_PROGRESS_STATES,
     TERMINAL_WORK_TICKET_STATES,
     AlignPlanBlock,
@@ -563,14 +582,19 @@ from qiita_common.models.work_ticket import (
     WorkTicketCancelResponse,
     WorkTicketCancelResult,
     WorkTicketCreateRequest,
+    WorkTicketDismissal,
     WorkTicketFailureStage,
     WorkTicketFollowOn,
+    WorkTicketGroup,
     WorkTicketListResponse,
     WorkTicketReadOutcome,
     WorkTicketResponse,
     WorkTicketState,
+    WorkTicketStep,
+    WorkTicketStepListResponse,
     WorkTicketStepLogs,
     WorkTicketSummary,
+    WorkTicketSummaryResponse,
 )
 
 __all__ = [
@@ -659,6 +683,8 @@ __all__ = [
     "STUDY_EXPORT_PREFIX",
     "handle_pattern",
     "AccessionText",
+    "ActionListResponse",
+    "ActionSummary",
     "BiosampleExportEntityId",
     "ExportId",
     "ExportProcessingId",
@@ -844,6 +870,9 @@ __all__ = [
     "UploadResponse",
     "UploadStatus",
     # User.
+    "UiColorScheme",
+    "UiDensity",
+    "UiLanguage",
     "UserCreate",
     "UserResponse",
     "UserUpdate",
@@ -947,6 +976,13 @@ __all__ = [
     "StudyRecordView",
     "StudySummary",
     "StudySummaryListResponse",
+    "TERMS_VERSION_MAX_LENGTH",
+    "TermsAcceptanceRequest",
+    "TermsAcceptanceResponse",
+    "TermsAcceptanceState",
+    "TermsResponse",
+    "TraditionalKnowledgeAnswer",
+    "TraditionalKnowledgeUpdate",
     "StudyAccessGrant",
     "StudyAccessResponse",
     "StudyAccessTierUpdate",
@@ -974,6 +1010,7 @@ __all__ = [
     # Work tickets / actions.
     "NON_TERMINAL_WORK_TICKET_STATES",
     "REDRIVABLE_WORK_TICKET_STATES",
+    "RUN_APPLICABLE_WORK_TICKET_STATES",
     "TERMINAL_WORK_TICKET_STATES",
     "FailureType",
     "ProcessingKind",
@@ -998,12 +1035,17 @@ __all__ = [
     "WorkTicketCancelResponse",
     "WorkTicketCancelResult",
     "WorkTicketCreateRequest",
+    "WorkTicketDismissal",
     "WorkTicketFollowOn",
+    "WorkTicketGroup",
+    "WorkTicketSummaryResponse",
     "WorkTicketFailureStage",
     "WorkTicketListResponse",
     "WorkTicketReadOutcome",
     "WorkTicketResponse",
     "WorkTicketState",
+    "WorkTicketStep",
+    "WorkTicketStepListResponse",
     "WorkTicketStepLogs",
     "WorkTicketSummary",
     # Block mask plan.

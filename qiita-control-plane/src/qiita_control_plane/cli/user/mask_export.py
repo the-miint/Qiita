@@ -7,7 +7,7 @@ each across the named mask's similarity group. Each prep_sample in the roster's
 are listed and skipped. Each file is named
 by public identifiers only (`_export_stem`). The output directory carries a manifest
 (`MANIFEST_NAME`) naming, per exported file, the prep_sample's and the mask's public
-handles.
+handles, and the notice for data users (`_terms.NOTICE_FILENAME`).
 """
 
 import argparse
@@ -49,7 +49,7 @@ from qiita_common.sql import sql_string_literal
 
 from qiita_control_plane.miint import connect_with_miint
 
-from .. import _common
+from .. import _common, _terms
 
 # The columns the fastq COPY passes to miint's FORMAT FASTQ writer, which reads them
 # by name (docs/duckdb-miint.md, "FORMAT FASTQ writer"). Listed rather than `*`, so
@@ -490,6 +490,13 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     it records them in the output directory's manifest (`MANIFEST_NAME`): file name →
     the prep_sample's `QM` and `QL`, biosample accession, mask handle.
 
+    The notice for data users from `GET /terms`, read before the roster (a failed read
+    exits 1, exporting nothing), is written to `_terms.NOTICE_FILENAME` in the output
+    directory once the first prep_sample's ticket is granted, before any of its files
+    is written or found up to date, replacing an earlier export's
+    (`_terms.replace_notice_file`). A failed write exits 1 with no file of that
+    prep_sample written. An export whose every ticket is refused writes no notice.
+
     A prep_sample whose export fails because the data plane or the control plane is
     unreachable is exported again from the start, for up to `--retry-seconds`
     (`_with_retry`).
@@ -533,6 +540,10 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
             " current resolution and record them.",
             file=sys.stderr,
         )
+        return 1
+
+    notice = _common.report_call_errors(lambda: _terms.fetch_data_user_notice(args.base_url))
+    if notice is _common.CALL_FAILED:
         return 1
 
     roster_path = f"{PATH_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT}"
@@ -668,6 +679,14 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     flight_client = None
     exported = 0
     skipped = 0
+    notice_path: Path | None = None
+
+    def write_notice_once() -> None:
+        """Write the notice before the first file this export writes or keeps."""
+        nonlocal notice_path
+        if notice_path is None:
+            notice_path = _terms.replace_notice_file(output_dir, notice)
+
     try:
         # The fastq writer needs a miint DuckDB connection; open it once and reuse
         # it across all prep_samples (each re-registers the `masked` view) rather
@@ -700,6 +719,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
                     },
                 )
                 ticket_bytes = base64.b64decode(ticket_resp["ticket"])
+                write_notice_once()
                 # Idempotent parquet re-export: skip a recorded output file whose row
                 # count matches (nothing changed), and fall through to overwrite on a
                 # mismatch. An adopted file is always rewritten, and fastq took the
@@ -775,6 +795,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     if skipped:
         summary += f" (skipped {skipped} already up to date)"
     print(f"{summary} to {output_dir}")
+    if notice_path is not None:
+        print(f"notice for data users: {notice_path}")
     left_in_place.sort()
     if left_in_place:
         print(

@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
     PATH_STUDY_ROOT,
+    PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -42,6 +43,7 @@ from qiita_common.models import (
     StudySummary,
     StudySummaryListResponse,
     Tier,
+    TraditionalKnowledgeUpdate,
 )
 
 from ..actions.library import DataPlaneRefused, delete_pool_reads_data
@@ -58,6 +60,7 @@ from ..auth.guards import (
     require_complete_profile,
     require_eligible_owner,
     require_human,
+    require_readable_study,
     require_scope,
     require_study_access,
     require_study_exists,
@@ -83,9 +86,10 @@ from ..repositories.study import (
     fetch_study,
     fetch_study_idxs_by_natural_key,
     fetch_study_list_candidates,
+    set_study_traditional_knowledge,
     update_study,
 )
-from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
+from ..repositories.study_access import CallerStudyAccessRow
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
@@ -404,18 +408,8 @@ async def get_study(
     require_study_exists answers 404 first, for every caller including the
     wet_lab_admin+ that `study_record_view` admits without a lookup.
     """
-    access = await fetch_caller_study_access(
-        pool, principal_idx=principal.principal_idx, study_idx=study_idx
-    )
-    if access is None:
-        # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
-    view = study_record_view(access, caller=principal)
-    if view is None:
-        raise HTTPException(
-            status_code=403,
-            detail=f"requires a grant on study {study_idx}",
-        )
+    # A 404 here is a study deleted between the existence guard and the read.
+    view = await require_readable_study(pool, principal, study_idx, named_as=study_idx)
     row = await fetch_study(pool, study_idx)
     if row is None:
         # Deleted between the existence guard and here.
@@ -541,6 +535,48 @@ async def patch_study(
     # Set the new ETag from the updated row's bumped updated_at.
     response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
 
+    return _study_response_from_row(updated_row)
+
+
+@router.put(PATH_STUDY_TRADITIONAL_KNOWLEDGE, responses=error_responses(404))
+async def put_study_traditional_knowledge(
+    study_idx: Annotated[int, Field(gt=0)],
+    body: TraditionalKnowledgeUpdate,
+    response: Response,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
+    _exists: None = Depends(require_study_exists),
+) -> StudyResponse:
+    """Record the study owner's traditional-knowledge answer
+    (`TraditionalKnowledgeAnswer`).
+
+    The owner only: the answer is theirs to give, so no role bypasses it, and a
+    grant on the study does not either (403). The body never accepts `unanswered`
+    (422, on any study); separately, the `study_traditional_knowledge_no_reset`
+    trigger refuses setting an answered study back to `unanswered` for every
+    writer. Every call
+    records who answered and when, and bumps `updated_at`; the response carries the
+    new `ETag`. No If-Match: the body is the whole of what the route writes, so a
+    later write replaces an earlier one whole and leaves no stale field behind.
+    """
+    async with tx() as conn:
+        row = await fetch_study(conn, study_idx, lock="update")
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("study", study_idx)
+            )
+        if row["owner_idx"] != user.principal_idx:
+            raise HTTPException(
+                status_code=403,
+                detail=f"only the owner of study {study_idx} may answer its"
+                " traditional-knowledge question",
+            )
+        # The row lock above holds until commit, so the study is still there.
+        updated_row = await set_study_traditional_knowledge(
+            conn, study_idx, answer=body.answer, answered_by_idx=user.principal_idx
+        )
+    response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
     return _study_response_from_row(updated_row)
 
 

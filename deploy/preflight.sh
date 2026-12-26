@@ -17,8 +17,9 @@
 # but the token fingerprints degrade to "n/a" since the operator can't read the
 # token contents. No sudo needed for that path.
 #
-# Exit: non-zero iff any ATTEMPTED check failed. Unreadable env files (first
-# deploy, or an unprivileged caller without the ACL) degrade to skip rows, exit
+# Exit: non-zero iff any ATTEMPTED check failed. A row whose env file the caller
+# cannot read skips, saying whether the file is absent (a first deploy), exists but
+# cannot be read, or sits behind a directory the caller cannot search; skips exit
 # 0. SKIP_PREFLIGHT=1 bypasses entirely (logged). See docs/runbooks/redeploy.md.
 
 set -euo pipefail
@@ -49,6 +50,26 @@ fingerprint() {
     printf '%s' "$value" | sha256sum | head -c 12
 }
 
+# The control-plane interpreter, for the checks that need its packages: an explicit
+# CP_PY, else the operator's checkout venv (this script lives in <checkout>/deploy/,
+# reachable as the operator who runs `make preflight`), else the deployed service
+# venv. Prints nothing when none is executable; a check that then cannot run says so
+# with a skip, never a pass.
+PREFLIGHT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+find_cp_python() {
+    local cand
+    for cand in \
+        "${CP_PY:-}" \
+        "$PREFLIGHT_DIR/../qiita-control-plane/.venv/bin/python" \
+        "/opt/qiita/control-plane/.venv/bin/python"; do
+        if [ -n "$cand" ] && [ -x "$cand" ]; then printf '%s' "$cand"; return; fi
+    done
+}
+
+# What an env-file skip row (skip_env_file in _common.sh) tells the caller to run
+# as instead. The header says unreadable env files skip.
+ENV_READ_ADVICE="run as root, or as the operator with the config-read ACL"
+
 echo "preflight: config/secret consistency"
 
 # --- Vars that must be byte-identical across the three env files -------------
@@ -61,8 +82,15 @@ check_identical_across_envs() {
     local var="$1" label="$2"
     local present_envs=()
     local ef v first="" mismatch="" details="" n_set=0
+    # An env file that may exist but cannot be read skips the row, naming it: the
+    # files this caller can read are not the whole comparison.
     for ef in "$CP_ENV" "$DP_ENV" "$CO_ENV"; do
-        [ -r "$ef" ] && present_envs+=("$ef")
+        if [ -r "$ef" ]; then
+            present_envs+=("$ef")
+        elif [ "$(qiita_env_file_state "$ef")" != absent ]; then
+            skip_env_file "$label" "$ef" "$ENV_READ_ADVICE"
+            return
+        fi
     done
     if [ "${#present_envs[@]}" -eq 0 ]; then
         skip "$label" "no env files present (first deploy)"
@@ -113,23 +141,13 @@ if [ -r "$CP_ENV" ] && [ -r "$DP_ENV" ]; then
     else
         # Derive the public key from the CP seed and confirm it matches the DP's
         # public key. This needs `cryptography`, which ships in the CP venv — so
-        # invoke that interpreter explicitly rather than a bare `python3` that may
-        # lack it (a bare-python3 ImportError previously degraded this to a green
-        # `pass`; a check that cannot run must say so — skip, never pass). Prefer
-        # the operator's checkout venv (this script lives in <checkout>/deploy/,
-        # matching key-rotation.md's Prerequisites and reachable as the operator
-        # who runs `make preflight`), then the deployed service venv, honoring an
-        # explicit CP_PY override. The DP only checks the public key's
-        # curve-validity at boot (it never sees the CP seed), so the bucket-5 live
-        # DoGet remains the definitive gate.
-        pf_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-        cp_py=""
-        for cand in \
-            "${CP_PY:-}" \
-            "$pf_dir/../qiita-control-plane/.venv/bin/python" \
-            "/opt/qiita/control-plane/.venv/bin/python"; do
-            if [ -n "$cand" ] && [ -x "$cand" ]; then cp_py="$cand"; break; fi
-        done
+        # invoke that interpreter explicitly (find_cp_python) rather than a bare
+        # `python3` that may lack it (a bare-python3 ImportError previously degraded
+        # this to a green `pass`; a check that cannot run must say so — skip, never
+        # pass). The checkout venv matches key-rotation.md's Prerequisites. The DP
+        # only checks the public key's curve-validity at boot (it never sees the CP
+        # seed), so the bucket-5 live DoGet remains the definitive gate.
+        cp_py=$(find_cp_python)
         derived=""
         if [ -n "$cp_py" ]; then
             derived=$(printf '%s' "$cp_seed" | "$cp_py" -c '
@@ -148,7 +166,11 @@ print(base64.b64encode(Ed25519PrivateKey.from_private_bytes(seed).public_key().p
         fi
     fi
 else
-    skip "flight-keypair" "control-plane.env and/or data-plane.env absent (first deploy)"
+    if [ -r "$CP_ENV" ]; then
+        skip_env_file "flight-keypair" "$DP_ENV" "$ENV_READ_ADVICE"
+    else
+        skip_env_file "flight-keypair" "$CP_ENV" "$ENV_READ_ADVICE"
+    fi
 fi
 
 # --- Login cookie key present on CP + distinct from the Flight signing key ---
@@ -163,7 +185,56 @@ if [ -r "$CP_ENV" ]; then
         pass "login-cookie-key" "present and distinct from the Flight signing key (sha256:$(fingerprint "$cookie"))"
     fi
 else
-    skip "login-cookie-key" "control-plane.env absent (first deploy)"
+    skip_env_file "login-cookie-key" "$CP_ENV" "$ENV_READ_ADVICE"
+fi
+
+# --- Terms-of-use file ships with a version line ----------------------------
+# The control plane reads its packaged terms file once at startup; one that is
+# missing, unreadable, has no version line or lacks a section keeps the CP up, and
+# every route the terms gate covers refuses every human until it is fixed
+# (qiita_control_plane.terms). This checks the checkout's copy, the one the deploy
+# ships, with the CP's own loader. The check exits 3 when the interpreter's package
+# has no qiita_control_plane.terms (the deployed venv, found when there is no
+# checkout venv, holding a package older than the terms); the row then skips.
+# `sudo make preflight` runs this as root in the operator's checkout;
+# PYTHONDONTWRITEBYTECODE=1 keeps the loader's imports from writing a root-owned
+# __pycache__ there.
+terms_file="$PREFLIGHT_DIR/../qiita-control-plane/src/qiita_control_plane/terms/terms-of-use.md"
+cp_py=$(find_cp_python)
+if [ -z "$cp_py" ]; then
+    skip "terms-file" "no CP venv found (tried CP_PY, <checkout>/qiita-control-plane/.venv, /opt/qiita/control-plane/.venv; set CP_PY to override)"
+elif out=$(PYTHONDONTWRITEBYTECODE=1 "$cp_py" -c '
+import sys
+try:
+    from qiita_control_plane.terms.__main__ import main
+except ModuleNotFoundError as exc:
+    if exc.name not in ("qiita_control_plane", "qiita_control_plane.terms"):
+        raise
+    print(exc)
+    sys.exit(3)
+sys.exit(main(sys.argv[1:]))
+' "$terms_file" 2>&1); then
+    pass "terms-file" "$out"
+else
+    rc=$?
+    if [ "$rc" -eq 3 ]; then
+        skip "terms-file" "$cp_py cannot load the terms ($out); set CP_PY to a venv built from this checkout"
+    else
+        fail "terms-file" "$out"
+    fi
+fi
+
+# --- QIITA_ENDPOINT_URL set on CP -------------------------------------------
+# What fails without it: its entry under "Configuration" in docs/auth.md.
+if [ -r "$CP_ENV" ]; then
+    endpoint=$(read_env_file_var "$CP_ENV" QIITA_ENDPOINT_URL)
+    if [ -z "$endpoint" ]; then
+        fail "endpoint-url" "QIITA_ENDPOINT_URL missing on CP — GET /api/v1/terms answers 503 without it (docs/auth.md, Configuration)"
+    else
+        pass "endpoint-url" "QIITA_ENDPOINT_URL=$endpoint"
+    fi
+else
+    skip_env_file "endpoint-url" "$CP_ENV" "$ENV_READ_ADVICE"
 fi
 
 # --- Token files present + correctly permed ---------------------------------
@@ -205,8 +276,8 @@ if [ -r "$CO_ENV" ]; then
         skip "token/slurmrestd-jwt" "COMPUTE_BACKEND=${co_backend:-<unset>} — JWT only required on the slurm backend"
     fi
 else
-    skip "token/cp-to-co" "compute-orchestrator.env absent (first deploy)"
-    skip "token/co-to-cp" "compute-orchestrator.env absent (first deploy)"
+    skip_env_file "token/cp-to-co" "$CO_ENV" "$ENV_READ_ADVICE"
+    skip_env_file "token/co-to-cp" "$CO_ENV" "$ENV_READ_ADVICE"
 fi
 
 # --- Connection-string shape (no connect) -----------------------------------
@@ -218,7 +289,7 @@ if [ -r "$CP_ENV" ]; then
         fail "connstr/database-url" "DATABASE_URL is not a postgresql://host/db URL: '${db_url:0:24}…'"
     fi
 else
-    skip "connstr/database-url" "control-plane.env absent (first deploy)"
+    skip_env_file "connstr/database-url" "$CP_ENV" "$ENV_READ_ADVICE"
 fi
 if [ -r "$DP_ENV" ]; then
     connstr=$(read_env_var "$DP_ENV" DUCKLAKE_CATALOG_CONNSTR)
@@ -232,7 +303,7 @@ if [ -r "$DP_ENV" ]; then
         fail "connstr/ducklake" "DUCKLAKE_CATALOG_CONNSTR missing libpq dbname=/host= keywords"
     fi
 else
-    skip "connstr/ducklake" "data-plane.env absent or unreadable"
+    skip_env_file "connstr/ducklake" "$DP_ENV" "$ENV_READ_ADVICE"
 fi
 
 # Per-instance MemoryMax (see "Per-instance limits" in _common.sh): the configured
@@ -255,7 +326,7 @@ if [ -r "$DP_ENV" ]; then
         pass "dp-memory-max" "QIITA_DATA_PLANE_INSTANCE_MEMORY_MAX=$dp_memory_max for each of: $dp_ports"
     fi
 else
-    skip "dp-memory-max" "data-plane.env absent or unreadable"
+    skip_env_file "dp-memory-max" "$DP_ENV" "$ENV_READ_ADVICE"
 fi
 
 echo "preflight: ${n_pass} pass, ${n_fail} fail, ${n_skip} skip"

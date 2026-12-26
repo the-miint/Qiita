@@ -49,6 +49,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport
 from qiita_common.api_paths import LOOPBACK_HOST
+from qiita_common.models import ReferenceStatus
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
@@ -351,9 +352,10 @@ async def sortmerna_reference(postgres_pool, human_admin_session, data_plane):
 
     reference_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"sortmerna-16s-e2e-{uuid.uuid4()}",
         owner,
+        ReferenceStatus.ACTIVE.value,
     )
     feature_idxs: list[int] = []
     async with postgres_pool.acquire() as conn, conn.transaction():

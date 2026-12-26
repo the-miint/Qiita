@@ -25,6 +25,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_reference_membership,
     seed_user_principal,
 )
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -50,8 +51,7 @@ async def ctx(postgres_pool):
     }
 
     await delete_derived_reference_graph(postgres_pool, [reference_idx])
-    await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
+    await teardown_principals(postgres_pool, principal_idx)
 
 
 async def test_resolve_by_accession(ctx):

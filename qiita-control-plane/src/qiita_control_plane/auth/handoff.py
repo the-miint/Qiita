@@ -3,11 +3,16 @@
 The flow has two pieces of crypto:
 
   1. **Login cookie** — set by GET /auth/login, read by GET /auth/handoff.
-     Carries `{state, timestamp_ms, cli, port}` signed with LOGIN_COOKIE_SECRET_KEY
-     (kept distinct from the Ed25519 Flight-ticket signing key so one leak can't
-     forge both).
-     Lives ≤ AUTH_HANDOFF_FRESHNESS_SECONDS to bound how long a user has to
-     complete the AuthRocket round-trip (longer windows expand replay risk).
+     Carries `{timestamp_ms, n, cli}` (plus `port` when `cli` is true) signed
+     with LOGIN_COOKIE_SECRET_KEY (kept distinct from the Ed25519 Flight-ticket
+     signing key so one leak can't forge both). `n` is a random value that
+     /auth/login also puts in the return address it hands AuthRocket; the
+     handoff refuses a cookie whose `n` differs from the address's, which binds
+     the JWT that arrives there to the browser that started the sign-in.
+     The handoff accepts it for AUTH_HANDOFF_FRESHNESS_SECONDS after
+     /auth/login set it, which bounds how long a user has to complete the
+     AuthRocket round-trip (longer windows expand replay risk); the browser
+     keeps it for LOGIN_COOKIE_MAX_AGE_SECONDS.
      The cookie is qiita's freshness anchor — AuthRocket re-emits the same
      JWT across cached sessions so the JWT's iat/auth_time can't carry
      freshness, and we instead set our own timestamp before the round-trip.
@@ -29,6 +34,7 @@ import hmac
 import json
 import secrets
 import time
+from enum import StrEnum
 from urllib.parse import quote
 
 from qiita_common.hashing import canonical_json
@@ -38,15 +44,35 @@ from qiita_common.hashing import canonical_json
 # ---------------------------------------------------------------------------
 
 
-# Cookie set on /auth/login, read + scrubbed on /auth/handoff. SameSite=Lax
-# is correct here — the AuthRocket → /auth/handoff redirect is cross-origin
-# and Strict would block the cookie from accompanying it.
-LOGIN_COOKIE_NAME = "qiita_login_state"
+# Cookie set on /auth/login, read + scrubbed on /auth/handoff. The `__Host-`
+# prefix binds the cookie to this host, so a sibling host under the parent
+# domain cannot set one (what the prefix requires of the cookie is at
+# `routes.auth._LOGIN_COOKIE_TRANSPORT`). Under a plain name, such a host could
+# set a `Domain=<parent>` cookie of its own and so plant a genuine login cookie
+# with the matching `n`. The handoff reads only this name.
+LOGIN_COOKIE_NAME = "__Host-qiita_login_state"
 
 # A short-lived signed value that proves "qiita just sent this user out the
 # door for AuthRocket login." 5 min Max-Age leaves slack for slow login
 # UX without expanding the replay window beyond what's reasonable.
 LOGIN_COOKIE_MAX_AGE_SECONDS = 300
+
+# The name of the sign-in's random value, both in the cookie payload and as the
+# query parameter of the return address (`/auth/handoff?n=<value>`).
+LOGIN_NONCE_KEY = "n"
+
+# Random bytes in the value: the same 256 bits as an API token body.
+_LOGIN_NONCE_BYTES = 32
+
+
+def generate_login_nonce() -> str:
+    """A fresh url-safe random value for one sign-in."""
+    return secrets.token_urlsafe(_LOGIN_NONCE_BYTES)
+
+
+def login_nonce_matches(cookie_nonce: str, query_nonce: str) -> bool:
+    """Whether the return address carries the cookie's value. Constant-time."""
+    return hmac.compare_digest(cookie_nonce.encode(), query_nonce.encode())
 
 
 # ---------------------------------------------------------------------------
@@ -54,16 +80,38 @@ LOGIN_COOKIE_MAX_AGE_SECONDS = 300
 # ---------------------------------------------------------------------------
 
 
+class LoginRefusal(StrEnum):
+    """Why /auth/handoff refused a sign-in that carried a login cookie. Each is
+    named in the handoff's log line; the response is the same for all."""
+
+    # The signature does not verify, or the cookie or its payload is malformed.
+    FORGED = "forged"
+    # Genuine, but older than the freshness window.
+    STALE = "stale"
+    # Genuine, but dated after the server's clock.
+    FUTURE_DATED = "future_dated"
+    # A valid cookie, and the return address carries no `n`.
+    MISSING_N = "missing_n"
+    # A valid cookie, and the return address's `n` is not the cookie's.
+    MISMATCHED_N = "mismatched_n"
+
+
 class CookieInvalid(Exception):
-    """Raised when a cookie fails verification (tampered, expired, malformed)."""
+    """Raised when a cookie fails verification. `refusal` says which check
+    failed: FORGED (bad signature, malformed cookie or payload), STALE or
+    FUTURE_DATED."""
+
+    def __init__(self, message: str, *, refusal: LoginRefusal) -> None:
+        super().__init__(message)
+        self.refusal = refusal
 
 
 def sign_login_cookie(payload: dict, secret: bytes) -> str:
     """Encode and sign a payload dict for the login cookie.
 
-    Returns `<base64url(json)>.<base64url(hmac_sha256)>`. The payload should
-    contain at least `{"state", "timestamp_ms"}`; routes also include
-    `{"cli", "port"}` for the CLI flow.
+    Returns `<base64url(json)>.<base64url(hmac_sha256)>`. The payload must
+    carry `timestamp_ms` and `n` for `verify_login_cookie` to accept it; the
+    route also includes `cli` and, for the CLI flow, `port`.
 
     Raises `ValueError` on an empty `secret`: `hmac.new(b"", ...)` would sign
     happily under an empty key, so refuse it here — the login-cookie secret's
@@ -88,9 +136,12 @@ def verify_login_cookie(
 ) -> dict:
     """Verify a signed cookie and return its payload dict.
 
-    Raises `CookieInvalid` on any failure: malformed, bad signature,
-    payload not JSON object, missing `timestamp_ms`, or stale beyond
-    `max_age_seconds`.
+    The signature is checked before anything in the payload is read. Raises
+    `CookieInvalid` with `refusal=FORGED` for a malformed cookie, a bad
+    signature, a payload that is not a JSON object, or a missing or mistyped
+    `timestamp_ms` or `n`; with `STALE` for a genuine cookie older than
+    `max_age_seconds`; with `FUTURE_DATED` for a genuine cookie dated after
+    `now_ms`.
 
     `now_ms` is injectable for tests; production passes None.
 
@@ -100,35 +151,42 @@ def verify_login_cookie(
     """
     if not secret:
         raise ValueError("login-cookie secret is empty; refusing to verify")
+    forged = LoginRefusal.FORGED
     parts = cookie.split(".")
     if len(parts) != 2:
-        raise CookieInvalid("malformed cookie")
+        raise CookieInvalid("malformed cookie", refusal=forged)
     body_b64, sig_b64 = parts
 
     expected_sig = hmac.new(secret, body_b64.encode(), hashlib.sha256).digest()
     try:
         provided_sig = _b64u_decode(sig_b64)
     except Exception as exc:
-        raise CookieInvalid("malformed signature") from exc
+        raise CookieInvalid("malformed signature", refusal=forged) from exc
     if not hmac.compare_digest(expected_sig, provided_sig):
-        raise CookieInvalid("bad signature")
+        raise CookieInvalid("bad signature", refusal=forged)
 
     try:
         body = json.loads(_b64u_decode(body_b64))
     except Exception as exc:
-        raise CookieInvalid("malformed payload") from exc
+        raise CookieInvalid("malformed payload", refusal=forged) from exc
     if not isinstance(body, dict):
-        raise CookieInvalid("payload not an object")
+        raise CookieInvalid("payload not an object", refusal=forged)
 
     timestamp_ms = body.get("timestamp_ms")
     if not isinstance(timestamp_ms, int):
-        raise CookieInvalid("timestamp_ms missing or wrong type")
+        raise CookieInvalid("timestamp_ms missing or wrong type", refusal=forged)
+    nonce = body.get(LOGIN_NONCE_KEY)
+    if not isinstance(nonce, str) or not nonce:
+        raise CookieInvalid(f"{LOGIN_NONCE_KEY} missing or wrong type", refusal=forged)
 
     current_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     age_ms = current_ms - timestamp_ms
-    # Negative ages indicate clock skew or a forged cookie; treat as invalid.
-    if age_ms < 0 or age_ms > max_age_seconds * 1000:
-        raise CookieInvalid("cookie stale or future-dated")
+    # A negative age is clock skew or a cookie signed with a leaked key; either
+    # way the timestamp is not one this server set.
+    if age_ms < 0:
+        raise CookieInvalid("cookie future-dated", refusal=LoginRefusal.FUTURE_DATED)
+    if age_ms > max_age_seconds * 1000:
+        raise CookieInvalid("cookie stale", refusal=LoginRefusal.STALE)
 
     return body
 
