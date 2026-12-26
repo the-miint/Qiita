@@ -12,12 +12,14 @@ from enum import StrEnum
 import pytest
 from qiita_common.auth_constants import TokenOrigin
 from qiita_common.models import (
+    ComputeTarget,
+    ProcessingStatus,
+    StepProgressState,
     TraditionalKnowledgeAnswer,
     UiColorScheme,
     UiDensity,
     UiLanguage,
 )
-from qiita_common.models._base import ComputeTarget
 from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
 from qiita_common.models.output_equivalence import (
     DefinitionKind,
@@ -26,11 +28,9 @@ from qiita_common.models.output_equivalence import (
     OutputEquivalenceVerdict,
 )
 from qiita_common.models.prep_sample_qc_check import QcCheck, QcCheckState, QcSeverity
-from qiita_common.models.processing import ProcessingStatus
 from qiita_common.models.reference import GenomeSource, ReferenceIndexState, ReferenceStatus
 from qiita_common.models.sequencing import AlignmentDefinitionStatus, MaskDefinitionStatus
 from qiita_common.models.upload import EmailReceiptStatus, UploadStatus
-from qiita_common.models.work_ticket import StepProgressState
 
 pytestmark = pytest.mark.db
 
