@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
 from qiita_common.auth_constants import SystemRole, TokenOrigin
 from qiita_common.models import UiColorScheme, UiDensity, UiLanguage, UserUpdate
+from qiita_common.models.user import UI_FILL_FIELDS
 
 from qiita_control_plane.testing.db_teardown import teardown_principals
 
@@ -489,7 +490,7 @@ async def test_fill_empty_without_fields_only_stamps(fresh_user_app):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["ui_preferences_merged_at"] is not None
-    for key in ("ui_language", "ui_color_scheme", "ui_density"):
+    for key in UI_FILL_FIELDS:
         assert body[key] == "", key
 
 

@@ -21,6 +21,7 @@ as `''`: the language then follows the browser's `Accept-Language`, and the dens
 is Comfortable.
 """
 
+from dataclasses import replace
 from typing import assert_never
 
 from fastapi import Query
@@ -53,7 +54,7 @@ from .preferences import (
     read_preferences,
     set_preferences_cookie,
 )
-from .rendering import language_flag, language_name, render_page
+from .rendering import language_flag, language_name, page_preferences, render_page
 from .return_path import safe_return_path
 from .routing import page_router
 from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer, merge_preferences_once
@@ -141,11 +142,12 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     reason when the profile write fails.
 
     A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
-    gets it first, so it fills the settings the form does not send (the header's
-    language switch sends only the language); a failed fill is logged there and the
-    save goes ahead. The save's own write of a UI setting sets the profile's stamp
-    (`routes.user.patch_me`), which is what keeps the page the redirect opens, and
-    every later page, from filling over the form's choices."""
+    gets it first, so the cookie fills the settings the header's language switch
+    leaves out (it sends only the language); a failed fill is logged there and the
+    save goes ahead. The Settings form sends every setting, preselected with the
+    values the page renders with (`_form_preferences`), so its save keeps the
+    cookie's settings the user did not change even when the fill failed. The save's
+    write sets the profile's stamp (`routes.user.patch_me`)."""
     viewer = cached_viewer(request)
     if viewer.signed_in:
         viewer = await merge_preferences_once(request, viewer)
@@ -161,6 +163,22 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     return response
 
 
+def _form_preferences(request: Request, viewer: PageViewer) -> Preferences:
+    """The choices the form preselects: the color scheme and density the page renders
+    with (`rendering.page_preferences`), and the language the same way: the
+    profile's where set, else, while the profile's `session.MERGE_STAMP_FIELD` is
+    unset or no profile was read, the preferences cookie's. The form posts every
+    setting, so a save that changes one keeps the cookie's others instead of writing
+    '' over them."""
+    stored = read_preferences(request)
+    shown = page_preferences(stored, viewer)
+    if viewer.profile is not None:
+        language = parse_language(viewer.profile.get("ui_language"))
+        if language is not UiLanguage.UNSET:
+            shown = replace(shown, language=language)
+    return shown
+
+
 async def _render(
     request: Request,
     viewer: PageViewer,
@@ -168,13 +186,7 @@ async def _render(
     message: Markup | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
-    shown = read_preferences(request)
-    if viewer.profile is not None:
-        shown = Preferences(
-            language=parse_language(viewer.profile.get("ui_language")),
-            color_scheme=parse_color_scheme(viewer.profile.get("ui_color_scheme")),
-            density=parse_density(viewer.profile.get("ui_density")),
-        )
+    shown = _form_preferences(request, viewer)
     return await render_page(
         request,
         "settings.html",

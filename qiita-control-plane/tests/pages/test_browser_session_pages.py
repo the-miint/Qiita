@@ -71,6 +71,7 @@ from qiita_control_plane.pages.rendering import (
 from qiita_control_plane.pages.return_path import safe_return_path
 from qiita_control_plane.pages.routing import page_fragment, sends_profile_fill
 from qiita_control_plane.pages.session import (
+    MERGE_STAMP_FIELD,
     PageViewer,
     merge_preferences_into_profile,
     profile_fill,
@@ -939,17 +940,20 @@ async def test_a_failed_fill_before_a_save_is_logged_and_the_save_goes_ahead(
 
 
 class _ProfileApi:
-    """`GET` and `PATCH /user/me` against one stored profile, as the route answers
-    them (`routes.user.patch_me`): a `fill_empty` call fills the empty settings and
-    stamps while the stamp is unset, else 409; any other call writes its fields
-    and, when it writes a UI setting, sets the stamp where it is unset. The first
-    `fill_empty` call answers 503 when `fail_first_fill`, and the first `GET` raises
-    when `raise_first_read`. Every call is recorded with its status."""
+    """`GET` and `PATCH /user/me` against one stored profile, for the pages' call
+    order only: these tests pin which calls the pages send and when, and the DB
+    twins in `tests/routes/test_browser_session.py` (with the stamp tests in
+    `tests/routes/test_user.py`) pin what the route does with them. A `GET` answers
+    the stored profile; the first `GET` raises when `raise_first_read`. A
+    `fill_empty` call answers 503 for each of the first `failed_fills`, else 409
+    without changing anything (this fake does not fill). Any other `PATCH` writes its
+    fields and sets no stamp: a test that needs the stamp the route sets seeds it in
+    `stored`. Every call is recorded with its status."""
 
-    def __init__(self, *, fail_first_fill: bool = False, raise_first_read: bool = False):
+    def __init__(self, *, failed_fills: int = 0, raise_first_read: bool = False):
         self.stored: dict[str, object] = _unfilled_profile()
         self.calls: list[tuple[str, object, int]] = []
-        self._fail_fill = fail_first_fill
+        self._failed_fills = failed_fills
         self._raise_read = raise_first_read
 
     async def __call__(self, request, method, url, *, token=None, params=None, json=None):
@@ -962,21 +966,11 @@ class _ProfileApi:
             return self._answer(method, None, 200, dict(self.stored))
         body = dict(json or {})
         if body.pop("fill_empty", False):
-            if self._fail_fill:
-                self._fail_fill = False
+            if self._failed_fills:
+                self._failed_fills -= 1
                 return self._answer(method, json, 503, {"detail": "unavailable"})
-            if self.stored["ui_preferences_merged_at"] is not None:
-                return self._answer(method, json, 409, {"detail": "fill_empty applies once"})
-            for field, value in body.items():
-                if self.stored[field] == "":
-                    self.stored[field] = value
-            self.stored["ui_preferences_merged_at"] = "filled"
-        else:
-            self.stored.update(body)
-            if {"ui_language", "ui_color_scheme", "ui_density"} & body.keys():
-                self.stored["ui_preferences_merged_at"] = (
-                    self.stored["ui_preferences_merged_at"] or "set"
-                )
+            return self._answer(method, json, 409, {"detail": "this fake does not fill"})
+        self.stored.update(body)
         return self._answer(method, json, 200, dict(self.stored))
 
     def _answer(self, method, json, status, body) -> ApiAnswer:
@@ -1021,9 +1015,10 @@ def live_session(main_app, monkeypatch):
     return use
 
 
-async def _save_then_follow(main_app) -> tuple[int, int]:
+async def _save_then_follow(main_app, api: _ProfileApi) -> tuple[int, int]:
     """Post "Match my browser" and the default scheme and density with a cookie
-    from before sign-in, then open the page the redirect names."""
+    from before sign-in, seed the stamp the save's write sets
+    (`routes.user.patch_me`), then open the page the redirect names."""
     async with client_for(main_app) as client:
         client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
@@ -1033,37 +1028,115 @@ async def _save_then_follow(main_app) -> tuple[int, int]:
             follow_redirects=False,
         )
         assert saved.status_code == 303, saved.text
+        api.stored[MERGE_STAMP_FIELD] = "set by the save"
         page = await client.get(saved.headers["location"])
     return saved.status_code, page.status_code
 
 
-async def test_a_failed_fill_before_a_save_does_not_fill_over_it_on_the_redirect(
+async def test_a_failed_fill_before_a_save_then_a_stamped_profile_sends_no_fill(
     main_app, live_session
 ):
-    """The fill before the save answers 503; the save's own write stamps the
-    profile, so the page the redirect opens reads the stamp and sends no fill,
-    and the user's '' stays."""
-    api = live_session(_ProfileApi(fail_first_fill=True))
-    assert await _save_then_follow(main_app) == (303, 200)
+    """The fill before the save answers 503 and the save goes ahead; the page the
+    redirect opens reads a stamped profile and sends no fill."""
+    api = live_session(_ProfileApi(failed_fills=1))
+    assert await _save_then_follow(main_app, api) == (303, 200)
     assert api.patches() == [
         ({"fill_empty": True, "ui_language": "es-MX"}, 503),
         (_SETTINGS_FORM_PATCH, 200),
     ]
-    assert api.stored["ui_language"] == ""
-    assert api.stored["ui_preferences_merged_at"] == "set"
 
 
-async def test_a_failed_profile_read_on_a_save_then_a_working_page_sends_no_fill(
+async def test_a_failed_profile_read_on_a_save_then_a_stamped_profile_sends_no_fill(
     main_app, live_session, caplog
 ):
     """The POST's profile read raises, so the save sends no fill and writes; the
-    page the redirect opens reads the profile the save stamped and sends none."""
+    page the redirect opens reads a stamped profile and sends none."""
     api = live_session(_ProfileApi(raise_first_read=True))
-    assert await _save_then_follow(main_app) == (303, 200)
+    assert await _save_then_follow(main_app, api) == (303, 200)
     assert "profile read for a page raised" in caplog.text
     assert api.patches() == [(_SETTINGS_FORM_PATCH, 200)]
-    assert api.stored["ui_language"] == ""
-    assert api.stored["ui_preferences_merged_at"] == "set"
+
+
+def _shown_settings(html: str) -> dict[str, str]:
+    """The Settings form's preselected language, color scheme and density."""
+    return {
+        field: value
+        for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
+        for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
+    }
+
+
+_COOKIE_SETTINGS = {FIELD_LANGUAGE: "es-MX", FIELD_COLOR_SCHEME: "dark", FIELD_DENSITY: "compact"}
+
+
+async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_others(
+    main_app, live_session
+):
+    """The fill on `GET /settings` and the one before the save both answer 503.
+    The form preselects the cookie's settings, the user changes only the CLI toggle
+    and saves the form as shown, and the save writes the cookie's settings."""
+    api = live_session(_ProfileApi(failed_fills=2))
+    fill = {
+        "fill_empty": True,
+        "ui_language": "es-MX",
+        "ui_color_scheme": "dark",
+        "ui_density": "compact",
+    }
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        page = await client.get(PAGE_SETTINGS)
+        assert page.status_code == 200, page.text
+        assert _shown_settings(page.text) == _COOKIE_SETTINGS
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                **_shown_settings(page.text),
+                FIELD_SHOW_CLI_COMMANDS: ["false", "true"],
+            },
+            follow_redirects=False,
+        )
+    assert saved.status_code == 303, saved.text
+    assert api.patches() == [
+        (fill, 503),
+        (fill, 503),
+        (
+            {
+                "ui_language": "es-MX",
+                "ui_color_scheme": "dark",
+                "ui_density": "compact",
+                "ui_show_cli_commands": True,
+            },
+            200,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stamp", "shown"),
+    [
+        (None, {FIELD_LANGUAGE: "en-US", FIELD_COLOR_SCHEME: "dark", FIELD_DENSITY: "compact"}),
+        (
+            "2026-12-01T00:00:00+00:00",
+            {FIELD_LANGUAGE: "en-US", FIELD_COLOR_SCHEME: "", FIELD_DENSITY: ""},
+        ),
+    ],
+    ids=["unstamped", "stamped"],
+)
+async def test_the_settings_form_preselects_what_the_page_renders_with(
+    main_app, as_viewer, api_stub, stamp, shown
+):
+    """A profile setting where set (here the language); the cookie's for the others
+    while the stamp is unset, and the profile's '' once it is set."""
+    profile = {**_unfilled_profile(), "ui_language": "en-US", MERGE_STAMP_FIELD: stamp}
+    as_viewer(stub_session(profile=profile))
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(503, {"detail": "unavailable"})
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        page = await client.get(PAGE_SETTINGS)
+    assert page.status_code == 200, page.text
+    assert _shown_settings(page.text) == shown
 
 
 async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(

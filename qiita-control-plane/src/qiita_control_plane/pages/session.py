@@ -196,8 +196,9 @@ async def merge_preferences_into_profile(
 ) -> dict[str, Any] | None:
     """Send the cookie's settings to `PATCH /user/me` with `fill_empty`, with the
     session's `token`, and answer the profile as stored after it. Sent with no
-    settings when the cookie has none, so the stamp is set. A 409 (another request
-    filled first) is not a failure: the answer is the profile read again. None when
+    settings when the cookie has none, so the stamp is set. A 409 (the stamp was set
+    after the profile was read: another request filled, or the user set a UI
+    setting) is not a failure: the answer is the profile read again. None when
     a call raised or did not succeed (logged, naming the re-read when that was the
     call; the page renders with the profile it read)."""
     step = "preferences merge into the profile"
@@ -210,7 +211,11 @@ async def merge_preferences_into_profile(
             json={FILL_EMPTY_FIELD: True, **profile_fill(cookie)},
         )
         if answer.status_code == 409:
-            _log.info("%s: already done by another request; reading the profile again", step)
+            _log.info(
+                "%s: the profile was stamped after it was read (another request filled,"
+                " or the user set a UI setting); reading the profile again",
+                step,
+            )
             step = "profile re-read after the preferences merge's 409"
             answer = await call_api(request, "GET", URL_USER_ME, token=token)
     except Exception:

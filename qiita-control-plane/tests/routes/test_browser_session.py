@@ -8,6 +8,7 @@ mints them; the handoff tests sign JWTs with the repo's JWKS harness.
 
 import asyncio
 import json
+import re
 import time
 from datetime import timedelta
 
@@ -60,6 +61,7 @@ from qiita_control_plane.pages.names import (
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
     FIELD_LANGUAGE,
+    FIELD_SHOW_CLI_COMMANDS,
     PREFERENCES_COOKIE_NAME,
 )
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
@@ -1114,24 +1116,26 @@ async def test_a_settings_save_after_the_fill_sends_no_fill(client, postgres_poo
     assert await _stamp(postgres_pool, session.principal_idx) == stamp
 
 
-def _page_profile_calls(monkeypatch, *, fail_first_fill=False, raise_first_read=False):
-    """The pages' `PATCH /user/me` bodies with their statuses, passed through to the
-    API, except that the first `fill_empty` call answers 503 when
-    `fail_first_fill`, and the first profile read raises when `raise_first_read`."""
+def _page_profile_calls(monkeypatch, *, failed_fills=0, raise_first_read=False):
+    """The `PATCH /user/me` bodies sent through `pages.session` (the fill; the
+    Settings save's own `PATCH` goes through `pages.settings` and is not recorded),
+    with their statuses, passed through to the API, except that each of the first
+    `failed_fills` `fill_empty` calls answers 503, and the first profile read
+    through `pages.session` raises when `raise_first_read`."""
     from qiita_control_plane.pages import session as session_module
     from qiita_control_plane.pages.api_client import ApiAnswer
 
     real = session_module.call_api
     patches: list[tuple[object, int]] = []
-    pending = {"fill": fail_first_fill, "read": raise_first_read}
+    pending = {"fills": failed_fills, "read": raise_first_read}
 
     async def call(request, method, url, **kwargs):
         body = kwargs.get("json")
         if method == "GET" and pending["read"]:
             pending["read"] = False
             raise ValueError("1 validation error for UserResponse")
-        if method == "PATCH" and body and body.get("fill_empty") and pending["fill"]:
-            pending["fill"] = False
+        if method == "PATCH" and body and body.get("fill_empty") and pending["fills"]:
+            pending["fills"] -= 1
             patches.append((body, 503))
             return ApiAnswer(503, {"detail": "unavailable"})
         answer = await real(request, method, url, **kwargs)
@@ -1163,7 +1167,7 @@ async def test_a_failed_fill_before_a_save_does_not_fill_over_it_on_the_redirect
 ):
     """The fill before the save answers 503 and the save writes '': the save's
     write sets the stamp, so the page the redirect opens sends no fill and '' stays."""
-    patches = _page_profile_calls(monkeypatch, fail_first_fill=True)
+    patches = _page_profile_calls(monkeypatch, failed_fills=1)
     session = await _session(client, postgres_pool)
     await _save_match_my_browser_then_follow(client, session)
     assert patches == [({"fill_empty": True, "ui_language": "es-MX"}, 503)]
@@ -1182,6 +1186,54 @@ async def test_a_failed_profile_read_on_a_save_then_a_working_page_sends_no_fill
     await _save_match_my_browser_then_follow(client, session)
     assert patches == []
     assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, session.principal_idx) is not None
+
+
+def _shown_settings(html: str) -> dict[str, str]:
+    """The Settings form's preselected language, color scheme and density."""
+    return {
+        field: value
+        for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
+        for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
+    }
+
+
+async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_others(
+    client, postgres_pool, monkeypatch
+):
+    """The fill on `GET /settings` and the one before the save both answer 503.
+    The form preselects the cookie's settings, the user changes only the CLI toggle
+    and saves the form as shown: the profile stores the cookie's settings with the
+    toggle, and the save sets the stamp."""
+    patches = _page_profile_calls(monkeypatch, failed_fills=2)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    page = await client.get(PAGE_SETTINGS)
+    assert page.status_code == 200, page.text
+    shown = _shown_settings(page.text)
+    assert shown == {
+        FIELD_LANGUAGE: "es-MX",
+        FIELD_COLOR_SCHEME: "dark",
+        FIELD_DENSITY: "compact",
+    }
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={
+            CSRF_FORM_FIELD: session.csrf_value,
+            **shown,
+            FIELD_SHOW_CLI_COMMANDS: ["false", "true"],
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    fill = {"fill_empty": True, **_MERGED_PROFILE}
+    assert patches == [(fill, 503), (fill, 503)]
+    assert await _profile(postgres_pool, session.principal_idx) == _MERGED_PROFILE
+    assert await postgres_pool.fetchval(
+        "SELECT ui_show_cli_commands FROM qiita.user WHERE principal_idx = $1",
+        session.principal_idx,
+    )
     assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 

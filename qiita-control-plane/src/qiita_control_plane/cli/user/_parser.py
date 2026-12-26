@@ -600,6 +600,9 @@ def _build_parser() -> argparse.ArgumentParser:
                 f"The {flag.removeprefix('--').replace('-', ' ')} from the web"
                 " interface's Settings; '' clears it"
                 + (f"; the web interface shows '' as {unset_shown_as!r}" if unset_shown_as else "")
+                + "; setting any of --language, --color-scheme or --density also marks"
+                " the profile so the web pages no longer copy in the Settings chosen"
+                " before sign-in"
             ),
         )
     p_profile_set.add_argument(
