@@ -44,9 +44,13 @@
   `qiita feature-table select` write `<stem>.notice.txt` beside the table, `qiita
   mask syndna-read-count` writes `<output>.notice.txt` beside its table and
   sidecar, and `qiita assembly export` and `qiita mask export` write `notice.txt`
-  in the output directory, with the notice from `GET /terms`. `qiita mask export`
-  replaces the notice an earlier export into the same directory wrote. These
-  commands read `GET /terms` before they start, and stop when it fails.
+  in the output directory, with the notice from `GET /terms`, the terms' link and
+  version, and `qiita terms show`, which prints their full text. `qiita mask
+  export` writes the notice before the first prep_sample whose ticket is granted,
+  replacing the notice an earlier export into the same directory wrote, so an
+  export whose every prep_sample is left out or refused writes none, and one that
+  fails after that keeps it. These commands read `GET /terms` before they start,
+  and stop when it fails.
 - **Each study records its owner's traditional-knowledge answer (#TBD).** `PUT
   /study/{study_idx}/traditional-knowledge` with `{answer: used|not_used}`
   (`qiita study traditional-knowledge set --answer`), by the study's owner only,

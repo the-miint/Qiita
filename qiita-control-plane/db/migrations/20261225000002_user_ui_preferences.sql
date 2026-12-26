@@ -6,6 +6,13 @@
 -- set. Each CHECK lists the allowed values plus '', and is mirrored by a
 -- StrEnum in qiita_common.models.user (UiLanguage, UiColorScheme, UiDensity).
 
+-- The ALTER TABLE below waits for an ACCESS EXCLUSIVE lock on qiita.user, and
+-- the running API's queries on the table queue behind that wait. SET LOCAL
+-- bounds it for this file's transaction; when it runs out, rerun
+-- `make migrate`. The value and the reason for it are those of the migration
+-- that adds api_token.origin.
+SET LOCAL lock_timeout = '3s';
+
 ALTER TABLE qiita.user
     ADD COLUMN ui_language TEXT NOT NULL DEFAULT ''
         CONSTRAINT user_ui_language_check

@@ -1,5 +1,12 @@
 -- migrate:up
 
+-- The foreign keys take SHARE ROW EXCLUSIVE locks on qiita.work_ticket and
+-- qiita.principal, and the running API's writes to them queue behind the wait.
+-- SET LOCAL bounds it for this file's transaction; when it runs out, rerun
+-- `make migrate`. The value and the reason for it are those of the migration
+-- that adds api_token.origin.
+SET LOCAL lock_timeout = '3s';
+
 -- The originator's dismissals of a ticket from "needs your attention", one row per
 -- state dismissed. Which tickets may be dismissed, when a ticket counts as
 -- dismissed, and which rows a rerun deletes: `qiita_control_plane.ticket_dismissal`.

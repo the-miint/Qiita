@@ -257,11 +257,6 @@ SYNDNA_SIDECAR_SCHEMA_VERSION = 1
 MASK_HANDLE_COLUMN = "mask_export_processing_id"
 
 
-# The notice for data users from Qiita's terms of use (`GET /terms`), beside the
-# table, named after it as the sidecar is.
-SYNDNA_NOTICE_SUFFIX = ".notice.txt"
-
-
 def syndna_sidecar_path(output: Path) -> Path:
     """Where the sidecar of the table at `output` is written."""
     return output.with_name(output.name + SYNDNA_SIDECAR_SUFFIX)
@@ -269,7 +264,7 @@ def syndna_sidecar_path(output: Path) -> Path:
 
 def syndna_notice_path(output: Path) -> Path:
     """Where the data-user notice of the table at `output` is written."""
-    return output.with_name(output.name + SYNDNA_NOTICE_SUFFIX)
+    return output.with_name(output.name + _terms.NOTICE_SUFFIX)
 
 
 def syndna_sidecar(response: SyndnaReadCountResponse, *, sample_names: list[str]) -> dict:
@@ -389,7 +384,7 @@ def _handle_mask_syndna_read_count(
         )
     try:
         token = _common.read_token()
-        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
+        notice = _terms.fetch_data_user_notice(args.base_url)
         response = _get_syndna_read_count(
             args.base_url,
             token,

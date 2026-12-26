@@ -2,24 +2,33 @@
 acceptance (`POST /terms/acceptance`), the offer after a login, and the notice file
 an export writes beside its output.
 
-`accept_current_terms` is the one fetch → print → accept sequence.
+`accept_current_terms` is the one fetch → print → accept sequence, and
+`fetch_data_user_notice` the one read of the notice every export writes.
 """
 
+import contextlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import httpx
 from qiita_common.api_paths import PATH_TERMS_ACCEPTANCE, PATH_TERMS_PREFIX, PATH_TERMS_ROOT
-from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
+from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND, TERMS_SHOW_COMMAND
 from qiita_common.models import TermsAcceptanceRequest, TermsAcceptanceResponse, TermsResponse
 
 from . import _common
 
 ACCEPT_PROMPT = "Accept the terms of use and confirm the statement above? [y/N] "
 
-# The user-CLI command that prints the terms' full text.
-TERMS_SHOW_COMMAND = "qiita terms show"
+# The data-user notice's file name in the output directory of an export that writes a
+# directory of files (`qiita assembly export`, `qiita mask export`), and its suffix
+# beside the table of an export that writes one table: after the table's stem for
+# `qiita feature-table build|select`, after its whole name for
+# `qiita mask syndna-read-count`.
+NOTICE_FILENAME = "notice.txt"
+NOTICE_SUFFIX = "." + NOTICE_FILENAME
 
 
 def fetch_terms(base_url: str) -> TermsResponse:
@@ -113,11 +122,39 @@ def accept_current_terms(base_url: str, token: str, *, after_login: Path | None 
 
 def data_user_notice_text(terms: TermsResponse) -> str:
     """The notice file written beside an export's output: the notice for data users
-    and the terms it comes from."""
+    as the terms carry it, then the terms it comes from and the command that prints
+    their full text."""
     return (
         f"{terms.data_user_notice}\n\n"
         f"From Qiita's terms of use, version {terms.version}: {terms.terms_url}\n"
+        f"`{TERMS_SHOW_COMMAND}` prints their full text.\n"
     )
+
+
+def fetch_data_user_notice(base_url: str) -> str:
+    """`GET /terms`, answered as the notice file's text (`data_user_notice_text`).
+    Raises as `fetch_terms` does."""
+    return data_user_notice_text(fetch_terms(base_url))
+
+
+def replace_notice_file(output_dir: Path, text: str) -> Path:
+    """Write `text` to `output_dir / NOTICE_FILENAME`, replacing the file there, and
+    return its path. The text goes to a uniquely named partial in `output_dir` first
+    (`tempfile.mkstemp`), which `os.replace` then renames over the notice, so two
+    exports writing into one directory at once do not share a partial, and a reader
+    finds the old notice or a complete new one. A failure removes the partial and
+    raises OSError, leaving any earlier notice in place."""
+    final = output_dir / NOTICE_FILENAME
+    fd, partial = tempfile.mkstemp(dir=output_dir, prefix=f".{NOTICE_FILENAME}.", suffix=".partial")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(partial, final)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(partial)
+        raise
+    return final
 
 
 def full_terms_text(terms: TermsResponse) -> str:

@@ -133,8 +133,8 @@ class TraditionalKnowledgeAnswer(StrEnum):
 
     Mirrored by the CHECK `study_traditional_knowledge_check` on
     `qiita.study.traditional_knowledge`; stored as TEXT/CHECK, not a Postgres ENUM
-    (see CLAUDE.md "Enum parity"). Change both sides together;
-    `test_text_check_parity.py` fails when they differ.
+    (see CLAUDE.md "Enum parity"). Change both sides together; the
+    TEXT/CHECK parity test fails when they differ.
     """
 
     UNANSWERED = "unanswered"

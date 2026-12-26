@@ -1210,9 +1210,6 @@ _IDENTIFIER_MAP_SUFFIX = ".exported-identifier.json"
 # Derived the same way, and NOT optional — see `_manifest_payload`.
 _MANIFEST_SUFFIX = ".manifest.json"
 
-# The notice for data users from Qiita's terms of use (`GET /terms`), beside the table.
-_NOTICE_SUFFIX = ".notice.txt"
-
 # What a version the manifest could not resolve reads as. Spelled once so the two places
 # that can fall back cannot disagree about the word.
 _UNKNOWN_VERSION = "unknown"
@@ -1545,7 +1542,7 @@ def _bundle_targets(
         table_path,
         table_path.with_name(table_path.stem + _IDENTIFIER_MAP_SUFFIX),
         table_path.with_name(table_path.stem + _MANIFEST_SUFFIX),
-        table_path.with_name(table_path.stem + _NOTICE_SUFFIX),
+        table_path.with_name(table_path.stem + _terms.NOTICE_SUFFIX),
         *(table_path.with_name(table_path.stem + c.suffix) for c in companions),
     ]
     parent = table_path.parent
@@ -2844,7 +2841,7 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
             args.format,
             companions=_requested_companions(taxonomy=args.taxonomy, tree=args.tree),
         )
-        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
+        notice = _terms.fetch_data_user_notice(args.base_url)
         with contextlib.closing(connect_with_miint()) as con:
             written, rows = _run_build(
                 args, token, con, gate=gate, quality_gate=quality_gate, notice=notice

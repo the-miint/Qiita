@@ -321,6 +321,9 @@ SYSTEM_PRINCIPAL_IDX = 1
 # The user-CLI command that accepts the terms of use.
 TERMS_ACCEPT_COMMAND = "qiita terms accept"
 
+# The user-CLI command that prints the terms of use's full text.
+TERMS_SHOW_COMMAND = "qiita terms show"
+
 
 # REST API path prefix. The control plane mounts every route under this prefix
 # via `APIRouter(prefix=API_PREFIX)`; the in-tree client and CLI build URLs

@@ -1,6 +1,6 @@
 """qiita.user's preference columns: each is NOT NULL with its default. That each
-text column's CHECK allows exactly its StrEnum's values is
-`test_text_check_parity.py`'s.
+text column's CHECK allows exactly its StrEnum's values is tested by the
+TEXT/CHECK parity test (`TEXT_CHECK_TWINS`).
 """
 
 import pytest

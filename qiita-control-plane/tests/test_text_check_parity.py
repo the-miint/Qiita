@@ -1,4 +1,4 @@
-"""Each TEXT column whose CHECK mirrors a StrEnum allows exactly the enum's values.
+"""Each column in TEXT_CHECK_TWINS: its CHECK allows exactly its StrEnum's values.
 
 The CHECK is read back through `pg_get_constraintdef`, which renders an
 `IN (...)` list as `CHECK ((col = ANY (ARRAY['a'::text, 'b'::text])))`. These

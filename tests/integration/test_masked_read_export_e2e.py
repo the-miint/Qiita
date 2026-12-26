@@ -508,7 +508,8 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     by the sample's and its mask's public handles."""
     import json
 
-    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME, NOTICE_TXT
+    from qiita_control_plane.cli._terms import NOTICE_FILENAME as NOTICE_TXT
+    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
 
     g = group_seeded
     ps_1, ps_2, ps_3 = (

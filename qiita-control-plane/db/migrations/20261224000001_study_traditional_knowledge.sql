@@ -1,5 +1,13 @@
 -- migrate:up
 
+-- The ALTER TABLE below waits for an ACCESS EXCLUSIVE lock on qiita.study, and
+-- its foreign key for a SHARE ROW EXCLUSIVE lock on qiita.principal; the
+-- running API's queries on those tables queue behind the wait. SET LOCAL bounds
+-- it for this file's transaction; when it runs out, rerun `make migrate`. The
+-- value and the reason for it are those of the migration that adds
+-- api_token.origin.
+SET LOCAL lock_timeout = '3s';
+
 -- The study owner's traditional-knowledge answer
 -- (qiita_common.models.TraditionalKnowledgeAnswer says what is asked). ENA has no
 -- field for it, so it is stored here only. Set by

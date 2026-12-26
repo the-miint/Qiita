@@ -319,7 +319,7 @@ def _handle_feature_table_select(args: argparse.Namespace, parser: argparse.Argu
             *(("taxonomy",) if args.taxonomy else ()),
         )
         _bundle_targets(args.output, args.format, companions=_companions(*companions))
-        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
+        notice = _terms.fetch_data_user_notice(args.base_url)
         with contextlib.closing(connect_with_miint()) as con:
             written, sizes = _build(args, token, con, notice=notice)
     except ValidationError as exc:

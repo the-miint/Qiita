@@ -7,7 +7,7 @@ each across the named mask's similarity group. Each prep_sample in the roster's
 are listed and skipped. Each file is named
 by public identifiers only (`_export_stem`). The output directory carries a manifest
 (`MANIFEST_NAME`) naming, per exported file, the prep_sample's and the mask's public
-handles, and the notice for data users (`NOTICE_TXT`).
+handles, and the notice for data users (`_terms.NOTICE_FILENAME`).
 """
 
 import argparse
@@ -306,23 +306,6 @@ def _parquet_row_count(path: Path) -> int:
 # another mask's handle is refused.
 MANIFEST_NAME = "masked-read-export.manifest.json"
 
-# The notice for data users from Qiita's terms of use (`GET /terms`), in the output
-# directory beside the files.
-NOTICE_TXT = "notice.txt"
-
-
-def _write_notice(output_dir: Path, notice: str) -> Path:
-    """Write `notice` to `output_dir / NOTICE_TXT` through a `.partial` sibling, which a
-    failure removes (`_common.commit_partials`). It replaces the notice an earlier
-    export into the same directory wrote, so the file carries the terms current when
-    the latest files were written."""
-    final = output_dir / NOTICE_TXT
-    partial = final.with_name(final.name + ".partial")
-    _common.commit_partials(
-        lambda: partial.write_text(notice, encoding="utf-8"), [(partial, final)]
-    )
-    return final
-
 
 def _read_export_manifest(output_dir: Path) -> dict[str, dict]:
     """The `files` map of `output_dir`'s manifest, or `{}` when there is none.
@@ -508,9 +491,12 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     the prep_sample's `QM` and `QL`, biosample accession, mask handle.
 
     The notice for data users from `GET /terms`, read before the roster (a failed read
-    exits 1, exporting nothing), is written to `NOTICE_TXT` in the output directory
-    before the first prep_sample is recorded, replacing an earlier export's; an export
-    that records no prep_sample does not write it.
+    exits 1, exporting nothing), is written to `_terms.NOTICE_FILENAME` in the output
+    directory once the first prep_sample's ticket is granted, before any of its files
+    is written or found up to date, replacing an earlier export's
+    (`_terms.replace_notice_file`). A failed write exits 1 with no file of that
+    prep_sample written. An export whose every prep_sample is left out or refused
+    writes no notice.
 
     A prep_sample whose export fails because the data plane or the control plane is
     unreachable is exported again from the start, for up to `--retry-seconds`
@@ -557,9 +543,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         )
         return 1
 
-    notice = _common.report_call_errors(
-        lambda: _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
-    )
+    notice = _common.report_call_errors(lambda: _terms.fetch_data_user_notice(args.base_url))
     if notice is _common.CALL_FAILED:
         return 1
 
@@ -697,6 +681,13 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     exported = 0
     skipped = 0
     notice_path: Path | None = None
+
+    def write_notice_once() -> None:
+        """Write the notice before the first file this export writes or keeps."""
+        nonlocal notice_path
+        if notice_path is None:
+            notice_path = _terms.replace_notice_file(output_dir, notice)
+
     try:
         # The fastq writer needs a miint DuckDB connection; open it once and reuse
         # it across all prep_samples (each re-registers the `masked` view) rather
@@ -729,6 +720,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
                     },
                 )
                 ticket_bytes = base64.b64decode(ticket_resp["ticket"])
+                write_notice_once()
                 # Idempotent parquet re-export: skip a recorded output file whose row
                 # count matches (nothing changed), and fall through to overwrite on a
                 # mismatch. An adopted file is always rewritten, and fastq took the
@@ -754,8 +746,6 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
                 left_out_lines.append(_refusal_line(name, exc.response))
                 left_in_place.extend(t for t in targets[s.export_id] if t in adopted)
                 continue
-            if notice_path is None:
-                notice_path = _write_notice(output_dir, notice)
             if written:
                 exported += 1
             else:

@@ -13,7 +13,7 @@ import json
 import httpx
 import pytest
 from qiita_common.api_paths import PATH_TERMS_ACCEPTANCE, PATH_TERMS_PREFIX, URL_TERMS
-from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
+from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND, TERMS_SHOW_COMMAND
 from qiita_common.models import TermsAcceptanceResponse, TermsAcceptanceState
 
 from qiita_control_plane.cli import _common, _terms
@@ -94,8 +94,7 @@ def test_a_yes_records_the_acceptance_of_the_version_shown(login, capsys):
 def test_the_prompt_names_the_command_that_prints_the_full_text(login, capsys):
     login(TermsAcceptanceState.NOT_ACCEPTED, _Stdin("n\n", tty=True))
     err = capsys.readouterr().err
-    assert _terms.TERMS_SHOW_COMMAND == "qiita terms show"
-    assert _terms.TERMS_SHOW_COMMAND in err
+    assert TERMS_SHOW_COMMAND in err
     assert FAKE_TERMS.terms not in err
 
 
@@ -234,7 +233,11 @@ def test_fetch_terms_sends_no_token(monkeypatch):
 
 
 def test_terms_show_prints_the_full_terms_without_a_token(capsys):
-    assert main(["--base-url", _BASE, "terms", "show"]) == 0
+    # Run as the constant spells it, so the command the prompt and the notice name is
+    # the one that prints the full text.
+    program, *argv = TERMS_SHOW_COMMAND.split()
+    assert program == "qiita"
+    assert main(["--base-url", _BASE, *argv]) == 0
     out = capsys.readouterr().out
     assert FAKE_TERMS.terms_url in out
     assert FAKE_TERMS.version in out
@@ -268,5 +271,7 @@ def test_terms_accept_without_a_token_fails(capsys):
 def test_the_notice_file_names_the_terms_it_comes_from():
     text = _terms.data_user_notice_text(FAKE_TERMS)
     assert text.startswith(FAKE_TERMS.data_user_notice)
-    assert FAKE_TERMS.version in text
-    assert FAKE_TERMS.terms_url in text
+    after_notice = text[len(FAKE_TERMS.data_user_notice) :]
+    assert FAKE_TERMS.version in after_notice
+    assert FAKE_TERMS.terms_url in after_notice
+    assert TERMS_SHOW_COMMAND in after_notice

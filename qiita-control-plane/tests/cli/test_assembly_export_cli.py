@@ -194,7 +194,7 @@ def test_a_failed_notice_write_leaves_nothing_behind(served, tmp_path, monkeypat
     real_write_text = Path.write_text
 
     def write_then_fail(self, data, *args, **kwargs):
-        if self.name != f"{ax.NOTICE_TXT}.partial":
+        if self.name != f"{_terms.NOTICE_FILENAME}.partial":
             return real_write_text(self, data, *args, **kwargs)
         real_write_text(self, data[:5], *args, **kwargs)
         raise OSError("disk full")

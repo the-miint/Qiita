@@ -60,7 +60,6 @@ DEFAULT_EXPORT_KINDS = (KIND_LCG, KIND_MAG)
 
 GENOMES_TSV = "genomes.tsv"
 CONTIGS_TSV = "contigs.tsv"
-NOTICE_TXT = "notice.txt"
 
 # What a genome name may contain. The name becomes a filename and a FASTA header, and
 # is inlined into the COPY that writes it, so anything outside this set is refused
@@ -441,11 +440,11 @@ def run_export(args: argparse.Namespace, token: str, con, flight_client) -> tupl
     output_dir: Path = args.output_dir
     if not output_dir.is_dir():
         raise FileNotFoundError(f"--output-dir {output_dir} is not a directory")
-    for name in (GENOMES_TSV, CONTIGS_TSV, NOTICE_TXT):
+    for name in (GENOMES_TSV, CONTIGS_TSV, _terms.NOTICE_FILENAME):
         if (output_dir / name).exists():
             raise FileExistsError(f"{output_dir / name} already exists; nothing is overwritten")
 
-    notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
+    notice = _terms.fetch_data_user_notice(args.base_url)
     samples = _fetch_roster(
         args.base_url,
         token,
@@ -467,7 +466,7 @@ def run_export(args: argparse.Namespace, token: str, con, flight_client) -> tupl
                 con, flight_client, args, token, sample=sample, pairs=pairs, names=names
             )
         _write_tables(con, output_dir=output_dir, pairs=pairs)
-        notice_final = output_dir / NOTICE_TXT
+        notice_final = output_dir / _terms.NOTICE_FILENAME
         notice_partial = notice_final.with_name(notice_final.name + ".partial")
         pairs.append((notice_partial, notice_final))
         notice_partial.write_text(notice, encoding="utf-8")
@@ -517,7 +516,7 @@ def _handle_assembly_export(args: argparse.Namespace, parser: argparse.ArgumentP
     print(f"wrote {genomes} genome(s) from {exported} prep_sample(s) to {args.output_dir}")
     print(f"per-genome metadata: {args.output_dir / GENOMES_TSV}")
     print(f"per-contig metadata: {args.output_dir / CONTIGS_TSV}")
-    print(f"notice for data users: {args.output_dir / NOTICE_TXT}")
+    print(f"notice for data users: {args.output_dir / _terms.NOTICE_FILENAME}")
     if empty:
         listed = ", ".join(str(s["prep_sample_idx"]) for s in empty)
         print(f"assembled nothing, so not exported: prep_sample {listed}", file=sys.stderr)

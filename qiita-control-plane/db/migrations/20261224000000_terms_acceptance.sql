@@ -1,5 +1,12 @@
 -- migrate:up
 
+-- The foreign key to qiita.user takes a SHARE ROW EXCLUSIVE lock on that table,
+-- and the running API's writes to it queue behind the wait. SET LOCAL bounds it
+-- for this file's transaction; when it runs out, rerun `make migrate`. The
+-- value and the reason for it are those of the migration that adds
+-- api_token.origin.
+SET LOCAL lock_timeout = '3s';
+
 -- One row per (user, terms version) the user accepted. Accepting the terms also
 -- confirms ENA's access-and-benefit-sharing statement, which is a section of the
 -- same file, so one row records both. The version is the terms file's version
