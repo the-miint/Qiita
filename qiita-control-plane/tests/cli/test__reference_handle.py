@@ -222,7 +222,6 @@ def test_reference_label_names_a_reference_or_a_deleted_one():
 # `run_http_subcommand` as `render=` needs no entry: its body is rewritten.
 _UNREWRITTEN_JSON_PRINTS = {
     ("sequencing.py", "_handle_run_preflight_convert_legacy"): "prints only the local output path",
-    ("terms.py", "_handle_terms_show"): "prints the anonymous GET /terms, which names no reference",
 }
 
 

@@ -126,7 +126,8 @@ similarity group that it resolves to; one that is incomplete or not processed th
 out of the table and listed on stderr, and masks of the group with a different SynDNA
 reference are refused. `--format parquet` writes the same values with the zero cells
 kept. Beside the table the CLI writes `<output>.metadata.json` (each sample's mask
-handle, the left-out prep_samples, and the decision set read), and a deprecated `M` is
+handle, the left-out prep_samples, and the decision set read) and `<output>.notice.txt`
+(the notice for data users from Qiita's terms of use), and a deprecated `M` is
 read only with `--include-deprecated`; both are described in
 [deciding-output-equivalence.md](deciding-output-equivalence.md). Each prep_sample's `sample_id` is its biosample accession; `--prefix-pool` makes it
 `<sequenced_pool_idx>_<accession>` when one biosample was sequenced on two pools.

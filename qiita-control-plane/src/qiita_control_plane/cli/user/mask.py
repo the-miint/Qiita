@@ -12,7 +12,8 @@ server-side field reaches the user without a CLI change.
 
 `qiita mask syndna-read-count` is the one that writes a file: the per-insert SynDNA
 read counts of a selection of prep_samples, as BIOM (default) or Parquet, named by
-public identifiers only, with a JSON sidecar of sample metadata beside it.
+public identifiers only, with a JSON sidecar of sample metadata and the notice for
+data users beside it.
 """
 
 import argparse
@@ -31,7 +32,7 @@ from qiita_common.api_paths import (
 from qiita_common.models import SyndnaReadCountResponse
 from qiita_common.taxonomy import TAXONOMY_SOURCE_TABLE
 
-from .. import _common
+from .. import _common, _terms
 from .feature_table import TABLE_FORMATS, create_reference_doget_ticket, staged_stream
 
 
@@ -256,9 +257,19 @@ SYNDNA_SIDECAR_SCHEMA_VERSION = 1
 MASK_HANDLE_COLUMN = "mask_export_processing_id"
 
 
+# The notice for data users from Qiita's terms of use (`GET /terms`), beside the
+# table, named after it as the sidecar is.
+SYNDNA_NOTICE_SUFFIX = ".notice.txt"
+
+
 def syndna_sidecar_path(output: Path) -> Path:
     """Where the sidecar of the table at `output` is written."""
     return output.with_name(output.name + SYNDNA_SIDECAR_SUFFIX)
+
+
+def syndna_notice_path(output: Path) -> Path:
+    """Where the data-user notice of the table at `output` is written."""
+    return output.with_name(output.name + SYNDNA_NOTICE_SUFFIX)
 
 
 def syndna_sidecar(response: SyndnaReadCountResponse, *, sample_names: list[str]) -> dict:
@@ -308,17 +319,20 @@ def write_syndna_table(
     feature_names: list[str],
     output: Path,
     fmt: str,
+    notice: str,
 ) -> int:
-    """Write the `(sample_id, feature_id, value)` table to `output`, and its sidecar
-    (`syndna_sidecar`) to `syndna_sidecar_path(output)`; return the rows staged. The
-    Parquet table also carries `MASK_HANDLE_COLUMN` per row. Both are written to
-    `.partial` siblings and renamed, the sidecar last, so a failure leaves neither
-    behind. Refuses an existing `output` or sidecar: the Parquet COPY would replace
+    """Write the `(sample_id, feature_id, value)` table to `output`, its sidecar
+    (`syndna_sidecar`) to `syndna_sidecar_path(output)` and the data-user `notice` to
+    `syndna_notice_path(output)`; return the rows staged. The Parquet table also
+    carries `MASK_HANDLE_COLUMN` per row. All three are written to `.partial` siblings
+    and renamed (`_common.commit_partials`), so a failure leaves none of them behind.
+    Refuses an existing `output`, sidecar or notice: the Parquet COPY would replace
     the table silently."""
     if fmt not in SYNDNA_TABLE_FORMATS:
         raise ValueError(f"unsupported format {fmt!r} (expected {SYNDNA_TABLE_FORMATS})")
     sidecar = syndna_sidecar_path(output)
-    for path in (output, sidecar):
+    notice_path = syndna_notice_path(output)
+    for path in (output, sidecar, notice_path):
         if path.exists():
             raise ValueError(f"{path} already exists; remove it or choose another --output")
     parquet = fmt == "parquet"
@@ -336,26 +350,23 @@ def write_syndna_table(
     if rows:
         marks = ", ".join("?" * len(rows[0]))
         con.executemany(f"INSERT INTO {LABELED_RELATION} VALUES ({marks})", rows)
-    partial = output.with_name(output.name + ".partial")
-    sidecar_partial = sidecar.with_name(sidecar.name + ".partial")
-    partial.unlink(missing_ok=True)
-    sidecar_partial.unlink(missing_ok=True)
+    pairs = [
+        (path.with_name(path.name + ".partial"), path) for path in (output, sidecar, notice_path)
+    ]
+    for partial, _ in pairs:
+        partial.unlink(missing_ok=True)
+    (partial, _), (sidecar_partial, _), (notice_partial, _) = pairs
     # Required by the Parquet COPY's options; see qiita_common.parquet.
     con.execute("SET preserve_insertion_order=false")
-    try:
+
+    def _write() -> None:
         sidecar_partial.write_text(
             json.dumps(syndna_sidecar(response, sample_names=sample_names), indent=2) + "\n"
         )
+        notice_partial.write_text(notice, encoding="utf-8")
         con.execute(parquet_copy_sql(partial) if parquet else biom_copy_sql(partial))
-        partial.replace(output)
-        try:
-            sidecar_partial.replace(sidecar)
-        except OSError:
-            output.unlink(missing_ok=True)
-            raise
-    finally:
-        partial.unlink(missing_ok=True)
-        sidecar_partial.unlink(missing_ok=True)
+
+    _common.commit_partials(_write, pairs)
     return len(rows)
 
 
@@ -378,6 +389,7 @@ def _handle_mask_syndna_read_count(
         )
     try:
         token = _common.read_token()
+        notice = _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
         response = _get_syndna_read_count(
             args.base_url,
             token,
@@ -405,6 +417,7 @@ def _handle_mask_syndna_read_count(
                 feature_names=features,
                 output=args.output,
                 fmt=args.format,
+                notice=notice,
             )
     except _common.httpx.HTTPStatusError as exc:
         _common.print_http_status_error(exc.response)
@@ -427,7 +440,8 @@ def _handle_mask_syndna_read_count(
         return 1
     print(
         f"wrote {len(samples)} sample(s) x {len(features)} insert(s) to {args.output}"
-        f" ({args.format}), and its sample metadata to {syndna_sidecar_path(args.output)}"
+        f" ({args.format}), its sample metadata to {syndna_sidecar_path(args.output)}"
+        f" and the notice for data users to {syndna_notice_path(args.output)}"
     )
     if response.deprecated:
         _common.print_deprecated_read("mask", response.mask_idx, response.deprecation_reason)

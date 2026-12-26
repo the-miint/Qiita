@@ -7,7 +7,7 @@ each across the named mask's similarity group. Each prep_sample in the roster's
 are listed and skipped. Each file is named
 by public identifiers only (`_export_stem`). The output directory carries a manifest
 (`MANIFEST_NAME`) naming, per exported file, the prep_sample's and the mask's public
-handles.
+handles, and the notice for data users (`NOTICE_TXT`).
 """
 
 import argparse
@@ -49,7 +49,7 @@ from qiita_common.sql import sql_string_literal
 
 from qiita_control_plane.miint import connect_with_miint
 
-from .. import _common
+from .. import _common, _terms
 
 # The columns the fastq COPY passes to miint's FORMAT FASTQ writer, which reads them
 # by name (docs/duckdb-miint.md, "FORMAT FASTQ writer"). Listed rather than `*`, so
@@ -306,6 +306,23 @@ def _parquet_row_count(path: Path) -> int:
 # another mask's handle is refused.
 MANIFEST_NAME = "masked-read-export.manifest.json"
 
+# The notice for data users from Qiita's terms of use (`GET /terms`), in the output
+# directory beside the files.
+NOTICE_TXT = "notice.txt"
+
+
+def _write_notice(output_dir: Path, notice: str) -> Path:
+    """Write `notice` to `output_dir / NOTICE_TXT` through a `.partial` sibling, which a
+    failure removes (`_common.commit_partials`). It replaces the notice an earlier
+    export into the same directory wrote, so the file carries the terms current when
+    the latest files were written."""
+    final = output_dir / NOTICE_TXT
+    partial = final.with_name(final.name + ".partial")
+    _common.commit_partials(
+        lambda: partial.write_text(notice, encoding="utf-8"), [(partial, final)]
+    )
+    return final
+
 
 def _read_export_manifest(output_dir: Path) -> dict[str, dict]:
     """The `files` map of `output_dir`'s manifest, or `{}` when there is none.
@@ -490,6 +507,11 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     it records them in the output directory's manifest (`MANIFEST_NAME`): file name →
     the prep_sample's `QM` and `QL`, biosample accession, mask handle.
 
+    The notice for data users from `GET /terms`, read before the roster (a failed read
+    exits 1, exporting nothing), is written to `NOTICE_TXT` in the output directory
+    before the first prep_sample is recorded, replacing an earlier export's; an export
+    that records no prep_sample does not write it.
+
     A prep_sample whose export fails because the data plane or the control plane is
     unreachable is exported again from the start, for up to `--retry-seconds`
     (`_with_retry`).
@@ -533,6 +555,12 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
             " current resolution and record them.",
             file=sys.stderr,
         )
+        return 1
+
+    notice = _common.report_call_errors(
+        lambda: _terms.data_user_notice_text(_terms.fetch_terms(args.base_url))
+    )
+    if notice is _common.CALL_FAILED:
         return 1
 
     roster_path = f"{PATH_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT}"
@@ -668,6 +696,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     flight_client = None
     exported = 0
     skipped = 0
+    notice_path: Path | None = None
     try:
         # The fastq writer needs a miint DuckDB connection; open it once and reuse
         # it across all prep_samples (each re-registers the `masked` view) rather
@@ -725,6 +754,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
                 left_out_lines.append(_refusal_line(name, exc.response))
                 left_in_place.extend(t for t in targets[s.export_id] if t in adopted)
                 continue
+            if notice_path is None:
+                notice_path = _write_notice(output_dir, notice)
             if written:
                 exported += 1
             else:
@@ -775,6 +806,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     if skipped:
         summary += f" (skipped {skipped} already up to date)"
     print(f"{summary} to {output_dir}")
+    if notice_path is not None:
+        print(f"notice for data users: {notice_path}")
     left_in_place.sort()
     if left_in_place:
         print(

@@ -1,5 +1,17 @@
 -- migrate:up
 
+-- The first ALTER TABLE below waits for an ACCESS EXCLUSIVE lock on
+-- qiita.api_token, and every query on the table, the running API's token
+-- checks included, queues behind that wait. dbmate runs this file as one
+-- transaction, so SET LOCAL bounds each lock wait in it: behind a long
+-- transaction the migration fails after 3s instead of holding the API's
+-- queries; rerun `make migrate`. 3s is the bound the API sets on its own
+-- metadata-table locks (`METADATA_LOCK_TIMEOUT_MS`), and under the pool's 10s
+-- `command_timeout` (`db.get_pool`), so a query queued behind the wait is not
+-- failed by its own timeout first. It does not bound the backfill, which runs
+-- once the lock is held.
+SET LOCAL lock_timeout = '3s';
+
 -- Which mint path produced each token. `TokenOrigin` in
 -- `qiita_common.auth_constants` lists the values and says what selects on them.
 ALTER TABLE qiita.api_token

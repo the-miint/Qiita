@@ -2,7 +2,8 @@
 
 After `qiita login` (or `qiita-admin login`) saves a token, `finish_login` reads
 whoami; a human who has not accepted the current terms is shown the terms' link and
-the ABS statement and asked, on an interactive stdin only. A whoami failure skips the
+the ABS statement, told that `qiita terms show` prints the full text, and asked, on
+an interactive stdin only. A whoami failure skips the
 offer. The faked `GET /terms` (`conftest.fake_terms`) answers `FAKE_TERMS`.
 """
 
@@ -88,6 +89,14 @@ def test_a_yes_records_the_acceptance_of_the_version_shown(login, capsys):
     err = capsys.readouterr().err
     assert FAKE_TERMS.terms_url in err
     assert FAKE_TERMS.abs_statement in err
+
+
+def test_the_prompt_names_the_command_that_prints_the_full_text(login, capsys):
+    login(TermsAcceptanceState.NOT_ACCEPTED, _Stdin("n\n", tty=True))
+    err = capsys.readouterr().err
+    assert _terms.TERMS_SHOW_COMMAND == "qiita terms show"
+    assert _terms.TERMS_SHOW_COMMAND in err
+    assert FAKE_TERMS.terms not in err
 
 
 def test_the_prompt_goes_to_stderr(login, capsys):
@@ -224,9 +233,15 @@ def test_fetch_terms_sends_no_token(monkeypatch):
     assert seen == {"url": f"{_BASE}{URL_TERMS}", "headers": None}
 
 
-def test_terms_show_prints_the_terms_without_a_token(capsys):
+def test_terms_show_prints_the_full_terms_without_a_token(capsys):
     assert main(["--base-url", _BASE, "terms", "show"]) == 0
-    assert json.loads(capsys.readouterr().out) == FAKE_TERMS.model_dump()
+    out = capsys.readouterr().out
+    assert FAKE_TERMS.terms_url in out
+    assert FAKE_TERMS.version in out
+    body_at = out.index(FAKE_TERMS.terms)
+    statement_at = out.index(FAKE_TERMS.abs_statement)
+    notice_at = out.index(FAKE_TERMS.data_user_notice)
+    assert body_at < statement_at < notice_at
 
 
 def test_terms_accept_prints_the_statement_and_accepts_the_version_shown(monkeypatch, capsys):

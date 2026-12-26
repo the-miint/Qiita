@@ -627,8 +627,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_terms_sub = p_terms.add_subparsers(dest="terms_cmd", required=True)
     p_terms_show = p_terms_sub.add_parser(
         "show",
-        help="Print the terms' link and version, the access-and-benefit-sharing statement"
-        " that accepting them confirms, and the notice for data users (GET /terms; no token)",
+        help="Print the terms' link and version, their full text, the"
+        " access-and-benefit-sharing statement that accepting them confirms, and the"
+        " notice for data users (GET /terms; no token)",
     )
     p_terms_show.set_defaults(handler=_handle_terms_show)
     p_terms_accept = p_terms_sub.add_parser(
@@ -1730,8 +1731,9 @@ def _build_parser() -> argparse.ArgumentParser:
             " share one. Beside the table, <output>.metadata.json records each"
             " sample_id's mask handle (QP<n>), the left-out prep_samples by biosample"
             " accession with state and reason, and whether the mask read was deprecated"
-            " (BIOM output cannot carry sample metadata). The Parquet table also has a"
-            " mask_export_processing_id column."
+            " (BIOM output cannot carry sample metadata), and <output>.notice.txt carries"
+            " the notice for data users from Qiita's terms of use (GET /terms). The"
+            " Parquet table also has a mask_export_processing_id column."
         ),
     )
     p_mask_syndna.add_argument("--mask-idx", type=int, required=True)
@@ -1749,7 +1751,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         required=True,
-        help="Table file to write; it and <output>.metadata.json must not exist",
+        help=(
+            "Table file to write; it, <output>.metadata.json and <output>.notice.txt must not exist"
+        ),
     )
     p_mask_syndna.add_argument(
         "--format",
@@ -1860,7 +1864,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "Directory to write each prep_sample's files into (created, with"
             " parents, if missing; files are mode 0600), plus"
             " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. An export that would write a file that"
+            " and the mask's public handles, and notice.txt, the notice for data users"
+            " from Qiita's terms of use (GET /terms), replaced on each export that"
+            " records a prep_sample. An export that would write a file that"
             " the manifest records under a different mask is refused. Otherwise, on"
             " re-export, an"
             " existing parquet file is skipped when its count matches the data"

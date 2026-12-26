@@ -1,13 +1,13 @@
 """qiita user CLI — terms subcommands: show the terms of use, and accept them.
 
-`terms show` prints the terms' link and version, ENA's access-and-benefit-sharing
-statement and the notice for data users, without a token. `terms accept` prints the
-link and the statement, then records that the caller accepted that version; running
-it is the acceptance, as answering yes to the prompt after `qiita login` is.
+`terms show` prints the terms' link and version, their full text, ENA's
+access-and-benefit-sharing statement and the notice for data users, without a token.
+`terms accept` prints the link and the statement, then records that the caller
+accepted that version; running it is the acceptance, as answering yes to the prompt
+after `qiita login` is.
 """
 
 import argparse
-import json
 import sys
 
 from .. import _common, _terms
@@ -17,7 +17,7 @@ def _handle_terms_show(args: argparse.Namespace, parser: argparse.ArgumentParser
     terms = _common.report_call_errors(lambda: _terms.fetch_terms(args.base_url))
     if terms is _common.CALL_FAILED:
         return 1
-    print(json.dumps(terms.model_dump(), indent=2))
+    print(_terms.full_terms_text(terms), end="")
     return 0
 
 

@@ -738,7 +738,8 @@ On the *first* login, the resolver creates a `principal` row
 is written to `~/.qiita/token`.
 
 Then `qiita-admin login` prints the link to Qiita's terms of use and ENA's
-access-and-benefit-sharing statement, and asks you to accept them. Answer `y`:
+access-and-benefit-sharing statement, and asks you to accept them; `qiita terms
+show` prints the full text of the terms. Answer `y`:
 until you accept, the API refuses every request of yours except whoami,
 acceptance, listing and revoking your tokens and the anonymous-OK reads, with a
 403 naming `qiita terms accept` ([`docs/auth.md`](../auth.md#terms-of-use)); a
@@ -788,8 +789,9 @@ curl -X POST https://<fqdn>/api/v1/terms/acceptance \
     -d '{"version":"<version from the first call>"}'
 ```
 
-The first call prints the terms' link, ENA's access-and-benefit-sharing
-statement and the version; accepting the terms confirms the statement too.
+The first call prints the version, the terms' link, the full text of the terms
+(`terms`), ENA's access-and-benefit-sharing statement and the notice for data
+users; accepting the terms confirms the statement too.
 
 ## 7. Install the CP↔CO shared bearer
 

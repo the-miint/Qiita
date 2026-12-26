@@ -1,8 +1,9 @@
 """Terms-of-use routes: the anonymous read and the caller's acceptance.
 
-  GET  /terms            — the terms page's link, the wording version, ENA's
-                           access-and-benefit-sharing statement and the notice
-                           for data users, from the terms file loaded at startup.
+  GET  /terms            — the terms page's link, the wording version, the terms'
+                           body, ENA's access-and-benefit-sharing statement and
+                           the notice for data users, from the terms file loaded
+                           at startup.
   POST /terms/acceptance — record that the caller accepted the version they were
                            shown, which must be the current one.
 
@@ -37,7 +38,7 @@ def _require_terms(request: Request, settings: Settings) -> Terms:
 
 @router.get(PATH_TERMS_ROOT, responses=error_responses(503))
 async def get_terms(request: Request, settings: Settings = Depends(get_settings)) -> TermsResponse:
-    """The terms' link, version, ABS statement and data-user notice. Anonymous.
+    """The terms' link, version, body, ABS statement and data-user notice. Anonymous.
 
     503 while the terms file is unavailable, and when QIITA_ENDPOINT_URL, which
     the link is built from, is not configured."""
@@ -47,6 +48,7 @@ async def get_terms(request: Request, settings: Settings = Depends(get_settings)
     return TermsResponse(
         version=terms.version,
         terms_url=f"{settings.qiita_endpoint_url.rstrip('/')}{TERMS_PAGE_PATH}",
+        terms=terms.body,
         abs_statement=terms.abs_statement,
         data_user_notice=terms.data_user_notice,
     )

@@ -20,8 +20,11 @@ from qiita_common.models import (
 )
 from qiita_common.testing.flight import DoGetStream
 
+from qiita_control_plane.cli import _terms
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_INVALIDATED
+
+from .conftest import FAKE_TERMS
 
 # ---------------------------------------------------------------------------
 # mask export (parquet path)
@@ -281,7 +284,8 @@ def test_mask_export_writes_parquet_per_prep_sample(monkeypatch, tmp_path):
     )
     assert n_b == 1
     # No .partial temp files left behind.
-    assert sorted(p.suffix for p in out_dir.iterdir()) == [".json", ".parquet", ".parquet"]
+    assert sorted(p.suffix for p in out_dir.iterdir()) == [".json", ".parquet", ".parquet", ".txt"]
+    assert (out_dir / "notice.txt").read_text() == _terms.data_user_notice_text(FAKE_TERMS)
 
 
 # The text pyarrow gives a parquet export whose data plane went away mid-stream
@@ -395,6 +399,7 @@ def test_mask_export_retries_a_prep_sample_whose_stream_dropped(monkeypatch, tmp
         "SAMN_A.QM542.parquet",
         "SAMN_B.QM543.parquet",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -527,6 +532,7 @@ def test_mask_export_empty_prep_sample_parquet(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.parquet",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1000,7 +1006,7 @@ def test_mask_export_exports_each_processed_prep_sample_from_its_mask(
 
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import user as cli
-    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
+    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME, NOTICE_TXT
 
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_user")
     tickets, recording = _ticket_masks(monkeypatch, _fake_masked_export_http(_GROUP_ROSTER))
@@ -1017,6 +1023,7 @@ def test_mask_export_exports_each_processed_prep_sample_from_its_mask(
         "SAMN_A.QM542.parquet",
         "SAMN_B.QM543.parquet",
         MANIFEST_NAME,
+        NOTICE_TXT,
     ]
     text = (out_dir / MANIFEST_NAME).read_text()
     assert _json.loads(text) == {
@@ -1405,7 +1412,7 @@ def test_mask_export_ignores_a_file_of_the_earlier_naming(monkeypatch, tmp_path,
     new = f"SAMN_A.QM542.{suffix}"
     assert old.read_bytes() == b"old"
     assert sorted(p.name for p in out_dir.iterdir()) == sorted(
-        [new, old.name, "masked-read-export.manifest.json"]
+        [new, old.name, "masked-read-export.manifest.json", "notice.txt"]
     )
     assert sorted(_read_export_manifest(out_dir)) == [new]
 
@@ -1456,6 +1463,44 @@ def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_pa
     empty.mkdir()
     assert cli.main(_export_argv(empty)) == 0
     assert cli.main(_export_argv(tmp_path / "new")) == 0
+
+
+def test_mask_export_writes_the_notice_and_replaces_an_earlier_one(monkeypatch, tmp_path):
+    """The notice for data users from `GET /terms` lands beside the files, and an
+    export into a directory an earlier export wrote replaces its notice, also when the
+    prep_sample's parquet is found up to date."""
+    from qiita_control_plane.cli import user as cli
+    from qiita_control_plane.cli.user.mask_export import NOTICE_TXT
+
+    _patch_one_sample(monkeypatch)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 0
+    notice = out_dir / NOTICE_TXT
+    assert notice.read_text() == _terms.data_user_notice_text(FAKE_TERMS)
+
+    newer = FAKE_TERMS.model_copy(update={"version": "test-2"})
+    monkeypatch.setattr(_terms, "fetch_terms", lambda base_url: newer)
+    assert cli.main(_export_argv(out_dir)) == 0
+    assert notice.read_text() == _terms.data_user_notice_text(newer)
+    assert not any(p.name.endswith(".partial") for p in out_dir.iterdir())
+
+
+def test_mask_export_stops_before_the_roster_when_the_terms_cannot_be_read(
+    monkeypatch, tmp_path, capsys
+):
+    from qiita_control_plane.cli import user as cli
+
+    fake_cls = _patch_one_sample(monkeypatch)
+
+    def unreachable(base_url):
+        raise httpx.ConnectError("refused", request=httpx.Request("GET", "https://qiita.test"))
+
+    monkeypatch.setattr(_terms, "fetch_terms", unreachable)
+    out_dir = tmp_path / "exp"
+    assert cli.main(_export_argv(out_dir)) == 1
+    assert "could not reach" in capsys.readouterr().err
+    assert fake_cls.served.requests == []
+    assert list(out_dir.iterdir()) == []
 
 
 def test_mask_export_manifest_keeps_entries_another_export_recorded(tmp_path):
@@ -1826,6 +1871,7 @@ def test_mask_export_single_end_fastq(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1861,6 +1907,7 @@ def test_mask_export_paired_fastq_r1_r2(monkeypatch, tmp_path):
         "SAMN_A.QM542.R1.fastq.gz",
         "SAMN_A.QM542.R2.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 
@@ -1922,6 +1969,7 @@ def test_mask_export_empty_prep_sample_fastq(monkeypatch, tmp_path):
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "SAMN_A.QM542.fastq.gz",
         "masked-read-export.manifest.json",
+        "notice.txt",
     ]
 
 

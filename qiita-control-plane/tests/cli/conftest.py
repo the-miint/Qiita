@@ -56,6 +56,7 @@ def no_ambient_token(monkeypatch, tmp_path):
 FAKE_TERMS = TermsResponse(
     version="test-1",
     terms_url="https://qiita.test/terms",
+    terms="The test terms body.\n\nIts second paragraph.",
     abs_statement="I confirm the test statement.",
     data_user_notice="The test notice for data users.",
 )

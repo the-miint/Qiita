@@ -15,8 +15,9 @@
 - **Terms of use and ENA's access-and-benefit-sharing (ABS) statement, which every
   human accepts before using the API (#TBD).** The terms (version `2027-01-01`)
   ship with the control plane. `GET /terms` serves them without a token:
-  `{version, terms_url, abs_statement, data_user_notice}`, where `terms_url` is
-  `QIITA_ENDPOINT_URL` + `/terms`, a page this control plane does not serve.
+  `{version, terms_url, terms, abs_statement, data_user_notice}`, where `terms`
+  is the full text of the terms and `terms_url` is `QIITA_ENDPOINT_URL` +
+  `/terms`, a page this control plane does not serve.
   `POST /terms/acceptance` with `{version}` records the acceptance, which also
   confirms the ABS statement; it answers 409, naming the current version, for any
   other version. Until a human accepts the current version, every route that
@@ -31,15 +32,21 @@
   still starts, refuses every human with the deploy's help address, and both
   terms routes answer 503.
 - **`qiita terms show` and `qiita terms accept`, and a terms prompt after `qiita
-  login` and `qiita-admin login` (#TBD).** After signing in, a user who has not
-  accepted the current terms is shown the terms' link and the ABS statement and
-  asked to accept them; on a non-interactive stdin the login prints `qiita terms
+  login` and `qiita-admin login` (#TBD).** `qiita terms show` prints the full
+  text of the terms, then the ABS statement and the notice for data users. After
+  signing in, a user who has not accepted the current terms is shown the terms'
+  link, told that `qiita terms show` prints their full text, shown the ABS
+  statement and asked to accept them; on a non-interactive stdin the login prints `qiita terms
   accept` instead of asking.
-- **A notice for data users beside each export (#TBD).** `qiita feature-table
-  build` and `qiita feature-table select` write `<stem>.notice.txt` beside the
-  table, and `qiita assembly export` writes `notice.txt`, with the notice from
-  `GET /terms`. These commands read `GET /terms` before they start, and stop when
-  it fails.
+- **A notice for data users beside the exports of `qiita assembly export`,
+  `qiita feature-table build`, `qiita feature-table select`, `qiita mask export`
+  and `qiita mask syndna-read-count` (#TBD).** `qiita feature-table build` and
+  `qiita feature-table select` write `<stem>.notice.txt` beside the table, `qiita
+  mask syndna-read-count` writes `<output>.notice.txt` beside its table and
+  sidecar, and `qiita assembly export` and `qiita mask export` write `notice.txt`
+  in the output directory, with the notice from `GET /terms`. `qiita mask export`
+  replaces the notice an earlier export into the same directory wrote. These
+  commands read `GET /terms` before they start, and stop when it fails.
 - **Each study records its owner's traditional-knowledge answer (#TBD).** `PUT
   /study/{study_idx}/traditional-knowledge` with `{answer: used|not_used}`
   (`qiita study traditional-knowledge set --answer`), by the study's owner only,

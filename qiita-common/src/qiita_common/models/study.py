@@ -131,9 +131,10 @@ class TraditionalKnowledgeAnswer(StrEnum):
     """The owner's answer to whether traditional knowledge associated with the
     study's genetic resources was used (CBD Decision 16/2, paragraph 10(c)).
 
-    Mirrored by the CHECK on `qiita.study.traditional_knowledge`; stored as
-    TEXT/CHECK, not a Postgres ENUM (see CLAUDE.md "Enum parity"). Keep both sides
-    in sync by hand.
+    Mirrored by the CHECK `study_traditional_knowledge_check` on
+    `qiita.study.traditional_knowledge`; stored as TEXT/CHECK, not a Postgres ENUM
+    (see CLAUDE.md "Enum parity"). Change both sides together;
+    `test_text_check_parity.py` fails when they differ.
     """
 
     UNANSWERED = "unanswered"

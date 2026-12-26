@@ -32,9 +32,11 @@ from .repositories import require_transaction
 
 
 def dismissed_sql(alias: str) -> str:
-    """A SQL boolean: the `qiita.work_ticket` row aliased `alias` counts as dismissed."""
-    if not alias.isidentifier():
-        raise ValueError(f"dismissed_sql rejects a non-identifier alias: {alias!r}")
+    """A SQL boolean: the `qiita.work_ticket` row aliased `alias` counts as dismissed.
+
+    `alias` is interpolated into the SQL as written, so it must be a literal SQL
+    identifier in the caller's source (`dismissed_sql('wt')`), never a value that
+    came from a request."""
     return (
         "EXISTS (SELECT 1 FROM qiita.work_ticket_dismissal wtd"
         f" WHERE wtd.work_ticket_idx = {alias}.work_ticket_idx"

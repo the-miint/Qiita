@@ -48,9 +48,12 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.main import app
 from qiita_control_plane.terms import (
     TERMS_PAGE_PATH,
+    Terms,
     TermsUnavailable,
     TermsUnavailableCause,
     load_app_terms,
+    load_terms,
+    packaged_terms_file,
 )
 from qiita_control_plane.testing.db_seeds import (
     current_terms_version,
@@ -136,9 +139,18 @@ async def test_the_terms_route_answers_anyone(anonymous_client):
     assert resp.json() == {
         "version": terms.version,
         "terms_url": f"{_ENDPOINT}{TERMS_PAGE_PATH}",
+        "terms": terms.body,
         "abs_statement": terms.abs_statement,
         "data_user_notice": terms.data_user_notice,
     }
+
+
+async def test_the_terms_route_serves_the_packaged_terms_body(anonymous_client):
+    resp = await anonymous_client.get(URL_TERMS)
+    assert resp.status_code == 200, resp.text
+    packaged = load_terms(packaged_terms_file())
+    assert isinstance(packaged, Terms)
+    assert resp.json()["terms"] == packaged.body
 
 
 async def test_the_terms_route_needs_the_endpoint_to_build_its_link(anonymous_client):

@@ -39,6 +39,7 @@ from qiita_common.models import (
 )
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED
+from qiita_control_plane.terms import load_terms, packaged_terms_file
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
@@ -507,7 +508,7 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     by the sample's and its mask's public handles."""
     import json
 
-    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME
+    from qiita_control_plane.cli.user.mask_export import MANIFEST_NAME, NOTICE_TXT
 
     g = group_seeded
     ps_1, ps_2, ps_3 = (
@@ -607,6 +608,13 @@ async def test_masked_read_export_e2e_across_a_mask_group(
 
     assert read_ids(name_1) == ["a1"]
     assert read_ids(name_2) == ["b2"]  # mask_2's pass set, not mask_1's (b1, b2)
+
+    assert sorted(p.name for p in out_dir.iterdir()) == sorted(
+        [name_1, name_2, MANIFEST_NAME, NOTICE_TXT]
+    )
+    # The notice comes from the control plane's terms file, through GET /terms.
+    packaged = load_terms(packaged_terms_file())
+    assert (out_dir / NOTICE_TXT).read_text().startswith(packaged.data_user_notice)
 
     text = (out_dir / MANIFEST_NAME).read_text()
     files = json.loads(text)["files"]

@@ -77,8 +77,8 @@ prints the link to the terms and ENA's access-and-benefit-sharing statement, and
 asks you to accept them; accepting the terms confirms the statement. Until you
 accept, Qiita refuses your other commands with a `403` that names
 `qiita terms accept`, which you can run at any time instead of answering the
-prompt. `qiita terms show` prints the link, the statement and the notice for
-people who use data from Qiita.
+prompt. `qiita terms show` prints the full text of the terms, the statement and the
+notice for people who use data from Qiita.
 
 It needs a browser **and** the `qiita` command on the same machine, so it cannot
 finish over SSH, on a cluster login node, or in CI — a browser on your laptop

@@ -7,7 +7,6 @@ applied; the backfill tests run the down half, seed tokens without an origin,
 run the up half, and roll the whole transaction back.
 """
 
-import re
 import secrets
 
 import asyncpg
@@ -204,7 +203,8 @@ async def test_origin_refuses_null(postgres_pool):
 
 
 async def test_origin_check_admits_each_token_origin_and_refuses_another_value(postgres_pool):
-    """`api_token_origin_check` lists exactly `TokenOrigin`'s values."""
+    """`api_token_origin_check` admits each of `TokenOrigin`'s values and refuses
+    another."""
     async with postgres_pool.acquire() as conn:
         tr = conn.transaction()
         await tr.start()
@@ -217,11 +217,3 @@ async def test_origin_check_admits_each_token_origin_and_refuses_another_value(p
             await tr.rollback()
     assert stored == list(TokenOrigin)
     assert excinfo.value.constraint_name == "api_token_origin_check"
-
-
-async def test_origin_check_lists_exactly_the_token_origins(postgres_pool):
-    definition = await postgres_pool.fetchval(
-        "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
-        " WHERE conname = 'api_token_origin_check' AND conrelid = 'qiita.api_token'::regclass"
-    )
-    assert set(re.findall(r"'([a-z_]+)'", definition)) == {o.value for o in TokenOrigin}

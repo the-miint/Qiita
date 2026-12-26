@@ -18,9 +18,12 @@ from . import _common
 
 ACCEPT_PROMPT = "Accept the terms of use and confirm the statement above? [y/N] "
 
+# The user-CLI command that prints the terms' full text.
+TERMS_SHOW_COMMAND = "qiita terms show"
+
 
 def fetch_terms(base_url: str) -> TermsResponse:
-    """GET /terms: the terms' link, version, ABS statement and data-user notice.
+    """GET /terms: the terms' link, version, body, ABS statement and data-user notice.
     Anonymous, so no token is sent. Raises httpx.HTTPStatusError on a non-2xx, and
     ValidationError on a body that is not JSON or not a `TermsResponse`."""
     resp = httpx.get(
@@ -41,10 +44,12 @@ def accept_terms(base_url: str, token: str, version: str) -> TermsAcceptanceResp
 
 
 def print_terms(terms: TermsResponse) -> None:
-    """Print, to stderr, what a user accepts: the terms' link and version, and the
-    access-and-benefit-sharing statement that accepting them confirms."""
+    """Print, to stderr, what a user accepts: the terms' link and version, the command
+    that prints their full text, and the access-and-benefit-sharing statement that
+    accepting them confirms."""
     print(
         f"Qiita's terms of use (version {terms.version}): {terms.terms_url}\n"
+        f"`{TERMS_SHOW_COMMAND}` prints their full text.\n"
         "Accepting them also confirms this statement:\n"
         f"  {terms.abs_statement}",
         file=sys.stderr,
@@ -112,4 +117,17 @@ def data_user_notice_text(terms: TermsResponse) -> str:
     return (
         f"{terms.data_user_notice}\n\n"
         f"From Qiita's terms of use, version {terms.version}: {terms.terms_url}\n"
+    )
+
+
+def full_terms_text(terms: TermsResponse) -> str:
+    """What `qiita terms show` prints: the terms' link and version, their full body,
+    then the access-and-benefit-sharing statement and the notice for data users."""
+    return (
+        f"Qiita's terms of use (version {terms.version}): {terms.terms_url}\n\n"
+        f"{terms.terms}\n\n"
+        "Accepting them also confirms this statement:\n"
+        f"{terms.abs_statement}\n\n"
+        "Notice for data users:\n"
+        f"{terms.data_user_notice}\n"
     )

@@ -14,6 +14,7 @@ import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.models import ReferenceStatus, Tier
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+from qiita_control_plane.terms import load_terms, packaged_terms_file
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
@@ -193,8 +194,9 @@ async def test_a_viewer_exports_the_table_in_both_formats_and_namings(
         (acc, "synDNA_16SrRNA_seq_2_gc=0.36", 0.0),
     ]
 
-    # Each table has a sidecar citing the mask by its public handle.
-    from qiita_control_plane.cli.user.mask import syndna_sidecar_path
+    # Each table has a sidecar citing the mask by its public handle, and the notice
+    # for data users from the control plane's terms file, through GET /terms.
+    from qiita_control_plane.cli.user.mask import syndna_notice_path, syndna_sidecar_path
 
     handle = await postgres_pool.fetchval(
         "SELECT export_processing_id FROM qiita.exported_processing"
@@ -207,3 +209,5 @@ async def test_a_viewer_exports_the_table_in_both_formats_and_namings(
             acc: {"biosample_accession": acc, "mask_export_processing_id": handle}
         }
         assert (sidecar["left_out"], sidecar["deprecated"]) == ([], False)
+        notice = syndna_notice_path(table).read_text()
+        assert notice.startswith(load_terms(packaged_terms_file()).data_user_notice)

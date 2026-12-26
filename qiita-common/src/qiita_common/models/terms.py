@@ -20,12 +20,13 @@ class TermsAcceptanceState(StrEnum):
 
 
 class TermsResponse(BaseModel):
-    """GET /api/v1/terms: the terms page's link, the wording version, ENA's
-    access-and-benefit-sharing statement and the notice for data users, each read
-    from the terms file's marked sections."""
+    """GET /api/v1/terms: the terms page's link, the wording version, and the terms'
+    body, ENA's access-and-benefit-sharing statement and the notice for data users,
+    each read from the terms file's marked sections."""
 
     version: str
     terms_url: str
+    terms: str
     abs_statement: str
     data_user_notice: str
 

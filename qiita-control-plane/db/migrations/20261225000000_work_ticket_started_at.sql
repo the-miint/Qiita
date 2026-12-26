@@ -1,5 +1,11 @@
 -- migrate:up
 
+-- The ALTER TABLE below waits for an ACCESS EXCLUSIVE lock on qiita.work_ticket,
+-- and the running API's queries on the table queue behind that wait. SET LOCAL
+-- bounds it for this file's transaction; when it runs out, rerun `make migrate`.
+-- The value is 20261223000000_api_token_origin.sql's, which says why.
+SET LOCAL lock_timeout = '3s';
+
 ALTER TABLE qiita.work_ticket
     ADD COLUMN started_at TIMESTAMPTZ;
 
