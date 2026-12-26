@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import AwareDatetime, BaseModel, EmailStr, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, EmailStr, Field, field_validator, model_validator
 
 from qiita_common.auth_constants import MAX_NAME_LENGTH
 
@@ -71,10 +71,19 @@ def _omitted() -> Any:
     return Field(default=None, json_schema_extra=_drop_default)
 
 
+# The fields `UserUpdate.fill_empty` may come with: the Settings a visitor can choose
+# before signing in.
+UI_FILL_FIELDS = frozenset({"ui_language", "ui_color_scheme", "ui_density"})
+
+
 class UserUpdate(BaseModel):
     """Body for PATCH /api/v1/user/me. Excludes email and status — those are
     immutable through the self-service path. Email-change requires a separate
-    flow (re-verify via OIDC); status changes are admin-only."""
+    flow (re-verify via OIDC); status changes are admin-only.
+
+    `fill_empty: true` asks for the once-only copy of the Settings chosen before
+    sign-in (`routes.user.patch_me` says what it does); it comes only with fields in
+    `UI_FILL_FIELDS`, or none. `fill_empty: false` is the same as leaving it out."""
 
     # orcid is the one nullable column: null clears it. Every other field is
     # typed without None, so a bad value gets one error at its own loc; None is
@@ -89,6 +98,7 @@ class UserUpdate(BaseModel):
     ui_color_scheme: UiColorScheme = _omitted()
     ui_density: UiDensity = _omitted()
     ui_show_cli_commands: bool = _omitted()
+    fill_empty: bool = _omitted()
 
     @field_validator(
         "affiliation",
@@ -99,6 +109,7 @@ class UserUpdate(BaseModel):
         "ui_color_scheme",
         "ui_density",
         "ui_show_cli_commands",
+        "fill_empty",
         mode="before",
     )
     @classmethod
@@ -109,6 +120,16 @@ class UserUpdate(BaseModel):
         if value is None:
             raise ValueError("must not be null; omit the field to leave it unchanged")
         return value
+
+    @model_validator(mode="after")
+    def _fill_empty_takes_only_ui_fields(self) -> UserUpdate:
+        if self.fill_empty:
+            others = self.model_fields_set - {"fill_empty"} - UI_FILL_FIELDS
+            if others:
+                raise ValueError(
+                    f"fill_empty takes only {sorted(UI_FILL_FIELDS)}; also got {sorted(others)}"
+                )
+        return self
 
 
 class UserResponse(BaseModel):
@@ -127,5 +148,8 @@ class UserResponse(BaseModel):
     ui_color_scheme: UiColorScheme
     ui_density: UiDensity
     ui_show_cli_commands: bool
+    # When the Settings chosen before sign-in filled the empty UI settings
+    # (`UserUpdate.fill_empty`); None until then.
+    ui_preferences_merged_at: AwareDatetime | None
     created_at: AwareDatetime
     updated_at: AwareDatetime

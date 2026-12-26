@@ -10,6 +10,7 @@ from qiita_control_plane.translation_catalog import (
     TranslationCatalogError,
     TranslationReportUnavailable,
     catalog_path,
+    conversion_change,
     format_error,
     load_translation_report,
     placeholder_names,
@@ -242,6 +243,54 @@ def test_a_changed_conversion_that_formats_is_not_a_mismatch(tmp_path, msgid, ms
     """Placeholders are compared by name; a conversion that formats the value the
     pages pass for it (a number for the reference's `%d`) renders correctly."""
     assert _single_mismatch(tmp_path, msgid, msgstr) == []
+
+
+@pytest.mark.parametrize(
+    ("msgid", "msgstr", "change"),
+    [
+        ("Hello %(name)s", "Hola %(name)r", "`%(name)s` translated as `%(name)r`"),
+        ("Hello %(name)s", "Hola %(name)a", "`%(name)s` translated as `%(name)a`"),
+        ("%(n)d samples", "%(n)c muestras", "`%(n)d` translated as `%(n)c`"),
+        ("%(n)d samples", "%(n)r muestras", "`%(n)d` translated as `%(n)r`"),
+        ("%s and %s", "%s y %r", "`%s` translated as `%r`"),
+    ],
+)
+def test_a_conversion_that_formats_but_renders_differently_is_a_mismatch(
+    tmp_path, msgid, msgstr, change
+):
+    """`repr()`, `ascii()` and `%c` format the value the pages pass, but render it
+    quoted or as a character."""
+    (mismatch,) = _single_mismatch(tmp_path, msgid, msgstr)
+    assert mismatch.format_error is None
+    assert mismatch.conversion_change == change
+
+
+def test_a_text_conversion_replaced_by_a_number_one_is_reported():
+    """Whatever the value, a placeholder the reference formats only as text and the
+    translation as a number is named, as well as failing to format on text."""
+    assert conversion_change(("%(contact)s",), ("%(contact)d",), plural=False) == (
+        "`%(contact)s` translated as `%(contact)d`"
+    )
+    assert conversion_change(("%(n)s",), ("%(n)f",), plural=False) is not None
+
+
+@pytest.mark.parametrize(
+    ("reference", "translated", "plural"),
+    [
+        ("%(n)d", "%(n)i", False),
+        ("%(n)d", "%(n)s", False),
+        ("%(n)r", "%(n)r", False),
+        ("%(n)s and %(n)r", "%(n)r", False),
+        ("%(num)s studies", "%(num)d estudios", True),
+        ("%s", "%s", False),
+    ],
+)
+def test_a_change_within_a_class_is_not_a_conversion_change(reference, translated, plural):
+    assert conversion_change((reference,), (translated,), plural=plural) is None
+
+
+def test_the_count_of_a_singular_message_named_num_is_not_exempt():
+    assert conversion_change(("%(num)s",), ("%(num)d",), plural=False) is not None
 
 
 def test_a_renamed_placeholder_is_a_mismatch_whatever_its_conversion(tmp_path):

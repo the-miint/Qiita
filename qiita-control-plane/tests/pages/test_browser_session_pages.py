@@ -3,6 +3,7 @@ is stubbed (`as_viewer`) and the pages' in-process API calls are recorded
 (`api_stub`). The DB-tier tests in `tests/routes/test_browser_session.py` drive
 the same paths with real tokens."""
 
+import logging
 import re
 import time
 from http.cookies import SimpleCookie
@@ -39,6 +40,7 @@ from qiita_control_plane.auth.browser_session import (
     SESSION_COOKIE_NAME,
 )
 from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
+from qiita_control_plane.pages import session as session_module
 from qiita_control_plane.pages.access import PageAccess
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.csrf import SAFE_METHODS, CsrfMiddleware, csrf_checked
@@ -55,6 +57,7 @@ from qiita_control_plane.pages.names import (
 from qiita_control_plane.pages.preferences import (
     Preferences,
     new_csrf_value,
+    parse_preferences_cookie,
     preferences_cookie_value,
 )
 from qiita_control_plane.pages.rendering import (
@@ -63,8 +66,8 @@ from qiita_control_plane.pages.rendering import (
     STATIC_DIR,
 )
 from qiita_control_plane.pages.return_path import safe_return_path
+from qiita_control_plane.pages.session import merge_preferences_into_profile, profile_fill
 from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
-from qiita_control_plane.pages.terms import profile_fill
 
 from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
 
@@ -687,56 +690,14 @@ async def test_the_prompt_sends_an_accepted_user_on(main_app, as_viewer):
     assert (response.status_code, response.headers["location"]) == (303, "/settings")
 
 
-async def test_accepting_records_the_shown_version_merges_preferences_and_goes_on(
-    main_app, as_viewer, api_stub
-):
-    as_viewer(stub_session(accepted=False, first_browser_session=True))
-    api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
-        200, {"ui_language": "", "ui_color_scheme": "light", "ui_density": ""}
-    )
-    cookie = "lang:es-MX|scheme:dark|density:bogus"
-    async with client_for(main_app) as client:
-        client.cookies.set(PREFERENCES_COOKIE_NAME, cookie)
-        response = await client.post(
-            PAGE_TERMS_ACCEPT,
-            data={
-                CSRF_FORM_FIELD: SESSION_CSRF,
-                "version": "2027-01-01",
-                "next": "/settings",
-                "confirm_abs": "yes",
-            },
-        )
-    assert (response.status_code, response.headers["location"]) == (303, "/settings")
-    assert api_stub.calls[0] == {
-        "method": "POST",
-        "url": URL_TERMS_ACCEPTANCE,
-        "token": SESSION_TOKEN,
-        "params": None,
-        "json": {"version": "2027-01-01"},
-    }
-    # Only the empty language is filled: the scheme is set, the density's cookie
-    # value is outside the allowed set.
-    assert api_stub.calls[-1] == {
-        "method": "PATCH",
-        "url": URL_USER_ME,
-        "token": SESSION_TOKEN,
-        "params": None,
-        "json": {"ui_language": "es-MX"},
-    }
-
-
-@pytest.mark.parametrize("accepted", [False, True], ids=["later-session", "already-accepted"])
-async def test_accepting_outside_a_first_unaccepted_session_leaves_the_profile_alone(
+@pytest.mark.parametrize("accepted", [False, True], ids=["first-acceptance", "already-accepted"])
+async def test_accepting_records_the_shown_version_and_goes_on(
     main_app, as_viewer, api_stub, accepted
 ):
-    """Accepting in a later browser session, or posting the prompt again from a
-    session that has already accepted (a second tab, a resubmitted form), records the
-    acceptance and does not fill the profile from the cookie. The already-accepted
-    viewer is the one `pages.session` reads for such a session."""
+    """The prompt's post records the acceptance and nothing else, also for a session
+    that has already accepted (a second tab, a resubmitted form): the preferences
+    cookie fills the profile at a page view (`pages.session`), not here."""
     as_viewer(stub_session(accepted=accepted))
-    api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
-        200, {"ui_language": "", "ui_color_scheme": "", "ui_density": ""}
-    )
     async with client_for(main_app) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark")
         response = await client.post(
@@ -749,8 +710,14 @@ async def test_accepting_outside_a_first_unaccepted_session_leaves_the_profile_a
             },
         )
     assert (response.status_code, response.headers["location"]) == (303, "/settings")
-    assert [(call["method"], call["url"]) for call in api_stub.calls] == [
-        ("POST", URL_TERMS_ACCEPTANCE)
+    assert api_stub.calls == [
+        {
+            "method": "POST",
+            "url": URL_TERMS_ACCEPTANCE,
+            "token": SESSION_TOKEN,
+            "params": None,
+            "json": {"version": "2027-01-01"},
+        }
     ]
 
 
@@ -786,10 +753,53 @@ async def test_accepting_without_confirming_the_abs_statement_shows_the_prompt_a
     assert not [c for c in api_stub.calls if c["url"] == URL_TERMS_ACCEPTANCE]
 
 
-def test_profile_fill_takes_only_empty_fields_and_valid_cookie_values():
-    profile = {"ui_language": "en-US", "ui_color_scheme": "", "ui_density": ""}
-    cookie = Preferences(language=UiLanguage.ES_MX, density=UiDensity.COMPACT)
-    assert profile_fill(profile, cookie) == {"ui_density": "compact"}
+def test_profile_fill_takes_the_cookies_set_values():
+    cookie = parse_preferences_cookie("lang:es-MX|scheme:bogus|density:compact")
+    assert profile_fill(cookie) == {"ui_language": "es-MX", "ui_density": "compact"}
+    assert profile_fill(Preferences(csrf_value=SESSION_CSRF)) == {}
+
+
+async def test_the_merge_sends_fill_empty_and_answers_the_profile(monkeypatch):
+    calls = []
+
+    async def call(request, method, url, *, token=None, json=None, **_):
+        calls.append((method, url, token, json))
+        return ApiAnswer(200, {"ui_language": "es-MX", "ui_preferences_merged_at": "t"})
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    merged = await merge_preferences_into_profile(
+        None, SESSION_TOKEN, Preferences(language=UiLanguage.ES_MX, density=UiDensity.UNSET)
+    )
+    assert merged == {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    assert calls == [
+        ("PATCH", URL_USER_ME, SESSION_TOKEN, {"fill_empty": True, "ui_language": "es-MX"})
+    ]
+
+
+async def test_the_merge_without_a_cookie_still_sends_fill_empty(monkeypatch):
+    calls = []
+
+    async def call(request, method, url, *, token=None, json=None, **_):
+        calls.append(json)
+        return ApiAnswer(200, {})
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    await merge_preferences_into_profile(None, SESSION_TOKEN, Preferences())
+    assert calls == [{"fill_empty": True}]
+
+
+@pytest.mark.parametrize("outcome", ["raises", "500", "409"])
+async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, outcome):
+    async def call(*_a, **_k):
+        if outcome == "raises":
+            raise RuntimeError("boom")
+        return ApiAnswer(int(outcome), {"detail": "no"})
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    with caplog.at_level(logging.WARNING, logger=session_module.__name__):
+        merged = await merge_preferences_into_profile(None, SESSION_TOKEN, Preferences())
+    assert merged is None
+    assert "preferences merge into the profile" in caplog.text
 
 
 # ---------------------------------------------------------------------------

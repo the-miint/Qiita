@@ -17,6 +17,7 @@ _UNSET_PREFERENCES = {
     "ui_color_scheme": "",
     "ui_density": "",
     "ui_show_cli_commands": False,
+    "ui_preferences_merged_at": None,
 }
 
 
@@ -187,6 +188,7 @@ def test_user_response_round_trip():
         "ui_color_scheme": "high_contrast",
         "ui_density": "compact",
         "ui_show_cli_commands": True,
+        "ui_preferences_merged_at": datetime(2026, 4, 26, 10, 1, 0, tzinfo=UTC),
         "created_at": datetime(2026, 4, 26, 10, 0, 0, tzinfo=UTC),
         "updated_at": datetime(2026, 4, 26, 10, 5, 0, tzinfo=UTC),
     }
@@ -269,3 +271,35 @@ def test_lookup_email_rejects_malformed(email):
 
     with pytest.raises(ValidationError):
         TypeAdapter(LookupEmail).validate_python(email)
+
+
+@pytest.mark.parametrize("field", sorted(["ui_language", "ui_color_scheme", "ui_density"]))
+def test_fill_empty_comes_with_the_ui_fields(field):
+    from qiita_common.models.user import UI_FILL_FIELDS
+
+    assert field in UI_FILL_FIELDS
+    u = UserUpdate(fill_empty=True, **{field: ""})
+    assert u.model_dump(exclude_unset=True) == {"fill_empty": True, field: ""}
+
+
+def test_fill_empty_alone_is_accepted():
+    assert UserUpdate(fill_empty=True).model_dump(exclude_unset=True) == {"fill_empty": True}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("affiliation", "UCSD"),
+        ("ui_show_cli_commands", True),
+        ("orcid", None),
+        ("receive_processing_emails", False),
+    ],
+)
+def test_fill_empty_with_any_other_field_is_refused(field, value):
+    with pytest.raises(ValidationError, match="fill_empty takes only"):
+        UserUpdate(fill_empty=True, ui_language="es-MX", **{field: value})
+
+
+def test_fill_empty_false_is_an_ordinary_update():
+    u = UserUpdate(fill_empty=False, affiliation="UCSD")
+    assert u.model_dump(exclude_unset=True) == {"fill_empty": False, "affiliation": "UCSD"}

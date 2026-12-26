@@ -248,43 +248,162 @@ _COOKIE_PREFERENCES = "lang:es-MX|scheme:dark|density:compact"
 _MERGED_PROFILE = {"ui_language": "es-MX", "ui_color_scheme": "dark", "ui_density": "compact"}
 
 
-async def test_a_first_browser_sign_in_after_accepting_through_the_cli_fills_the_profile(
+async def _stamp(pool, pidx: int):
+    return await pool.fetchval(
+        "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1", pidx
+    )
+
+
+def _session_token(response) -> str:
+    return _cookies(response)[SESSION_COOKIE_NAME].split(";")[0].split("=", 1)[1]
+
+
+async def test_a_cli_accepted_users_first_browser_page_fills_the_profile_once(
     client, postgres_pool, jwks_harness
 ):
-    """A user provisioned and accepted through `qiita login` (a CLI token, no browser
-    token) gets the preferences cookie in their profile at their first browser
-    sign-in; their second browser sign-in leaves the profile alone."""
+    """A user provisioned and accepted through `qiita login` signs into a browser:
+    the handoff writes nothing to the profile, their first page fills its empty
+    settings from the preferences cookie and stamps the merge, and a later page with
+    the same cookie leaves the profile alone."""
     subject = f"cli-then-browser-{time.time_ns()}"
     cli = await _handoff(client, jwks_harness, _login_cookie(cli=True), subject=subject)
     assert cli.status_code == 302
     pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
     await _accept_terms_for(postgres_pool, pidx)
-    first = await _handoff(
+    handoff = await _handoff(
         client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
     )
-    assert (first.status_code, first.headers["location"]) == (303, PAGE_HOME)
-    assert await _profile(postgres_pool, pidx) == _MERGED_PROFILE
-    await _clear_profile(postgres_pool, pidx)
-    second = await _handoff(
-        client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
-    )
-    assert (second.status_code, second.headers["location"]) == (303, PAGE_HOME)
+    assert (handoff.status_code, handoff.headers["location"]) == (303, PAGE_HOME)
     assert await _profile(postgres_pool, pidx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, pidx) is None
+    client.cookies.set(SESSION_COOKIE_NAME, _session_token(handoff))
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    first = await client.get(PAGE_HOME)
+    assert first.status_code == 200
+    assert '<html lang="es-MX"' in first.text
+    assert await _profile(postgres_pool, pidx) == _MERGED_PROFILE
+    stamp = await _stamp(postgres_pool, pidx)
+    assert stamp is not None
+    await _clear_profile(postgres_pool, pidx)
+    second = await client.get(PAGE_HOME)
+    assert second.status_code == 200
+    assert await _profile(postgres_pool, pidx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, pidx) == stamp
 
 
-async def test_a_first_browser_sign_in_before_acceptance_leaves_the_merge_to_the_prompt(
+async def test_a_browser_sign_in_before_acceptance_writes_nothing_to_the_profile(
     client, postgres_pool, jwks_harness
 ):
-    """The handoff of a user who has not accepted writes nothing to the profile (the
-    profile API needs the acceptance); the prompt's acceptance does
-    (`test_accepting_through_the_prompt_records_it_and_merges_the_cookie`)."""
+    """Neither the handoff nor a page before acceptance fills the profile (the
+    profile API needs the acceptance)."""
     subject = f"browser-unaccepted-{time.time_ns()}"
     response = await _handoff(
         client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
     )
     pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
     assert response.headers["location"] == PAGE_TERMS_ACCEPT
+    client.cookies.set(SESSION_COOKIE_NAME, _session_token(response))
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    assert (await client.get(PAGE_HOME)).status_code == 200
     assert await _profile(postgres_pool, pidx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, pidx) is None
+
+
+async def test_terms_unavailable_at_sign_in_then_available_merges_at_the_first_accepted_page(
+    client, postgres_pool, jwks_harness
+):
+    """While the terms file cannot be used no one counts as accepted, so nothing is
+    merged; once it can, the user's first page fills the profile."""
+    from qiita_control_plane.main import app
+    from qiita_control_plane.terms import TermsUnavailable, TermsUnavailableCause
+
+    subject = f"terms-unavailable-{time.time_ns()}"
+    await _handoff(client, jwks_harness, _login_cookie(cli=True), subject=subject)
+    pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    await _accept_terms_for(postgres_pool, pidx)
+    prior = getattr(app.state, "terms", None)
+    app.state.terms = TermsUnavailable(TermsUnavailableCause.MISSING, "no such file", "/x/t.md")
+    try:
+        handoff = await _handoff(
+            client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
+        )
+        assert handoff.headers["location"] == PAGE_TERMS_ACCEPT
+        client.cookies.set(SESSION_COOKIE_NAME, _session_token(handoff))
+        client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+        await client.get(PAGE_HOME)
+        assert await _stamp(postgres_pool, pidx) is None
+    finally:
+        app.state.terms = prior
+    page = await client.get(PAGE_HOME)
+    assert "<h1>Inicio</h1>" in page.text
+    assert await _profile(postgres_pool, pidx) == _MERGED_PROFILE
+    assert await _stamp(postgres_pool, pidx) is not None
+
+
+async def test_a_first_page_without_a_preferences_cookie_stamps_the_merge(client, postgres_pool):
+    """With no cookie there is nothing to copy, and the merge is still recorded, so
+    a cookie set later never fills the profile."""
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    assert (await client.get(PAGE_HOME)).status_code == 200
+    assert await _stamp(postgres_pool, session.principal_idx) is not None
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    assert (await client.get(PAGE_HOME)).status_code == 200
+    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+
+
+async def test_a_page_for_a_user_already_merged_sends_no_merge(client, postgres_pool, monkeypatch):
+    """The page reads the stamp from the profile and asks for the merge only while it
+    is unset: one `fill_empty` call at the first page, none at the second."""
+    from qiita_control_plane.pages import session as session_module
+
+    real = session_module.call_api
+    patches: list[object] = []
+
+    async def call(request, method, url, **kwargs):
+        if method == "PATCH":
+            patches.append(kwargs.get("json"))
+        return await real(request, method, url, **kwargs)
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    await client.get(PAGE_HOME)
+    await client.get(PAGE_HOME)
+    assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
+
+
+@pytest.mark.parametrize("failure", ["raises", "answers 500"])
+async def test_a_failed_merge_is_logged_and_the_page_renders(
+    client, postgres_pool, monkeypatch, caplog, failure
+):
+    """The merge's call raising or answering an error leaves the page rendering with
+    the profile it read, and the stamp unset, so the next page tries again."""
+    from qiita_control_plane.pages import session as session_module
+    from qiita_control_plane.pages.api_client import ApiAnswer
+
+    real = session_module.call_api
+
+    async def call(request, method, url, **kwargs):
+        if method != "PATCH":
+            return await real(request, method, url, **kwargs)
+        if failure == "raises":
+            raise RuntimeError("boom")
+        return ApiAnswer(500, {"detail": "boom"})
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    with caplog.at_level("WARNING", logger=session_module.__name__):
+        page = await client.get(PAGE_HOME)
+    # The page follows the cookie's language while the profile has none.
+    assert page.status_code == 200
+    assert "<h1>Inicio</h1>" in page.text
+    assert "preferences merge into the profile" in caplog.text
+    assert await _stamp(postgres_pool, session.principal_idx) is None
+    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
 
 
 @pytest.mark.parametrize(
@@ -664,7 +783,19 @@ async def test_before_acceptance_signed_in_pages_send_the_user_to_the_prompt(cli
     assert "<h1>Home</h1>" not in landing.text
 
 
-async def test_accepting_through_the_prompt_records_it_and_merges_the_cookie(client, postgres_pool):
+def _accept_form(session) -> dict[str, str]:
+    """The prompt's form accepting the current terms, going on to Settings."""
+    return {
+        CSRF_FORM_FIELD: session.csrf_value,
+        "version": current_terms_version(),
+        "next": "/settings",
+        "confirm_abs": "yes",
+    }
+
+
+async def test_accepting_through_the_prompt_records_it_and_the_next_page_merges(
+    client, postgres_pool
+):
     session = await _session(client, postgres_pool, accept_terms=False)
     await postgres_pool.execute(
         "UPDATE qiita.user SET ui_color_scheme = 'light' WHERE principal_idx = $1",
@@ -676,88 +807,93 @@ async def test_accepting_through_the_prompt_records_it_and_merges_the_cookie(cli
     assert prompt.status_code == 200
     assert f'name="version" value="{current_terms_version()}"' in prompt.text
     response = await client.post(
-        PAGE_TERMS_ACCEPT,
-        data={
-            CSRF_FORM_FIELD: session.csrf_value,
-            "version": current_terms_version(),
-            "next": "/settings",
-            "confirm_abs": "yes",
-        },
-        follow_redirects=False,
+        PAGE_TERMS_ACCEPT, data=_accept_form(session), follow_redirects=False
     )
     assert (response.status_code, response.headers["location"]) == (303, "/settings")
     accepted = await postgres_pool.fetchval(
         "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1",
         session.principal_idx,
     )
-    profile = await postgres_pool.fetchrow(
-        "SELECT ui_language, ui_color_scheme, ui_density FROM qiita.user WHERE principal_idx = $1",
-        session.principal_idx,
-    )
     assert accepted == 1
-    assert dict(profile) == {"ui_language": "es-MX", "ui_color_scheme": "light", "ui_density": ""}
+    assert await _stamp(postgres_pool, session.principal_idx) is None
     home = await client.get(PAGE_HOME)
+    # Only the empty language is filled: the scheme is set, the density's cookie
+    # value is outside the allowed set.
+    assert await _profile(postgres_pool, session.principal_idx) == {
+        "ui_language": "es-MX",
+        "ui_color_scheme": "light",
+        "ui_density": "",
+    }
     assert '<html lang="es-MX"' in home.text
     assert "<h1>Inicio</h1>" in home.text
 
 
-async def test_re_accepting_after_a_terms_change_keeps_a_follow_the_browser_choice(
-    client, postgres_pool
-):
-    """The user accepted an earlier version in an earlier browser session and later
-    chose "Match my browser" (profile `''`); a stale cookie from before sign-in does
-    not overwrite that choice when they accept the new version."""
-    earlier = await _session(client, postgres_pool, accept_terms=False)
+async def test_re_accepting_after_a_terms_change_does_not_merge(client, postgres_pool):
+    """The user's Settings were merged at an earlier acceptance and they later chose
+    "Match my browser" (profile `''`); after accepting a new terms version, a stale
+    cookie from before sign-in does not overwrite that choice."""
+    session = await _session(client, postgres_pool, accept_terms=False)
     await postgres_pool.execute(
         "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)",
-        earlier.principal_idx,
+        session.principal_idx,
         "an-earlier-version",
     )
-    session = await mint_browser_session(postgres_pool, principal_idx=earlier.principal_idx)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_preferences_merged_at = now() - interval '1 day'"
+        " WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    stamp = await _stamp(postgres_pool, session.principal_idx)
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
     client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark")
     response = await client.post(
-        PAGE_TERMS_ACCEPT,
-        data={
-            CSRF_FORM_FIELD: session.csrf_value,
-            "version": current_terms_version(),
-            "next": "/settings",
-            "confirm_abs": "yes",
-        },
-        follow_redirects=False,
+        PAGE_TERMS_ACCEPT, data=_accept_form(session), follow_redirects=False
     )
     assert (response.status_code, response.headers["location"]) == (303, "/settings")
+    assert (await client.get(PAGE_HOME)).status_code == 200
     accepted = await postgres_pool.fetchval(
         "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1",
         session.principal_idx,
     )
-    profile = await postgres_pool.fetchrow(
-        "SELECT ui_language, ui_color_scheme FROM qiita.user WHERE principal_idx = $1",
-        session.principal_idx,
-    )
     assert accepted == 2
-    assert dict(profile) == {"ui_language": "", "ui_color_scheme": ""}
+    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, session.principal_idx) == stamp
 
 
-async def test_posting_the_prompt_again_after_accepting_does_not_merge_again(client, postgres_pool):
+async def test_posting_the_prompt_again_after_the_merge_does_not_merge_again(client, postgres_pool):
     """A second post of the prompt from the session that accepted (another tab, a
     resubmitted form) records nothing new and leaves a profile choice made since."""
     session = await _session(client, postgres_pool, accept_terms=False)
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
     client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
-    form = {
-        CSRF_FORM_FIELD: session.csrf_value,
-        "version": current_terms_version(),
-        "next": "/settings",
-        "confirm_abs": "yes",
-    }
-    first = await client.post(PAGE_TERMS_ACCEPT, data=form, follow_redirects=False)
+    first = await client.post(PAGE_TERMS_ACCEPT, data=_accept_form(session), follow_redirects=False)
     assert first.status_code == 303
+    await client.get(PAGE_HOME)
     assert await _profile(postgres_pool, session.principal_idx) == _MERGED_PROFILE
     await _clear_profile(postgres_pool, session.principal_idx)
-    again = await client.post(PAGE_TERMS_ACCEPT, data=form, follow_redirects=False)
+    again = await client.post(PAGE_TERMS_ACCEPT, data=_accept_form(session), follow_redirects=False)
     assert (again.status_code, again.headers["location"]) == (303, "/settings")
+    await client.get(PAGE_HOME)
     assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+
+
+async def test_a_match_my_browser_choice_after_the_merge_survives_a_later_cookie(
+    client, postgres_pool
+):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    await client.get(PAGE_HOME)
+    assert await _profile(postgres_pool, session.principal_idx) == _MERGED_PROFILE
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    assert (await client.get(PAGE_HOME)).status_code == 200
+    assert (await _profile(postgres_pool, session.principal_idx))["ui_language"] == ""
 
 
 async def test_a_signed_in_settings_save_writes_the_profile(client, postgres_pool):

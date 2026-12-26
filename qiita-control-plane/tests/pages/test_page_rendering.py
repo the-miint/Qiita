@@ -258,8 +258,18 @@ def test_a_template_that_does_not_parse_fails_the_load(tmp_path):
 
 
 def test_an_empty_template_directory_fails_the_load(tmp_path):
-    with pytest.raises(RuntimeError, match="no page templates"):
+    with pytest.raises(RuntimeError, match="no templates ending in"):
         load_page_templates(build_environment(tmp_path))
+
+
+def test_a_file_that_is_not_a_template_does_not_stop_the_load(tmp_path):
+    """A `.DS_Store` or an editor's backup file beside the templates is not read."""
+    (tmp_path / "page.html").write_text("fine")
+    (tmp_path / ".DS_Store").write_bytes(b"\x00\x05\x16\x07\x00\x02\xff")
+    (tmp_path / "page.html~").write_bytes(b"\xff\xfe")
+    environment = build_environment(tmp_path)
+    load_page_templates(environment)
+    assert environment.get_template("page.html").render() == "fine"
 
 
 def test_every_template_a_page_module_names_exists():

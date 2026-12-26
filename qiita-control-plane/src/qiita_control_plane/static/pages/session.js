@@ -21,22 +21,27 @@
   var warnAt = 0;
   var expireAt = 0;
   var checking = false;
+  // Once the page shows the session as ended it stays so: an answer that arrives
+  // later (an in-flight check, a "Stay signed in" post) changes nothing.
+  var ended = false;
 
   // `from` is when the server last recorded the session's use, at the latest.
   function schedule(from) {
+    if (ended) return;
     expireAt = from - slack + limit;
     warnAt = expireAt - lead;
     warning.hidden = true;
   }
 
   function showExpired() {
+    ended = true;
     warning.hidden = true;
     expired.hidden = false;
     window.clearInterval(timer);
   }
 
   function showWarning() {
-    if (!warning.hidden) return;
+    if (ended || !warning.hidden) return;
     warning.hidden = false;
     var button = form.querySelector("button");
     if (button) button.focus();
@@ -47,6 +52,7 @@
   }
 
   function checkAgainLater() {
+    if (ended) return;
     expireAt = Date.now() + slack;
     showWarning();
   }
@@ -56,8 +62,10 @@
   // refresh header keeps this check from counting as activity. The session has
   // ended when whoami answers 401, or 200 for a caller that is not a signed-in
   // human (the cookie no longer counts); any other answer (a restart's 502, a
-  // 429) or none keeps the warning, and the check repeats after `slack`.
+  // 429) or none keeps the warning, and the check repeats after `slack`. One
+  // check runs at a time.
   function checkSession() {
+    if (checking || ended) return;
     checking = true;
     var headers = {};
     headers[csrfHeader] = csrfValue();
@@ -82,7 +90,7 @@
 
   function tick() {
     var now = Date.now();
-    if (checking) return;
+    if (checking || ended) return;
     if (now >= expireAt) {
       checkSession();
     } else if (now >= warnAt) {
@@ -95,6 +103,7 @@
   // once it has ended. On any other answer, or none, the session check decides.
   form.addEventListener("submit", function (event) {
     event.preventDefault();
+    if (ended) return;
     var body = new URLSearchParams(new FormData(form));
     var headers = {};
     headers[csrfHeader] = csrfValue();

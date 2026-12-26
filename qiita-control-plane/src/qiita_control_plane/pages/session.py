@@ -18,12 +18,12 @@ from typing import Any
 
 from qiita_common.api_paths import URL_USER_ME
 from qiita_common.models import TermsAcceptanceState
+from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import Response
 
 from ..auth.browser_session import (
     SESSION_COOKIE_NAME,
-    is_first_browser_session,
     records_use,
     session_cookie,
     verify_session_token,
@@ -33,7 +33,7 @@ from ..auth.token import BROWSER_SESSION_LIFETIME, BrowserToken
 from ..deps import get_db_pool
 from ..terms import load_app_terms
 from .api_client import call_api
-from .preferences import clear_preferences_cookie
+from .preferences import Preferences, clear_preferences_cookie, read_preferences
 
 _log = logging.getLogger(__name__)
 
@@ -59,11 +59,6 @@ class BrowserSession:
     principal_idx: int
     csrf_value: str
     terms: TermsAcceptanceState
-    # Whether this is the user's first browser session
-    # (`auth.browser_session.is_first_browser_session`) and they have not accepted
-    # the current terms: the session whose acceptance fills the profile from the
-    # preferences cookie (`pages.terms.accept_terms`). False once they have accepted.
-    first_browser_session: bool = False
 
     @property
     def accepted(self) -> bool:
@@ -124,12 +119,6 @@ async def _read_viewer(request: Request) -> PageViewer:
         principal_idx=verified.principal_idx,
         csrf_value=verified.csrf_value,
         terms=terms,
-        first_browser_session=(
-            terms is not TermsAcceptanceState.ACCEPTED
-            and await is_first_browser_session(
-                pool, principal_idx=verified.principal_idx, token_idx=verified.token_idx
-            )
-        ),
     )
     if not session.accepted:
         return PageViewer(session=session)
@@ -145,7 +134,63 @@ async def _read_viewer(request: Request) -> PageViewer:
     if not answer.ok or not isinstance(answer.body, dict):
         _log.warning("profile read for a page failed: status=%s", answer.status_code)
         return PageViewer(session=session)
-    return PageViewer(session=session, profile=answer.body)
+    profile = answer.body
+    # The Settings a visitor chose before signing in (the preferences cookie) fill
+    # the profile's empty settings once per user: at the first page rendered for
+    # them after they have accepted the current terms, however they accepted (the
+    # prompt, `qiita terms accept`, `qiita login`). The profile's
+    # `ui_preferences_merged_at` records that it happened, with or without a
+    # cookie; after it, an empty setting is the user's choice to follow the browser
+    # or the default, which a cookie must not overwrite. Of two pages racing, the
+    # API lets one fill (`PATCH /user/me` with `fill_empty`).
+    if profile["ui_preferences_merged_at"] is None:
+        merged = await merge_preferences_into_profile(request, plaintext, read_preferences(request))
+        if merged is not None:
+            profile = merged
+    return PageViewer(session=session, profile=profile)
+
+
+def profile_fill(cookie: Preferences) -> dict[str, str]:
+    """The cookie's settings as `PATCH /user/me` fields: each of language, color
+    scheme and density it sets. A value outside the allowed set has already read as
+    unset (`parse_preferences_cookie`) and is left out."""
+    fill: dict[str, str] = {}
+    if cookie.language is not UiLanguage.UNSET:
+        fill["ui_language"] = cookie.language.value
+    if cookie.color_scheme is not UiColorScheme.UNSET:
+        fill["ui_color_scheme"] = cookie.color_scheme.value
+    if cookie.density is not UiDensity.UNSET:
+        fill["ui_density"] = cookie.density.value
+    return fill
+
+
+async def merge_preferences_into_profile(
+    request: Request, token: str, cookie: Preferences
+) -> dict[str, Any] | None:
+    """Send the cookie's settings to `PATCH /user/me` with `fill_empty`, with the
+    session's `token`: the API fills only the profile's empty settings and stamps
+    `ui_preferences_merged_at`, once. Sent with no settings when the cookie has none,
+    so the stamp is set. Answers the updated profile, or None when the call raised or
+    did not succeed (logged; the page renders with the profile it read)."""
+    try:
+        answer = await call_api(
+            request,
+            "PATCH",
+            URL_USER_ME,
+            token=token,
+            json={"fill_empty": True, **profile_fill(cookie)},
+        )
+    except Exception:
+        _log.exception("preferences merge into the profile raised")
+        return None
+    if answer.ok and isinstance(answer.body, dict):
+        return answer.body
+    _log.warning(
+        "preferences merge into the profile failed: %s %s",
+        answer.status_code,
+        answer.server_detail,
+    )
+    return None
 
 
 def set_session_cookie(response: Response, token: BrowserToken) -> None:

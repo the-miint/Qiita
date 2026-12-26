@@ -91,7 +91,6 @@ def stub_session(
     accepted: bool = True,
     profile: dict[str, object] | None = None,
     terms: TermsAcceptanceState | None = None,
-    first_browser_session: bool = False,
 ) -> PageViewer:
     """A viewer with a browser session, for page tests without a database."""
     state = terms or (
@@ -103,7 +102,6 @@ def stub_session(
         principal_idx=2,
         csrf_value=SESSION_CSRF,
         terms=state,
-        first_browser_session=first_browser_session,
     )
     if state is TermsAcceptanceState.ACCEPTED and profile is None:
         profile = {
@@ -111,6 +109,7 @@ def stub_session(
             "ui_color_scheme": "",
             "ui_density": "",
             "ui_show_cli_commands": False,
+            "ui_preferences_merged_at": "2026-12-01T00:00:00+00:00",
         }
     return PageViewer(
         session=session, profile=profile if state is TermsAcceptanceState.ACCEPTED else None

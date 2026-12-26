@@ -8,12 +8,13 @@ language's catalog lacks, leaves empty in any plural form, or marks fuzzy is
 missing. A translation is a placeholder mismatch when it names other placeholders
 than the reference text does, or names one fewer or more times (compared by name,
 `placeholder_names`), or when it fails to format the way the pages format it
-(`format_error`). A conversion character is judged only by the format check, which
-fills each placeholder with a value of the kind the reference's conversion implies:
-`%(n)d` translated as `%(n)i` or `%(n)s` formats and is not reported, `%(contact)s`
-translated as `%(contact)d` raises on text and is. A translation that fails to
-format renders the reference text instead (`pages.i18n`); one that drops a
-placeholder renders without its value.
+(`format_error`), or when it formats but renders a value another way
+(`conversion_change`). The format check fills each placeholder with a value of the
+kind the reference's conversion implies: `%(contact)s` translated as `%(contact)d`
+raises on text. `%(n)d` translated as `%(n)i` or `%(n)s` formats and renders the
+same, and is not reported; `%(name)s` translated as `%(name)r` formats and renders
+with quotes, and is. A translation that fails to format renders the reference text
+instead (`pages.i18n`); one that drops a placeholder renders without its value.
 
 `extract_messages` runs the same extraction as `pybabel extract` (the method map in
 `babel.cfg`, the keywords below). To refresh the catalogs after changing a page's
@@ -153,6 +154,42 @@ def _message_placeholders[K](
 # The conversions that format any value (`str()`, `repr()`, `ascii()`); every other
 # one needs a number.
 _TEXT_CONVERSIONS = frozenset("sra")
+# The conversions that render a value other than as its text or its number: quoted
+# (`repr()`, `ascii()`) or as the character with that code point.
+_ALTERED_CONVERSIONS = frozenset("rac")
+
+
+def conversion_change(
+    reference: tuple[str, ...], strings: tuple[str, ...], *, plural: bool
+) -> str | None:
+    """The first placeholder of the translated forms `strings` whose conversion
+    renders its value differently from the reference text's, as "`%(name)s` translated
+    as `%(name)r`"; None when there is none. A change is one to `r`, `a` or `c` where
+    the reference uses none of them for that placeholder, or a number conversion where
+    the reference formats it only as text. A change within a class (`d` to `i`, a
+    number to `s`) renders the same and is not one; nor is a number conversion of a
+    plural message's `num`, which is always a number. Unnamed placeholders are compared
+    as one group."""
+    used: dict[str | None, set[str]] = {}
+    for text in reference:
+        for name, conversion in _conversions(text):
+            used.setdefault(name, set()).add(conversion)
+    for text in strings:
+        for name, conversion in _conversions(text):
+            before = used.get(name)
+            if not before or conversion in before:
+                continue
+            to_altered = conversion in _ALTERED_CONVERSIONS
+            text_to_number = (
+                conversion not in _TEXT_CONVERSIONS
+                and before <= _TEXT_CONVERSIONS
+                and not (plural and name == _PLURAL_COUNT_VARIABLE)
+            )
+            if to_altered or text_to_number:
+                label = f"%({name})" if name is not None else "%"
+                was = "/".join(f"`{label}{c}`" for c in sorted(before))
+                return f"{was} translated as `{label}{conversion}`"
+    return None
 
 
 def _format_variables(reference: tuple[str, ...], plural: bool) -> dict[str, object]:
@@ -245,9 +282,13 @@ def _language_gaps(
             continue
         reference_text = _reference_text(ref)
         error = _translation_format_error(reference_text, strings, plural=ref.pluralizable)
-        if error is not None or _message_placeholders(
-            reference_text, placeholder_names
-        ) != _message_placeholders(strings, placeholder_names):
+        changed = conversion_change(reference_text, strings, plural=ref.pluralizable)
+        if (
+            error is not None
+            or changed is not None
+            or _message_placeholders(reference_text, placeholder_names)
+            != _message_placeholders(strings, placeholder_names)
+        ):
             mismatches.append(
                 TranslationPlaceholderMismatch(
                     message=_translation_message(ref),
@@ -256,6 +297,7 @@ def _language_gaps(
                     ),
                     placeholders=sorted(_message_placeholders(strings, placeholders).elements()),
                     format_error=error,
+                    conversion_change=changed,
                 )
             )
     return LanguageTranslationGaps(

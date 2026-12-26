@@ -5,6 +5,8 @@ require require_human + self:profile. Tests use the session admin PAT
 for admin-flow calls and the regular-user PAT for self-management calls.
 """
 
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
@@ -307,6 +309,7 @@ _UNSET_PREFERENCES = {
     "ui_color_scheme": UiColorScheme.UNSET,
     "ui_density": UiDensity.UNSET,
     "ui_show_cli_commands": False,
+    "ui_preferences_merged_at": None,
 }
 
 
@@ -370,7 +373,9 @@ _NOT_NULL_FIELD_VALUES = {
     "ui_density": UiDensity.COMPACT,
     "ui_show_cli_commands": True,
 }
-_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
+# The column-backed fields; the `fill_empty` flag is not stored, and its null is
+# tested with the flag's own tests.
+_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid", "fill_empty"})
 
 
 def test_not_null_field_values_cover_the_not_null_fields():
@@ -445,3 +450,128 @@ async def test_patch_me_refuses_columns_outside_the_allowlist(fresh_user_app, mo
         await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
     after = await fresh_user_app.get(URL_USER_ME)
     assert after.json()["ui_density"] == UiDensity.UNSET
+
+
+# ---------------------------------------------------------------------------
+# PATCH /user/me with fill_empty: the once-only copy of the Settings chosen
+# before sign-in.
+# ---------------------------------------------------------------------------
+
+
+async def test_fill_empty_fills_only_empty_settings_and_stamps(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(
+        URL_USER_ME,
+        json={
+            "fill_empty": True,
+            "ui_language": UiLanguage.ES_MX,
+            "ui_density": UiDensity.COMFORTABLE,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["ui_language"], body["ui_density"], body["ui_color_scheme"]) == (
+        UiLanguage.ES_MX,
+        UiDensity.COMPACT,
+        UiColorScheme.UNSET,
+    )
+    assert body["ui_preferences_merged_at"] is not None
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == body
+
+
+async def test_fill_empty_without_fields_only_stamps(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": True})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ui_preferences_merged_at"] is not None
+    for key in ("ui_language", "ui_color_scheme", "ui_density"):
+        assert body[key] == "", key
+
+
+async def test_a_second_fill_empty_changes_nothing_and_answers_409(fresh_user_app):
+    first = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": True})
+    assert first.status_code == 200, first.text
+    # "Match my browser" after the stamp: '' is a choice a later fill must keep.
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_language": ""})
+    assert resp.status_code == 200, resp.text
+    before = (await fresh_user_app.get(URL_USER_ME)).json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX}
+    )
+    assert resp.status_code == 409, resp.text
+    assert "applies once" in resp.json()["detail"]
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"affiliation": "UCSD"}, {"ui_show_cli_commands": True}, {"orcid": None}],
+)
+async def test_fill_empty_with_another_field_is_a_422(fresh_user_app, extra):
+    before = (await fresh_user_app.get(URL_USER_ME)).json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX, **extra}
+    )
+    assert resp.status_code == 422, resp.text
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+async def test_fill_empty_null_is_a_422(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": None})
+    error = _assert_one_error_at(resp, "fill_empty")
+    assert "must not be null" in error["msg"], error
+
+
+async def test_fill_empty_false_is_an_ordinary_patch(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": False, "ui_density": UiDensity.COMFORTABLE}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_density"] == UiDensity.COMFORTABLE
+    assert resp.json()["ui_preferences_merged_at"] is None
+
+
+async def _lock_waiters(pool) -> int:
+    return await pool.fetchval(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE qiita.user SET%'"
+    )
+
+
+async def test_two_concurrent_fill_empty_calls_fill_once(fresh_user_app, postgres_pool):
+    """Both calls wait on a lock held on the user's row, so both UPDATEs are queued
+    when it is released: one fills and stamps, the other finds the stamp and
+    answers 409, and the stored language is the one the first sent."""
+    principal_idx = fresh_user_app.create_response["principal_idx"]
+    async with postgres_pool.acquire() as holder:
+        tr = holder.transaction()
+        await tr.start()
+        try:
+            await holder.execute(
+                "SELECT 1 FROM qiita.user WHERE principal_idx = $1 FOR UPDATE", principal_idx
+            )
+            calls = [
+                asyncio.create_task(
+                    fresh_user_app.patch(
+                        URL_USER_ME, json={"fill_empty": True, "ui_language": language}
+                    )
+                )
+                for language in (UiLanguage.ES_MX, UiLanguage.EN_US)
+            ]
+            for _ in range(200):
+                if await _lock_waiters(postgres_pool) == 2:
+                    break
+                await asyncio.sleep(0.025)
+            else:
+                raise AssertionError("the two calls did not both wait on the row lock")
+        finally:
+            await tr.rollback()
+        answers = await asyncio.gather(*calls)
+    statuses = sorted(a.status_code for a in answers)
+    assert statuses == [200, 409], [a.text for a in answers]
+    (filled,) = [a for a in answers if a.status_code == 200]
+    stored = (await fresh_user_app.get(URL_USER_ME)).json()
+    assert stored["ui_language"] == filled.json()["ui_language"]

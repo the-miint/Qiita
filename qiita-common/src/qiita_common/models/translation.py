@@ -24,12 +24,15 @@ class TranslationPlaceholderMismatch(BaseModel):
     placeholder appears as many times as the form that names it most often does.
     `format_error` is what formatting the translation the way the web pages do raised
     (a `%` that is neither `%%` nor a complete conversion, such as "el 100% de", or a
-    number conversion where the pages pass text), or None."""
+    number conversion where the pages pass text), or None. `conversion_change` names
+    the first placeholder whose translation formats but renders its value another
+    way (`%(name)s` translated as `%(name)r`), or None."""
 
     message: TranslationMessage
     reference_placeholders: list[str]
     placeholders: list[str]
     format_error: str | None
+    conversion_change: str | None = None
 
 
 class LanguageTranslationGaps(BaseModel):

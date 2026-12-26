@@ -8,7 +8,9 @@
                       your own profile).
 - PATCH /user/me    — humans only + self:profile scope. `email` and
                       status fields are absent from UserUpdate so
-                      attempts to set them are silently dropped.
+                      attempts to set them are silently dropped. With
+                      `fill_empty`, the once-only fill of the UI settings
+                      (`patch_me`).
 """
 
 import asyncpg
@@ -16,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from qiita_common.api_paths import PATH_USER_ME, PATH_USER_PREFIX, PATH_USER_ROOT
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import UserCreate, UserResponse, UserUpdate
+from qiita_common.models.user import UI_FILL_FIELDS
 
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import (
@@ -34,7 +37,7 @@ _USER_RETURNING_COLS = (
     "email, affiliation, address, phone, orcid,"
     " receive_processing_emails, profile_complete,"
     " ui_language, ui_color_scheme, ui_density, ui_show_cli_commands,"
-    " created_at, updated_at"
+    " ui_preferences_merged_at, created_at, updated_at"
 )
 
 # The qiita.user columns PATCH /user/me may write. patch_me composes its SET
@@ -55,6 +58,7 @@ _USER_UPDATABLE_COLS = frozenset(
 )
 
 _MSG_NO_USER_PROFILE = "Authenticated principal has no user profile"
+_FILL_EMPTY_FLAG = "fill_empty"
 
 
 @router.post(PATH_USER_ROOT, status_code=201, responses=error_responses(409))
@@ -111,7 +115,7 @@ async def get_me(
         " u.email, u.affiliation, u.address, u.phone, u.orcid,"
         " u.receive_processing_emails, u.profile_complete,"
         " u.ui_language, u.ui_color_scheme, u.ui_density, u.ui_show_cli_commands,"
-        " u.created_at, u.updated_at"
+        " u.ui_preferences_merged_at, u.created_at, u.updated_at"
         " FROM qiita.principal p"
         " JOIN qiita.user u ON u.principal_idx = p.idx"
         " WHERE p.idx = $1",
@@ -125,27 +129,76 @@ async def get_me(
     return UserResponse.model_validate(dict(row))
 
 
-@router.patch(PATH_USER_ME, responses=error_responses(404))
+def _checked_columns(cols: list[str]) -> None:
+    """Raise unless every name is a column PATCH /user/me may write: the SET clause
+    is composed from them with an f-string."""
+    if not set(cols) <= _USER_UPDATABLE_COLS:
+        raise RuntimeError(
+            "UserUpdate fields missing from _USER_UPDATABLE_COLS:"
+            f" {sorted(set(cols) - _USER_UPDATABLE_COLS)}"
+        )
+
+
+async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> None:
+    """Set each given UI field only where the stored value is '' and stamp
+    `ui_preferences_merged_at`, in one UPDATE that runs only while the stamp is NULL.
+    Of two concurrent calls, the second waits on the first's row lock and then finds
+    the stamp set, so exactly one fills. 409 once stamped, 404 with no profile."""
+    cols = list(updates.keys())
+    _checked_columns(cols)
+    if not set(cols) <= UI_FILL_FIELDS:
+        raise RuntimeError(f"fill_empty with fields outside UI_FILL_FIELDS: {sorted(cols)}")
+    assignments = [
+        f"{c} = CASE WHEN {c} = '' THEN ${i + 2} ELSE {c} END" for i, c in enumerate(cols)
+    ]
+    result = await pool.execute(
+        f"UPDATE qiita.user SET {', '.join([*assignments, 'ui_preferences_merged_at = now()'])}"
+        " WHERE principal_idx = $1 AND ui_preferences_merged_at IS NULL",
+        principal_idx,
+        *[updates[c] for c in cols],
+    )
+    if rows_affected(result) == 1:
+        return
+    row = await pool.fetchrow(
+        "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1",
+        principal_idx,
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail=_MSG_NO_USER_PROFILE)
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"{_FILL_EMPTY_FLAG} applies once; the UI settings were filled at"
+            f" {row['ui_preferences_merged_at'].isoformat()} and nothing was changed"
+        ),
+    )
+
+
+@router.patch(PATH_USER_ME, responses=error_responses(404, 409))
 async def patch_me(
     body: UserUpdate,
     pool: asyncpg.Pool = Depends(get_db_pool),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.SELF_PROFILE)),
 ) -> UserResponse:
-    """Update the authenticated user's profile.
+    """Update the authenticated user's profile, and answer it.
 
     Only profile fields are mutable. `email` and status fields are
     intentionally absent from `UserUpdate`; Pydantic drops unknown fields
     so the SQL UPDATE never builds a SET clause for them.
+
+    With `fill_empty: true` the given UI fields fill only the settings still ''
+    and `ui_preferences_merged_at` is stamped, once per user (`_fill_empty`): the
+    web interface copies a visitor's Settings into their profile with it
+    (`pages.session.merge_preferences_into_profile`). A later `fill_empty` call
+    changes nothing and answers 409.
     """
     updates = body.model_dump(exclude_unset=True)
-    if updates:
+    if updates.pop(_FILL_EMPTY_FLAG, False):
+        await _fill_empty(pool, user.principal_idx, updates)
+    elif updates:
         cols = list(updates.keys())
-        if not set(cols) <= _USER_UPDATABLE_COLS:
-            raise RuntimeError(
-                "UserUpdate fields missing from _USER_UPDATABLE_COLS:"
-                f" {sorted(set(cols) - _USER_UPDATABLE_COLS)}"
-            )
+        _checked_columns(cols)
         set_clause = ", ".join(f"{c} = ${i + 2}" for i, c in enumerate(cols))
         values = [updates[c] for c in cols]
         result = await pool.execute(

@@ -6,8 +6,7 @@ header's language switch): a signed-in user who has accepted the terms keeps the
 in their profile, written through `PATCH /user/me`; anyone else (no session, or a
 session whose user has not yet accepted) in the preferences cookie
 (`pages.preferences`). Signing in and a signed-in save do not write the cookie;
-the cookie fills the profile's empty settings when the user accepts the terms
-(`pages.terms`).
+the cookie fills the profile's empty settings once (`pages.session`).
 
 The pages' CSRF check (`pages.csrf`) has passed before the POST runs: an anonymous
 form echoes the cookie's random value, which every page sets when it has none

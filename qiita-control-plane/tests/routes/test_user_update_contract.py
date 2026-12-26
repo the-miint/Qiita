@@ -9,16 +9,17 @@ from qiita_common.models import UserUpdate
 
 from qiita_control_plane.root_paths import OPENAPI_PATH
 
-# UserUpdate fields backed by NOT NULL columns, every field but orcid: an
-# explicit null is a 422, so the schema must not advertise one. Derived from
+# UserUpdate fields whose explicit null is a 422, every field but orcid (the
+# `fill_empty` flag included), so the schema must not advertise one. Derived from
 # the model, so a new field is checked here until it is classified.
 _NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
 
 
 def test_updatable_cols_equal_user_update_fields():
+    """Every UserUpdate field is a column but the `fill_empty` flag."""
     from qiita_control_plane.routes.user import _USER_UPDATABLE_COLS
 
-    assert _USER_UPDATABLE_COLS == set(UserUpdate.model_fields)
+    assert _USER_UPDATABLE_COLS == set(UserUpdate.model_fields) - {"fill_empty"}
 
 
 def _branches(prop: dict) -> list[dict]:

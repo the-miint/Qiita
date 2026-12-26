@@ -9,20 +9,17 @@
     the browser (the profile's setting applies only once they have accepted).
   - `POST /terms/accept` records the acceptance through `POST /api/v1/terms/acceptance`
     with the version the form showed and goes on to `next` (checked as a path on
-    this host) or `/`. In the user's first browser session it also fills the
-    profile from the preferences cookie (`merge_preferences_into_profile`).
+    this host) or `/`.
 
 While the terms are unavailable the API answers 503, and each page says so with the
 server's reason, which names `CONTACT_EMAIL`.
 """
 
-import logging
 from typing import Any
 
 from fastapi import Query
 from markupsafe import Markup
-from qiita_common.api_paths import URL_TERMS, URL_TERMS_ACCEPTANCE, URL_USER_ME
-from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
+from qiita_common.api_paths import URL_TERMS, URL_TERMS_ACCEPTANCE
 from qiita_common.page_paths import PAGE_HOME, PAGE_TERMS, PAGE_TERMS_ACCEPT
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -32,13 +29,10 @@ from .api_client import ApiAnswer, call_api
 from .forms import read_page_form
 from .i18n import page_text
 from .locations import TERMS_NEXT_QUERY
-from .preferences import Preferences, read_preferences
 from .rendering import render_page
 from .return_path import safe_return_path
 from .routing import page_router
 from .session import cached_viewer
-
-_log = logging.getLogger(__name__)
 
 router = page_router(PageAccess.PUBLIC)
 # The prompt serves a session whether or not its user has accepted.
@@ -169,61 +163,4 @@ async def accept_terms(request: Request) -> Response:
             message=answer.error_message(),
             status_code=answer.status_code,
         )
-    # The viewer was read before this acceptance, and `first_browser_session` is
-    # False for a session that had already accepted (a second tab, a resubmitted
-    # prompt), so the merge runs once.
-    if session.first_browser_session:
-        await merge_preferences_into_profile(request, session.token, read_preferences(request))
     return RedirectResponse(checked_next or PAGE_HOME, status_code=303)
-
-
-def profile_fill(profile: dict[str, Any], cookie: Preferences) -> dict[str, str]:
-    """The profile fields the preferences cookie fills: each of language, color
-    scheme and density the cookie sets (a value outside the allowed set reads as
-    unset) and the profile leaves empty."""
-    fill: dict[str, str] = {}
-    if profile.get("ui_language") == UiLanguage.UNSET and cookie.language is not UiLanguage.UNSET:
-        fill["ui_language"] = cookie.language.value
-    if (
-        profile.get("ui_color_scheme") == UiColorScheme.UNSET
-        and cookie.color_scheme is not UiColorScheme.UNSET
-    ):
-        fill["ui_color_scheme"] = cookie.color_scheme.value
-    if profile.get("ui_density") == UiDensity.UNSET and cookie.density is not UiDensity.UNSET:
-        fill["ui_density"] = cookie.density.value
-    return fill
-
-
-async def merge_preferences_into_profile(request: Request, token: str, cookie: Preferences) -> None:
-    """Copy the anonymous choices into the profile where it has none (`profile_fill`),
-    calling the API with the session's `token`.
-
-    This runs once per user, in their first browser session: at the sign-in handoff
-    when they have already accepted the current terms (`routes.auth`), otherwise at
-    their acceptance in that session (`accept_terms`). Later, an empty profile field
-    may be a choice to follow the browser or the default, which a cookie from before
-    a sign-in must not overwrite. A failure leaves the sign-in or the acceptance
-    standing; it is logged and the profile keeps its values."""
-    if cookie == Preferences(csrf_value=cookie.csrf_value):
-        return
-    try:
-        await _merge(request, token, cookie)
-    except Exception:
-        _log.exception("preferences merge into the profile raised")
-
-
-async def _merge(request: Request, token: str, cookie: Preferences) -> None:
-    profile = await call_api(request, "GET", URL_USER_ME, token=token)
-    if not profile.ok or not isinstance(profile.body, dict):
-        _log.warning("profile read for the preferences merge failed: %s", profile.status_code)
-        return
-    fill = profile_fill(profile.body, cookie)
-    if not fill:
-        return
-    answer = await call_api(request, "PATCH", URL_USER_ME, token=token, json=fill)
-    if not answer.ok:
-        _log.warning(
-            "preferences merge into the profile failed: %s %s",
-            answer.status_code,
-            answer.server_detail,
-        )

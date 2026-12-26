@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import assert_never
 
 from babel import Locale
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, Template
+from jinja2 import Environment, StrictUndefined, Template
 from qiita_common import page_paths
 from qiita_common.api_paths import URL_AUTH_WHOAMI
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
@@ -32,6 +32,7 @@ from ..config import Settings
 from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
+from ..template_loading import build_template_environment, load_templates
 from .i18n import current_translations, install_page_gettext
 from .locations import sign_in_location, terms_prompt_location
 from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
@@ -47,6 +48,8 @@ from .return_path import safe_return_path
 from .session import PageViewer, cached_viewer
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "pages"
+# Every page template's file name ends `.html`.
+PAGE_TEMPLATE_EXTENSION = "html"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 # Anonymous pages render from the preferences cookie and Accept-Language. Only a
@@ -78,19 +81,13 @@ def _autoescape(template_name: str | None) -> bool:
 
 
 def build_environment(templates_dir: Path = TEMPLATES_DIR) -> Environment:
-    """The pages' environment. `auto_reload=False`: a template, once loaded, is not
-    read from disk again. A deploy writes the new templates into the installed tree
-    before the restart (`deploy/activate.sh`), and the running process must keep
-    rendering the templates its code was written for (`load_page_templates` loads
-    every one at startup)."""
-    environment = Environment(
-        loader=FileSystemLoader(str(templates_dir)),
-        auto_reload=False,
+    """The pages' environment (`template_loading.build_template_environment`), with
+    the page gettext installed."""
+    environment = build_template_environment(
+        templates_dir,
         autoescape=_autoescape,
         undefined=StrictUndefined,
         extensions=["jinja2.ext.i18n"],
-        trim_blocks=True,
-        lstrip_blocks=True,
     )
     install_page_gettext(environment)
     return environment
@@ -100,13 +97,8 @@ PAGE_ENVIRONMENT = build_environment()
 
 
 def load_page_templates(environment: Environment = PAGE_ENVIRONMENT) -> None:
-    """Load and compile every page template, so a template that does not parse fails
-    the boot, and every later render uses the template read here."""
-    names = environment.list_templates()
-    if not names:
-        raise RuntimeError(f"no page templates in {environment.loader!r}")
-    for name in names:
-        environment.get_template(name)
+    """Load every page template (`template_loading.load_templates`)."""
+    load_templates(environment, extensions=[PAGE_TEMPLATE_EXTENSION])
 
 
 try:
