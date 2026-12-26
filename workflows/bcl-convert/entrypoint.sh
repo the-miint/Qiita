@@ -50,12 +50,15 @@ if [[ -z "${THREADS}" ]]; then
 fi
 
 # A run folder holding one .bcl file per cycle per tile (HiSeq 2500/4000) has
-# bcl-convert open hundreds of files per tile. Measured with bcl-convert 4.5.4
-# on one tile of a 318-cycle HiSeq 2500 run: under a 1024-file soft limit (what
-# an srun job on a compute node starts with; its hard limit was 131072) it
-# could not open cycle 299, wrote no-calls for the missing cycles and exited 0;
-# with the soft limit raised to the hard one, no file was missing.
-# --strict-mode true fails the step on any file it still cannot read.
+# bcl-convert open hundreds of files per tile. Measured with bcl-convert 4.5.4,
+# one parallel tile, the first tile of a 318-cycle HiSeq 2500 run: under a
+# 1024-file soft limit (what an srun job on a compute node starts with; its
+# hard limit was 131072) it could not open cycle 299, wrote no-calls for the
+# missing cycles and exited 0; with the soft limit raised to the hard one, no
+# file was missing. A HiSeq 4000 run failed the same way from cycle 239.
+# --strict-mode true fails the step on a BCL file it still cannot open; it
+# changed nothing on a MiSeq run with the amplicon dummy sheet or a NovaSeq
+# 6000 run.
 ulimit -Sn "$(ulimit -Hn)"
 
 bcl-convert \
