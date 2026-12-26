@@ -23,11 +23,12 @@ from starlette.responses import Response
 
 from ..auth.browser_session import (
     SESSION_COOKIE_NAME,
+    is_first_browser_session,
     records_use,
     session_cookie,
     verify_session_token,
 )
-from ..auth.terms_gate import has_accepted_any_terms, terms_acceptance_state
+from ..auth.terms_gate import terms_acceptance_state
 from ..auth.token import BROWSER_SESSION_LIFETIME, BrowserToken
 from ..deps import get_db_pool
 from ..terms import load_app_terms
@@ -58,9 +59,11 @@ class BrowserSession:
     principal_idx: int
     csrf_value: str
     terms: TermsAcceptanceState
-    # Whether the user accepted an earlier version of the terms; read only while
-    # they have not accepted the current one (False once they have).
-    accepted_earlier_terms: bool = False
+    # Whether this is the user's first browser session
+    # (`auth.browser_session.is_first_browser_session`) and they have not accepted
+    # the current terms: the session whose acceptance fills the profile from the
+    # preferences cookie (`pages.terms.accept_terms`). False once they have accepted.
+    first_browser_session: bool = False
 
     @property
     def accepted(self) -> bool:
@@ -121,9 +124,11 @@ async def _read_viewer(request: Request) -> PageViewer:
         principal_idx=verified.principal_idx,
         csrf_value=verified.csrf_value,
         terms=terms,
-        accepted_earlier_terms=(
+        first_browser_session=(
             terms is not TermsAcceptanceState.ACCEPTED
-            and await has_accepted_any_terms(pool, verified.principal_idx)
+            and await is_first_browser_session(
+                pool, principal_idx=verified.principal_idx, token_idx=verified.token_idx
+            )
         ),
     )
     if not session.accepted:

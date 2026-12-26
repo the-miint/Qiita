@@ -63,3 +63,20 @@ async def verify_session_token(
     return await verify_api_token(
         pool, plaintext, origin=TokenOrigin.BROWSER, record_use=record_use
     )
+
+
+async def is_first_browser_session(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, principal_idx: int, token_idx: int
+) -> bool:
+    """Whether the browser token `token_idx` is the principal's first: no browser token
+    minted before it, live or not. `api_token` rows are never deleted while their
+    principal exists (revocation and expiry set columns, `principal_idx` is
+    `ON DELETE RESTRICT`); the down half of the `csrf_value` migration deletes every
+    browser token, after which each user's next browser session counts as a first."""
+    return not await pool_or_conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.api_token"
+        " WHERE principal_idx = $1 AND origin = $2 AND token_idx < $3)",
+        principal_idx,
+        TokenOrigin.BROWSER,
+        token_idx,
+    )

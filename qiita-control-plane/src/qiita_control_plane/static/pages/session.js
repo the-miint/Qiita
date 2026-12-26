@@ -46,11 +46,17 @@
     return form.querySelector("input[type=hidden]").value;
   }
 
+  function checkAgainLater() {
+    expireAt = Date.now() + slack;
+    showWarning();
+  }
+
   // At the limit, ask the server whether the session still lives before saying
   // it ended: another tab of the same session may have kept it alive. The
-  // refresh header keeps this check from counting as activity. While the session
-  // lives, or the answer does not come, the warning stays and the check repeats
-  // after `slack`.
+  // refresh header keeps this check from counting as activity. The session has
+  // ended when whoami answers 401, or 200 for a caller that is not a signed-in
+  // human (the cookie no longer counts); any other answer (a restart's 502, a
+  // 429) or none keeps the warning, and the check repeats after `slack`.
   function checkSession() {
     checking = true;
     var headers = {};
@@ -58,20 +64,17 @@
     headers[refreshHeader] = "1";
     fetch(whoamiUrl, { headers: headers, credentials: "same-origin" })
       .then(function (response) {
-        return response.ok ? response.json() : { kind: "anonymous" };
+        if (response.status === 401) return showExpired();
+        if (response.status !== 200) return checkAgainLater();
+        return response.json().then(function (body) {
+          if (body && body.kind === "human") {
+            checkAgainLater();
+          } else {
+            showExpired();
+          }
+        });
       })
-      .then(function (body) {
-        if (body.kind === "human") {
-          expireAt = Date.now() + slack;
-          showWarning();
-        } else {
-          showExpired();
-        }
-      })
-      .catch(function () {
-        expireAt = Date.now() + slack;
-        showWarning();
-      })
+      .catch(checkAgainLater)
       .then(function () {
         checking = false;
       });
@@ -89,7 +92,7 @@
 
   // "Stay signed in" posts the form in the background, with the CSRF value in
   // the header as well; the server answers 204 while the session lives and 401
-  // once it has ended. Without an answer, the session check decides.
+  // once it has ended. On any other answer, or none, the session check decides.
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     var body = new URLSearchParams(new FormData(form));
@@ -105,8 +108,10 @@
       .then(function (response) {
         if (response.status === 204) {
           schedule(sent);
-        } else {
+        } else if (response.status === 401) {
           showExpired();
+        } else {
+          checkSession();
         }
       })
       .catch(function () {

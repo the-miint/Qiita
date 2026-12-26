@@ -6,9 +6,12 @@ messages are every string the interface writes. Each other interface language is
 compared against it, message by message, keyed by msgid and msgctxt: a message the
 language's catalog lacks, leaves empty in any plural form, or marks fuzzy is
 missing. A translation is a placeholder mismatch when it names other placeholders
-than the reference text does (by name and conversion character), or names one fewer
-or more times, or when it fails to format the way the pages format it
-(`format_error`). A translation that fails to
+than the reference text does, or names one fewer or more times (compared by name,
+`placeholder_names`), or when it fails to format the way the pages format it
+(`format_error`). A conversion character is judged only by the format check, which
+fills each placeholder with a value of the kind the reference's conversion implies:
+`%(n)d` translated as `%(n)i` or `%(n)s` formats and is not reported, `%(contact)s`
+translated as `%(contact)d` raises on text and is. A translation that fails to
 format renders the reference text instead (`pages.i18n`); one that drops a
 placeholder renders without its value.
 
@@ -29,7 +32,7 @@ compiles them.
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,22 +124,29 @@ def _conversions(text: str) -> Iterator[tuple[str | None, str]]:
 
 def placeholders(text: str) -> Counter[str]:
     """The placeholders `text` names, each with how many times, written as name and
-    conversion (`%(count)s`, `%(rate)f`; an unnamed one `%s`). Flags, width and
-    precision are left out; the conversion is kept, since `%(contact)d` raises on
-    the text value the pages pass where the reference has `%(contact)s`."""
+    conversion (`%(count)s`, `%(rate)f`; an unnamed one `%s`), as the report shows
+    them. Flags, width and precision are left out."""
     found: Counter[str] = Counter()
     for name, conversion in _conversions(text):
         found[f"%({name}){conversion}" if name is not None else f"%{conversion}"] += 1
     return found
 
 
-def _message_placeholders(forms: tuple[str, ...]) -> Counter[str]:
-    """The placeholders of a message's forms: each at the most times any one form
-    names it, so a plural form that leaves out the count (`"one study"`) and a
-    language with another number of forms compare alike."""
-    found: Counter[str] = Counter()
+def placeholder_names(text: str) -> Counter[str | None]:
+    """The placeholders `text` names, each with how many times, by name alone (None
+    for an unnamed one): what a translation is compared on."""
+    return Counter(name for name, _conversion in _conversions(text))
+
+
+def _message_placeholders[K](
+    forms: tuple[str, ...], read: Callable[[str], Counter[K]]
+) -> Counter[K]:
+    """The placeholders `read` finds in a message's forms: each at the most times any
+    one form names it, so a plural form that leaves out the count (`"one study"`) and
+    a language with another number of forms compare alike."""
+    found: Counter[K] = Counter()
     for text in forms:
-        found |= placeholders(text)
+        found |= read(text)
     return found
 
 
@@ -234,15 +244,17 @@ def _language_gaps(
             missing.append(_translation_message(ref))
             continue
         reference_text = _reference_text(ref)
-        expected = _message_placeholders(reference_text)
-        found = _message_placeholders(strings)
         error = _translation_format_error(reference_text, strings, plural=ref.pluralizable)
-        if expected != found or error is not None:
+        if error is not None or _message_placeholders(
+            reference_text, placeholder_names
+        ) != _message_placeholders(strings, placeholder_names):
             mismatches.append(
                 TranslationPlaceholderMismatch(
                     message=_translation_message(ref),
-                    reference_placeholders=sorted(expected.elements()),
-                    placeholders=sorted(found.elements()),
+                    reference_placeholders=sorted(
+                        _message_placeholders(reference_text, placeholders).elements()
+                    ),
+                    placeholders=sorted(_message_placeholders(strings, placeholders).elements()),
                     format_error=error,
                 )
             )

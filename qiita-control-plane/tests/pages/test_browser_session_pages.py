@@ -301,8 +301,9 @@ def test_every_unsafe_route_is_behind_a_csrf_rule(main_app):
 
 async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(main_app):
     """Each non-GET route on a page path, page router or not, posted to without the
-    value (no cookie, a cookie without a value, a wrong value), answers the 403 page
-    before its handler runs."""
+    preferences cookie's value (no cookie and no field; the cookie and no field; the
+    cookie and a wrong field) answers 403 before its handler runs: the 403 page, or,
+    for the anonymous Settings form with the cookie, the form again."""
     routes = [
         (method, path) for method, path in _unsafe_routes(main_app) if csrf_checked(method, path)
     ]
@@ -328,10 +329,14 @@ async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(mai
                     assert "<h1>This form cannot be accepted</h1>" in response.text
 
 
+@pytest.mark.parametrize("accepted", [False, True])
 async def test_a_session_form_must_carry_the_sessions_value_not_the_cookies(
-    main_app, as_viewer, api_stub
+    main_app, as_viewer, api_stub, accepted
 ):
-    as_viewer(stub_session(accepted=False))
+    """A session's Settings post carrying the preferences cookie's value is the 403
+    page, not the anonymous form again (`settings.render_form_again` serves only a
+    viewer without a session)."""
+    as_viewer(stub_session(accepted=accepted))
     prefs_csrf = new_csrf_value()
     async with client_for(main_app) as client:
         client.cookies.set(
@@ -347,6 +352,8 @@ async def test_a_session_form_must_carry_the_sessions_value_not_the_cookies(
             PAGE_SETTINGS, data={FIELD_DENSITY: "compact"}, headers={CSRF_HEADER: SESSION_CSRF}
         )
     assert refused.status_code == 403
+    assert "<h1>This form cannot be accepted</h1>" in refused.text
+    assert "Nothing was saved" not in refused.text
     assert by_field.status_code == 303
     assert by_header.status_code == 303
 
@@ -683,7 +690,7 @@ async def test_the_prompt_sends_an_accepted_user_on(main_app, as_viewer):
 async def test_accepting_records_the_shown_version_merges_preferences_and_goes_on(
     main_app, as_viewer, api_stub
 ):
-    as_viewer(stub_session(accepted=False))
+    as_viewer(stub_session(accepted=False, first_browser_session=True))
     api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
         200, {"ui_language": "", "ui_color_scheme": "light", "ui_density": ""}
     )
@@ -718,12 +725,15 @@ async def test_accepting_records_the_shown_version_merges_preferences_and_goes_o
     }
 
 
-async def test_re_accepting_after_a_terms_change_leaves_the_profile_alone(
-    main_app, as_viewer, api_stub
+@pytest.mark.parametrize("accepted", [False, True], ids=["later-session", "already-accepted"])
+async def test_accepting_outside_a_first_unaccepted_session_leaves_the_profile_alone(
+    main_app, as_viewer, api_stub, accepted
 ):
-    """An empty profile field may be a choice ("Match my browser", "Default") once the
-    user has accepted before; only a first acceptance fills it from the cookie."""
-    as_viewer(stub_session(accepted=False, accepted_earlier_terms=True))
+    """Accepting in a later browser session, or posting the prompt again from a
+    session that has already accepted (a second tab, a resubmitted form), records the
+    acceptance and does not fill the profile from the cookie. The already-accepted
+    viewer is the one `pages.session` reads for such a session."""
+    as_viewer(stub_session(accepted=accepted))
     api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
         200, {"ui_language": "", "ui_color_scheme": "", "ui_density": ""}
     )

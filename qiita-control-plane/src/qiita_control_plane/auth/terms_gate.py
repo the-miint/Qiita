@@ -146,16 +146,6 @@ async def terms_acceptance_state(
     return TermsAcceptanceState.ACCEPTED if accepted else TermsAcceptanceState.NOT_ACCEPTED
 
 
-async def has_accepted_any_terms(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection, principal_idx: int
-) -> bool:
-    """Whether this human principal has accepted any version of the terms."""
-    return await pool_or_conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM qiita.terms_acceptance WHERE principal_idx = $1)",
-        principal_idx,
-    )
-
-
 def terms_contact_clause(settings: Settings) -> str:
     """The clause that ends every message about unavailable terms: where to write."""
     return f"write to {settings.require_contact_email()}"

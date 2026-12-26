@@ -12,6 +12,7 @@ from qiita_control_plane.translation_catalog import (
     catalog_path,
     format_error,
     load_translation_report,
+    placeholder_names,
     placeholders,
     translation_report,
 )
@@ -229,6 +230,28 @@ def test_a_number_placeholder_formats_with_a_number(tmp_path):
     assert _single_mismatch(tmp_path, "%(n)d samples", "%(n)d muestras") == []
 
 
+@pytest.mark.parametrize(
+    ("msgid", "msgstr"),
+    [
+        ("%(n)d samples", "%(n)i muestras"),
+        ("%(n)d samples", "%(n)s muestras"),
+        ("%(rate).1f%% done", "%(rate)s%% listo"),
+    ],
+)
+def test_a_changed_conversion_that_formats_is_not_a_mismatch(tmp_path, msgid, msgstr):
+    """Placeholders are compared by name; a conversion that formats the value the
+    pages pass for it (a number for the reference's `%d`) renders correctly."""
+    assert _single_mismatch(tmp_path, msgid, msgstr) == []
+
+
+def test_a_renamed_placeholder_is_a_mismatch_whatever_its_conversion(tmp_path):
+    (mismatch,) = _single_mismatch(tmp_path, "%(n)d samples", "%(count)d muestras")
+    assert (mismatch.reference_placeholders, mismatch.placeholders) == (
+        ["%(n)d"],
+        ["%(count)d"],
+    )
+
+
 def test_an_escaped_percent_sign_in_a_translation_is_not_a_mismatch(tmp_path):
     assert _single_mismatch(tmp_path, "100%% of samples", "el 100%% de las muestras") == []
 
@@ -281,6 +304,20 @@ def test_format_error(text, variables, error):
 )
 def test_placeholders(text, expected):
     assert placeholders(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("plain", {}),
+        ("%(a)s and %(b)d", {"a": 1, "b": 1}),
+        ("%s of %d", {None: 2}),
+        ("%(n)s and %(n)d", {"n": 2}),
+        ("100%% sure", {}),
+    ],
+)
+def test_placeholder_names(text, expected):
+    assert placeholder_names(text) == expected
 
 
 _CONFLICTED_ES_MX = """msgid "Studies"

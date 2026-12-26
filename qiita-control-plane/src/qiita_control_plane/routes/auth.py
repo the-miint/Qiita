@@ -71,6 +71,7 @@ from qiita_common.page_paths import PAGE_HOME
 
 from ..auth import TOKEN_PREFIX
 from ..auth.audit import record_event
+from ..auth.browser_session import is_first_browser_session
 from ..auth.guards import require_scope
 from ..auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
@@ -113,9 +114,11 @@ from ..config import Settings
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
 from ..pages.locations import terms_prompt_location
+from ..pages.preferences import read_preferences
 from ..pages.return_path import safe_return_path
 from ..pages.session import set_session_cookie
 from ..pages.sign_in import SignInProblem, render_sign_in_problem
+from ..pages.terms import merge_preferences_into_profile
 from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
@@ -625,7 +628,9 @@ async def handoff(
       login cookie, and 303 to the page the cookie carried (checked again as a
       path on this host; `/` when none) or, when the user has not accepted the
       current terms (or they are unavailable), to the terms prompt with that page
-      as its `next`.
+      as its `next`. In the user's first browser session, with the terms
+      accepted, the preferences cookie fills the profile
+      (`pages.terms.merge_preferences_into_profile`).
     - **Invitation flow** (cookie absent): AuthRocket's invitation-acceptance
       redirect sends the user here directly without ever traversing
       `/auth/login`, so there is no cookie and thus no freshness anchor.
@@ -787,6 +792,9 @@ async def _handoff_browser(
             minted = await mint_browser_token(
                 conn, principal_idx=principal.principal_idx, label=_LABEL_BROWSER, scopes=scopes
             )
+            first_session = await is_first_browser_session(
+                conn, principal_idx=principal.principal_idx, token_idx=minted.token_idx
+            )
             await record_event(
                 conn,
                 event_type=AuthEventType.TOKEN_MINT,
@@ -803,8 +811,13 @@ async def _handoff_browser(
     terms = await terms_acceptance_state(pool, load_app_terms(request.app), principal.principal_idx)
     if terms is TermsAcceptanceState.ACCEPTED:
         location = return_path or PAGE_HOME
+        if first_session:
+            await merge_preferences_into_profile(
+                request, minted.plaintext, read_preferences(request)
+            )
     else:
-        # Not yet accepted, or the terms are unavailable: the prompt says which.
+        # Not yet accepted, or the terms are unavailable: the prompt says which;
+        # the preferences merge waits for the acceptance.
         location = terms_prompt_location(return_path)
     response = RedirectResponse(location, status_code=303)
     set_session_cookie(response, minted)

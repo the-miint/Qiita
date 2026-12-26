@@ -17,13 +17,14 @@ class TranslationMessage(BaseModel):
 
 class TranslationPlaceholderMismatch(BaseModel):
     """A message whose translation names other placeholders than the reference
-    language's text does, names one a different number of times, or fails to
-    format. `reference_placeholders` are the reference language's, `placeholders`
-    this language's, each sorted, across every plural form, written as name and
-    conversion character (`%(count)s`, an unnamed one `%s`); a placeholder appears
-    as many times as the form that names it most often does. `format_error` is what
-    formatting the translation the way the web pages do raised (a `%` that is
-    neither `%%` nor a complete conversion, such as "el 100% de"), or None."""
+    language's text does, names one a different number of times (compared by name),
+    or fails to format. `reference_placeholders` are the reference language's,
+    `placeholders` this language's, each sorted, across every plural form, written
+    as name and conversion character (`%(count)s`, an unnamed one `%s`); a
+    placeholder appears as many times as the form that names it most often does.
+    `format_error` is what formatting the translation the way the web pages do raised
+    (a `%` that is neither `%%` nor a complete conversion, such as "el 100% de", or a
+    number conversion where the pages pass text), or None."""
 
     message: TranslationMessage
     reference_placeholders: list[str]

@@ -5,12 +5,11 @@ the browser's CSRF value, in the `csrf_token` form field or the `X-Qiita-CSRF`
 header, compared in constant time. The value is the browser session's when the
 session cookie names a live session (`session.load_page_viewer`), otherwise the
 preferences cookie's (`preferences`); a browser with neither has none, so its post
-is refused. A refusal is the 403 page, except an anonymous Settings form whose
-value is not the cookie's although the cookie has one, which gets the form again
-with the cookie's value (`settings.render_form_again`; two pages loaded before the
-browser had the cookie). A body that is not a form, or is over the form limits, is
-the 400 page. A method and path no route answers pass through to
-the router's 404 or 405 page, since no handler runs.
+is refused. A refusal is the 403 page, unless the route declares its own answer to
+a form whose field carries the wrong value (`refused_form_answer`) and that answer
+applies (Settings: `settings.render_form_again`). A body that is not a form, or is
+over the form limits, is the 400 page. A method and path no route answers pass
+through to the router's 404 or 405 page, since no handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
 Under `/api/v1` the session cookie counts only with the header carrying the
@@ -19,11 +18,12 @@ session's value, on every method (`auth.browser_session`), and a request with an
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 
-from qiita_common.page_paths import PAGE_SETTINGS
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.routing import Match
+from starlette.responses import Response
+from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.browser_session import CSRF_HEADER, csrf_values_match
@@ -32,8 +32,7 @@ from .forms import is_form, parse_form_body, read_bounded_body
 from .names import CSRF_FORM_FIELD
 from .paths import is_page_path
 from .preferences import read_preferences
-from .session import cached_viewer, load_page_viewer
-from .settings import render_form_again
+from .session import load_page_viewer
 
 _log = logging.getLogger(__name__)
 
@@ -42,6 +41,25 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # The most fields a page form may send for this check to read it. Each page reads
 # its own form again with its own, lower limit (`forms.read_page_form`).
 _MAX_CHECKED_FORM_FIELDS = 32
+
+
+# A route's answer to a form the check refused for its `csrf_token` field: a
+# response that processes nothing, or None for the 403 page.
+RefusedFormAnswer = Callable[[Request], Awaitable[Response | None]]
+
+_REFUSED_FORM_ANSWER = "refused_form_answer"
+
+
+def refused_form_answer[E: Callable[..., object]](answer: RefusedFormAnswer) -> Callable[[E], E]:
+    """Declare, on a page route's endpoint, what the check answers when the route's
+    form carries a wrong or no `csrf_token` (a wrong header is always the 403 page).
+    The check runs before the route, so the answer must not act on the form."""
+
+    def declare(endpoint: E) -> E:
+        setattr(endpoint, _REFUSED_FORM_ANSWER, answer)
+        return endpoint
+
+    return declare
 
 
 def csrf_checked(method: str, path: str) -> bool:
@@ -63,11 +81,11 @@ class CsrfMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or not csrf_checked(scope["method"], scope["path"])
-            or not _a_route_matches(scope)
-        ):
+        if scope["type"] != "http" or not csrf_checked(scope["method"], scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        route = _matching_route(scope)
+        if route is None:
             await self.app(scope, receive, send)
             return
         request = Request(scope, receive)
@@ -99,12 +117,11 @@ class CsrfMiddleware:
             await response(scope, receive, send)
             return
         if not csrf_values_match(expected, form.get(CSRF_FORM_FIELD)):
-            if (
-                request.url.path == PAGE_SETTINGS
-                and expected is not None
-                and cached_viewer(request).session is None
-            ):
-                response = await render_form_again(request)
+            answer: RefusedFormAnswer | None = getattr(
+                getattr(route, "endpoint", None), _REFUSED_FORM_ANSWER, None
+            )
+            response = await answer(request) if answer is not None else None
+            if response is not None:
                 await response(scope, receive, send)
                 return
             await self._refuse(request, scope, receive, send)
@@ -117,10 +134,13 @@ class CsrfMiddleware:
         await response(scope, receive, send)
 
 
-def _a_route_matches(scope: Scope) -> bool:
-    """Whether a route of the app answers this method and path. With none, the
+def _matching_route(scope: Scope) -> BaseRoute | None:
+    """The app's route that answers this method and path, or None. With none, the
     router answers 404 or 405 and no handler runs, so there is nothing to check."""
-    return any(route.matches(scope)[0] is Match.FULL for route in scope["app"].router.routes)
+    for route in scope["app"].router.routes:
+        if route.matches(scope)[0] is Match.FULL:
+            return route
+    return None
 
 
 def _replay(body: bytes, receive: Receive) -> Receive:

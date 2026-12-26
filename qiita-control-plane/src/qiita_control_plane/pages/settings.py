@@ -36,6 +36,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from ..languages import INTERFACE_LANGUAGES
 from .access import PageAccess
 from .api_client import call_api
+from .csrf import refused_form_answer
 from .forms import read_page_form
 from .i18n import page_language, page_text, resolve_page_language
 from .names import (
@@ -196,12 +197,15 @@ async def _render(
     )
 
 
-async def render_form_again(request: Request) -> HTMLResponse:
+async def render_form_again(request: Request) -> HTMLResponse | None:
     """The Settings form again, status 403, for an anonymous post the CSRF check
-    refused although the browser's cookie has a value (`pages.csrf`): two pages
-    loaded before the browser had the cookie each minted a value, and the cookie
-    kept the other page's. Nothing is saved; the form carries the cookie's value,
-    so submitting it again succeeds."""
+    refused although the browser's preferences cookie has a value (`pages.csrf`): two
+    pages loaded before the browser had the cookie each minted a value, and the
+    cookie kept the other page's. Nothing is saved; the form carries the cookie's
+    value, so submitting it again succeeds. None (the 403 page) for a session's post,
+    whose value is the session's, or a browser without the cookie's value."""
+    if cached_viewer(request).session is not None or read_preferences(request).csrf_value is None:
+        return None
     with page_language(resolve_page_language(request)):
         return await _render(
             request,
@@ -224,6 +228,7 @@ async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLRes
 
 
 @router.post(PAGE_SETTINGS)
+@refused_form_answer(render_form_again)
 async def save_settings(request: Request) -> Response:
     form = await read_page_form(request, max_fields=_MAX_FORM_FIELDS)
     location = SAVED_LOCATION
