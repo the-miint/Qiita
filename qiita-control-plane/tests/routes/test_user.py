@@ -501,6 +501,7 @@ async def test_a_second_fill_empty_changes_nothing_and_answers_409(fresh_user_ap
     )
     assert resp.status_code == 409, resp.text
     assert "applies once" in resp.json()["detail"]
+    assert "already ran at" in resp.json()["detail"]
     assert (await fresh_user_app.get(URL_USER_ME)).json() == before
 
 

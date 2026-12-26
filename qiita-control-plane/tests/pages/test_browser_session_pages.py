@@ -32,6 +32,8 @@ from qiita_common.page_paths import (
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
 )
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
 
 from qiita_control_plane.auth.browser_session import (
@@ -67,7 +69,13 @@ from qiita_control_plane.pages.rendering import (
     STATIC_DIR,
 )
 from qiita_control_plane.pages.return_path import safe_return_path
-from qiita_control_plane.pages.session import merge_preferences_into_profile, profile_fill
+from qiita_control_plane.pages.routing import page_fragment, sends_profile_fill
+from qiita_control_plane.pages.session import (
+    PageViewer,
+    merge_preferences_into_profile,
+    profile_fill,
+)
+from qiita_control_plane.pages.sign_in import SignInProblem, render_sign_in_problem
 from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
 
 from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
@@ -789,8 +797,18 @@ async def test_the_merge_without_a_cookie_still_sends_fill_empty(monkeypatch):
     assert calls == [{"fill_empty": True}]
 
 
-@pytest.mark.parametrize("outcome", ["raises", "500", "409 then the re-read fails"])
-async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, outcome):
+@pytest.mark.parametrize(
+    ("outcome", "logged"),
+    [
+        ("raises", "preferences merge into the profile raised"),
+        ("500", "preferences merge into the profile failed: 500"),
+        ("409 then the re-read fails", "profile re-read after the preferences merge's 409 failed"),
+    ],
+)
+async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, outcome, logged):
+    """Each failure is logged once at warning or above, naming the call that failed:
+    after a 409, the profile re-read, not the merge."""
+
     async def call(_request, method, *_a, **_k):
         if outcome == "raises":
             raise RuntimeError("boom")
@@ -802,7 +820,9 @@ async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, ou
     with caplog.at_level(logging.WARNING, logger=session_module.__name__):
         merged = await merge_preferences_into_profile(None, SESSION_TOKEN, Preferences())
     assert merged is None
-    assert "preferences merge into the profile" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert warnings[0].startswith(logged), warnings
 
 
 def _unfilled_profile() -> dict[str, object]:
@@ -832,6 +852,100 @@ async def test_only_a_page_route_sends_the_fill(main_app, as_viewer, api_stub):
     assert [c["json"] for c in api_stub.calls if c["method"] == "PATCH"] == [
         {"fill_empty": True, "ui_language": "es-MX"}
     ]
+
+
+def _patches(api_stub) -> list[object]:
+    return [c["json"] for c in api_stub.calls if c["method"] == "PATCH"]
+
+
+@pytest.mark.parametrize(
+    "path", [PAGE_LOGOUT, PAGE_STAY_SIGNED_IN, PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS]
+)
+async def test_a_post_page_route_sends_no_fill(main_app, as_viewer, api_stub, path):
+    """A POST page route renders no page of its own, so it sends no `fill_empty`,
+    though its CSRF check passes and its page route runs."""
+    as_viewer(stub_session(profile=_unfilled_profile()))
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.post(
+            path, data={CSRF_FORM_FIELD: SESSION_CSRF}, follow_redirects=False
+        )
+        assert response.status_code < 400, response.text
+    assert _patches(api_stub) == []
+
+
+async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
+    page_app, as_viewer, api_stub
+):
+    """Of a page route that answers HEAD as well as GET, the HEAD sends no
+    `fill_empty`, and neither does a GET of a fragment route (`page_fragment`); a GET
+    of the full page does."""
+
+    @page_app.pages.api_route("/probe-full", methods=["GET", "HEAD"])
+    async def full():
+        return PlainTextResponse("full")
+
+    @page_app.pages.get("/probe-fragment")
+    @page_fragment
+    async def fragment():
+        return PlainTextResponse("fragment")
+
+    as_viewer(stub_session(profile=_unfilled_profile()))
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    )
+    async with client_for(page_app.build()) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        assert (await client.head("/probe-full")).status_code == 200
+        assert (await client.get("/probe-fragment")).text == "fragment"
+        assert _patches(api_stub) == []
+        assert (await client.get("/probe-full")).text == "full"
+    assert _patches(api_stub) == [{"fill_empty": True, "ui_language": "es-MX"}]
+
+
+def test_only_a_get_of_a_full_page_sends_the_fill():
+    def request(method: str) -> Request:
+        return Request({"type": "http", "method": method, "headers": [], "path": "/"})
+
+    assert sends_profile_fill(request("GET"), fragment=False)
+    for method in ("HEAD", "POST", "OPTIONS"):
+        assert not sends_profile_fill(request(method), fragment=False)
+    assert not sends_profile_fill(request("GET"), fragment=True)
+
+
+async def test_a_sign_in_problem_page_uses_the_live_sessions_language(page_app, as_viewer):
+    """A stamped user whose profile language is '' sees the sign-in problem page in
+    the browser's language, not an older preferences cookie's."""
+
+    @page_app.api.get("/probe-sign-in-problem")
+    async def problem(request: Request):
+        return await render_sign_in_problem(
+            request, SignInProblem.TOO_SLOW, return_path=None, window_seconds=60
+        )
+
+    as_viewer(stub_session())
+    async with client_for(page_app.build()) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.get(
+            f"{API_PREFIX}/probe-sign-in-problem", headers={"accept-language": "en"}
+        )
+    assert response.status_code == 401
+    assert '<html lang="en-US"' in response.text
+
+
+async def test_an_accepted_session_without_a_profile_renders_in_the_cookies_language(
+    main_app, as_viewer, api_stub
+):
+    """The profile read failed (an accepted session, no profile): nothing says the
+    fill ran, so the cookie's language applies before the browser's, and no fill is
+    sent."""
+    as_viewer(PageViewer(session=stub_session().session))
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        page = await client.get(PAGE_SETTINGS, headers={"accept-language": "en"})
+    assert page.status_code == 200
+    assert '<html lang="es-MX"' in page.text
+    assert _patches(api_stub) == []
 
 
 async def test_a_merge_another_request_did_first_answers_the_profile_read_again(
@@ -966,8 +1080,8 @@ _STAMPED = "2026-12-01T00:00:00+00:00"
     ("accepted", "stamp", "profile_language", "cookie_language", "expected"),
     [
         (True, _STAMPED, "es-MX", "en-US", "es-MX"),
-        # Once the cookie has filled the profile, a profile '' follows the browser
-        # and the cookie is not read.
+        # Once the fill has run (stamped, whether or not it filled anything), a
+        # profile '' follows the browser and the cookie is not read.
         (True, _STAMPED, "", "es-MX", "en-US"),
         (True, _STAMPED, "", "", "en-US"),
         # Before the fill (it failed, or has not run), the cookie comes after the

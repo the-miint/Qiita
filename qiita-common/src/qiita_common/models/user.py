@@ -71,8 +71,8 @@ def _omitted() -> Any:
     return Field(default=None, json_schema_extra=_drop_default)
 
 
-# The `UserUpdate` flag that asks for the once-only fill of the UI settings, as the
-# route, this model and the web pages name it.
+# The name of `UserUpdate.fill_empty`, the flag that asks for the once-only fill of
+# the UI settings (`qiita_control_plane.routes.user._fill_empty`).
 FILL_EMPTY_FIELD = "fill_empty"
 
 # The fields `UserUpdate.fill_empty` may come with: the Settings a visitor can choose

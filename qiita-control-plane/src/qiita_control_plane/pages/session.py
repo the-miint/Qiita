@@ -3,8 +3,10 @@
 
 `load_page_viewer` reads the session cookie once per request and keeps the answer
 on the request, so the CSRF check (`pages.csrf`), the page route and the render
-share one token check. Only the page route (`routing.PageRoute`) then runs
-`merge_preferences_once`. A session whose user has not accepted the current terms
+share one token check. `merge_preferences_once` has the API fill the signed-in
+user's empty profile settings from the preferences cookie, once per user; the page
+route decides when it runs (`routing.sends_profile_fill`). A session whose user has
+not accepted the current terms
 sees each page's anonymous view and calls the API without its token
 (`PageViewer.api_token`); the pages that need an accepted session send it to the
 terms prompt (`pages.access`).
@@ -52,8 +54,8 @@ SESSION_COOKIE_MAX_AGE_SECONDS = int(BROWSER_SESSION_LIFETIME.total_seconds())
 
 _STATE_VIEWER = "page_viewer"
 
-# The profile field `GET /user/me` answers with the time the preferences cookie
-# filled the profile's empty settings, or null until then.
+# The profile field `GET /user/me` answers with the time the once-only fill of the
+# UI settings ran, whether or not it filled anything, or null until then.
 MERGE_STAMP_FIELD = "ui_preferences_merged_at"
 
 
@@ -87,10 +89,11 @@ class PageViewer:
         """Whether the page's language, color scheme and density come from the
         profile alone: a setting it leaves `''` follows the browser (language, color
         scheme) or the default (density), and the preferences cookie is not read.
-        True once the cookie has filled the profile (`MERGE_STAMP_FIELD` set,
-        `routes.user._fill_empty`): after that the cookie is a copy from before
-        sign-in that a signed-in save never updates. Before it (no profile read, or
-        the fill not yet done) the cookie still applies after the profile."""
+        True once the once-only fill has run (`MERGE_STAMP_FIELD` set,
+        `routes.user._fill_empty`), whether or not it filled anything: after that the
+        cookie is a copy from before sign-in that a signed-in save never updates.
+        Before it (no profile read, or the fill not yet run) the cookie still applies
+        after the profile."""
         return self.profile is not None and self.profile[MERGE_STAMP_FIELD] is not None
 
     @property
@@ -154,16 +157,13 @@ async def _read_viewer(request: Request) -> PageViewer:
 
 
 async def merge_preferences_once(request: Request, viewer: PageViewer) -> PageViewer:
-    """Fill the signed-in user's empty profile settings from the preferences cookie,
-    if that has not been done for them yet, and answer the viewer with the profile
-    as stored after it (also kept on the request).
-
-    Only the page route calls this, before its handler: the first page rendered for
-    the user after they have accepted the current terms, however they accepted (the
-    prompt, `qiita terms accept`, `qiita login`). Not the CSRF check, so a refused
-    post fills nothing, and not an error page the router renders without a page
-    route. The API runs the fill once per user (`routes.user._fill_empty`); a
-    profile whose `MERGE_STAMP_FIELD` is set needs no call."""
+    """Have the API fill the signed-in user's empty profile settings from the
+    preferences cookie (`merge_preferences_into_profile`), unless the fill has run
+    for them, and answer the viewer with the profile as stored after it (also kept on
+    the request). A viewer without a profile (anonymous, terms not accepted, or the
+    profile read failed) or whose profile has `MERGE_STAMP_FIELD` set is answered
+    as given, with no call. The API runs the fill once per user
+    (`routes.user._fill_empty`)."""
     if viewer.session is None or viewer.profile is None or viewer.profile_only:
         return viewer
     merged = await merge_preferences_into_profile(
@@ -197,8 +197,9 @@ async def merge_preferences_into_profile(
     session's `token`, and answer the profile as stored after it. Sent with no
     settings when the cookie has none, so the stamp is set. A 409 (another request
     filled first) is not a failure: the answer is the profile read again. None when
-    a call raised or did not succeed (logged; the page renders with the profile it
-    read)."""
+    a call raised or did not succeed (logged, naming the re-read when that was the
+    call; the page renders with the profile it read)."""
+    step = "preferences merge into the profile"
     try:
         answer = await call_api(
             request,
@@ -208,18 +209,15 @@ async def merge_preferences_into_profile(
             json={FILL_EMPTY_FIELD: True, **profile_fill(cookie)},
         )
         if answer.status_code == 409:
-            _log.info("preferences merge into the profile: already done by another request")
+            _log.info("%s: already done by another request; reading the profile again", step)
+            step = "profile re-read after the preferences merge's 409"
             answer = await call_api(request, "GET", URL_USER_ME, token=token)
     except Exception:
-        _log.exception("preferences merge into the profile raised")
+        _log.exception("%s raised", step)
         return None
     if answer.ok and isinstance(answer.body, dict):
         return answer.body
-    _log.warning(
-        "preferences merge into the profile failed: %s %s",
-        answer.status_code,
-        answer.server_detail,
-    )
+    _log.warning("%s failed: %s %s", step, answer.status_code, answer.server_detail)
     return None
 
 

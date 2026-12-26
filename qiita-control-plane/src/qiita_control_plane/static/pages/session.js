@@ -24,8 +24,10 @@
   // Once the page shows the session as ended it stays so: an answer that arrives
   // later (an in-flight check, a "Stay signed in" post) changes nothing.
   var ended = false;
-  // Bumped by each schedule: a session check started before it answers about a
-  // use the server has since recorded ("Stay signed in"), so its answer is dropped.
+  // How many times `schedule` has run. A session check notes it when it starts.
+  // If `schedule` runs again before the check answers (a "Stay signed in" post
+  // succeeded meanwhile), the answer describes the session before that use, so
+  // the check drops it.
   var generation = 0;
 
   // `from` is when the server last recorded the session's use, at the latest.

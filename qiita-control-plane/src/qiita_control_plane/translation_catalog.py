@@ -11,11 +11,13 @@ than the reference text does, or names one fewer or more times (compared by name
 (`format_error`), or when it formats but renders a value another way
 (`conversion_change`). The format check fills each placeholder with a value of the
 kind the reference's conversion implies: `%(contact)s` translated as `%(contact)d`
-raises on text. Every change of conversion is reported but `d` to `i` or back and a
-number conversion to `s` (and, for a plural message's `num`, a change among `s`,
-`d` and `i`): `%(n)d` translated as `%(n)x` or `%(n)f`, or `%(name)s` as
-`%(name)r`, formats and is reported. A translation that fails to format renders the reference text
-instead (`pages.i18n`); one that drops a placeholder renders without its value.
+raises on text. Every change of conversion is reported except the allowed ones:
+`d` to `i` or back, a number conversion to `s` (which may render the number
+differently: `%(n).2f` as `%(n)s`), and, for a plural message's `num`, a change
+among `s`, `d` and `i`. `%(n)d` translated as `%(n)x` or `%(n)f`, or `%(name)s` as
+`%(name)r`, formats and is reported. A translation that fails to format renders the
+reference text instead (`pages.i18n`); one that drops a placeholder renders without
+its value.
 
 `extract_messages` runs the same extraction as `pybabel extract` (the method map in
 `babel.cfg`, the keywords below). To refresh the catalogs after changing a page's
@@ -165,11 +167,11 @@ _INTEGER_CONVERSIONS = frozenset("di")
 _PLURAL_COUNT_CONVERSIONS = frozenset("sdi")
 
 
-def _same_rendering(was: str, now: str, *, plural_count: bool) -> bool:
-    """Whether a placeholder the reference converts with `was` and a translation with
-    `now` count as rendering its value the same: the same conversion, `d` and `i`,
-    a number conversion to `s`, or, for a plural message's `num`, any change among
-    `s`, `d` and `i`."""
+def _allowed_conversion(was: str, now: str, *, plural_count: bool) -> bool:
+    """Whether a translation may convert with `now` a placeholder the reference
+    converts with `was`: the same conversion, `d` and `i`, a number conversion to `s`
+    (which may render the number differently), or, for a plural message's `num`, any
+    change among `s`, `d` and `i`."""
     return (
         was == now
         or {was, now} <= _INTEGER_CONVERSIONS
@@ -182,8 +184,8 @@ def conversion_change(
     reference: tuple[str, ...], strings: tuple[str, ...], *, plural: bool
 ) -> str | None:
     """The first placeholder of the translated forms `strings` whose conversion is
-    not one the reference text uses for it nor a change that renders the same
-    (`_same_rendering`: within `d` and `i`, a number conversion to `s`, and for a
+    not one the reference text uses for it nor an allowed change
+    (`_allowed_conversion`: within `d` and `i`, a number conversion to `s`, and for a
     plural message's `num` only among `s`, `d` and `i`), as "`%(name)d` translated
     as `%(name)x`"; None when there is none. Any other change is reported, `d` to
     `x`, `f` or `e` and `s` to `r` among them. A placeholder the reference uses with
@@ -199,7 +201,9 @@ def conversion_change(
             if not before:
                 continue
             plural_count = plural and name == _PLURAL_COUNT_VARIABLE
-            if any(_same_rendering(was, conversion, plural_count=plural_count) for was in before):
+            if any(
+                _allowed_conversion(was, conversion, plural_count=plural_count) for was in before
+            ):
                 continue
             label = f"%({name})" if name is not None else "%"
             was = "/".join(f"`{label}{c}`" for c in sorted(before))

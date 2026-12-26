@@ -32,6 +32,7 @@ from qiita_common.page_paths import (
     PAGE_LOGOUT,
     PAGE_SETTINGS,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+    PAGE_STAY_SIGNED_IN,
     PAGE_TERMS_ACCEPT,
 )
 
@@ -410,17 +411,70 @@ async def test_a_csrf_refused_post_and_a_404_page_fill_nothing(client, postgres_
     assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
 
 
+async def test_a_post_page_route_and_a_head_fill_nothing(client, postgres_pool, monkeypatch):
+    """Only a GET of a full page fills the profile: "Stay signed in" (a POST page
+    route, which a tab's idle script also posts) and a HEAD of a page send no
+    `fill_empty`. The GET after them does."""
+    patches = _record_patches(monkeypatch)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    # As the idle script posts it: the CSRF value in the header too.
+    stay = await client.post(
+        PAGE_STAY_SIGNED_IN,
+        data={CSRF_FORM_FIELD: session.csrf_value},
+        headers={CSRF_HEADER: session.csrf_value},
+    )
+    assert stay.status_code == 204, stay.text
+    head = await client.head(PAGE_HOME)
+    assert head.status_code == 405
+    assert patches == []
+    assert await _stamp(postgres_pool, session.principal_idx) is None
+    assert (await client.get(PAGE_HOME)).status_code == 200
+    assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
+
+
+async def test_a_failed_profile_read_renders_in_the_cookies_language(
+    client, postgres_pool, monkeypatch
+):
+    """An accepted session whose `GET /user/me` fails has no profile to say the fill
+    ran, so the page reads the preferences cookie (before `Accept-Language`) and
+    sends no fill."""
+    from qiita_control_plane.pages import session as session_module
+    from qiita_control_plane.pages.api_client import ApiAnswer
+
+    calls: list[str] = []
+
+    async def call(request, method, url, **kwargs):
+        calls.append(method)
+        return ApiAnswer(500, {"detail": "boom"})
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    session = await _session(client, postgres_pool)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    page = await client.get(PAGE_HOME, headers={"accept-language": "en"})
+    assert page.status_code == 200
+    assert '<html lang="es-MX"' in page.text
+    assert calls == ["GET"]
+
+
 @pytest.mark.parametrize(
     ("stamped", "expected"),
     [(True, "en-US"), (False, "es-MX")],
-    ids=["filled: browser", "not filled: cookie"],
+    ids=["fill ran: browser", "fill not run: cookie"],
 )
-async def test_match_my_browser_follows_the_browser_once_the_profile_was_filled(
+async def test_match_my_browser_follows_the_browser_once_the_fill_ran(
     client, postgres_pool, monkeypatch, stamped, expected
 ):
     """A signed-in user whose profile language is '' ("Match my browser") gets the
-    browser's language once the cookie has filled the profile, whatever an older
-    cookie says; before the fill (here it fails) the cookie still applies."""
+    browser's language once the once-only fill has run (stamped, whether or not it
+    filled anything), whatever an older cookie says; before the fill has run (here
+    it fails) the cookie still applies."""
     from qiita_control_plane.pages import session as session_module
     from qiita_control_plane.pages.api_client import ApiAnswer
 
@@ -520,6 +574,32 @@ async def test_a_stale_browser_sign_in_offers_sign_in_again_back_to_its_page(cli
     assert "within 60 seconds" in response.text
     assert f'href="{sign_in_location("/study")}"' in response.text
     assert "content-security-policy" in response.headers
+
+
+async def test_a_sign_in_problem_with_a_live_session_follows_the_sessions_language(
+    client, postgres_pool, jwks_harness
+):
+    """A sign-in that fails in a browser that still has a session (a stamped user who
+    chose "Match my browser") renders in the browser's language, as the session's
+    pages do, not in an older preferences cookie's."""
+    session = await _session(client, postgres_pool)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_language = '', ui_preferences_merged_at = now()"
+        " WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.headers["accept-language"] = "en"
+    response = await _handoff(
+        client,
+        jwks_harness,
+        _login_cookie(age_ms=5 * 60 * 1000),
+        subject=f"stale-with-session-{time.time_ns()}",
+        preferences="lang:es-MX",
+    )
+    assert response.status_code == 401
+    assert '<html lang="en-US"' in response.text
+    assert "<h1>The sign-in took too long</h1>" in response.text
 
 
 @pytest.mark.parametrize("case", ["forged", "future_dated", "missing_n", "mismatched_n"])

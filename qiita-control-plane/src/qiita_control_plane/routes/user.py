@@ -172,8 +172,9 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
     raise HTTPException(
         status_code=409,
         detail=(
-            f"{FILL_EMPTY_FIELD} applies once; the UI settings were filled at"
-            f" {row['ui_preferences_merged_at'].isoformat()} and nothing was changed"
+            f"{FILL_EMPTY_FIELD} applies once; the once-only fill of the UI settings"
+            f" already ran at {row['ui_preferences_merged_at'].isoformat()};"
+            " nothing was changed"
         ),
     )
 

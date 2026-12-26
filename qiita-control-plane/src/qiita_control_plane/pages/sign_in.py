@@ -8,8 +8,12 @@ page language, layout, Content-Security-Policy and headers.
   - The sign-in could not be completed: a login cookie that is forged, malformed
     or dated in the future, or a return address whose `n` is missing or not the
     cookie's. Nothing in it is trusted, so "Sign in again" carries no return page.
+
+A request that also carries a live browser session gets the page in that session's
+language and with its header, as an error page does (`errors.render_error_page`).
 """
 
+import logging
 from enum import StrEnum
 
 from markupsafe import Markup
@@ -19,6 +23,9 @@ from starlette.responses import HTMLResponse
 from .i18n import page_language, page_text, resolve_page_language
 from .locations import sign_in_location
 from .rendering import render_page
+from .session import cached_viewer, load_page_viewer
+
+_log = logging.getLogger(__name__)
 
 
 class SignInProblem(StrEnum):
@@ -54,7 +61,12 @@ async def render_sign_in_problem(
 ) -> HTMLResponse:
     """The page for `problem`, status 401. `return_path` is the page "Sign in again"
     returns to (already checked; None for none)."""
-    with page_language(resolve_page_language(request)):
+    try:
+        viewer = await load_page_viewer(request)
+    except Exception:
+        _log.exception("sign-in problem page: reading the session failed")
+        viewer = cached_viewer(request)
+    with page_language(resolve_page_language(request, viewer)):
         heading, explanation = _texts(problem, window_seconds)
         return await render_page(
             request,
@@ -63,6 +75,7 @@ async def render_sign_in_problem(
                 "heading": heading,
                 "explanation": explanation,
                 "sign_in_again_href": sign_in_location(return_path),
+                "requires_js": False,
             },
             status_code=401,
             issue_csrf_value=False,

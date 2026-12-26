@@ -1,8 +1,9 @@
 """The route class every page route uses.
 
 Before the handler runs it reads who the page is for (`session.load_page_viewer`),
-fills a signed-in user's empty profile settings from the preferences cookie once
-(`session.merge_preferences_once`), applies the route's access
+on a GET of a full page has the API fill a signed-in user's empty profile settings
+from the preferences cookie if that has not run yet (`session.merge_preferences_once`,
+`sends_profile_fill`), applies the route's access
 (`access.access_redirect`: sign-in or the terms prompt for a viewer the route does
 not serve), and sets the page language for the request (page routes are the only
 place it is set, with the error handlers). It turns an exception the handler does
@@ -29,6 +30,28 @@ from .session import load_page_viewer, merge_preferences_once
 
 _log = logging.getLogger(__name__)
 
+_FRAGMENT_ATTRIBUTE = "qiita_page_fragment"
+
+
+def page_fragment[E: Callable[..., object]](endpoint: E) -> E:
+    """Mark a page route's endpoint as answering a fragment, a part of a page that a
+    page's script fetches (a ticket's status), not a full page. Put it under the
+    route decorator. A fragment sends no profile fill (`sends_profile_fill`)."""
+    setattr(endpoint, _FRAGMENT_ATTRIBUTE, True)
+    return endpoint
+
+
+def sends_profile_fill(request: Request, *, fragment: bool) -> bool:
+    """Whether the page route sends the once-only fill of the profile's UI settings
+    (`session.merge_preferences_once`) before its handler: on a GET of a full page
+    only. The fill settles the language, color scheme and density of the page it
+    runs for, so it runs where that page is shown. A POST page route (sign-out, "Stay
+    signed in", which a tab's idle script also posts in the background), a HEAD and a
+    fragment show no page of their own: run there, the fill would happen on a request
+    whose result the user does not see (a background post from a tab left open since
+    before they accepted the terms, for one)."""
+    return request.method == "GET" and not fragment
+
 
 class PageRoute(APIRoute):
     # Set per router by `page_router`.
@@ -38,10 +61,13 @@ class PageRoute(APIRoute):
         handler = super().get_route_handler()
         route_path = self.path
         access = self.access
+        fragment = getattr(self.endpoint, _FRAGMENT_ATTRIBUTE, False)
 
         async def page_handler(request: Request) -> Response:
             try:
-                viewer = await merge_preferences_once(request, await load_page_viewer(request))
+                viewer = await load_page_viewer(request)
+                if sends_profile_fill(request, fragment=fragment):
+                    viewer = await merge_preferences_once(request, viewer)
             except Exception:
                 _log.exception("page %s %s: reading the session failed", request.method, route_path)
                 return await render_error_page(request, 500)
