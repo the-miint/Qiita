@@ -9,7 +9,8 @@ render reads the page language set for the request.
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import timedelta
 from functools import cache
@@ -33,7 +34,7 @@ from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
 from ..template_loading import build_template_environment, load_templates
-from .i18n import current_translations, install_page_gettext
+from .i18n import current_translations, install_page_gettext, page_language, resolve_page_language
 from .locations import sign_in_location, terms_prompt_location
 from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
 from .preferences import (
@@ -45,7 +46,9 @@ from .preferences import (
     with_csrf_value,
 )
 from .return_path import safe_return_path
-from .session import PageViewer, cached_viewer
+from .session import PageViewer, cached_viewer, load_page_viewer
+
+_log = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "pages"
 # Every page template's file name ends `.html`.
@@ -330,3 +333,36 @@ async def render_page(
     if preferences.csrf_value != stored.csrf_value:
         set_preferences_cookie(response, preferences)
     return response
+
+
+async def render_outside_page_route(
+    request: Request,
+    template: str,
+    build_context: Callable[[], Mapping[str, object]],
+    *,
+    status_code: int,
+    headers: Mapping[str, str] | None = None,
+) -> HTMLResponse:
+    """Render a page that no page route renders (`routing.PageRoute`): an error page
+    (`errors.render_error_page`) or a sign-in problem page (`sign_in`). It reads the
+    viewer itself (a failure is logged, and the viewer kept on the request, else
+    anonymous, is used), sets the page language from it, and calls `build_context`
+    inside that language, so the text it builds is translated. The page shows
+    without JavaScript (`requires_js` False) and issues no CSRF value
+    (`render_page`'s `issue_csrf_value`)."""
+    try:
+        viewer = await load_page_viewer(request)
+    except Exception:
+        _log.exception(
+            "page outside a page route, %s: reading the session failed", request.url.path
+        )
+        viewer = cached_viewer(request)
+    with page_language(resolve_page_language(request, viewer)):
+        return await render_page(
+            request,
+            template,
+            {**build_context(), "requires_js": False},
+            status_code=status_code,
+            headers=headers,
+            issue_csrf_value=False,
+        )

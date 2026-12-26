@@ -5,7 +5,6 @@ method, fails validation, refuses a form, or fails.
 `is_page_path` decides which side a request is on.
 """
 
-import logging
 from collections.abc import Awaitable, Callable, Mapping
 
 from fastapi.exception_handlers import (
@@ -19,12 +18,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
 from ..deps import get_settings
-from .i18n import page_language, page_text, resolve_page_language
+from .i18n import page_text
 from .paths import is_page_path
-from .rendering import render_page
-from .session import cached_viewer, load_page_viewer
-
-_log = logging.getLogger(__name__)
+from .rendering import render_outside_page_route
 
 ERROR_TEMPLATE = "error.html"
 
@@ -85,28 +81,17 @@ async def render_error_page(
     request: Request, status_code: int, *, headers: Mapping[str, str] | None = None
 ) -> HTMLResponse:
     """An error page in the request's page language, with the pages' layout and,
-    for a browser session, its header. It shows without JavaScript too."""
-    try:
-        viewer = await load_page_viewer(request)
-    except Exception:
-        _log.exception("error page for %s: reading the session failed", request.url.path)
-        viewer = cached_viewer(request)
-    with page_language(resolve_page_language(request, viewer)):
+    for a browser session, its header (`rendering.render_outside_page_route`)."""
+
+    def context() -> dict[str, object]:
         heading, explanation = _error_text(
             status_code, get_settings(request).require_contact_email()
         )
-        return await render_page(
-            request,
-            ERROR_TEMPLATE,
-            {
-                "heading": heading,
-                "explanation": explanation,
-                "requires_js": False,
-            },
-            status_code=status_code,
-            headers=headers,
-            issue_csrf_value=False,
-        )
+        return {"heading": heading, "explanation": explanation}
+
+    return await render_outside_page_route(
+        request, ERROR_TEMPLATE, context, status_code=status_code, headers=headers
+    )
 
 
 async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> Response:

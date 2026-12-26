@@ -56,7 +56,7 @@ from .preferences import (
 from .rendering import language_flag, language_name, render_page
 from .return_path import safe_return_path
 from .routing import page_router
-from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer
+from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer, merge_preferences_once
 
 router = page_router(PageAccess.PUBLIC)
 
@@ -138,9 +138,15 @@ def _profile_update(form: FormData) -> dict[str, object]:
 async def _save(request: Request, response: Response, form: FormData) -> Response:
     """Keep the form's choices: in the profile for a signed-in user, else in the
     preferences cookie. Answers `response`, or the Settings page with the API's
-    reason when the profile write fails."""
+    reason when the profile write fails.
+
+    A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
+    gets it first, so the form's choices are written after it and stand, and the
+    page the redirect opens sends no fill (`routing.sends_profile_fill`). A failed
+    fill is logged there and the save goes ahead."""
     viewer = cached_viewer(request)
     if viewer.signed_in:
+        viewer = await merge_preferences_once(request, viewer)
         answer = await call_api(
             request, "PATCH", URL_USER_ME, token=viewer.api_token, json=_profile_update(form)
         )

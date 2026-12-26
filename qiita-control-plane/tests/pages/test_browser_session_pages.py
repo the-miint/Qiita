@@ -862,8 +862,9 @@ def _patches(api_stub) -> list[object]:
     "path", [PAGE_LOGOUT, PAGE_STAY_SIGNED_IN, PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS]
 )
 async def test_a_post_page_route_sends_no_fill(main_app, as_viewer, api_stub, path):
-    """A POST page route renders no page of its own, so it sends no `fill_empty`,
-    though its CSRF check passes and its page route runs."""
+    """A POST page route that does not write the profile (sign-out, "Stay signed
+    in", sign-out of all browsers) sends no `fill_empty`, though its CSRF check
+    passes and its page route runs."""
     as_viewer(stub_session(profile=_unfilled_profile()))
     async with client_for(main_app) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
@@ -872,6 +873,69 @@ async def test_a_post_page_route_sends_no_fill(main_app, as_viewer, api_stub, pa
         )
         assert response.status_code < 400, response.text
     assert _patches(api_stub) == []
+
+
+_SETTINGS_FORM = {FIELD_LANGUAGE: "", FIELD_COLOR_SCHEME: "", FIELD_DENSITY: ""}
+_SETTINGS_FORM_PATCH = {"ui_language": "", "ui_color_scheme": "", "ui_density": ""}
+_LANGUAGE_SWITCH = {FIELD_LANGUAGE: "es-MX", FIELD_RETURN_TO: PAGE_HOME}
+
+
+@pytest.mark.parametrize(
+    ("form", "save"),
+    [(_SETTINGS_FORM, _SETTINGS_FORM_PATCH), (_LANGUAGE_SWITCH, {"ui_language": "es-MX"})],
+    ids=["settings-form", "language-switch"],
+)
+async def test_a_signed_in_save_before_the_fill_sends_the_fill_first(
+    main_app, as_viewer, api_stub, form, save
+):
+    """A signed-in user whose fill has not run saves Settings (or switches the
+    language in the header): the fill goes first and the user's own `PATCH` after
+    it, so their choices are the ones stored."""
+    as_viewer(stub_session(profile=_unfilled_profile()))
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    )
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.post(
+            PAGE_SETTINGS, data={CSRF_FORM_FIELD: SESSION_CSRF, **form}, follow_redirects=False
+        )
+    assert response.status_code == 303, response.text
+    assert _patches(api_stub) == [{"fill_empty": True, "ui_language": "es-MX"}, save]
+
+
+async def test_a_signed_in_save_after_the_fill_sends_only_the_save(main_app, as_viewer, api_stub):
+    as_viewer(stub_session())
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, **_SETTINGS_FORM},
+            follow_redirects=False,
+        )
+    assert response.status_code == 303, response.text
+    assert _patches(api_stub) == [_SETTINGS_FORM_PATCH]
+
+
+async def test_a_failed_fill_before_a_save_is_logged_and_the_save_goes_ahead(
+    main_app, as_viewer, api_stub, monkeypatch, caplog
+):
+    async def failing(request, method, url, **kwargs):
+        return ApiAnswer(500, {"detail": "boom"})
+
+    monkeypatch.setattr(session_module, "call_api", failing)
+    as_viewer(stub_session(profile=_unfilled_profile()))
+    caplog.set_level(logging.WARNING, logger=session_module.__name__)
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, **_SETTINGS_FORM},
+            follow_redirects=False,
+        )
+    assert response.status_code == 303, response.text
+    assert _patches(api_stub) == [_SETTINGS_FORM_PATCH]
+    assert "preferences merge into the profile failed: 500" in caplog.text
 
 
 async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
@@ -890,6 +954,11 @@ async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
     async def fragment():
         return PlainTextResponse("fragment")
 
+    @page_fragment
+    @page_app.pages.get("/probe-fragment-above")
+    async def fragment_above():
+        return PlainTextResponse("fragment")
+
     as_viewer(stub_session(profile=_unfilled_profile()))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
         200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
@@ -898,6 +967,7 @@ async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
         assert (await client.head("/probe-full")).status_code == 200
         assert (await client.get("/probe-fragment")).text == "fragment"
+        assert (await client.get("/probe-fragment-above")).text == "fragment"
         assert _patches(api_stub) == []
         assert (await client.get("/probe-full")).text == "full"
     assert _patches(api_stub) == [{"fill_empty": True, "ui_language": "es-MX"}]
@@ -915,7 +985,8 @@ def test_only_a_get_of_a_full_page_sends_the_fill():
 
 async def test_a_sign_in_problem_page_uses_the_live_sessions_language(page_app, as_viewer):
     """A stamped user whose profile language is '' sees the sign-in problem page in
-    the browser's language, not an older preferences cookie's."""
+    the browser's language, not an older preferences cookie's. The page shows
+    without JavaScript, although the session's pages need it."""
 
     @page_app.api.get("/probe-sign-in-problem")
     async def problem(request: Request):
@@ -931,6 +1002,7 @@ async def test_a_sign_in_problem_page_uses_the_live_sessions_language(page_app, 
         )
     assert response.status_code == 401
     assert '<html lang="en-US"' in response.text
+    assert "data-requires-js" not in response.text
 
 
 async def test_an_accepted_session_without_a_profile_renders_in_the_cookies_language(

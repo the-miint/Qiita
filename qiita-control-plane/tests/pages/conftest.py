@@ -111,8 +111,8 @@ def stub_session(
             "ui_show_cli_commands": False,
         }
     if profile is not None:
-        # A profile the preferences cookie has already filled, unless the test
-        # gives the stamp (None: not yet filled).
+        # A profile whose once-only fill has run (the stamp set), unless the test
+        # gives the stamp itself (None: the fill has not run).
         profile = {MERGE_STAMP_FIELD: "2026-12-01T00:00:00+00:00", **profile}
     return PageViewer(
         session=session, profile=profile if state is TermsAcceptanceState.ACCEPTED else None

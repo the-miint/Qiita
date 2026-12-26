@@ -35,8 +35,10 @@ _FRAGMENT_ATTRIBUTE = "qiita_page_fragment"
 
 def page_fragment[E: Callable[..., object]](endpoint: E) -> E:
     """Mark a page route's endpoint as answering a fragment, a part of a page that a
-    page's script fetches (a ticket's status), not a full page. Put it under the
-    route decorator. A fragment sends no profile fill (`sends_profile_fill`)."""
+    page's script fetches (a ticket's status), not a full page. It may sit on either
+    side of the route decorator: a page router is included into the app
+    (`include_router`), which builds each route from the endpoint after its
+    decorators have run. A fragment sends no profile fill (`sends_profile_fill`)."""
     setattr(endpoint, _FRAGMENT_ATTRIBUTE, True)
     return endpoint
 
@@ -45,11 +47,12 @@ def sends_profile_fill(request: Request, *, fragment: bool) -> bool:
     """Whether the page route sends the once-only fill of the profile's UI settings
     (`session.merge_preferences_once`) before its handler: on a GET of a full page
     only. The fill settles the language, color scheme and density of the page it
-    runs for, so it runs where that page is shown. A POST page route (sign-out, "Stay
-    signed in", which a tab's idle script also posts in the background), a HEAD and a
-    fragment show no page of their own: run there, the fill would happen on a request
-    whose result the user does not see (a background post from a tab left open since
-    before they accepted the terms, for one)."""
+    runs for, so it runs where that page is shown, and not on a request whose result
+    the user does not see: a HEAD, a fragment, or a POST page route ("Stay signed
+    in", which a tab's idle script also posts in the background from a tab left open
+    since before they accepted the terms). The one POST page route that writes the
+    profile, the Settings save, sends the fill itself before its write
+    (`settings._save`), so the user's choices are written after it."""
     return request.method == "GET" and not fragment
 
 

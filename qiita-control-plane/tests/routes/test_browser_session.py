@@ -411,10 +411,11 @@ async def test_a_csrf_refused_post_and_a_404_page_fill_nothing(client, postgres_
     assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
 
 
-async def test_a_post_page_route_and_a_head_fill_nothing(client, postgres_pool, monkeypatch):
-    """Only a GET of a full page fills the profile: "Stay signed in" (a POST page
-    route, which a tab's idle script also posts) and a HEAD of a page send no
-    `fill_empty`. The GET after them does."""
+async def test_stay_signed_in_fills_nothing(client, postgres_pool, monkeypatch):
+    """ "Stay signed in" (a POST page route, which a tab's idle script also posts)
+    sends no `fill_empty`. The GET of a page after it does. (A HEAD of a page is
+    refused by the router before any page route runs; the pure-unit tests cover a
+    route that answers HEAD.)"""
     patches = _record_patches(monkeypatch)
     session = await _session(client, postgres_pool)
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
@@ -426,8 +427,6 @@ async def test_a_post_page_route_and_a_head_fill_nothing(client, postgres_pool, 
         headers={CSRF_HEADER: session.csrf_value},
     )
     assert stay.status_code == 204, stay.text
-    head = await client.head(PAGE_HOME)
-    assert head.status_code == 405
     assert patches == []
     assert await _stamp(postgres_pool, session.principal_idx) is None
     assert (await client.get(PAGE_HOME)).status_code == 200
@@ -581,7 +580,8 @@ async def test_a_sign_in_problem_with_a_live_session_follows_the_sessions_langua
 ):
     """A sign-in that fails in a browser that still has a session (a stamped user who
     chose "Match my browser") renders in the browser's language, as the session's
-    pages do, not in an older preferences cookie's."""
+    pages do, not in an older preferences cookie's. The page shows without
+    JavaScript, although the session's pages need it."""
     session = await _session(client, postgres_pool)
     await postgres_pool.execute(
         "UPDATE qiita.user SET ui_language = '', ui_preferences_merged_at = now()"
@@ -600,6 +600,7 @@ async def test_a_sign_in_problem_with_a_live_session_follows_the_sessions_langua
     assert response.status_code == 401
     assert '<html lang="en-US"' in response.text
     assert "<h1>The sign-in took too long</h1>" in response.text
+    assert "data-requires-js" not in response.text
 
 
 @pytest.mark.parametrize("case", ["forged", "future_dated", "missing_n", "mismatched_n"])
@@ -1062,6 +1063,49 @@ async def test_a_signed_in_settings_save_writes_the_profile(client, postgres_poo
         session.principal_idx,
     )
     assert dict(profile) == {"ui_language": "", "ui_density": "compact"}
+
+
+async def test_a_settings_save_before_the_fill_keeps_the_users_choice(client, postgres_pool):
+    """An accepted user whose fill has not run saves "Match my browser" with an
+    older preferences cookie: the save sends the fill first, so '' is stored and the
+    stamp set, and the page the redirect opens fills nothing over it."""
+    session = await _session(client, postgres_pool)
+    assert await _stamp(postgres_pool, session.principal_idx) is None
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    stamp = await _stamp(postgres_pool, session.principal_idx)
+    assert stamp is not None
+    assert (await client.get(saved.headers["location"])).status_code == 200
+    assert (await _profile(postgres_pool, session.principal_idx))["ui_language"] == ""
+    assert await _stamp(postgres_pool, session.principal_idx) == stamp
+
+
+async def test_a_settings_save_after_the_fill_sends_no_fill(client, postgres_pool, monkeypatch):
+    patches = _record_patches(monkeypatch)
+    session = await _session(client, postgres_pool)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    stamp = await _stamp(postgres_pool, session.principal_idx)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    assert (await client.get(saved.headers["location"])).status_code == 200
+    assert patches == []
+    assert (await _profile(postgres_pool, session.principal_idx))["ui_language"] == ""
+    assert await _stamp(postgres_pool, session.principal_idx) == stamp
 
 
 # ---------------------------------------------------------------------------

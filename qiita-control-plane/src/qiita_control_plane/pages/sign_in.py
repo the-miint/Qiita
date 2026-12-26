@@ -10,22 +10,18 @@ page language, layout, Content-Security-Policy and headers.
     cookie's. Nothing in it is trusted, so "Sign in again" carries no return page.
 
 A request that also carries a live browser session gets the page in that session's
-language and with its header, as an error page does (`errors.render_error_page`).
+language and with its header (`rendering.render_outside_page_route`).
 """
 
-import logging
 from enum import StrEnum
 
 from markupsafe import Markup
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
-from .i18n import page_language, page_text, resolve_page_language
+from .i18n import page_text
 from .locations import sign_in_location
-from .rendering import render_page
-from .session import cached_viewer, load_page_viewer
-
-_log = logging.getLogger(__name__)
+from .rendering import render_outside_page_route
 
 
 class SignInProblem(StrEnum):
@@ -61,22 +57,15 @@ async def render_sign_in_problem(
 ) -> HTMLResponse:
     """The page for `problem`, status 401. `return_path` is the page "Sign in again"
     returns to (already checked; None for none)."""
-    try:
-        viewer = await load_page_viewer(request)
-    except Exception:
-        _log.exception("sign-in problem page: reading the session failed")
-        viewer = cached_viewer(request)
-    with page_language(resolve_page_language(request, viewer)):
+
+    def context() -> dict[str, object]:
         heading, explanation = _texts(problem, window_seconds)
-        return await render_page(
-            request,
-            "sign_in_problem.html",
-            {
-                "heading": heading,
-                "explanation": explanation,
-                "sign_in_again_href": sign_in_location(return_path),
-                "requires_js": False,
-            },
-            status_code=401,
-            issue_csrf_value=False,
-        )
+        return {
+            "heading": heading,
+            "explanation": explanation,
+            "sign_in_again_href": sign_in_location(return_path),
+        }
+
+    return await render_outside_page_route(
+        request, "sign_in_problem.html", context, status_code=401
+    )
