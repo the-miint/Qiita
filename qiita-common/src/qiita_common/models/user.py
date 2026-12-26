@@ -71,6 +71,10 @@ def _omitted() -> Any:
     return Field(default=None, json_schema_extra=_drop_default)
 
 
+# The `UserUpdate` flag that asks for the once-only fill of the UI settings, as the
+# route, this model and the web pages name it.
+FILL_EMPTY_FIELD = "fill_empty"
+
 # The fields `UserUpdate.fill_empty` may come with: the Settings a visitor can choose
 # before signing in.
 UI_FILL_FIELDS = frozenset({"ui_language", "ui_color_scheme", "ui_density"})
@@ -109,7 +113,7 @@ class UserUpdate(BaseModel):
         "ui_color_scheme",
         "ui_density",
         "ui_show_cli_commands",
-        "fill_empty",
+        FILL_EMPTY_FIELD,
         mode="before",
     )
     @classmethod
@@ -124,10 +128,11 @@ class UserUpdate(BaseModel):
     @model_validator(mode="after")
     def _fill_empty_takes_only_ui_fields(self) -> UserUpdate:
         if self.fill_empty:
-            others = self.model_fields_set - {"fill_empty"} - UI_FILL_FIELDS
+            others = self.model_fields_set - {FILL_EMPTY_FIELD} - UI_FILL_FIELDS
             if others:
                 raise ValueError(
-                    f"fill_empty takes only {sorted(UI_FILL_FIELDS)}; also got {sorted(others)}"
+                    f"{FILL_EMPTY_FIELD} takes only {sorted(UI_FILL_FIELDS)};"
+                    f" also got {sorted(others)}"
                 )
         return self
 
@@ -148,8 +153,9 @@ class UserResponse(BaseModel):
     ui_color_scheme: UiColorScheme
     ui_density: UiDensity
     ui_show_cli_commands: bool
-    # When the Settings chosen before sign-in filled the empty UI settings
-    # (`UserUpdate.fill_empty`); None until then.
+    # When the once-only fill of the UI settings from the Settings chosen before
+    # sign-in ran (`UserUpdate.fill_empty`), set even when it filled nothing; None
+    # until then.
     ui_preferences_merged_at: AwareDatetime | None
     created_at: AwareDatetime
     updated_at: AwareDatetime

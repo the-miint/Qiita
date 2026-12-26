@@ -25,8 +25,10 @@ class TranslationPlaceholderMismatch(BaseModel):
     `format_error` is what formatting the translation the way the web pages do raised
     (a `%` that is neither `%%` nor a complete conversion, such as "el 100% de", or a
     number conversion where the pages pass text), or None. `conversion_change` names
-    the first placeholder whose translation formats but renders its value another
-    way (`%(name)s` translated as `%(name)r`), or None."""
+    the first placeholder whose translation changes its conversion other than `d`
+    to `i` or back or a number conversion to `s` (for a plural message's `num`, any
+    change among `s`, `d` and `i` is allowed too), such as `%(name)s` translated as
+    `%(name)r` or `%(n)d` as `%(n)x`, or None."""
 
     message: TranslationMessage
     reference_placeholders: list[str]

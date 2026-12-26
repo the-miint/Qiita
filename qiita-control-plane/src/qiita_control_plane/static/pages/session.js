@@ -24,10 +24,14 @@
   // Once the page shows the session as ended it stays so: an answer that arrives
   // later (an in-flight check, a "Stay signed in" post) changes nothing.
   var ended = false;
+  // Bumped by each schedule: a session check started before it answers about a
+  // use the server has since recorded ("Stay signed in"), so its answer is dropped.
+  var generation = 0;
 
   // `from` is when the server last recorded the session's use, at the latest.
   function schedule(from) {
     if (ended) return;
+    generation += 1;
     expireAt = from - slack + limit;
     warnAt = expireAt - lead;
     warning.hidden = true;
@@ -63,18 +67,25 @@
   // ended when whoami answers 401, or 200 for a caller that is not a signed-in
   // human (the cookie no longer counts); any other answer (a restart's 502, a
   // 429) or none keeps the warning, and the check repeats after `slack`. One
-  // check runs at a time.
+  // check runs at a time; its answer counts only if nothing was scheduled since
+  // it started (`generation`).
   function checkSession() {
     if (checking || ended) return;
     checking = true;
+    var started = generation;
+    function current() {
+      return started === generation;
+    }
     var headers = {};
     headers[csrfHeader] = csrfValue();
     headers[refreshHeader] = "1";
     fetch(whoamiUrl, { headers: headers, credentials: "same-origin" })
       .then(function (response) {
+        if (!current()) return;
         if (response.status === 401) return showExpired();
         if (response.status !== 200) return checkAgainLater();
         return response.json().then(function (body) {
+          if (!current()) return;
           if (body && body.kind === "human") {
             checkAgainLater();
           } else {
@@ -82,7 +93,9 @@
           }
         });
       })
-      .catch(checkAgainLater)
+      .catch(function () {
+        if (current()) checkAgainLater();
+      })
       .then(function () {
         checking = false;
       });

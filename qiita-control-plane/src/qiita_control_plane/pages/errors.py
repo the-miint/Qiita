@@ -91,7 +91,7 @@ async def render_error_page(
     except Exception:
         _log.exception("error page for %s: reading the session failed", request.url.path)
         viewer = cached_viewer(request)
-    with page_language(resolve_page_language(request, viewer.profile)):
+    with page_language(resolve_page_language(request, viewer)):
         heading, explanation = _error_text(
             status_code, get_settings(request).require_contact_email()
         )

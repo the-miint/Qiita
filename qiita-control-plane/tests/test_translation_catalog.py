@@ -293,6 +293,45 @@ def test_the_count_of_a_singular_message_named_num_is_not_exempt():
     assert conversion_change(("%(num)s",), ("%(num)d",), plural=False) is not None
 
 
+@pytest.mark.parametrize(
+    ("reference", "translated", "plural", "change"),
+    [
+        ("%(n)d", "%(n)x", False, "`%(n)d` translated as `%(n)x`"),
+        ("%(n)d", "%(n)f", False, "`%(n)d` translated as `%(n)f`"),
+        ("%(n)d", "%(n)e", False, "`%(n)d` translated as `%(n)e`"),
+        ("%(n)f", "%(n)d", False, "`%(n)f` translated as `%(n)d`"),
+        ("%(n)r", "%(n)s", False, "`%(n)r` translated as `%(n)s`"),
+        ("%(n)c", "%(n)s", False, "`%(n)c` translated as `%(n)s`"),
+        # A plural message's `num` may change only among `s`, `d` and `i`.
+        ("%(num)d studies", "%(num)x estudios", True, "`%(num)d` translated as `%(num)x`"),
+        ("%(num)s studies", "%(num)f estudios", True, "`%(num)s` translated as `%(num)f`"),
+        ("%(num)x studies", "%(num)d estudios", True, "`%(num)x` translated as `%(num)d`"),
+    ],
+)
+def test_any_other_change_of_conversion_is_reported(reference, translated, plural, change):
+    """Only `d`/`i`, a number conversion to `s`, and a plural `num` among `s`, `d`
+    and `i` count as rendering the same; a number shown in hex, as a float or in
+    exponent form does not."""
+    assert conversion_change((reference,), (translated,), plural=plural) == change
+
+
+@pytest.mark.parametrize(
+    ("reference", "translated"),
+    [
+        ("%(n)i", "%(n)d"),
+        ("%(n)x", "%(n)s"),
+        ("%(n).1f", "%(n)s"),
+    ],
+)
+def test_the_allowed_changes_are_not_reported(reference, translated):
+    assert conversion_change((reference,), (translated,), plural=False) is None
+
+
+def test_a_plural_num_changed_among_s_d_and_i_is_not_reported():
+    for was, now in (("s", "d"), ("s", "i"), ("d", "s"), ("i", "s"), ("d", "i")):
+        assert conversion_change((f"%(num){was}",), (f"%(num){now}",), plural=True) is None
+
+
 def test_a_renamed_placeholder_is_a_mismatch_whatever_its_conversion(tmp_path):
     (mismatch,) = _single_mismatch(tmp_path, "%(n)d samples", "%(count)d muestras")
     assert (mismatch.reference_placeholders, mismatch.placeholders) == (

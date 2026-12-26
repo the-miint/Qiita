@@ -34,11 +34,21 @@ def build_template_environment(
     )
 
 
+def is_template_name(name: str, extensions: Collection[str]) -> bool:
+    """Whether a file under the templates directory is a template: its name ends in
+    one of `extensions` (without the dot) and its last path segment does not start
+    with a dot. An editor's swap file and a `.DS_Store` end otherwise; macOS writes
+    a file's resource fork beside it on a non-HFS volume and into a tar archive as
+    `._<name>`, which keeps the extension but is not text, and an editor's lock file
+    is `.#<name>`."""
+    last = name.rsplit("/", 1)[-1]
+    return not last.startswith(".") and "." in last and last.rsplit(".", 1)[1] in extensions
+
+
 def load_templates(environment: Environment, *, extensions: Collection[str]) -> list[str]:
-    """Load and compile every template whose file name ends in one of `extensions`
-    (without the dot), and return their names. Any other file in the directory (an
-    editor's swap file, a `.DS_Store`) is not read. No template at all is an error."""
-    names = environment.list_templates(extensions=extensions)
+    """Load and compile every template (`is_template_name`) and return their names.
+    No other file in the directory is read. No template at all is an error."""
+    names = environment.list_templates(filter_func=lambda name: is_template_name(name, extensions))
     if not names:
         raise RuntimeError(f"no templates ending in {sorted(extensions)} in {environment.loader!r}")
     for name in names:

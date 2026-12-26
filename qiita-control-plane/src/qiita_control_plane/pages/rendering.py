@@ -194,18 +194,21 @@ def request_page_path(request: Request) -> str:
 
 def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
     """The look a page renders with: a signed-in user's profile setting where it has
-    one, else the preferences cookie's."""
+    one, else the preferences cookie's, unless the profile alone applies
+    (`session.PageViewer.profile_only`): then an unset setting stays unset (the
+    device's color scheme, the default density)."""
     profile = viewer.profile
     if profile is None:
         return stored
+    fallback = Preferences() if viewer.profile_only else stored
     color_scheme = parse_color_scheme(profile.get("ui_color_scheme"))
     density = parse_density(profile.get("ui_density"))
     return Preferences(
-        language=stored.language,
+        language=fallback.language,
         color_scheme=(
-            color_scheme if color_scheme is not UiColorScheme.UNSET else stored.color_scheme
+            color_scheme if color_scheme is not UiColorScheme.UNSET else fallback.color_scheme
         ),
-        density=density if density is not UiDensity.UNSET else stored.density,
+        density=density if density is not UiDensity.UNSET else fallback.density,
         csrf_value=stored.csrf_value,
     )
 

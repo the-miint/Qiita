@@ -11,9 +11,10 @@ than the reference text does, or names one fewer or more times (compared by name
 (`format_error`), or when it formats but renders a value another way
 (`conversion_change`). The format check fills each placeholder with a value of the
 kind the reference's conversion implies: `%(contact)s` translated as `%(contact)d`
-raises on text. `%(n)d` translated as `%(n)i` or `%(n)s` formats and renders the
-same, and is not reported; `%(name)s` translated as `%(name)r` formats and renders
-with quotes, and is. A translation that fails to format renders the reference text
+raises on text. Every change of conversion is reported but `d` to `i` or back and a
+number conversion to `s` (and, for a plural message's `num`, a change among `s`,
+`d` and `i`): `%(n)d` translated as `%(n)x` or `%(n)f`, or `%(name)s` as
+`%(name)r`, formats and is reported. A translation that fails to format renders the reference text
 instead (`pages.i18n`); one that drops a placeholder renders without its value.
 
 `extract_messages` runs the same extraction as `pybabel extract` (the method map in
@@ -154,22 +155,40 @@ def _message_placeholders[K](
 # The conversions that format any value (`str()`, `repr()`, `ascii()`); every other
 # one needs a number.
 _TEXT_CONVERSIONS = frozenset("sra")
-# The conversions that render a value other than as its text or its number: quoted
-# (`repr()`, `ascii()`) or as the character with that code point.
-_ALTERED_CONVERSIONS = frozenset("rac")
+# The conversions that render a number as a number (`%c` renders the character with
+# that code point).
+_NUMBER_CONVERSIONS = frozenset("diouxXeEfFgG")
+# Two spellings of the same decimal integer.
+_INTEGER_CONVERSIONS = frozenset("di")
+# The conversions a plural message's `num`, always an integer, may change among:
+# each renders it as the same decimal.
+_PLURAL_COUNT_CONVERSIONS = frozenset("sdi")
+
+
+def _same_rendering(was: str, now: str, *, plural_count: bool) -> bool:
+    """Whether a placeholder the reference converts with `was` and a translation with
+    `now` count as rendering its value the same: the same conversion, `d` and `i`,
+    a number conversion to `s`, or, for a plural message's `num`, any change among
+    `s`, `d` and `i`."""
+    return (
+        was == now
+        or {was, now} <= _INTEGER_CONVERSIONS
+        or (was in _NUMBER_CONVERSIONS and now == "s")
+        or (plural_count and {was, now} <= _PLURAL_COUNT_CONVERSIONS)
+    )
 
 
 def conversion_change(
     reference: tuple[str, ...], strings: tuple[str, ...], *, plural: bool
 ) -> str | None:
-    """The first placeholder of the translated forms `strings` whose conversion
-    renders its value differently from the reference text's, as "`%(name)s` translated
-    as `%(name)r`"; None when there is none. A change is one to `r`, `a` or `c` where
-    the reference uses none of them for that placeholder, or a number conversion where
-    the reference formats it only as text. A change within a class (`d` to `i`, a
-    number to `s`) renders the same and is not one; nor is a number conversion of a
-    plural message's `num`, which is always a number. Unnamed placeholders are compared
-    as one group."""
+    """The first placeholder of the translated forms `strings` whose conversion is
+    not one the reference text uses for it nor a change that renders the same
+    (`_same_rendering`: within `d` and `i`, a number conversion to `s`, and for a
+    plural message's `num` only among `s`, `d` and `i`), as "`%(name)d` translated
+    as `%(name)x`"; None when there is none. Any other change is reported, `d` to
+    `x`, `f` or `e` and `s` to `r` among them. A placeholder the reference uses with
+    several conversions is compared with each, and is not reported when one of them
+    allows the change. Unnamed placeholders are compared as one group."""
     used: dict[str | None, set[str]] = {}
     for text in reference:
         for name, conversion in _conversions(text):
@@ -177,18 +196,14 @@ def conversion_change(
     for text in strings:
         for name, conversion in _conversions(text):
             before = used.get(name)
-            if not before or conversion in before:
+            if not before:
                 continue
-            to_altered = conversion in _ALTERED_CONVERSIONS
-            text_to_number = (
-                conversion not in _TEXT_CONVERSIONS
-                and before <= _TEXT_CONVERSIONS
-                and not (plural and name == _PLURAL_COUNT_VARIABLE)
-            )
-            if to_altered or text_to_number:
-                label = f"%({name})" if name is not None else "%"
-                was = "/".join(f"`{label}{c}`" for c in sorted(before))
-                return f"{was} translated as `{label}{conversion}`"
+            plural_count = plural and name == _PLURAL_COUNT_VARIABLE
+            if any(_same_rendering(was, conversion, plural_count=plural_count) for was in before):
+                continue
+            label = f"%({name})" if name is not None else "%"
+            was = "/".join(f"`{label}{c}`" for c in sorted(before))
+            return f"{was} translated as `{label}{conversion}`"
     return None
 
 

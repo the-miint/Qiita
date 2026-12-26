@@ -7,13 +7,13 @@ import pytest
 from jinja2 import TemplateSyntaxError
 
 from qiita_control_plane.notify.render import (
+    _BUNDLE_PARTS,
     _TEMPLATES_DIR,
     EMAIL_BUNDLES,
     EMAIL_ENVIRONMENT,
     EMAIL_TEMPLATE_EXTENSION,
     MAX_DETAIL_ROWS,
     build_email_environment,
-    email_bundles,
     load_email_templates,
     render_work_ticket_digest,
     template_sha,
@@ -433,10 +433,13 @@ def test_an_empty_template_directory_fails_the_load(tmp_path):
 
 
 def test_a_file_that_is_not_a_template_does_not_stop_the_load(tmp_path):
-    """A `.DS_Store` or an editor's swap file beside the templates is not read."""
+    """A `.DS_Store`, an editor's swap or lock file, or a macOS resource fork
+    (`._<name>`, which keeps the extension) beside the templates is not read."""
     (tmp_path / "digest.txt.j2").write_text("fine")
     (tmp_path / ".DS_Store").write_bytes(b"\x00\x05\x16\x07\x00\x02\xff")
     (tmp_path / ".digest.txt.j2.swp").write_bytes(b"\xff\xfe")
+    (tmp_path / "._digest.txt.j2").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
+    (tmp_path / ".#digest.txt.j2").write_bytes(b"\xff\xfe")
     assert _load(build_email_environment(tmp_path)) == ["digest.txt.j2"]
 
 
@@ -444,9 +447,9 @@ def test_email_bundles_match_the_template_files():
     """Every bundle `render_email` renders has its files, and every file belongs to
     a bundle it renders."""
     names = sorted(p.name for p in _TEMPLATES_DIR.glob(f"*.{EMAIL_TEMPLATE_EXTENSION}"))
-    assert email_bundles(names) == sorted(EMAIL_BUNDLES)
+    assert sorted({name.split(".", 1)[0] for name in names}) == sorted(EMAIL_BUNDLES)
     assert names == sorted(
         f"{bundle}.{part}.{EMAIL_TEMPLATE_EXTENSION}"
         for bundle in EMAIL_BUNDLES
-        for part in ("subject", "html", "txt")
+        for part in _BUNDLE_PARTS
     )

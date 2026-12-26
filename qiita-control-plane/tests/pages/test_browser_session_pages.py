@@ -62,6 +62,7 @@ from qiita_control_plane.pages.preferences import (
 )
 from qiita_control_plane.pages.rendering import (
     IDLE_WARNING_LEAD,
+    SCHEME_MATCH_DEVICE,
     SESSION_PAGE_CACHE_CONTROL,
     STATIC_DIR,
 )
@@ -788,18 +789,76 @@ async def test_the_merge_without_a_cookie_still_sends_fill_empty(monkeypatch):
     assert calls == [{"fill_empty": True}]
 
 
-@pytest.mark.parametrize("outcome", ["raises", "500", "409"])
+@pytest.mark.parametrize("outcome", ["raises", "500", "409 then the re-read fails"])
 async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, outcome):
-    async def call(*_a, **_k):
+    async def call(_request, method, *_a, **_k):
         if outcome == "raises":
             raise RuntimeError("boom")
-        return ApiAnswer(int(outcome), {"detail": "no"})
+        if method == "PATCH" and outcome.startswith("409"):
+            return ApiAnswer(409, {"detail": "already filled"})
+        return ApiAnswer(500, {"detail": "no"})
 
     monkeypatch.setattr(session_module, "call_api", call)
     with caplog.at_level(logging.WARNING, logger=session_module.__name__):
         merged = await merge_preferences_into_profile(None, SESSION_TOKEN, Preferences())
     assert merged is None
     assert "preferences merge into the profile" in caplog.text
+
+
+def _unfilled_profile() -> dict[str, object]:
+    return {
+        "ui_language": "",
+        "ui_color_scheme": "",
+        "ui_density": "",
+        "ui_show_cli_commands": False,
+        "ui_preferences_merged_at": None,
+    }
+
+
+async def test_only_a_page_route_sends_the_fill(main_app, as_viewer, api_stub):
+    """A post the CSRF check refuses and the 404 page for a path no route answers
+    read the viewer but send no `fill_empty`; a page route does."""
+    as_viewer(stub_session(profile=_unfilled_profile()))
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    )
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        refused = await client.post(PAGE_SETTINGS, data={CSRF_FORM_FIELD: "x" * 43})
+        missing = await client.get("/no-such-page")
+        assert (refused.status_code, missing.status_code) == (403, 404)
+        assert not [c for c in api_stub.calls if c["method"] == "PATCH"]
+        assert (await client.get(PAGE_SETTINGS)).status_code == 200
+    assert [c["json"] for c in api_stub.calls if c["method"] == "PATCH"] == [
+        {"fill_empty": True, "ui_language": "es-MX"}
+    ]
+
+
+async def test_a_merge_another_request_did_first_answers_the_profile_read_again(
+    monkeypatch, caplog
+):
+    """A 409 means the fill already ran (two pages raced): no warning, and the
+    answer is the profile as now stored, read again, since the 409 carries none."""
+    calls = []
+    stored = {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+
+    async def call(_request, method, url, *, token=None, json=None, **_):
+        calls.append((method, url, token))
+        if method == "PATCH":
+            return ApiAnswer(409, {"detail": "fill_empty applies once"})
+        return ApiAnswer(200, stored)
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    with caplog.at_level(logging.WARNING, logger=session_module.__name__):
+        merged = await merge_preferences_into_profile(
+            None, SESSION_TOKEN, Preferences(language=UiLanguage.ES_MX)
+        )
+    assert merged == stored
+    assert calls == [
+        ("PATCH", URL_USER_ME, SESSION_TOKEN),
+        ("GET", URL_USER_ME, SESSION_TOKEN),
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 # ---------------------------------------------------------------------------
@@ -900,18 +959,28 @@ async def test_before_acceptance_settings_save_to_the_cookie(main_app, as_viewer
 # ---------------------------------------------------------------------------
 
 
+_STAMPED = "2026-12-01T00:00:00+00:00"
+
+
 @pytest.mark.parametrize(
-    ("accepted", "profile_language", "cookie_language", "expected"),
+    ("accepted", "stamp", "profile_language", "cookie_language", "expected"),
     [
-        (True, "es-MX", "en-US", "es-MX"),
-        (True, "", "es-MX", "es-MX"),
-        (True, "", "", "es-MX"),
-        (False, None, "", "es-MX"),
-        (False, None, "en-US", "en-US"),
+        (True, _STAMPED, "es-MX", "en-US", "es-MX"),
+        # Once the cookie has filled the profile, a profile '' follows the browser
+        # and the cookie is not read.
+        (True, _STAMPED, "", "es-MX", "en-US"),
+        (True, _STAMPED, "", "", "en-US"),
+        # Before the fill (it failed, or has not run), the cookie comes after the
+        # profile.
+        (True, None, "", "es-MX", "es-MX"),
+        (True, None, "", "", "en-US"),
+        # Before acceptance (the anonymous view): cookie, then browser.
+        (False, None, None, "es-MX", "es-MX"),
+        (False, None, None, "", "en-US"),
     ],
 )
-async def test_the_page_language_is_profile_then_cookie_then_browser(
-    main_app, as_viewer, accepted, profile_language, cookie_language, expected
+async def test_the_page_language_is_profile_then_cookie_until_filled_then_browser(
+    main_app, as_viewer, api_stub, accepted, stamp, profile_language, cookie_language, expected
 ):
     profile = (
         {
@@ -919,13 +988,43 @@ async def test_the_page_language_is_profile_then_cookie_then_browser(
             "ui_color_scheme": "",
             "ui_density": "",
             "ui_show_cli_commands": False,
+            "ui_preferences_merged_at": stamp,
         }
         if accepted
         else None
     )
+    # The page route asks for the fill while the stamp is unset; it fails here, so
+    # the profile stays unfilled for the render.
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(500, {"detail": "no"})
     as_viewer(stub_session(accepted=accepted, profile=profile))
     async with client_for(main_app) as client:
         if cookie_language:
             client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:{cookie_language}")
-        response = await client.get(PAGE_SETTINGS, headers={"accept-language": "es"})
+        response = await client.get(PAGE_SETTINGS, headers={"accept-language": "en"})
     assert f'<html lang="{expected}"' in response.text
+
+
+@pytest.mark.parametrize(
+    ("stamp", "expected_scheme", "expected_density"),
+    [(_STAMPED, SCHEME_MATCH_DEVICE, "comfortable"), (None, "dark", "compact")],
+    ids=["filled: profile alone", "not filled: cookie after the profile"],
+)
+async def test_the_color_scheme_and_density_follow_the_same_order(
+    main_app, as_viewer, api_stub, stamp, expected_scheme, expected_density
+):
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(500, {"detail": "no"})
+    as_viewer(
+        stub_session(
+            profile={
+                "ui_language": "",
+                "ui_color_scheme": "",
+                "ui_density": "",
+                "ui_show_cli_commands": False,
+                "ui_preferences_merged_at": stamp,
+            }
+        )
+    )
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "scheme:dark|density:compact")
+        response = await client.get(PAGE_HOME)
+    assert f'data-scheme="{expected_scheme}" data-density="{expected_density}"' in response.text

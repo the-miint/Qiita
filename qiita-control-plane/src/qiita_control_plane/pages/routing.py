@@ -1,11 +1,13 @@
 """The route class every page route uses.
 
 Before the handler runs it reads who the page is for (`session.load_page_viewer`),
-applies the route's access (`access.access_redirect`: sign-in or the terms prompt
-for a viewer the route does not serve), and sets the page language for the request
-(page routes are the only place it is set, with the error handlers). It turns an
-exception the handler does not handle into the 500 page. An exception raised inside an
-in-process `/api/v1` call reaches the handler (`api_client`) and ends here too.
+fills a signed-in user's empty profile settings from the preferences cookie once
+(`session.merge_preferences_once`), applies the route's access
+(`access.access_redirect`: sign-in or the terms prompt for a viewer the route does
+not serve), and sets the page language for the request (page routes are the only
+place it is set, with the error handlers). It turns an exception the handler does
+not handle into the 500 page. An exception raised inside an in-process `/api/v1`
+call reaches the handler (`api_client`) and ends here too.
 HTTP and validation errors pass through to the app's handlers, which answer a page
 path with an error page.
 """
@@ -23,7 +25,7 @@ from starlette.responses import Response
 from .access import PageAccess, access_redirect
 from .errors import render_error_page
 from .i18n import page_language, resolve_page_language
-from .session import load_page_viewer
+from .session import load_page_viewer, merge_preferences_once
 
 _log = logging.getLogger(__name__)
 
@@ -39,11 +41,11 @@ class PageRoute(APIRoute):
 
         async def page_handler(request: Request) -> Response:
             try:
-                viewer = await load_page_viewer(request)
+                viewer = await merge_preferences_once(request, await load_page_viewer(request))
             except Exception:
                 _log.exception("page %s %s: reading the session failed", request.method, route_path)
                 return await render_error_page(request, 500)
-            with page_language(resolve_page_language(request, viewer.profile)):
+            with page_language(resolve_page_language(request, viewer)):
                 redirect = access_redirect(request, access, viewer)
                 if redirect is not None:
                     return redirect

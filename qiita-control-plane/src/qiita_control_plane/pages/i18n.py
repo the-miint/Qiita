@@ -14,12 +14,12 @@ the page's; nothing on that path sets it.
 import gettext as stdlib_gettext
 import io
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING
 
 from babel.messages.mofile import read_mo
 from jinja2 import Environment, pass_context
@@ -30,6 +30,9 @@ from starlette.requests import Request
 
 from ..languages import LANGUAGE_BY_PRIMARY_SUBTAG, SOURCE_LANGUAGE, catalog_file
 from .preferences import parse_language, read_preferences
+
+if TYPE_CHECKING:
+    from .session import PageViewer
 
 _log = logging.getLogger(__name__)
 
@@ -115,17 +118,20 @@ _page_translations: ContextVar[PageTranslations | None] = ContextVar(
 _source_only: ContextVar[bool] = ContextVar("page_translation_source_only", default=False)
 
 
-def resolve_page_language(request: Request, profile: Mapping[str, Any] | None = None) -> UiLanguage:
-    """The language a page renders in: the signed-in user's profile setting
-    (`profile`, the `GET /user/me` answer, given only once they have accepted the
-    terms), then the preferences cookie's, then the browser's `Accept-Language`."""
+def resolve_page_language(request: Request, viewer: PageViewer | None = None) -> UiLanguage:
+    """The language a page renders in: the signed-in user's profile setting (the
+    viewer's profile, read only once they have accepted the terms), then the
+    preferences cookie's unless the profile alone applies
+    (`session.PageViewer.profile_only`), then the browser's `Accept-Language`."""
+    profile = viewer.profile if viewer is not None else None
     if profile is not None:
         stored = parse_language(profile.get("ui_language"))
         if stored is not UiLanguage.UNSET:
             return stored
-    chosen = read_preferences(request).language
-    if chosen is not UiLanguage.UNSET:
-        return chosen
+    if viewer is None or not viewer.profile_only:
+        chosen = read_preferences(request).language
+        if chosen is not UiLanguage.UNSET:
+            return chosen
     return language_from_accept_language(request.headers.get("accept-language"))
 
 

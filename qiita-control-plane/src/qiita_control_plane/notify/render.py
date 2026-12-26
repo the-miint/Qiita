@@ -79,11 +79,6 @@ EMAIL_ENVIRONMENT = build_email_environment()
 EMAIL_BUNDLES = (WORK_TICKET_DIGEST_TEMPLATE,)
 
 
-def email_bundles(template_names: Sequence[str]) -> list[str]:
-    """The bundle names among template file names `<bundle>.<part>.j2`."""
-    return sorted({name.split(".", 1)[0] for name in template_names})
-
-
 def load_email_templates() -> None:
     """Load every email template (`template_loading.load_templates`) and take each
     bundle's `template_sha` from the same files, so the receipt's hash is of the

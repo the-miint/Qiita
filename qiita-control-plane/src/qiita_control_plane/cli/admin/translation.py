@@ -1,6 +1,7 @@
-"""`qiita-admin translation list`: `GET /admin/translation`, the web interface's
-catalog messages that a language has no translation for and the placeholder
-mismatches against en-US, printed as the route answers them."""
+"""`qiita-admin translation list`: `GET /admin/translation`, per web-interface
+language, the catalog messages with no translation, and against en-US the
+placeholder mismatches, the translations that fail to format, and the conversion
+changes, printed as the route answers them."""
 
 import argparse
 
@@ -24,9 +25,10 @@ def add_translation_parser(sub) -> None:
     p = p_translation_sub.add_parser(
         "list",
         help=(
-            "List, per language, the web interface's messages with no translation and"
-            " those whose placeholders differ from en-US (GET /admin/translation;"
-            " wet_lab_admin+, a token carrying admin:translation_read)"
+            "List, per language, the web interface's messages with no translation and,"
+            " against en-US, placeholder mismatches, translations that fail to format,"
+            " and conversion changes (GET /admin/translation; wet_lab_admin+, a token"
+            " carrying admin:translation_read)"
         ),
     )
     p.set_defaults(handler=_handle_list)

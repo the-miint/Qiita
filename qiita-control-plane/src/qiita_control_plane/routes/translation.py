@@ -24,7 +24,8 @@ async def get_translation_report(
     _scope: Principal = Depends(require_scope(Scope.ADMIN_TRANSLATION_READ)),
 ) -> TranslationReportResponse:
     """For each interface language other than en-US, the catalog messages it has no
-    translation for and those whose placeholders differ from en-US's. 503 while a
+    translation for, and those whose placeholders differ from en-US's, fail to
+    format, or change a conversion (`translation_catalog`). 503 while a
     catalog could not be read at startup; the detail names it."""
     report = load_app_translation_report(request.app)
     if isinstance(report, TranslationReportUnavailable):

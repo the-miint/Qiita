@@ -10,7 +10,7 @@
                       status fields are absent from UserUpdate so
                       attempts to set them are silently dropped. With
                       `fill_empty`, the once-only fill of the UI settings
-                      (`patch_me`).
+                      (`_fill_empty`).
 """
 
 import asyncpg
@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from qiita_common.api_paths import PATH_USER_ME, PATH_USER_PREFIX, PATH_USER_ROOT
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import UserCreate, UserResponse, UserUpdate
-from qiita_common.models.user import UI_FILL_FIELDS
+from qiita_common.models.user import FILL_EMPTY_FIELD
 
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import (
@@ -58,7 +58,6 @@ _USER_UPDATABLE_COLS = frozenset(
 )
 
 _MSG_NO_USER_PROFILE = "Authenticated principal has no user profile"
-_FILL_EMPTY_FLAG = "fill_empty"
 
 
 @router.post(PATH_USER_ROOT, status_code=201, responses=error_responses(409))
@@ -140,14 +139,19 @@ def _checked_columns(cols: list[str]) -> None:
 
 
 async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> None:
-    """Set each given UI field only where the stored value is '' and stamp
-    `ui_preferences_merged_at`, in one UPDATE that runs only while the stamp is NULL.
-    Of two concurrent calls, the second waits on the first's row lock and then finds
-    the stamp set, so exactly one fills. 409 once stamped, 404 with no profile."""
+    """The once-only fill of the UI settings: the Settings a visitor chose before
+    signing in (the web pages send their preferences cookie's) fill the profile's
+    empty settings once per user, never later, so that after it a setting left ''
+    stays the user's choice to follow the browser or the default.
+
+    Set each given UI field (`UserUpdate` admits only `UI_FILL_FIELDS` beside the
+    flag) only where the stored value is '' and stamp `ui_preferences_merged_at`, in
+    one UPDATE that runs only while the stamp is NULL; the stamp is set even when no
+    field is given or none was empty. Of two concurrent calls, the second waits on
+    the first's row lock and then finds the stamp set, so exactly one fills. 409
+    once stamped, 404 with no profile."""
     cols = list(updates.keys())
     _checked_columns(cols)
-    if not set(cols) <= UI_FILL_FIELDS:
-        raise RuntimeError(f"fill_empty with fields outside UI_FILL_FIELDS: {sorted(cols)}")
     assignments = [
         f"{c} = CASE WHEN {c} = '' THEN ${i + 2} ELSE {c} END" for i, c in enumerate(cols)
     ]
@@ -168,7 +172,7 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
     raise HTTPException(
         status_code=409,
         detail=(
-            f"{_FILL_EMPTY_FLAG} applies once; the UI settings were filled at"
+            f"{FILL_EMPTY_FIELD} applies once; the UI settings were filled at"
             f" {row['ui_preferences_merged_at'].isoformat()} and nothing was changed"
         ),
     )
@@ -187,14 +191,10 @@ async def patch_me(
     intentionally absent from `UserUpdate`; Pydantic drops unknown fields
     so the SQL UPDATE never builds a SET clause for them.
 
-    With `fill_empty: true` the given UI fields fill only the settings still ''
-    and `ui_preferences_merged_at` is stamped, once per user (`_fill_empty`): the
-    web interface copies a visitor's Settings into their profile with it
-    (`pages.session.merge_preferences_into_profile`). A later `fill_empty` call
-    changes nothing and answers 409.
+    With `fill_empty: true`, the once-only fill of the UI settings (`_fill_empty`).
     """
     updates = body.model_dump(exclude_unset=True)
-    if updates.pop(_FILL_EMPTY_FLAG, False):
+    if updates.pop(FILL_EMPTY_FIELD, False):
         await _fill_empty(pool, user.principal_idx, updates)
     elif updates:
         cols = list(updates.keys())

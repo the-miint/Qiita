@@ -374,6 +374,77 @@ async def test_a_page_for_a_user_already_merged_sends_no_merge(client, postgres_
     assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
 
 
+def _record_patches(monkeypatch) -> list[object]:
+    """The `PATCH /user/me` bodies the pages send, passed through to the API."""
+    from qiita_control_plane.pages import session as session_module
+
+    real = session_module.call_api
+    patches: list[object] = []
+
+    async def call(request, method, url, **kwargs):
+        if method == "PATCH":
+            patches.append(kwargs.get("json"))
+        return await real(request, method, url, **kwargs)
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    return patches
+
+
+async def test_a_csrf_refused_post_and_a_404_page_fill_nothing(client, postgres_pool, monkeypatch):
+    """Only a page route fills the profile: a post the CSRF check refuses, and the
+    404 page for a path no route answers, both read the session and send no
+    `fill_empty`. The page after them does."""
+    patches = _record_patches(monkeypatch)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    refused = await client.post(
+        PAGE_SETTINGS, data={CSRF_FORM_FIELD: "x" * 43, "density": "compact"}
+    )
+    assert refused.status_code == 403
+    missing = await client.get("/no-such-page")
+    assert missing.status_code == 404
+    assert patches == []
+    assert await _stamp(postgres_pool, session.principal_idx) is None
+    assert (await client.get(PAGE_HOME)).status_code == 200
+    assert patches == [{"fill_empty": True, **_MERGED_PROFILE}]
+
+
+@pytest.mark.parametrize(
+    ("stamped", "expected"),
+    [(True, "en-US"), (False, "es-MX")],
+    ids=["filled: browser", "not filled: cookie"],
+)
+async def test_match_my_browser_follows_the_browser_once_the_profile_was_filled(
+    client, postgres_pool, monkeypatch, stamped, expected
+):
+    """A signed-in user whose profile language is '' ("Match my browser") gets the
+    browser's language once the cookie has filled the profile, whatever an older
+    cookie says; before the fill (here it fails) the cookie still applies."""
+    from qiita_control_plane.pages import session as session_module
+    from qiita_control_plane.pages.api_client import ApiAnswer
+
+    real = session_module.call_api
+
+    async def call(request, method, url, **kwargs):
+        if method == "PATCH":
+            return ApiAnswer(500, {"detail": "boom"})
+        return await real(request, method, url, **kwargs)
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    session = await _session(client, postgres_pool)
+    if stamped:
+        await postgres_pool.execute(
+            "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+            session.principal_idx,
+        )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    page = await client.get(PAGE_HOME, headers={"accept-language": "en"})
+    assert page.status_code == 200
+    assert f'<html lang="{expected}"' in page.text
+
+
 @pytest.mark.parametrize("failure", ["raises", "answers 500"])
 async def test_a_failed_merge_is_logged_and_the_page_renders(
     client, postgres_pool, monkeypatch, caplog, failure

@@ -263,10 +263,16 @@ def test_an_empty_template_directory_fails_the_load(tmp_path):
 
 
 def test_a_file_that_is_not_a_template_does_not_stop_the_load(tmp_path):
-    """A `.DS_Store` or an editor's backup file beside the templates is not read."""
+    """A `.DS_Store`, an editor's backup or lock file, or a macOS resource fork
+    (`._<name>`, which keeps the extension), at the top or in a subdirectory, is not
+    read."""
     (tmp_path / "page.html").write_text("fine")
     (tmp_path / ".DS_Store").write_bytes(b"\x00\x05\x16\x07\x00\x02\xff")
     (tmp_path / "page.html~").write_bytes(b"\xff\xfe")
+    (tmp_path / "._page.html").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
+    (tmp_path / ".#page.html").write_bytes(b"\xff\xfe")
+    (tmp_path / "part").mkdir()
+    (tmp_path / "part" / "._row.html").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
     environment = build_environment(tmp_path)
     load_page_templates(environment)
     assert environment.get_template("page.html").render() == "fine"
