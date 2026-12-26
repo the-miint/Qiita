@@ -44,6 +44,7 @@ not_control:
   - breast_tissue
   - bronchoalveolar_lavage_fluid
   - cerebrospinal_fluid
+  - cloacal_swab
   - colon_content
   - colon_mucosa
   - dental_plaque
@@ -57,6 +58,9 @@ not_control:
   - fresh_water
   - fruit
   - hair
+  - in_vitro_gut_model
+  - intestine_aspirate
+  - intestine_swab
   - leaf
   - lung_tissue
   - marine_sediment
@@ -81,6 +85,7 @@ not_control:
   - soil
   - sputum
   - stem
+  - stomach_content
   - surface
   - tears
   - tissue
@@ -91,3 +96,4 @@ not_control:
   - vaginal_swab
   - waste_water
   - whole_gut
+  - whole_organism

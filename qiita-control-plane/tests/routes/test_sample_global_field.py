@@ -290,6 +290,7 @@ _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
     ("breast_tissue", "breast tissue", None),
     ("bronchoalveolar_lavage_fluid", "bronchoalveolar lavage fluid", None),
     ("cerebrospinal_fluid", "cerebrospinal fluid", "CSF"),
+    ("cloacal_swab", "cloacal swab", None),
     ("colon_content", "colon content", None),
     ("colon_mucosa", "colon mucosa", None),
     ("control_blank", "control blank", None),
@@ -309,6 +310,9 @@ _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
     ("fresh_water", "fresh water", None),
     ("fruit", "fruit", None),
     ("hair", "hair", None),
+    ("in_vitro_gut_model", "in vitro gut model", None),
+    ("intestine_aspirate", "intestine aspirate", None),
+    ("intestine_swab", "intestine swab", None),
     ("leaf", "leaf", None),
     ("lung_tissue", "lung tissue", None),
     ("marine_sediment", "marine sediment", None),
@@ -333,6 +337,7 @@ _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
     ("soil", "soil", None),
     ("sputum", "sputum", None),
     ("stem", "stem", None),
+    ("stomach_content", "stomach content", None),
     ("surface", "surface", None),
     ("tears", "tears", None),
     ("tissue", "tissue", None),
@@ -343,6 +348,7 @@ _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
     ("vaginal_swab", "vaginal swab", None),
     ("waste_water", "waste water", None),
     ("whole_gut", "whole gut", None),
+    ("whole_organism", "whole organism", None),
 ]
 
 
