@@ -50,9 +50,8 @@ def sends_profile_fill(request: Request, *, fragment: bool) -> bool:
     runs for, so it runs where that page is shown, and not on a request whose result
     the user does not see: a HEAD, a fragment, or a POST page route ("Stay signed
     in", which a tab's idle script also posts in the background from a tab left open
-    since before they accepted the terms). The one POST page route that writes the
-    profile, the Settings save, sends the fill itself before its write
-    (`settings._save`), so the user's choices are written after it."""
+    since before they accepted the terms). A POST page route that writes the
+    profile sends the fill itself before its write, as `settings._save` does."""
     return request.method == "GET" and not fragment
 
 

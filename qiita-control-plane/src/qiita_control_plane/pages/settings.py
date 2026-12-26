@@ -141,9 +141,11 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     reason when the profile write fails.
 
     A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
-    gets it first, so the form's choices are written after it and stand, and the
-    page the redirect opens sends no fill (`routing.sends_profile_fill`). A failed
-    fill is logged there and the save goes ahead."""
+    gets it first, so it fills the settings the form does not send (the header's
+    language switch sends only the language); a failed fill is logged there and the
+    save goes ahead. The save's own write of a UI setting sets the profile's stamp
+    (`routes.user.patch_me`), which is what keeps the page the redirect opens, and
+    every later page, from filling over the form's choices."""
     viewer = cached_viewer(request)
     if viewer.signed_in:
         viewer = await merge_preferences_once(request, viewer)

@@ -938,6 +938,134 @@ async def test_a_failed_fill_before_a_save_is_logged_and_the_save_goes_ahead(
     assert "preferences merge into the profile failed: 500" in caplog.text
 
 
+class _ProfileApi:
+    """`GET` and `PATCH /user/me` against one stored profile, as the route answers
+    them (`routes.user.patch_me`): a `fill_empty` call fills the empty settings and
+    stamps while the stamp is unset, else 409; any other call writes its fields
+    and, when it writes a UI setting, sets the stamp where it is unset. The first
+    `fill_empty` call answers 503 when `fail_first_fill`, and the first `GET` raises
+    when `raise_first_read`. Every call is recorded with its status."""
+
+    def __init__(self, *, fail_first_fill: bool = False, raise_first_read: bool = False):
+        self.stored: dict[str, object] = _unfilled_profile()
+        self.calls: list[tuple[str, object, int]] = []
+        self._fail_fill = fail_first_fill
+        self._raise_read = raise_first_read
+
+    async def __call__(self, request, method, url, *, token=None, params=None, json=None):
+        assert url == URL_USER_ME, url
+        if method == "GET":
+            if self._raise_read:
+                self._raise_read = False
+                self.calls.append((method, None, 0))
+                raise ValueError("1 validation error for UserResponse")
+            return self._answer(method, None, 200, dict(self.stored))
+        body = dict(json or {})
+        if body.pop("fill_empty", False):
+            if self._fail_fill:
+                self._fail_fill = False
+                return self._answer(method, json, 503, {"detail": "unavailable"})
+            if self.stored["ui_preferences_merged_at"] is not None:
+                return self._answer(method, json, 409, {"detail": "fill_empty applies once"})
+            for field, value in body.items():
+                if self.stored[field] == "":
+                    self.stored[field] = value
+            self.stored["ui_preferences_merged_at"] = "filled"
+        else:
+            self.stored.update(body)
+            if {"ui_language", "ui_color_scheme", "ui_density"} & body.keys():
+                self.stored["ui_preferences_merged_at"] = (
+                    self.stored["ui_preferences_merged_at"] or "set"
+                )
+        return self._answer(method, json, 200, dict(self.stored))
+
+    def _answer(self, method, json, status, body) -> ApiAnswer:
+        self.calls.append((method, json, status))
+        return ApiAnswer(status, body)
+
+    def patches(self) -> list[tuple[object, int]]:
+        return [(json, status) for method, json, status in self.calls if method == "PATCH"]
+
+
+@pytest.fixture
+def live_session(main_app, monkeypatch):
+    """A live accepted session read from the cookie, whose profile calls go to the
+    `_ProfileApi` given to the returned function."""
+    from qiita_common.auth_constants import TokenOrigin
+
+    from qiita_control_plane.auth.token import VerifiedToken
+    from qiita_control_plane.pages import settings as settings_module
+
+    async def verify(pool, plaintext, *, record_use):
+        return VerifiedToken(
+            principal_idx=2,
+            token_idx=1,
+            scopes=frozenset(),
+            origin=TokenOrigin.BROWSER,
+            csrf_value=SESSION_CSRF,
+        )
+
+    async def accepted(*_args, **_kwargs):
+        return TermsAcceptanceState.ACCEPTED
+
+    monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
+    monkeypatch.setattr(session_module, "verify_session_token", verify)
+    monkeypatch.setattr(session_module, "terms_acceptance_state", accepted)
+    monkeypatch.setattr(session_module, "load_app_terms", lambda _app: None)
+
+    def use(api: _ProfileApi) -> _ProfileApi:
+        monkeypatch.setattr(session_module, "call_api", api)
+        monkeypatch.setattr(settings_module, "call_api", api)
+        return api
+
+    return use
+
+
+async def _save_then_follow(main_app) -> tuple[int, int]:
+    """Post "Match my browser" and the default scheme and density with a cookie
+    from before sign-in, then open the page the redirect names."""
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, **_SETTINGS_FORM},
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303, saved.text
+        page = await client.get(saved.headers["location"])
+    return saved.status_code, page.status_code
+
+
+async def test_a_failed_fill_before_a_save_does_not_fill_over_it_on_the_redirect(
+    main_app, live_session
+):
+    """The fill before the save answers 503; the save's own write stamps the
+    profile, so the page the redirect opens reads the stamp and sends no fill,
+    and the user's '' stays."""
+    api = live_session(_ProfileApi(fail_first_fill=True))
+    assert await _save_then_follow(main_app) == (303, 200)
+    assert api.patches() == [
+        ({"fill_empty": True, "ui_language": "es-MX"}, 503),
+        (_SETTINGS_FORM_PATCH, 200),
+    ]
+    assert api.stored["ui_language"] == ""
+    assert api.stored["ui_preferences_merged_at"] == "set"
+
+
+async def test_a_failed_profile_read_on_a_save_then_a_working_page_sends_no_fill(
+    main_app, live_session, caplog
+):
+    """The POST's profile read raises, so the save sends no fill and writes; the
+    page the redirect opens reads the profile the save stamped and sends none."""
+    api = live_session(_ProfileApi(raise_first_read=True))
+    assert await _save_then_follow(main_app) == (303, 200)
+    assert "profile read for a page raised" in caplog.text
+    assert api.patches() == [(_SETTINGS_FORM_PATCH, 200)]
+    assert api.stored["ui_language"] == ""
+    assert api.stored["ui_preferences_merged_at"] == "set"
+
+
 async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
     page_app, as_viewer, api_stub
 ):
@@ -1003,6 +1131,56 @@ async def test_a_sign_in_problem_page_uses_the_live_sessions_language(page_app, 
     assert response.status_code == 401
     assert '<html lang="en-US"' in response.text
     assert "data-requires-js" not in response.text
+
+
+@pytest.fixture
+def viewer_read_raises(monkeypatch):
+    async def read(_request):
+        raise RuntimeError("session read failed")
+
+    monkeypatch.setattr(session_module, "_read_viewer", read)
+
+
+_FALLBACK_LOG = "page without a page route's handler, %s: reading the session failed"
+
+
+def _assert_anonymous_page(response, path: str, caplog) -> None:
+    """The page rendered for a visitor without a session, in the cookie's language,
+    and the failed session read logged with the path."""
+    assert '<html lang="es-MX"' in response.text
+    assert f'action="{PAGE_LOGOUT}"' not in response.text
+    assert "data-requires-js" not in response.text
+    assert [r for r in caplog.records if r.msg == _FALLBACK_LOG and r.args == (path,)]
+
+
+async def test_an_error_page_whose_session_read_raises_is_the_anonymous_page(
+    main_app, viewer_read_raises, caplog
+):
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.get("/no-such-page")
+    assert response.status_code == 404
+    _assert_anonymous_page(response, "/no-such-page", caplog)
+
+
+async def test_a_sign_in_problem_page_whose_session_read_raises_is_the_anonymous_page(
+    page_app, viewer_read_raises, caplog
+):
+    path = f"{API_PREFIX}/probe-sign-in-problem"
+
+    @page_app.api.get("/probe-sign-in-problem")
+    async def problem(request: Request):
+        return await render_sign_in_problem(
+            request, SignInProblem.NOT_COMPLETED, return_path=None, window_seconds=60
+        )
+
+    async with client_for(page_app.build()) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+        response = await client.get(path)
+    assert response.status_code == 401
+    _assert_anonymous_page(response, path, caplog)
 
 
 async def test_an_accepted_session_without_a_profile_renders_in_the_cookies_language(

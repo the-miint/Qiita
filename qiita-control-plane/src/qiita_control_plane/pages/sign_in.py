@@ -10,7 +10,7 @@ page language, layout, Content-Security-Policy and headers.
     cookie's. Nothing in it is trusted, so "Sign in again" carries no return page.
 
 A request that also carries a live browser session gets the page in that session's
-language and with its header (`rendering.render_outside_page_route`).
+language and with its header (`rendering.render_without_page_handler`).
 """
 
 from enum import StrEnum
@@ -21,7 +21,7 @@ from starlette.responses import HTMLResponse
 
 from .i18n import page_text
 from .locations import sign_in_location
-from .rendering import render_outside_page_route
+from .rendering import render_without_page_handler
 
 
 class SignInProblem(StrEnum):
@@ -66,6 +66,6 @@ async def render_sign_in_problem(
             "sign_in_again_href": sign_in_location(return_path),
         }
 
-    return await render_outside_page_route(
+    return await render_without_page_handler(
         request, "sign_in_problem.html", context, status_code=401
     )

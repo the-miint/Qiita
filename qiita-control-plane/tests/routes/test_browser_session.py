@@ -55,7 +55,13 @@ from qiita_control_plane.auth.token import (
     verify_api_token,
 )
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
-from qiita_control_plane.pages.names import CSRF_FORM_FIELD, PREFERENCES_COOKIE_NAME
+from qiita_control_plane.pages.names import (
+    CSRF_FORM_FIELD,
+    FIELD_COLOR_SCHEME,
+    FIELD_DENSITY,
+    FIELD_LANGUAGE,
+    PREFERENCES_COOKIE_NAME,
+)
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
 from qiita_control_plane.testing.db_seeds import current_terms_version
 from qiita_control_plane.testing.db_teardown import teardown_principals
@@ -400,7 +406,7 @@ async def test_a_csrf_refused_post_and_a_404_page_fill_nothing(client, postgres_
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
     client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
     refused = await client.post(
-        PAGE_SETTINGS, data={CSRF_FORM_FIELD: "x" * 43, "density": "compact"}
+        PAGE_SETTINGS, data={CSRF_FORM_FIELD: "x" * 43, FIELD_DENSITY: "compact"}
     )
     assert refused.status_code == 403
     missing = await client.get("/no-such-page")
@@ -1039,7 +1045,7 @@ async def test_a_match_my_browser_choice_after_the_merge_survives_a_later_cookie
     assert await _profile(postgres_pool, session.principal_idx) == _MERGED_PROFILE
     saved = await client.post(
         PAGE_SETTINGS,
-        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_LANGUAGE: ""},
         follow_redirects=False,
     )
     assert saved.status_code == 303
@@ -1053,7 +1059,7 @@ async def test_a_signed_in_settings_save_writes_the_profile(client, postgres_poo
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
     response = await client.post(
         PAGE_SETTINGS,
-        data={CSRF_FORM_FIELD: session.csrf_value, "density": "compact", "language": ""},
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_DENSITY: "compact", FIELD_LANGUAGE: ""},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1075,7 +1081,7 @@ async def test_a_settings_save_before_the_fill_keeps_the_users_choice(client, po
     client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
     saved = await client.post(
         PAGE_SETTINGS,
-        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_LANGUAGE: ""},
         follow_redirects=False,
     )
     assert saved.status_code == 303, saved.text
@@ -1098,7 +1104,7 @@ async def test_a_settings_save_after_the_fill_sends_no_fill(client, postgres_poo
     client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
     saved = await client.post(
         PAGE_SETTINGS,
-        data={CSRF_FORM_FIELD: session.csrf_value, "language": ""},
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_LANGUAGE: ""},
         follow_redirects=False,
     )
     assert saved.status_code == 303, saved.text
@@ -1106,6 +1112,77 @@ async def test_a_settings_save_after_the_fill_sends_no_fill(client, postgres_poo
     assert patches == []
     assert (await _profile(postgres_pool, session.principal_idx))["ui_language"] == ""
     assert await _stamp(postgres_pool, session.principal_idx) == stamp
+
+
+def _page_profile_calls(monkeypatch, *, fail_first_fill=False, raise_first_read=False):
+    """The pages' `PATCH /user/me` bodies with their statuses, passed through to the
+    API, except that the first `fill_empty` call answers 503 when
+    `fail_first_fill`, and the first profile read raises when `raise_first_read`."""
+    from qiita_control_plane.pages import session as session_module
+    from qiita_control_plane.pages.api_client import ApiAnswer
+
+    real = session_module.call_api
+    patches: list[tuple[object, int]] = []
+    pending = {"fill": fail_first_fill, "read": raise_first_read}
+
+    async def call(request, method, url, **kwargs):
+        body = kwargs.get("json")
+        if method == "GET" and pending["read"]:
+            pending["read"] = False
+            raise ValueError("1 validation error for UserResponse")
+        if method == "PATCH" and body and body.get("fill_empty") and pending["fill"]:
+            pending["fill"] = False
+            patches.append((body, 503))
+            return ApiAnswer(503, {"detail": "unavailable"})
+        answer = await real(request, method, url, **kwargs)
+        if method == "PATCH":
+            patches.append((body, answer.status_code))
+        return answer
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    return patches
+
+
+_MATCH_MY_BROWSER_FORM = {FIELD_LANGUAGE: "", FIELD_COLOR_SCHEME: "", FIELD_DENSITY: ""}
+
+
+async def _save_match_my_browser_then_follow(client, session) -> None:
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, **_MATCH_MY_BROWSER_FORM},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    assert (await client.get(saved.headers["location"])).status_code == 200
+
+
+async def test_a_failed_fill_before_a_save_does_not_fill_over_it_on_the_redirect(
+    client, postgres_pool, monkeypatch
+):
+    """The fill before the save answers 503 and the save writes '': the save's
+    write sets the stamp, so the page the redirect opens sends no fill and '' stays."""
+    patches = _page_profile_calls(monkeypatch, fail_first_fill=True)
+    session = await _session(client, postgres_pool)
+    await _save_match_my_browser_then_follow(client, session)
+    assert patches == [({"fill_empty": True, "ui_language": "es-MX"}, 503)]
+    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, session.principal_idx) is not None
+
+
+async def test_a_failed_profile_read_on_a_save_then_a_working_page_sends_no_fill(
+    client, postgres_pool, monkeypatch
+):
+    """The save's profile read raises, so it sends no fill and writes ''; the page
+    the redirect opens reads the profile, finds the stamp the save set, and sends
+    no fill."""
+    patches = _page_profile_calls(monkeypatch, raise_first_read=True)
+    session = await _session(client, postgres_pool)
+    await _save_match_my_browser_then_follow(client, session)
+    assert patches == []
+    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
+    assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 
 # ---------------------------------------------------------------------------

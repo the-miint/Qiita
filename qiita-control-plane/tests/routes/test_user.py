@@ -458,9 +458,13 @@ async def test_patch_me_refuses_columns_outside_the_allowlist(fresh_user_app, mo
 # ---------------------------------------------------------------------------
 
 
-async def test_fill_empty_fills_only_empty_settings_and_stamps(fresh_user_app):
-    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
-    assert resp.status_code == 200, resp.text
+async def test_fill_empty_fills_only_empty_settings_and_stamps(fresh_user_app, postgres_pool):
+    # Set in SQL: a PATCH writing it would stamp the profile, and the fill would 409.
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_density = $2 WHERE principal_idx = $1",
+        fresh_user_app.create_response["principal_idx"],
+        UiDensity.COMPACT.value,
+    )
     resp = await fresh_user_app.patch(
         URL_USER_ME,
         json={
@@ -501,7 +505,7 @@ async def test_a_second_fill_empty_changes_nothing_and_answers_409(fresh_user_ap
     )
     assert resp.status_code == 409, resp.text
     assert "applies once" in resp.json()["detail"]
-    assert "already ran at" in resp.json()["detail"]
+    assert "a UI setting was set, at" in resp.json()["detail"]
     assert (await fresh_user_app.get(URL_USER_ME)).json() == before
 
 
@@ -532,7 +536,87 @@ async def test_fill_empty_false_is_an_ordinary_patch(fresh_user_app):
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["ui_density"] == UiDensity.COMFORTABLE
+
+
+# ---------------------------------------------------------------------------
+# PATCH /user/me without fill_empty: a write of a UI setting stamps the profile.
+# ---------------------------------------------------------------------------
+
+
+async def _stamp(pool, principal_idx: int):
+    return await pool.fetchval(
+        "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1",
+        principal_idx,
+    )
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"ui_language": UiLanguage.UNSET},
+        {"ui_color_scheme": UiColorScheme.DARK},
+        {"ui_density": UiDensity.COMPACT, "affiliation": "UCSD"},
+    ],
+)
+async def test_a_ui_setting_write_stamps_an_unstamped_profile(fresh_user_app, update):
+    """A write of any UI setting, '' included, sets the stamp, so a later fill
+    answers 409 and changes nothing."""
+    resp = await fresh_user_app.patch(URL_USER_ME, json=update)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_preferences_merged_at"] is not None
+    before = resp.json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX}
+    )
+    assert resp.status_code == 409, resp.text
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+async def test_a_ui_setting_write_keeps_an_existing_stamp(fresh_user_app, postgres_pool):
+    principal_idx = fresh_user_app.create_response["principal_idx"]
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_preferences_merged_at = now() - interval '1 day'"
+        " WHERE principal_idx = $1",
+        principal_idx,
+    )
+    stamp = await _stamp(postgres_pool, principal_idx)
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_language": UiLanguage.ES_MX})
+    assert resp.status_code == 200, resp.text
+    assert await _stamp(postgres_pool, principal_idx) == stamp
+
+
+@pytest.mark.parametrize(
+    "update",
+    [{"affiliation": "UCSD"}, {"ui_show_cli_commands": True}, {"orcid": None}],
+)
+async def test_a_write_of_no_ui_setting_leaves_the_stamp_unset(fresh_user_app, update):
+    resp = await fresh_user_app.patch(URL_USER_ME, json=update)
+    assert resp.status_code == 200, resp.text
     assert resp.json()["ui_preferences_merged_at"] is None
+
+
+async def test_qiita_profile_set_language_stamps_the_profile(fresh_user_app, monkeypatch):
+    """The body `qiita profile set --language ''` sends, sent to the route, sets the
+    stamp."""
+    import httpx
+
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+    from qiita_control_plane.cli.user import main
+
+    sent: list[dict] = []
+
+    def capture(method, url, headers=None, json=None, params=None, timeout=None):
+        sent.append(json)
+        return httpx.Response(200, json={}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", capture)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+    rc = main(["--base-url", "https://test", "profile", "set", "--language", ""])
+    assert (rc, sent) == (0, [{"ui_language": ""}])
+    resp = await fresh_user_app.patch(URL_USER_ME, json=sent[0])
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_preferences_merged_at"] is not None
 
 
 async def _lock_waiters(pool) -> int:

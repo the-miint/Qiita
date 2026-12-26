@@ -7,14 +7,18 @@
 -- that adds api_token.origin.
 SET LOCAL lock_timeout = '3s';
 
--- When the once-only fill of the UI settings ran; NULL until then. What the fill
--- is and why it runs once: `routes.user._fill_empty`.
+-- When the once-only fill of the UI settings ran, or the user first set a UI
+-- setting themselves; NULL until then. What the fill is and why it runs once:
+-- `routes.user._fill_empty`; why the user's own write sets it:
+-- `routes.user.patch_me`.
 ALTER TABLE qiita.user
     ADD COLUMN ui_preferences_merged_at TIMESTAMPTZ;
 
 COMMENT ON COLUMN qiita.user.ui_preferences_merged_at IS
     'When the once-only fill of the UI settings (PATCH /user/me with fill_empty)'
-    ' ran, set even when it filled nothing; NULL until then.';
+    ' ran, set even when it filled nothing, or when a PATCH /user/me without it'
+    ' first wrote ui_language, ui_color_scheme or ui_density; NULL until then.'
+    ' Once set, no fill runs.';
 
 -- migrate:down
 

@@ -55,7 +55,8 @@ SESSION_COOKIE_MAX_AGE_SECONDS = int(BROWSER_SESSION_LIFETIME.total_seconds())
 _STATE_VIEWER = "page_viewer"
 
 # The profile field `GET /user/me` answers with the time the once-only fill of the
-# UI settings ran, whether or not it filled anything, or null until then.
+# UI settings ran, whether or not it filled anything, or the user first set a UI
+# setting themselves (`routes.user.patch_me`); null until then.
 MERGE_STAMP_FIELD = "ui_preferences_merged_at"
 
 
@@ -89,11 +90,11 @@ class PageViewer:
         """Whether the page's language, color scheme and density come from the
         profile alone: a setting it leaves `''` follows the browser (language, color
         scheme) or the default (density), and the preferences cookie is not read.
-        True once the once-only fill has run (`MERGE_STAMP_FIELD` set,
-        `routes.user._fill_empty`), whether or not it filled anything: after that the
+        True once `MERGE_STAMP_FIELD` is set (the once-only fill ran, whether or not
+        it filled anything, or the user set a UI setting themselves): after that the
         cookie is a copy from before sign-in that a signed-in save never updates.
-        Before it (no profile read, or the fill not yet run) the cookie still applies
-        after the profile."""
+        Before it (no profile read, or the stamp not yet set) the cookie still
+        applies after the profile."""
         return self.profile is not None and self.profile[MERGE_STAMP_FIELD] is not None
 
     @property
@@ -158,12 +159,12 @@ async def _read_viewer(request: Request) -> PageViewer:
 
 async def merge_preferences_once(request: Request, viewer: PageViewer) -> PageViewer:
     """Have the API fill the signed-in user's empty profile settings from the
-    preferences cookie (`merge_preferences_into_profile`), unless the fill has run
-    for them, and answer the viewer with the profile as stored after it (also kept on
-    the request). A viewer without a profile (anonymous, terms not accepted, or the
-    profile read failed) or whose profile has `MERGE_STAMP_FIELD` set is answered
-    as given, with no call. The API runs the fill once per user
-    (`routes.user._fill_empty`)."""
+    preferences cookie (`merge_preferences_into_profile`), and answer the viewer with
+    the profile as stored after it (also kept on the request). A viewer without a
+    profile (anonymous, terms not accepted, or the profile read failed) or whose
+    profile has `MERGE_STAMP_FIELD` set is answered as given, with no call. The API
+    runs the fill once per user, and not after the user has set a UI setting
+    themselves (`routes.user.patch_me`)."""
     if viewer.session is None or viewer.profile is None or viewer.profile_only:
         return viewer
     merged = await merge_preferences_into_profile(

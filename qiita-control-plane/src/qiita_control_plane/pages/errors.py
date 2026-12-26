@@ -20,7 +20,7 @@ from starlette.responses import HTMLResponse, Response
 from ..deps import get_settings
 from .i18n import page_text
 from .paths import is_page_path
-from .rendering import render_outside_page_route
+from .rendering import render_without_page_handler
 
 ERROR_TEMPLATE = "error.html"
 
@@ -81,7 +81,7 @@ async def render_error_page(
     request: Request, status_code: int, *, headers: Mapping[str, str] | None = None
 ) -> HTMLResponse:
     """An error page in the request's page language, with the pages' layout and,
-    for a browser session, its header (`rendering.render_outside_page_route`)."""
+    for a browser session, its header (`rendering.render_without_page_handler`)."""
 
     def context() -> dict[str, object]:
         heading, explanation = _error_text(
@@ -89,7 +89,7 @@ async def render_error_page(
         )
         return {"heading": heading, "explanation": explanation}
 
-    return await render_outside_page_route(
+    return await render_without_page_handler(
         request, ERROR_TEMPLATE, context, status_code=status_code, headers=headers
     )
 
