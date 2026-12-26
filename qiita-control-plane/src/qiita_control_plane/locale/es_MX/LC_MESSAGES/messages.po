@@ -244,7 +244,7 @@ msgid "Studies"
 msgstr "Estudios"
 
 msgid "Terms of use"
-msgstr "Términos de uso"
+msgstr "Condiciones de uso"
 
 msgid "The form expired or was sent from another site. Open the page again and resubmit it."
 msgstr ""
