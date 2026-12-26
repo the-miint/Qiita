@@ -170,7 +170,8 @@ msgid ""
 "page."
 msgstr ""
 
-msgid "These pages need JavaScript. The qiita command-line tool does everything they do."
+#, python-format
+msgid "These pages need JavaScript. The %(qiita)s command-line tool does everything they do."
 msgstr ""
 
 msgid "This address is not valid"

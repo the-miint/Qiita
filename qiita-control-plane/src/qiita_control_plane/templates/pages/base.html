@@ -51,7 +51,7 @@
 <main id="main" tabindex="-1">
   {% if requires_js %}
   <div class="noscript-message">
-    <p>{{ _("These pages need JavaScript. The qiita command-line tool does everything they do.") }}</p>
+    <p>{% set qiita_command %}<code translate="no">qiita</code>{% endset %}{{ _("These pages need JavaScript. The %(qiita)s command-line tool does everything they do.", qiita=qiita_command) }}</p>
   </div>
   {% endif %}
   <div id="live" class="live" role="status" aria-live="polite">{% if live_message %}<p>{{ live_message }}</p>{% endif %}</div>

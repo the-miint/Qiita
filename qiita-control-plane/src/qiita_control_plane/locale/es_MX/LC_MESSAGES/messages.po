@@ -17,7 +17,7 @@ msgstr ""
 
 #, python-format
 msgid "%(qiita)s command-line tool"
-msgstr "herramienta de línea de comandos %(qiita)s"
+msgstr "herramienta de línea de comandos de %(qiita)s"
 
 msgid "<strong>Status:</strong> alpha · open sign-up · CLI-only"
 msgstr "<strong>Estado:</strong> alfa · registro abierto · solo CLI"
@@ -179,9 +179,10 @@ msgstr ""
 "No hay ninguna página en esta dirección. Revisa la dirección o vuelve a empezar desde"
 " la página de inicio."
 
-msgid "These pages need JavaScript. The qiita command-line tool does everything they do."
+#, python-format
+msgid "These pages need JavaScript. The %(qiita)s command-line tool does everything they do."
 msgstr ""
-"Estas páginas necesitan JavaScript. La herramienta de línea de comandos qiita hace "
+"Estas páginas necesitan JavaScript. La herramienta de línea de comandos %(qiita)s hace "
 "todo lo que ellas hacen."
 
 msgid "This address is not valid"
@@ -207,8 +208,8 @@ msgstr "Tickets de trabajo"
 
 msgid "Your account sees your own studies, public studies, and studies others share with you."
 msgstr ""
-"Tu cuenta ve tus propios estudios, los estudios públicos y los que otras personas "
-"comparten contigo."
+"Tu cuenta tiene acceso a tus propios estudios, a los estudios públicos y a los que "
+"otras personas comparten contigo."
 
 msgid "checking…"
 msgstr "comprobando…"
