@@ -22,7 +22,7 @@ require_root "run as root (sudo)."
 
 : "${QIITA_HOSTNAME:?QIITA_HOSTNAME must be set (e.g. qiita.example.org)}"
 # Sets + validates QIITA_USER (default qiita) and QIITA_CLONE — the git clone
-# where `git pull` + `make build` run, NOT the deployed /opt/qiita copy.
+# where `git pull` + `make build-data-plane` run, NOT the deployed /opt/qiita copy.
 qiita_resolve_user_clone
 
 [ -z "${SKIP_PULL:-}" ]  && sudo -u "$QIITA_USER" git -C "$QIITA_CLONE" pull --ff-only
