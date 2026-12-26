@@ -149,9 +149,12 @@ The values describe the study:
   and a made-up value resolves to nothing. No two studies may share an accession.
 - `--default-tier`: leave it unset unless the study should be public. Unset, only
   you, the people you share the study with, and `wet_lab_admin`s can read it.
-  `public` lets every signed-in Qiita user read the study and its biosamples' data,
-  including the values of any metadata fields you create for the study without a
-  tier of their own.
+  `public` lets anyone, signed in or not, list the study and read its public
+  record (title, alias, description, abstract, funding and accessions:
+  `qiita study list --public` and `qiita study get --study-export-id` need no
+  login), and lets every signed-in Qiita user read the study and its biosamples'
+  data, including the values of any metadata fields you create for the study
+  without a tier of their own.
 
 `qiita study create --help` lists every option.
 

@@ -64,6 +64,7 @@ from ..actions.study import (
 from ..auth.guards import (
     caller_effective_tier,
     caller_tier_reaches,
+    check_scope,
     require_complete_profile,
     require_eligible_owner,
     require_human,
@@ -506,13 +507,18 @@ async def get_study_by_handle(
 
     An anonymous caller reads a public study's public view; a study that is not
     public answers them 404 exactly as a study that does not exist does. A
-    signed-in caller is refused as GET /study/{idx} refuses them
-    (`require_readable_study_by_handle`), 403 for a study they cannot read
-    included."""
-    if isinstance(principal, Anonymous):
+    signed-in caller whose token lacks `study:read` reads a public study's public
+    view too, and is refused 403 for the scope on any other study, one that does not
+    exist included. A signed-in caller with the scope is refused as GET /study/{idx}
+    refuses them (`require_readable_study_by_handle`), 403 for a study they cannot
+    read included."""
+    # Anonymous holds no scope, so it takes this branch too.
+    if not principal.has_scope(Scope.STUDY_READ):
         study_idx, named_as = await resolve_study_handle(pool, handle)
         anonymous = await _anonymous_view(pool, study_idx)
         if study_idx is None or anonymous is None:
+            if not isinstance(principal, Anonymous):
+                check_scope(principal, Scope.STUDY_READ)
             raise _unknown_study(named_as)
         view = anonymous[1]
     else:

@@ -2,10 +2,11 @@
 answer anonymous callers.
 
 An anonymous caller reads a public study's public view and nothing else; a study
-that is not public answers them exactly as a study that does not exist, so handles,
-which are sequential, do not enumerate hidden studies. The public list fills its
+that is not public answers them exactly as a study that does not exist
+(`routes/study.py` `_unknown_study`). The public list fills its
 pages from public studies only and pages by a study handle. Signed-in callers of the
-read by handle are answered as GET /study/{idx} answers them. Every other route that
+read by handle are answered as GET /study/{idx} answers them, except that a token
+without `study:read` reads a public study's public view. Every other route that
 reaches a study still refuses an anonymous caller.
 
 Shared-DB rule: studies other tests leave behind sit above ours in the list, so every
@@ -15,6 +16,7 @@ no study another test creates falls between them.
 """
 
 import secrets
+from contextlib import AsyncExitStack
 
 import pytest
 import pytest_asyncio
@@ -26,7 +28,7 @@ from qiita_common.api_paths import (
     URL_STUDY_BY_IDX,
     URL_STUDY_PUBLIC,
 )
-from qiita_common.auth_constants import SystemRole, TokenOrigin
+from qiita_common.auth_constants import Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER
 from qiita_common.models import (
     LEGACY_IDX_RESERVED_CEILING,
@@ -379,6 +381,62 @@ async def test_handle_read_signed_in_callers_keep_their_views_and_the_403(env):
     view = await env["user"].get(URL_STUDY_BY_HANDLE.format(handle=public))
     assert view.status_code == 200, view.text
     assert view.json()["view"] == StudyRecordView.PUBLIC
+
+
+@pytest_asyncio.fixture
+async def without_study_read(env):
+    """Clients for a regular user's and a wet_lab_admin's tokens minted without
+    `study:read`, keyed "user" and "wet"."""
+    pool = env["pool"]
+    clients = {}
+    async with AsyncExitStack() as stack:
+        for key, role in (("user", SystemRole.USER), ("wet", SystemRole.WET_LAB_ADMIN)):
+            token, _ = await mint_api_token(
+                pool,
+                principal_idx=env[f"{key}_session"]["principal_idx"],
+                label=f"st-public-no-study-read-{key}",
+                scopes=sorted(ROLE_IMPLIED_SCOPES[role] - {Scope.STUDY_READ}),
+                origin=TokenOrigin.CLI,
+            )
+            clients[key] = await stack.enter_async_context(
+                AsyncClient(
+                    transport=ASGITransport(app=app),
+                    base_url="http://test",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            )
+        yield clients
+
+
+async def test_handle_read_without_study_read_gets_a_public_studys_public_view(
+    env, without_study_read
+):
+    """A public study answers its public view whatever the token's scopes: what an
+    anonymous caller reads, and no more, even for a role that reads every full record
+    with the scope."""
+    base = await _free_legacy_band(env["pool"], 1)
+    _, public = await env["study"](Tier.PUBLIC, idx=base)
+    anonymous = await env["anon"].get(URL_STUDY_BY_HANDLE.format(handle=public))
+    for client in without_study_read.values():
+        for name in (public, str(base)):
+            resp = await client.get(URL_STUDY_BY_HANDLE.format(handle=name))
+            assert resp.status_code == 200, resp.text
+            assert resp.json() == anonymous.json()
+            assert resp.json()["view"] == StudyRecordView.PUBLIC
+            assert ETAG_HEADER not in resp.headers
+
+
+async def test_handle_read_without_study_read_is_refused_for_the_scope_on_any_other_study(
+    env, without_study_read
+):
+    """A non-public study, and one that does not exist, both answer 403 for the
+    missing scope, so the token cannot tell them apart."""
+    _, private = await env["study"](Tier.MEMBER)
+    for client in without_study_read.values():
+        for name in (private, "QS999999999999998"):
+            resp = await client.get(URL_STUDY_BY_HANDLE.format(handle=name))
+            assert resp.status_code == 403, resp.text
+            assert resp.json()["detail"].startswith("missing required scope 'study:read'")
 
 
 # ---------------------------------------------------------------------------

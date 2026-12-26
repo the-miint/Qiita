@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from qiita_control_plane.languages import LOCALE_DIR
 from qiita_control_plane.pages.compile_catalogs import compile_catalogs
-from qiita_control_plane.pages.i18n import LOCALE_DIR
 
 _ES = Path("es_MX") / "LC_MESSAGES"
 

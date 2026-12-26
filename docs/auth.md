@@ -509,9 +509,11 @@ not accepted the terms is answered as anonymous here.
   Qiita holds it as its `study_idx`); an integer at or above 25000 answers 404,
   and any other spelling 422. An anonymous caller gets the public view of a public
   study; a study that is not public answers them 404 with the same body as one
-  that does not exist, since handles are sequential. A signed-in caller gets what
-  `GET /api/v1/study/{idx}` would give them, its 403 for a study they cannot read
-  included.
+  that does not exist (`routes/study.py` `_unknown_study` says why). A signed-in
+  caller whose token lacks `study:read` gets the public view of a public study,
+  and 403 for the scope on any other, one that does not exist included. A
+  signed-in caller with the scope gets what `GET /api/v1/study/{idx}` would give
+  them, its 403 for a study they cannot read included.
 
 ### Traditional knowledge
 

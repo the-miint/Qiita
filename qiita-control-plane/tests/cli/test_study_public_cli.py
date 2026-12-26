@@ -261,3 +261,41 @@ def test_list_public_does_not_read_the_token_file(token_file, server):
     queued.append((200, {"studies": [], "next_after": None}))
     assert main(["--base-url", _BASE, "study", "list", "--public"]) == 0
     assert [c["auth"] for c in calls] == [None]
+
+
+# ---------------------------------------------------------------------------
+# An empty token is an absent one
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("content", ["", "\n", "  \t\n"])
+def test_an_empty_token_file_reads_signed_out(token_file, server, capsys, content):
+    """An empty or whitespace-only token file sends no Authorization header (an empty
+    `Bearer ` would be refused with 401) and makes one call."""
+    token_file.write_text(content)
+    queued, calls = server
+    queued.append((200, {"view": "public", "export_entity_id": "QS7"}))
+    assert main(["--base-url", _BASE, "study", "get", "--study-export-id", "QS7"]) == 0
+    assert [c["auth"] for c in calls] == [None]
+    assert "refused your token" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["", " ", "\t\n"])
+def test_an_empty_qiita_token_falls_through_to_the_token_file(
+    token_file, monkeypatch, server, value
+):
+    """An empty or whitespace-only $QIITA_TOKEN is unset: the token file is read."""
+    monkeypatch.setenv(QIITA_TOKEN_ENV, value)
+    _, calls = server
+    assert main(["--base-url", _BASE, "study", "get", "--study-export-id", "QS7"]) == 0
+    assert [c["auth"] for c in calls] == [f"{BEARER_PREFIX}qk_file"]
+
+
+@pytest.mark.parametrize("value", ["", " ", "\t\n"])
+def test_an_empty_qiita_token_with_no_token_file_reads_signed_out(
+    no_token, monkeypatch, server, value
+):
+    monkeypatch.setenv(QIITA_TOKEN_ENV, value)
+    _, calls = server
+    assert main(["--base-url", _BASE, "study", "get", "--study-export-id", "QS7"]) == 0
+    assert [c["auth"] for c in calls] == [None]

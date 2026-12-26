@@ -1,7 +1,7 @@
 """The pages' languages: choosing one per request, and translating into it.
 
-Catalogs are gettext `.po` files under `locale/<ll_CC>/LC_MESSAGES/messages.po`,
-compiled to `.mo` by `compile_catalogs` (the Makefile's `build-control-plane` and
+Catalogs are gettext `.po` files (`languages.catalog_file`), compiled to `.mo` by
+`compile_catalogs` (the Makefile's `build-control-plane` and
 `deploy/activate.sh`). en-US is the source language: its catalog lists every
 string with no translation, and a string the es-MX catalog lacks renders in
 en-US, marked `lang="en"`.
@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
 
 from babel.messages.mofile import read_mo
 from jinja2 import Environment, pass_context
@@ -29,28 +28,15 @@ from markupsafe import Markup
 from qiita_common.models.user import UiLanguage
 from starlette.requests import Request
 
+from ..languages import LANGUAGE_BY_PRIMARY_SUBTAG, SOURCE_LANGUAGE, catalog_file
+from .preferences import read_preferences
+
 _log = logging.getLogger(__name__)
-
-LOCALE_DIR = Path(__file__).resolve().parent.parent / "locale"
-CATALOG_DOMAIN = "messages"
-SOURCE_LANGUAGE = UiLanguage.EN_US
-PAGE_LANGUAGES: tuple[UiLanguage, ...] = (UiLanguage.EN_US, UiLanguage.ES_MX)
-
-# An `Accept-Language` tag's primary subtag → the page language it selects.
-_LANGUAGE_BY_PRIMARY_SUBTAG: dict[str, UiLanguage] = {
-    "en": UiLanguage.EN_US,
-    "es": UiLanguage.ES_MX,
-}
 
 # What a translated string's `%` formatting raises when its placeholders do not
 # match the call's (a renamed placeholder, a stray `%`); the en-US text renders
 # instead.
 TRANSLATION_FORMAT_ERRORS = (KeyError, ValueError, TypeError)
-
-
-def catalog_dir_name(language: UiLanguage) -> str:
-    """`es-MX` → `es_MX`, the directory name gettext uses."""
-    return language.value.replace("-", "_")
 
 
 def language_from_accept_language(header: str | None) -> UiLanguage:
@@ -79,7 +65,7 @@ def language_from_accept_language(header: str | None) -> UiLanguage:
             continue
         candidates.append((-quality, position, tag))
     for _, _, tag in sorted(candidates):
-        language = _LANGUAGE_BY_PRIMARY_SUBTAG.get(tag.split("-")[0].lower())
+        language = LANGUAGE_BY_PRIMARY_SUBTAG.get(tag.split("-")[0].lower())
         if language is not None:
             return language
     return SOURCE_LANGUAGE
@@ -101,7 +87,7 @@ class PageTranslations:
 @cache
 def load_translations(language: UiLanguage) -> PageTranslations:
     """Read a language's compiled catalog; raises when it was not compiled."""
-    path = LOCALE_DIR / catalog_dir_name(language) / "LC_MESSAGES" / f"{CATALOG_DOMAIN}.mo"
+    path = catalog_file(language, ".mo")
     try:
         data = path.read_bytes()
     except FileNotFoundError as exc:
@@ -132,9 +118,6 @@ _source_only: ContextVar[bool] = ContextVar("page_translation_source_only", defa
 def resolve_page_language(request: Request) -> UiLanguage:
     """The language a page renders in: the preferences cookie's, then the
     browser's `Accept-Language`."""
-    # Imported here: `preferences` imports this module for the language set.
-    from .preferences import read_preferences
-
     chosen = read_preferences(request).language
     if chosen is not UiLanguage.UNSET:
         return chosen

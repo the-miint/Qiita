@@ -16,7 +16,7 @@ from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import Response
 
-from .i18n import PAGE_LANGUAGES
+from ..languages import INTERFACE_LANGUAGES
 from .names import PREFERENCES_COOKIE_NAME
 
 PREFERENCES_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
@@ -46,7 +46,7 @@ def new_csrf_value() -> str:
 def parse_language(value: object) -> UiLanguage:
     """A submitted or stored language, or UNSET when it is not a page language."""
     if isinstance(value, str):
-        for language in PAGE_LANGUAGES:
+        for language in INTERFACE_LANGUAGES:
             if value == language.value:
                 return language
     return UiLanguage.UNSET

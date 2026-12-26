@@ -15,6 +15,7 @@ from qiita_common.models import (
 from qiita_common.models.ena_import import MAX_ENA_DOWNLOAD_RUN_CONCURRENCY
 
 from .fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
+from .languages import INTERFACE_LANGUAGES
 from .workspace import WORK_TICKET_SUBDIR
 
 # Local@domain.tld shape check for CONTACT_EMAIL. Deliberately loose —
@@ -198,19 +199,12 @@ def _parse_dispatch_max_inflight_ceiling(dispatch_max_inflight: int) -> int | No
     return value
 
 
-# The languages that CONTENT_LANGUAGE may name: the interface's languages
-# (`UiLanguage`), without its "not set" member.
-CONTENT_LANGUAGES: tuple[UiLanguage, ...] = tuple(
-    language for language in UiLanguage if language is not UiLanguage.UNSET
-)
-
-
 def _parse_content_language() -> UiLanguage:
-    """CONTENT_LANGUAGE, one of `CONTENT_LANGUAGES`; en-US when unset or empty."""
+    """CONTENT_LANGUAGE, one of the interface languages; en-US when unset or empty."""
     raw = os.environ.get("CONTENT_LANGUAGE") or UiLanguage.EN_US.value
-    if raw not in CONTENT_LANGUAGES:
+    if raw not in INTERFACE_LANGUAGES:
         raise RuntimeError(
-            f"CONTENT_LANGUAGE must be one of {[str(lang) for lang in CONTENT_LANGUAGES]},"
+            f"CONTENT_LANGUAGE must be one of {[str(lang) for lang in INTERFACE_LANGUAGES]},"
             f" got {raw!r}"
         )
     return UiLanguage(raw)

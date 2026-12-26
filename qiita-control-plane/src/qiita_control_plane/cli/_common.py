@@ -254,20 +254,26 @@ def read_optional_token(token_file: Path | None = None) -> str | None:
     """The PAT from ${QIITA_TOKEN} or the token file (default ~/.qiita/token), or None
     when neither is set: for a command whose route also answers an anonymous caller.
 
-    Only a token file that does not exist counts as unset. One that exists but cannot
-    be read (an untraversable directory, an unreadable file) raises RuntimeError naming
+    Empty or whitespace-only counts as unset, for both: ${QIITA_TOKEN} then falls
+    through to the file, as an empty ${QIITA_TOKEN} does in `read_token`, and an empty
+    file gives None. Sending it would be `Authorization: Bearer `, which the control
+    plane refuses with 401.
+
+    A token file that does not exist counts as unset. One that exists but cannot be
+    read (an untraversable directory, an unreadable file) raises RuntimeError naming
     the path: sending that call anonymously would answer a study the caller can read
     as one that does not exist."""
-    env = os.environ.get(QIITA_TOKEN_ENV)
+    env = os.environ.get(QIITA_TOKEN_ENV, "").strip()
     if env:
-        return env.strip()
+        return env
     path = token_file or TOKEN_FILE_DEFAULT
     try:
-        return path.read_text().strip()
+        token = path.read_text().strip()
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise RuntimeError(f"cannot read the token file {path}: {exc}") from exc
+    return token or None
 
 
 def read_token_or_report() -> str | None:
@@ -1109,13 +1115,12 @@ def run_http_subcommand(
     token = read_token_or_report()
     if token is None:
         return 1
+    if render is None:
+        return print_call_result(lambda: rewrite_output(fn(token), token))
     body = report_call_errors(lambda: rewrite_output(fn(token), token))
     if body is CALL_FAILED:
         return 1
-    if render is not None:
-        render(body)
-    else:
-        print(json.dumps(body, indent=2))
+    render(body)
     return 0
 
 

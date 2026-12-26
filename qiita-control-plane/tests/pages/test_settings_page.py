@@ -315,6 +315,7 @@ async def test_a_same_site_page_path_is_returned_to(main_app, return_to):
 
 def test_every_enum_member_has_a_label():
     """A member added to an enum without a label fails here, not as a 500 on the page."""
+    from qiita_control_plane.languages import INTERFACE_LANGUAGES
     from qiita_control_plane.pages.i18n import page_language
     from qiita_control_plane.pages.rendering import language_flag
     from qiita_control_plane.pages.settings import color_scheme_label, density_label
@@ -324,6 +325,5 @@ def test_every_enum_member_has_a_label():
             assert color_scheme_label(scheme)
         for density in UiDensity:
             assert density_label(density)
-    for language in UiLanguage:
-        if language is not UiLanguage.UNSET:
-            assert language_flag(language)
+    for language in INTERFACE_LANGUAGES:
+        assert language_flag(language)

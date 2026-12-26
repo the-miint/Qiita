@@ -25,9 +25,10 @@ from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from ..languages import INTERFACE_LANGUAGES
 from .errors import is_page_path, render_error_page
 from .forms import read_page_form
-from .i18n import PAGE_LANGUAGES, page_text
+from .i18n import page_text
 from .names import (
     CSRF_FORM_FIELD,
     FIELD_COLOR_SCHEME,
@@ -157,7 +158,7 @@ async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLRes
                 (UiLanguage.UNSET, page_text("Match my browser"), None),
                 *(
                     (option, language_name(option), language_flag(option))
-                    for option in PAGE_LANGUAGES
+                    for option in INTERFACE_LANGUAGES
                 ),
             ],
             "selected_language": stored.language,

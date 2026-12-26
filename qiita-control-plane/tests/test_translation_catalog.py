@@ -5,12 +5,12 @@ fixtures."""
 import pytest
 from qiita_common.models import TranslationMessage, UiLanguage
 
+from qiita_control_plane.languages import LOCALE_DIR, SOURCE_LANGUAGE
 from qiita_control_plane.translation_catalog import (
-    LOCALE_DIR,
-    REFERENCE_LANGUAGE,
     TranslationCatalogError,
     TranslationReportUnavailable,
     catalog_path,
+    format_error,
     load_translation_report,
     placeholders,
     translation_report,
@@ -132,11 +132,11 @@ def test_the_report_lists_missing_messages_and_placeholder_mismatches(locale_dir
     # A renamed placeholder and a dropped one; `%%` is not a placeholder, and the
     # unnamed `%s` matches.
     assert [
-        (m.message.msgid, m.reference_placeholders, m.placeholders)
+        (m.message.msgid, m.reference_placeholders, m.placeholders, m.format_error)
         for m in gaps.placeholder_mismatches
     ] == [
-        ("Hello %(name)s", ["name"], ["nombre"]),
-        ("Signed in as %(email)s", ["email"], []),
+        ("Hello %(name)s", ["name"], ["nombre"], "KeyError: 'nombre'"),
+        ("Signed in as %(email)s", ["email"], [], None),
     ]
 
 
@@ -183,16 +183,69 @@ def test_a_dropped_repeat_of_a_placeholder_is_a_mismatch(tmp_path):
     assert (mismatch.reference_placeholders, mismatch.placeholders) == (["%s", "%s"], ["%s"])
 
 
-def test_a_literal_percent_sign_is_not_a_placeholder(tmp_path):
-    _write(tmp_path, UiLanguage.EN_US, 'msgid "100% of samples"\nmsgstr ""\n', _EN_PLURAL)
+def _single_mismatch(tmp_path, msgid: str, msgstr: str):
+    _write(tmp_path, UiLanguage.EN_US, f'msgid "{msgid}"\nmsgstr ""\n', _EN_PLURAL)
+    _write(tmp_path, UiLanguage.ES_MX, f'msgid "{msgid}"\nmsgstr "{msgstr}"\n', _ES_PLURAL)
+    gaps = translation_report(tmp_path).languages[0]
+    assert gaps.missing == []
+    return gaps.placeholder_mismatches
+
+
+@pytest.mark.parametrize(
+    ("msgid", "msgstr"),
+    [
+        ("100%% of samples", "el 100% de las muestras"),
+        ("%(n)s%% done", "%(n)s% listo"),
+        ("50%% or more", "50% o más"),
+        ("all 100%%, ok", "al 100%, ok"),
+        ("all 100%%", "todo 50%"),
+    ],
+)
+def test_a_bare_percent_sign_in_a_translation_is_a_mismatch(tmp_path, msgid, msgstr):
+    """The pages format every translation with `%` (Jinja's newstyle gettext), so a
+    `%` that is neither `%%` nor a complete conversion raises and the page falls back
+    to en-US; the report names the error."""
+    (mismatch,) = _single_mismatch(tmp_path, msgid, msgstr)
+    assert mismatch.format_error is not None
+    assert mismatch.format_error.split(":")[0] in {"TypeError", "ValueError"}
+
+
+def test_an_escaped_percent_sign_in_a_translation_is_not_a_mismatch(tmp_path):
+    assert _single_mismatch(tmp_path, "100%% of samples", "el 100%% de las muestras") == []
+
+
+def test_a_plural_translation_is_formatted_with_num(tmp_path):
+    """Jinja's `ngettext` adds `num` to a plural message's variables, so a
+    translation naming it formats."""
+    _write(
+        tmp_path,
+        UiLanguage.EN_US,
+        'msgid "one study"\nmsgid_plural "%(num)s studies"\nmsgstr[0] ""\nmsgstr[1] ""\n',
+        _EN_PLURAL,
+    )
     _write(
         tmp_path,
         UiLanguage.ES_MX,
-        'msgid "100% of samples"\nmsgstr "el 100% de las muestras"\n',
+        'msgid "one study"\nmsgid_plural "%(num)s studies"\n'
+        'msgstr[0] "un estudio"\nmsgstr[1] "%(num)s estudios"\nmsgstr[2] "%(num)s%% estudios"\n',
         _ES_PLURAL,
     )
-    gaps = translation_report(tmp_path).languages[0]
-    assert (gaps.missing, gaps.placeholder_mismatches) == ([], [])
+    assert translation_report(tmp_path).languages[0].placeholder_mismatches == []
+
+
+@pytest.mark.parametrize(
+    ("text", "variables", "error"),
+    [
+        ("el 100%% de", {}, None),
+        ("%(n)s listo", {"n": 1}, None),
+        ("el 100% de", {}, "TypeError"),
+        ("50%", {}, "ValueError"),
+        ("%(m)s listo", {"n": 1}, "KeyError"),
+    ],
+)
+def test_format_error(text, variables, error):
+    found = format_error(text, variables)
+    assert (found.split(":")[0] if found else None) == error
 
 
 @pytest.mark.parametrize(
@@ -204,9 +257,6 @@ def test_a_literal_percent_sign_is_not_a_placeholder(tmp_path):
         ("%s and %s", {"%s": 2}),
         ("100%% sure", {}),
         ("%(rate).2f%%", {"rate": 1}),
-        ("100% of samples", {}),
-        ("el 100% de las muestras", {}),
-        ("all 100%", {}),
     ],
 )
 def test_placeholders(text, expected):
@@ -255,7 +305,7 @@ def test_a_missing_catalog_is_an_error_naming_its_path(tmp_path):
 
 
 def test_catalog_path_uses_the_pybabel_layout():
-    assert catalog_path(LOCALE_DIR, REFERENCE_LANGUAGE) == (
+    assert catalog_path(LOCALE_DIR, SOURCE_LANGUAGE) == (
         LOCALE_DIR / "en_US" / "LC_MESSAGES" / "messages.po"
     )
     with pytest.raises(ValueError, match="UNSET"):

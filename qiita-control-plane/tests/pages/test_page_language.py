@@ -6,14 +6,17 @@ import pytest
 from qiita_common.models.user import UiLanguage
 from qiita_common.page_paths import PAGE_SETTINGS
 
+from qiita_control_plane import languages
+from qiita_control_plane.languages import SOURCE_LANGUAGE
 from qiita_control_plane.pages import i18n
-from qiita_control_plane.pages.catalog import (
-    catalog_gaps,
-    extract_messages,
-    read_catalog,
-)
 from qiita_control_plane.pages.i18n import language_from_accept_language
 from qiita_control_plane.pages.names import PREFERENCES_COOKIE_NAME
+from qiita_control_plane.translation_catalog import (
+    catalog_path,
+    extract_messages,
+    read_catalog,
+    translation_report,
+)
 
 from .conftest import client_for
 
@@ -82,7 +85,7 @@ async def test_identifiers_and_server_text_are_marked(main_app):
 
 
 def test_a_missing_compiled_catalog_raises(monkeypatch, tmp_path):
-    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    monkeypatch.setattr(languages, "LOCALE_DIR", tmp_path)
     i18n.load_translations.cache_clear()
     try:
         with pytest.raises(RuntimeError, match="make build-control-plane"):
@@ -94,17 +97,17 @@ def test_a_missing_compiled_catalog_raises(monkeypatch, tmp_path):
 
 def test_every_page_string_is_in_the_en_us_catalog():
     """Fails when a template or page module uses a string the source catalog does
-    not list; `pages/catalog.py` has the commands that refresh the catalogs."""
+    not list; `translation_catalog.py` has the commands that refresh the catalogs."""
     extracted = extract_messages()
     assert extracted, "extraction found no page strings"
-    source = read_catalog(EN)
+    source = read_catalog(catalog_path(languages.LOCALE_DIR, EN))
     listed = {m.id if isinstance(m.id, str) else m.id[0] for m in source if m.id}
     missing = sorted(extracted - listed)
     assert not missing, f"page strings missing from the en-US catalog: {missing}"
 
 
 def test_the_en_us_catalog_lists_no_string_the_pages_do_not_use():
-    source = read_catalog(EN)
+    source = read_catalog(catalog_path(languages.LOCALE_DIR, EN))
     listed = {m.id if isinstance(m.id, str) else m.id[0] for m in source if m.id}
     unused = sorted(listed - extract_messages())
     assert not unused, f"en-US catalog entries no page uses: {unused}"
@@ -112,38 +115,25 @@ def test_the_en_us_catalog_lists_no_string_the_pages_do_not_use():
 
 def test_the_en_us_catalog_carries_no_translation():
     """en-US is the source language: its entries render their message ids."""
-    translated = [m.id for m in read_catalog(EN) if m.id and m.string]
+    translated = [
+        m.id for m in read_catalog(catalog_path(languages.LOCALE_DIR, EN)) if m.id and m.string
+    ]
     assert not translated
 
 
-def test_es_mx_gaps_and_placeholder_mismatches_are_reported_not_failed():
-    """A string es-MX lacks renders in en-US, and one whose placeholders differ
-    falls back at render; both are reported here as a warning, not a failure."""
-    gaps = catalog_gaps(ES)
-    if gaps.missing or gaps.placeholder_mismatches:
-        warnings.warn(
-            f"es-MX catalog: {len(gaps.missing)} untranslated {list(gaps.missing)};"
-            f" {len(gaps.placeholder_mismatches)} placeholder mismatches"
-            f" {list(gaps.placeholder_mismatches)}",
-            stacklevel=1,
-        )
-
-
-def test_catalog_gaps_finds_missing_and_mismatched_entries(monkeypatch):
-    from babel.messages.catalog import Catalog
-
-    from qiita_control_plane.pages import catalog
-
-    source = Catalog(locale="en_US")
-    for msgid in ("Home", "Studies", "status %(status)s", "count %(n)s"):
-        source.add(msgid, "")
-    translated = Catalog(locale="es_MX")
-    translated.add("Home", "Inicio")
-    translated.add("status %(status)s", "estado %(estado)s")
-    translated.add("count %(n)s", "cuenta %(n)s")
-    monkeypatch.setattr(
-        catalog, "read_catalog", lambda language: source if language is EN else translated
-    )
-    gaps = catalog_gaps(ES)
-    assert gaps.missing == ("Studies",)
-    assert gaps.placeholder_mismatches == ("status %(status)s",)
+def test_translation_gaps_and_placeholder_mismatches_are_reported_not_failed():
+    """A string a language lacks renders in en-US, and one whose placeholders differ
+    or that fails to format falls back at render; both are reported here as a
+    warning, not a failure (`translation_catalog`). A catalog that cannot be read
+    raises: it is not a gap, and the admin route answers 503 for it."""
+    report = translation_report()
+    assert report.reference_language is SOURCE_LANGUAGE
+    for gaps in report.languages:
+        if gaps.missing or gaps.placeholder_mismatches:
+            warnings.warn(
+                f"{gaps.language} catalog: {len(gaps.missing)} untranslated"
+                f" {[m.msgid for m in gaps.missing]};"
+                f" {len(gaps.placeholder_mismatches)} placeholder mismatches"
+                f" {[m.message.msgid for m in gaps.placeholder_mismatches]}",
+                stacklevel=1,
+            )

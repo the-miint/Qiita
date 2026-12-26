@@ -1,13 +1,29 @@
-"""The web interface's gettext catalogs, compared once at startup into the
-missing-translations report (`GET /admin/translation`).
+"""The web interface's gettext catalogs as data: the strings the pages use, and how
+each language's catalog covers them (the missing-translations report,
+`GET /admin/translation`, and the catalog tests).
 
-The `en-US` catalog is the reference: its messages are every string the interface
-writes. Each other interface language (`UiLanguage`) is compared against it, message
-by message: a message the language's catalog lacks, leaves empty in any plural form,
-or marks fuzzy is missing; one whose translation names other placeholders than the
-reference text does, or names one fewer or more times, is a placeholder mismatch. A
-renamed placeholder makes the translated string raise at render, so the page falls
-back to the reference text; a dropped one renders without its value.
+The source language's catalog (`languages.SOURCE_LANGUAGE`) is the reference: its
+messages are every string the interface writes. Each other interface language is
+compared against it, message by message, keyed by msgid and msgctxt: a message the
+language's catalog lacks, leaves empty in any plural form, or marks fuzzy is
+missing. A translation is a placeholder mismatch when it names other placeholders
+than the reference text does, or names one fewer or more times, or when it fails to
+format the way the pages format it (`format_error`). A translation that fails to
+format renders the reference text instead (`pages.i18n`); one that drops a
+placeholder renders without its value.
+
+`extract_messages` runs the same extraction as `pybabel extract` (the method map in
+`babel.cfg`, the keywords below). To refresh the catalogs after changing a page's
+text, from `qiita-control-plane/`:
+
+    uv run pybabel extract -F babel.cfg -k page_text -k attribute_text -k _attr \\
+        --no-location --omit-header -o messages.pot .
+    uv run pybabel update -i messages.pot -d src/qiita_control_plane/locale \\
+        -D messages --no-fuzzy-matching --ignore-obsolete
+    rm messages.pot
+
+then translate the new es-MX entries and run `make build-control-plane`, which
+compiles them.
 """
 
 import logging
@@ -17,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from babel.messages.catalog import Catalog, Message
+from babel.messages.extract import extract_from_dir
+from babel.messages.frontend import parse_mapping_cfg
 from babel.messages.pofile import PoFileError, read_po
 from fastapi import FastAPI
 from qiita_common.models import (
@@ -27,29 +45,53 @@ from qiita_common.models import (
     UiLanguage,
 )
 
+from .languages import INTERFACE_LANGUAGES, LOCALE_DIR, SOURCE_LANGUAGE, catalog_file
+from .pages.i18n import TRANSLATION_FORMAT_ERRORS
+
 log = logging.getLogger(__name__)
 
-# The packaged catalogs: `<LOCALE_DIR>/<language with "_">/LC_MESSAGES/messages.po`,
-# the layout `pybabel init` and `pybabel compile` use.
-LOCALE_DIR = Path(__file__).parent / "locale"
-CATALOG_DOMAIN = "messages"
-REFERENCE_LANGUAGE = UiLanguage.EN_US
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+BABEL_CONFIG = PACKAGE_ROOT / "babel.cfg"
+# `pybabel extract`'s default keywords plus the pages' own: `i18n.page_text`, and
+# `i18n.attribute_text`, which templates call as `_attr`.
+EXTRACT_KEYWORDS = {
+    "_": None,
+    "gettext": None,
+    "ngettext": (1, 2),
+    "page_text": None,
+    "attribute_text": None,
+    "_attr": None,
+}
 
 # A printf-style conversion as Python's `%` operator reads it: `%(name)s` or `%s`.
 # `%%` is a literal percent sign, not a placeholder. The space flag (`% d`) is left
-# out, so a `%` followed by a space or ending the text ("100% of samples") is literal
-# text rather than a conversion.
+# out, so a stray `%` before a space ("el 100% de") is not listed as a placeholder;
+# the format check (`format_error`) reports it.
 _PLACEHOLDER_RE = re.compile(
     r"%(?:\((?P<name>[^)]*)\))?[#0\-+]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?"
     r"(?P<conversion>[diouxXeEfFgGcrsa%])"
 )
 
+# The variable Jinja's newstyle `ngettext` adds to every plural message's variables.
+_PLURAL_COUNT_VARIABLE = "num"
+
+
+def extract_messages() -> set[str]:
+    """Every message id the page templates and page modules use (the singular id
+    of a plural message). Reads the source tree (`babel.cfg`), not the wheel."""
+    with BABEL_CONFIG.open() as handle:
+        method_map, options_map = parse_mapping_cfg(handle)
+    return {
+        message if isinstance(message, str) else message[0]
+        for _filename, _lineno, message, _comments, _context in extract_from_dir(
+            str(PACKAGE_ROOT), method_map, options_map, keywords=EXTRACT_KEYWORDS
+        )
+    }
+
 
 def catalog_path(locale_dir: Path, language: UiLanguage) -> Path:
     """Where `language`'s `.po` catalog lives under `locale_dir`."""
-    if language is UiLanguage.UNSET:
-        raise ValueError("UiLanguage.UNSET has no catalog")
-    return locale_dir / language.value.replace("-", "_") / "LC_MESSAGES" / f"{CATALOG_DOMAIN}.po"
+    return catalog_file(language, ".po", locale_dir)
 
 
 class TranslationCatalogError(RuntimeError):
@@ -89,6 +131,26 @@ def _message_placeholders(forms: tuple[str, ...]) -> Counter[str]:
     return found
 
 
+def _format_variables(reference: tuple[str, ...], plural: bool) -> dict[str, int]:
+    """The variables the pages fill a message with: one per named placeholder of the
+    reference text, plus `num` for a plural message (Jinja's `ngettext`)."""
+    names = {name for text in reference for name in placeholders(text) if not name.startswith("%")}
+    if plural:
+        names.add(_PLURAL_COUNT_VARIABLE)
+    return dict.fromkeys(names, 1)
+
+
+def format_error(text: str, variables: dict[str, int]) -> str | None:
+    """Why `text % variables` raises, as the pages format every translation (Jinja's
+    newstyle gettext, `i18n.page_text`, `i18n.attribute_text`), or None when it
+    formats. A `%` that is neither `%%` nor a complete conversion raises."""
+    try:
+        text % variables
+    except TRANSLATION_FORMAT_ERRORS as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def _forms(value: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
     """A message's id or string as a tuple of its forms (one for a singular)."""
     return (value,) if isinstance(value, str) else tuple(value)
@@ -117,6 +179,23 @@ def _reference_text(message: Message) -> tuple[str, ...]:
     return strings
 
 
+def _translation_format_error(
+    reference: tuple[str, ...], strings: tuple[str, ...], *, plural: bool
+) -> str | None:
+    """The first translated form that fails to format with the variables the
+    reference text formats with, as `format_error` words it. None when every form
+    formats, or when the reference text itself does not: that raises at render in
+    every language, a page bug rather than a translation gap."""
+    variables = _format_variables(reference, plural)
+    if any(format_error(text, variables) is not None for text in reference):
+        return None
+    for text in strings:
+        error = format_error(text, variables)
+        if error is not None:
+            return error
+    return None
+
+
 def _language_gaps(
     language: UiLanguage, reference: Catalog, catalog: Catalog
 ) -> LanguageTranslationGaps:
@@ -131,14 +210,17 @@ def _language_gaps(
         if translated is None or translated.fuzzy or not strings or not all(strings):
             missing.append(_translation_message(ref))
             continue
-        expected = _message_placeholders(_reference_text(ref))
+        reference_text = _reference_text(ref)
+        expected = _message_placeholders(reference_text)
         found = _message_placeholders(strings)
-        if expected != found:
+        error = _translation_format_error(reference_text, strings, plural=ref.pluralizable)
+        if expected != found or error is not None:
             mismatches.append(
                 TranslationPlaceholderMismatch(
                     message=_translation_message(ref),
                     reference_placeholders=sorted(expected.elements()),
                     placeholders=sorted(found.elements()),
+                    format_error=error,
                 )
             )
     return LanguageTranslationGaps(
@@ -146,17 +228,17 @@ def _language_gaps(
     )
 
 
-def translation_report(locale_dir: Path) -> TranslationReportResponse:
+def translation_report(locale_dir: Path = LOCALE_DIR) -> TranslationReportResponse:
     """Compare every interface language's catalog under `locale_dir` with the
     reference language's. Raises TranslationCatalogError when any catalog cannot be
     read."""
-    reference = read_catalog(catalog_path(locale_dir, REFERENCE_LANGUAGE))
+    reference = read_catalog(catalog_path(locale_dir, SOURCE_LANGUAGE))
     languages = [
         _language_gaps(language, reference, read_catalog(catalog_path(locale_dir, language)))
-        for language in UiLanguage
-        if language not in (UiLanguage.UNSET, REFERENCE_LANGUAGE)
+        for language in INTERFACE_LANGUAGES
+        if language is not SOURCE_LANGUAGE
     ]
-    return TranslationReportResponse(reference_language=REFERENCE_LANGUAGE, languages=languages)
+    return TranslationReportResponse(reference_language=SOURCE_LANGUAGE, languages=languages)
 
 
 @dataclass(frozen=True, slots=True)

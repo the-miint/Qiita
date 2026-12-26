@@ -7,7 +7,9 @@ The Makefile's `build-control-plane` and `deploy/activate.sh` run it. It runs
 - A translation that names a placeholder its message lacks makes `pybabel compile`
   exit 1, though it writes the `.mo`. The page renders that one string in en-US
   (`i18n.TRANSLATION_FORMAT_ERRORS`), so it is reported here and the exit status
-  stays 0.
+  stays 0. `pybabel compile` lets other mismatches through with exit 0 (a dropped
+  placeholder, most stray `%` signs); the missing-translations report
+  (`translation_catalog`) lists every one.
 - A catalog whose header is marked fuzzy is skipped with exit status 0 and no
   `.mo`. Without a `.mo`, every page in that language fails
   (`i18n.load_translations`), so a catalog left without one exits 1.
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from babel.messages.frontend import CommandLineInterface
 
-from .i18n import CATALOG_DOMAIN, LOCALE_DIR
+from ..languages import CATALOG_DOMAIN, LOCALE_DIR
 
 
 def compile_catalogs(locale_dir: Path = LOCALE_DIR) -> int:
@@ -38,7 +40,8 @@ def compile_catalogs(locale_dir: Path = LOCALE_DIR) -> int:
     if errors:
         print(
             "compile_catalogs: pybabel compile reported translation errors (above); each"
-            " such string renders in en-US. Not failing the build for them.",
+            " such string renders in en-US. Not failing the build for them;"
+            " `qiita-admin translation list` lists every placeholder mismatch.",
             file=sys.stderr,
         )
     missing = [source for source in sources if not source.with_suffix(".mo").is_file()]

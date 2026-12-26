@@ -24,15 +24,18 @@ from starlette.responses import HTMLResponse
 
 from ..config import Settings
 from ..deps import get_settings
+from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
-from .i18n import PAGE_LANGUAGES, catalog_dir_name, current_translations, install_page_gettext
+from .i18n import current_translations, install_page_gettext
 from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
 from .preferences import Preferences, read_preferences, set_preferences_cookie, with_csrf_value
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "pages"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
-# Anonymous pages render from the preferences cookie and Accept-Language.
+# Anonymous pages render from the preferences cookie and Accept-Language. Only a
+# page with no CSRF value (an error page for a visitor without the cookie) may be
+# stored; every other page is sent `no-store` (`render_page`).
 ANONYMOUS_PAGE_VARY = "Cookie, Accept-Language"
 
 # `<html data-scheme>` for a visitor who chose none: the stylesheet follows the
@@ -182,7 +185,7 @@ def _base_context(
         "field_return_to": FIELD_RETURN_TO,
         "return_to": request_page_path(request),
         "language_switch": [
-            (option, language_name(option), language_flag(option)) for option in PAGE_LANGUAGES
+            (option, language_name(option), language_flag(option)) for option in INTERFACE_LANGUAGES
         ],
     }
 

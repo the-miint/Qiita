@@ -353,8 +353,9 @@ study's record has three views:
 
 Any other signed-in caller gets nothing (403). An anonymous caller reads the
 public view through `GET /api/v1/study/public` and `GET /api/v1/study/handle/{handle}`
-only; a study that is not public answers them 404, as one that does not exist does,
-since handles are sequential and a 403 would tell which hidden studies exist. The summary is what lets someone a study was
+only; a study that is not public answers them 404, as one that does not exist does
+(`routes/study.py` `_unknown_study` says why). A signed-in caller whose token lacks
+`study:read` reads a public study's public view by handle too. The summary is what lets someone a study was
 shared with find it and recognize it, without the fields its tier does not
 reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
@@ -365,9 +366,8 @@ leaves out changes. Its `GET /api/v1/study` row carries neither `study_idx` nor
 `study_idx` to such a caller: the listing's cursor, `next_after_study_idx`, and
 `POST /api/v1/study/lookup`. The public list, `GET /api/v1/study/public`, returns
 none: its rows are public views, and its cursor is the handle of a page's last
-row. Its query keeps studies that are not public out of the page itself (the
-anonymous arm of its view CASE and the WHERE term beside it;
-`repositories.study.fetch_study_list_candidates` says how), so they
+row. Its query keeps studies that are not public out of the page itself
+(`repositories.study.fetch_study_list_candidates` says how), so they
 neither fill a row nor move the cursor, and a cursor naming a study that is not
 public answers as an unknown handle does.
 
