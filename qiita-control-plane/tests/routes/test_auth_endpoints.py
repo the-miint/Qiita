@@ -32,6 +32,7 @@ from qiita_common.auth_constants import (
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
 pytestmark = pytest.mark.db
 
@@ -1004,6 +1005,10 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
         # The PAT is rendered inside <pre>...</pre>; just check the prefix
         # appears somewhere in the response.
         assert "qk_" in body
+        # The pages' CSP covers this page; it styles itself from a static file.
+        assert "content-security-policy" in resp.headers
+        assert_no_inline_style_or_script(body)
+        assert '<link rel="stylesheet" href="/static/pages/handoff.css?v=' in body
         # Cookie is scrubbed on success (max-age=0 in the Set-Cookie response).
         scrubbed = resp.headers.get("set-cookie", "")
         assert f"{LOGIN_COOKIE_NAME}=" in scrubbed

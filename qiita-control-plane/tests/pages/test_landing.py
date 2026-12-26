@@ -7,12 +7,17 @@ httpx + ASGITransport (same pattern as the route tests under tests/routes/
 but without postgres/jwks fixtures).
 """
 
+import re
 from urllib.parse import quote
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.page_paths import PAGE_HOME as LANDING_PATH
 
-from qiita_control_plane.root_paths import DOCS_PATH, HEALTH_PATH, LANDING_PATH, STATIC_PATH
+from qiita_control_plane.pages.rendering import asset_url
+from qiita_control_plane.root_paths import DOCS_PATH, HEALTH_PATH, STATIC_PATH
+
+from .conftest import page_settings
 
 
 def _build_minimal_settings(
@@ -21,49 +26,20 @@ def _build_minimal_settings(
     build_version: str | None = None,
 ):
     """Most Settings fields are unused by the landing route — only
-    `contact_email`, `build_sha` and `build_version` are read. Construct
-    one directly (Settings.from_env() would also work but would require
-    monkeypatching the full required-env set)."""
-    from qiita_control_plane.config import Settings
-
-    return Settings(
-        database_url="unused",
-        flight_signing_key=b"\x00" * 32,
-        data_plane_url="unused",
-        contact_email=contact_email,
-        build_sha=build_sha,
-        build_version=build_version,
+    `contact_email`, `build_sha` and `build_version` are read."""
+    return page_settings(
+        contact_email=contact_email, build_sha=build_sha, build_version=build_version
     )
 
 
 @pytest.fixture
-def app():
-    """Yield the FastAPI app with a landing-route-sufficient Settings
-    stashed on `app.state`. Save/restore the prior value so a later test
-    in the same process doesn't inherit this fixture's partial Settings.
-    `app` is a module-level singleton, so leaking state across tests is
-    a real foot-gun — same shape the auth_client fixture in
-    tests/routes/test_auth_endpoints.py uses for the verifier."""
-    from qiita_control_plane.main import app as fastapi_app
-
-    prior = getattr(fastapi_app.state, "settings", None)
-    fastapi_app.state.settings = _build_minimal_settings()
-    try:
-        yield fastapi_app
-    finally:
-        if prior is None:
-            # Don't leave a sentinel; mimic "field was never set".
-            try:
-                del fastapi_app.state.settings
-            except AttributeError:
-                pass
-        else:
-            fastapi_app.state.settings = prior
+def app(main_app):
+    return main_app
 
 
 def _override_contact_email(app, contact_email: str) -> None:
     """Replace the per-test Settings with one carrying a specific
-    contact_email. The outer fixture's save/restore still applies."""
+    contact_email. The `main_app` fixture's save/restore still applies."""
     app.state.settings = _build_minimal_settings(contact_email=contact_email)
 
 
@@ -125,13 +101,16 @@ async def test_landing_does_not_render_session_banner(app):
 
 
 async def test_landing_loads_its_assets_from_the_static_path(app):
-    """The page loads its CSS and JS from STATIC_PATH, and hands landing.js the
-    health path on its script tag."""
+    """The page loads its CSS and JS from STATIC_PATH, versioned, and hands
+    landing.js the health path on its script tag."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get(LANDING_PATH)
     body = response.text
-    assert f'<link rel="stylesheet" href="{STATIC_PATH}/landing.css">' in body
-    assert f'<script src="{STATIC_PATH}/landing.js" data-health-path="{HEALTH_PATH}">' in body
+    settings = app.state.settings
+    css, js = asset_url(settings, "pages/app.css"), asset_url(settings, "landing.js")
+    assert css.startswith(f"{STATIC_PATH}/pages/app.css?v=")
+    assert f'<link rel="stylesheet" href="{css}">' in body
+    assert f'<script src="{js}" data-health-path="{HEALTH_PATH}">' in body
 
 
 async def test_landing_js_fetches_the_health_path_from_the_page(app):
@@ -147,7 +126,7 @@ async def test_static_assets_served(app):
     """StaticFiles mount must serve the page's CSS + JS so the rendered
     HTML isn't quietly missing them at runtime."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        css = await ac.get(f"{STATIC_PATH}/landing.css")
+        css = await ac.get(f"{STATIC_PATH}/pages/app.css")
         js = await ac.get(f"{STATIC_PATH}/landing.js")
     assert css.status_code == 200
     assert css.headers["content-type"].startswith("text/css")
@@ -258,3 +237,23 @@ async def test_landing_footer_falls_back_to_package_version_when_build_version_a
     assert "None" not in body
     # A non-empty version label is still rendered — the fallback kicked in.
     assert "UC San Diego" in body
+
+
+async def test_landing_pill_words_come_from_the_page_in_its_language(app):
+    """landing.js copies each pill's word from a `<template>` the page renders in
+    its language, one per `HealthStatus` and one for an unknown value."""
+    from qiita_common.models import HealthStatus
+
+    from qiita_control_plane.pages.landing import STATUS_TEXT_UNKNOWN
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        es = (await ac.get(LANDING_PATH, headers={"accept-language": "es"})).text
+        en = (await ac.get(LANDING_PATH, headers={"accept-language": "en"})).text
+        js = (await ac.get(f"{STATIC_PATH}/landing.js")).text
+    ids = re.findall(r'<template id="status-text-([\w-]+)">', es)
+    assert ids == [*(status.value for status in HealthStatus), STATUS_TEXT_UNKNOWN]
+    assert '<template id="status-text-unconfigured">sin configurar</template>' in es
+    assert '<template id="status-text-unconfigured">not configured</template>' in en
+    assert 'getElementById("status-text-" + status)' in js
+    assert "textContent" not in js
+    assert "not configured" not in js

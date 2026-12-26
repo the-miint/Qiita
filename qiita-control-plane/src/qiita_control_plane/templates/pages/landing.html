@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("Home") }}{% endblock %}
+{% block content %}
+{% set qiita_command %}<code translate="no">qiita</code>{% endset %}
+{% set login_command %}<code translate="no">qiita login</code>{% endset %}
+{% set cli_link %}<a href="https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md">{{ _("%(qiita)s command-line tool", qiita=qiita_command) }}</a>{% endset %}
+<h1 translate="no">qiita-miint</h1>
+
+<ul class="service-status" aria-label="{{ _attr('Service status') }}">
+  {% for key, label in [("cp", _("Control plane")), ("co", _("Orchestrator")), ("dp", _("Data plane"))] %}
+  <li>
+    <span class="service-status-label">{{ label }}</span>
+    <span id="status-badge-{{ key }}" class="status-badge status-unknown" role="status" aria-live="polite">{{ _("checking…") }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% for status, label in status_texts %}
+<template id="status-text-{{ status }}">{{ label }}</template>
+{% endfor %}
+
+<p class="callout">
+  {{ _("<strong>Status:</strong> alpha · open sign-up · CLI-only") }}
+</p>
+
+<p>
+  {{ _("Anyone can create an account. There is no web UI today; all interactions go through the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an account and verify your email. If %(login)s does not finish, run it again once your email is verified. Then fill in your profile.",
+       cli=cli_link, login=login_command) }}
+</p>
+
+<p>{{ _("Your account sees your own studies, public studies, and studies others share with you.") }}</p>
+
+<nav aria-label="{{ _attr('Documentation') }}">
+  <ul class="link-list">
+    <li><a href="https://github.com/the-miint/Qiita#readme">{{ _("About") }}</a></li>
+    <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md">{{ _("Get started (CLI)") }}</a></li>
+    <li><a href="{{ docs_path }}">{{ _("API reference") }}</a></li>
+    <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/architecture.md">{{ _("How it works") }}</a></li>
+    <li><a href="https://github.com/the-miint/Qiita">{{ _("Source") }}</a></li>
+  </ul>
+</nav>
+{% endblock %}
+{% block scripts %}
+<script src="{{ asset_url('landing.js') }}" data-health-path="{{ health_path }}"></script>
+{% endblock %}

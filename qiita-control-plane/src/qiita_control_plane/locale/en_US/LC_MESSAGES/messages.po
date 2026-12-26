@@ -1,0 +1,216 @@
+# Page text for qiita-miint, en-US.
+# en-US is the source language: each entry has no translation, and the
+# page shows the message id.
+msgid ""
+msgstr ""
+"Project-Id-Version: qiita-control-plane VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-26 07:16-0700\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en_US\n"
+"Language-Team: en_US <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#, python-format
+msgid "%(qiita)s command-line tool"
+msgstr ""
+
+msgid "<strong>Status:</strong> alpha · open sign-up · CLI-only"
+msgstr ""
+
+msgid "API reference"
+msgstr ""
+
+msgid "About"
+msgstr ""
+
+#, python-format
+msgid ""
+"Anyone can create an account. There is no web UI today; all interactions go through "
+"the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an "
+"account and verify your email. If %(login)s does not finish, run it again once your "
+"email is verified. Then fill in your profile."
+msgstr ""
+
+msgid "Classic"
+msgstr ""
+
+msgid "Color scheme"
+msgstr ""
+
+msgid "Comfortable"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "Control plane"
+msgstr ""
+
+msgid "Dark"
+msgstr ""
+
+msgid "Data plane"
+msgstr ""
+
+msgid "Default"
+msgstr ""
+
+msgid "Density"
+msgstr ""
+
+msgid "Documentation"
+msgstr ""
+
+msgid "Get started (CLI)"
+msgstr ""
+
+msgid "Go to the home page"
+msgstr ""
+
+msgid "High contrast"
+msgstr ""
+
+msgid "Home"
+msgstr ""
+
+msgid "How it works"
+msgstr ""
+
+msgid "Language"
+msgstr ""
+
+msgid "Light"
+msgstr ""
+
+msgid "Main"
+msgstr ""
+
+msgid "Match my browser"
+msgstr ""
+
+msgid "Match my device"
+msgstr ""
+
+msgid "Need help?"
+msgstr ""
+
+msgid "Orchestrator"
+msgstr ""
+
+msgid "Page not found"
+msgstr ""
+
+msgid "Part of the address or of the form is not in the form this page expects."
+msgstr ""
+
+msgid "References"
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Saved in this browser. Colors and density are separate choices."
+msgstr ""
+
+msgid "Service status"
+msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Settings saved."
+msgstr ""
+
+msgid "Skip to main content"
+msgstr ""
+
+msgid "Something went wrong"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Studies"
+msgstr ""
+
+msgid "Terms of use"
+msgstr ""
+
+msgid "The form expired or was sent from another site. Open the page again and resubmit it."
+msgstr ""
+
+msgid "The form sent more than this page accepts. Open the page again and resubmit it."
+msgstr ""
+
+msgid "The page exists, but it does not accept this kind of request."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and no explanation."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s."
+msgstr ""
+
+#, python-format
+msgid ""
+"The server could not show this page. Try again later. If it keeps happening, write to"
+" %(contact)s."
+msgstr ""
+
+msgid ""
+"There is no page at this address. Check the address, or start again from the home "
+"page."
+msgstr ""
+
+msgid "These pages need JavaScript. The qiita command-line tool does everything they do."
+msgstr ""
+
+msgid "This address is not valid"
+msgstr ""
+
+msgid "This form cannot be accepted"
+msgstr ""
+
+msgid "This form cannot be read"
+msgstr ""
+
+msgid "This page cannot be shown"
+msgstr ""
+
+msgid "This page cannot be used this way"
+msgstr ""
+
+msgid "What can I run"
+msgstr ""
+
+msgid "Work tickets"
+msgstr ""
+
+msgid "Your account sees your own studies, public studies, and studies others share with you."
+msgstr ""
+
+msgid "checking…"
+msgstr ""
+
+msgid "degraded"
+msgstr ""
+
+msgid "not configured"
+msgstr ""
+
+msgid "ok"
+msgstr ""
+
+msgid "unknown"
+msgstr ""
+
+msgid "unreachable"
+msgstr ""

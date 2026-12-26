@@ -101,6 +101,7 @@ from ..auth.terms_gate import terms_acceptance_state
 from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
+from ..pages.rendering import asset_url
 from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
@@ -526,21 +527,18 @@ async def begin_login(
 # ---------------------------------------------------------------------------
 
 
+# The browser flow's page loads its style from the static files, so the pages'
+# Content-Security-Policy (`pages/security.py`), which refuses inline style and
+# script, leaves it styled.
+HANDOFF_STYLESHEET = "pages/handoff.css"
+
 _HANDOFF_BROWSER_HTML = """\
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>qiita login</title>
-<style>
-body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-       max-width: 720px; margin: 2em auto; padding: 0 1em; color: #1a1a1a; }}
-h1   {{ margin-bottom: 0.4em; }}
-pre  {{ background: #f3f4f6; padding: 1em; word-break: break-all; user-select: all;
-       border-left: 3px solid #5a6f80; font-size: 0.95em; }}
-code {{ background: #f3f4f6; padding: 0.1em 0.3em; border-radius: 3px; }}
-.muted {{ color: #555; font-size: 0.95em; }}
-</style>
+<link rel="stylesheet" href="{stylesheet}">
 </head>
 <body>
 <h1>Logged in</h1>
@@ -759,6 +757,7 @@ async def handoff(
         email=html.escape(principal.email, quote=True),
         plaintext=html.escape(plaintext_pat, quote=True),
         login_path=URL_AUTH_LOGIN,
+        stylesheet=html.escape(asset_url(get_settings(request), HANDOFF_STYLESHEET), quote=True),
     )
     response = HTMLResponse(content=page, status_code=200)
     _scrub_login_cookie(response)

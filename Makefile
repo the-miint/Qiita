@@ -40,8 +40,12 @@ build-common:
 # copy of qiita-common. Plain `uv sync` short-circuits when the dep's version
 # string is unchanged, leaving a stale copy in .venv/.../site-packages/ that
 # produces confusing ImportErrors for newly-added symbols.
+# `compile_catalogs` writes the pages' `.mo` catalogs, which are not committed; the
+# `test-control-plane-*` targets and `build-integration` depend on this one, so they
+# compile first.
 build-control-plane:
 	cd qiita-control-plane && uv sync --reinstall-package qiita-common
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.pages.compile_catalogs
 
 build-data-plane:
 	cd qiita-data-plane && cargo build --release --features duckdb/bundled
@@ -57,7 +61,7 @@ build-compute-orchestrator:
 # tests/integration has its own venv that path-installs all three Python
 # packages, so all three need --reinstall-package to avoid the same stale-
 # source short-circuit described above.
-build-integration:
+build-integration: build-control-plane
 	cd tests/integration && uv sync \
 	  --reinstall-package qiita-common \
 	  --reinstall-package qiita-control-plane \

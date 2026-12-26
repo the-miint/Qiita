@@ -1,0 +1,78 @@
+"""Fixtures for the page tests: pure unit, no database.
+
+`main.app` is a module-level singleton, so `main_app` saves and restores the
+Settings it stashes. `page_app` builds a fresh app with the pages installed, for
+tests that need a route of their own (an in-process API call, a validated path
+parameter) without adding it to the real app.
+"""
+
+from collections.abc import Iterator
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from httpx import ASGITransport, AsyncClient
+from qiita_common.auth_constants import API_PREFIX
+
+from qiita_control_plane.config import Settings
+from qiita_control_plane.pages.install import install_pages
+from qiita_control_plane.pages.routing import page_router
+
+CONTACT_EMAIL = "qiita-help@example.org"
+# `__Host-` cookies are `Secure`; httpx sends them back only over https.
+BASE_URL = "https://test"
+
+
+def page_settings(**overrides: object) -> Settings:
+    fields: dict[str, object] = {
+        "database_url": "unused",
+        "flight_signing_key": b"\x00" * 32,
+        "data_plane_url": "unused",
+        "contact_email": CONTACT_EMAIL,
+    }
+    fields.update(overrides)
+    return Settings(**fields)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def main_app() -> Iterator[FastAPI]:
+    from qiita_control_plane.main import app
+
+    had_prior = hasattr(app.state, "settings")
+    prior = getattr(app.state, "settings", None)
+    app.state.settings = page_settings()
+    try:
+        yield app
+    finally:
+        if had_prior:
+            app.state.settings = prior
+        else:
+            del app.state.settings
+
+
+def client_for(app: FastAPI, *, raise_app_exceptions: bool = True) -> AsyncClient:
+    return AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions),
+        base_url=BASE_URL,
+    )
+
+
+class PageApp:
+    """A fresh app with the pages installed, plus a page router and an API router
+    the test adds routes to before the first request."""
+
+    def __init__(self) -> None:
+        self.app = FastAPI()
+        self.app.state.settings = page_settings()
+        self.pages = page_router()
+        self.api = APIRouter(prefix=API_PREFIX)
+
+    def build(self) -> FastAPI:
+        self.app.include_router(self.api)
+        self.app.include_router(self.pages)
+        install_pages(self.app, api_validation_handler=None)
+        return self.app
+
+
+@pytest.fixture
+def page_app() -> PageApp:
+    return PageApp()

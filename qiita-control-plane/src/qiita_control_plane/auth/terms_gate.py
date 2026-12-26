@@ -30,6 +30,7 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
 from qiita_common.models import TermsAcceptanceState
+from qiita_common.page_paths import PAGE_HOME, PAGE_SETTINGS
 
 from ..config import Settings
 from ..deps import get_db_pool, get_settings
@@ -38,7 +39,6 @@ from ..root_paths import (
     DOCS_PATH,
     HEALTH_PATH,
     HEALTHZ_PATH,
-    LANDING_PATH,
     OPENAPI_PATH,
     REDOC_PATH,
     TERMS_PAGE_PATH,
@@ -90,7 +90,9 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", URL_AUTH_LOGIN),
         ("GET", URL_AUTH_HANDOFF),
         ("POST", URL_AUTH_CLI_EXCHANGE),
-        ("GET", LANDING_PATH),
+        ("GET", PAGE_HOME),
+        ("GET", PAGE_SETTINGS),
+        ("POST", PAGE_SETTINGS),
         ("GET", TERMS_PAGE_PATH),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),

@@ -178,6 +178,8 @@ Two flavors per route:
 
 When you add or rename a route, define both flavors and register the triple in the parity test in `qiita-common/tests/test_api_paths.py`. A missing triple fails the test; a `URL_*` constant left out of the registration list also fails. Routers sharing a prefix (`/study` is reused by biosample and sequenced-sample; `/sequencing-run` by sequenced-sample) declare `prefix=PATH_STUDY_PREFIX` etc. so a prefix rename moves every router at once.
 
+The web pages' paths, outside `API_PREFIX`, live in `qiita-common/src/qiita_common/page_paths.py`: one whole `PAGE_*` constant per page path, used by the page route and every link to it, and listed in `PAGE_PATHS`. Their check is `qiita-common/tests/test_page_paths.py` (every constant listed, top-level and outside the API, and starting with a name in `RESERVED_PORTAL_FOLDER_NAMES`).
+
 ## Database migrations
 
 The qiita-miint deploy is live; every migration currently in `qiita-control-plane/db/migrations/` (`YYYYMMDDHHMMSS_<name>.sql`, starting with `20260501000000_schema.sql`) has been applied to its Postgres. **Never edit an already-applied migration** — `dbmate` tracks applied versions in `schema_migrations` and won't re-run an edited file, so the live DB silently drifts from the source.

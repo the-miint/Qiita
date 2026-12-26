@@ -1,0 +1,74 @@
+"""Reading a page form's body, with limits on its size and its field count.
+
+Starlette's `Request.form()` limits the field and file count of a
+`multipart/form-data` body only; it reads an `application/x-www-form-urlencoded`
+body, the encoding a browser's `<form method="post">` sends, whole and with no
+field limit (Starlette 1.0.0, `Request._get_form`). Page forms read their body
+here instead: at most `max_body_bytes` bytes, then parsed with Starlette's own
+parsers (python-multipart underneath), at most `max_fields` fields and no file.
+A body beyond a limit answers the 400 page.
+"""
+
+from collections.abc import AsyncGenerator
+
+from fastapi import HTTPException
+from python_multipart.multipart import parse_options_header
+from starlette.datastructures import FormData
+from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
+from starlette.requests import Request
+
+FORM_URLENCODED = b"application/x-www-form-urlencoded"
+FORM_MULTIPART = b"multipart/form-data"
+
+# A page form carries a few short choices and a 43-character CSRF value; a body
+# longer than this is not one of the pages' forms.
+DEFAULT_MAX_BODY_BYTES = 16 * 1024
+
+
+def _refuse(detail: str) -> HTTPException:
+    return HTTPException(status_code=400, detail=detail)
+
+
+async def _bounded_body(request: Request, max_body_bytes: int) -> bytes:
+    """The request body, refused as soon as it is longer than the limit, whether
+    or not it declares a `Content-Length`."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > max_body_bytes:
+        raise _refuse(f"form body is longer than {max_body_bytes} bytes")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_body_bytes:
+            raise _refuse(f"form body is longer than {max_body_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _replay(body: bytes) -> AsyncGenerator[bytes]:
+    yield body
+    yield b""
+
+
+async def read_page_form(
+    request: Request, *, max_fields: int, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+) -> FormData:
+    """The form a page posted; raises a 400 `HTTPException` for a body over
+    `max_body_bytes`, more than `max_fields` fields, a file part (`max_files=0`:
+    the multipart parser refuses it), or a content type that is not a form."""
+    content_type, _ = parse_options_header(request.headers.get("content-type"))
+    if content_type not in (FORM_URLENCODED, FORM_MULTIPART):
+        raise _refuse("the body is not a form")
+    body = await _bounded_body(request, max_body_bytes)
+    if content_type == FORM_URLENCODED:
+        form = await FormParser(request.headers, _replay(body)).parse()
+    else:
+        try:
+            form = await MultiPartParser(
+                request.headers, _replay(body), max_files=0, max_fields=max_fields
+            ).parse()
+        except MultiPartException as exc:
+            raise _refuse(exc.message) from exc
+    if len(form.multi_items()) > max_fields:
+        raise _refuse(f"the form has more than {max_fields} fields")
+    return form

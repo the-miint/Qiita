@@ -1,0 +1,229 @@
+# Page text for qiita-miint, es-MX.
+# Drafts written by Claude, awaiting review by a native speaker.
+msgid ""
+msgstr ""
+"Project-Id-Version: qiita-control-plane VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-26 07:16-0700\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: es_MX\n"
+"Language-Team: es_MX <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#, python-format
+msgid "%(qiita)s command-line tool"
+msgstr "herramienta de línea de comandos %(qiita)s"
+
+msgid "<strong>Status:</strong> alpha · open sign-up · CLI-only"
+msgstr "<strong>Estado:</strong> alfa · registro abierto · solo CLI"
+
+msgid "API reference"
+msgstr "Referencia de la API"
+
+msgid "About"
+msgstr "Acerca de"
+
+#, python-format
+msgid ""
+"Anyone can create an account. There is no web UI today; all interactions go through "
+"the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an "
+"account and verify your email. If %(login)s does not finish, run it again once your "
+"email is verified. Then fill in your profile."
+msgstr ""
+"Cualquier persona puede crear una cuenta. Hoy no hay interfaz web; todo se hace con "
+"la %(cli)s. Instálala y ejecuta %(login)s: en la página de inicio de sesión que abre,"
+" crea una cuenta y verifica tu correo. Si %(login)s no termina, vuelve a ejecutarlo "
+"cuando tu correo esté verificado. Después completa tu perfil."
+
+msgid "Classic"
+msgstr "Clásico"
+
+msgid "Color scheme"
+msgstr "Esquema de colores"
+
+msgid "Comfortable"
+msgstr "Cómoda"
+
+msgid "Compact"
+msgstr "Compacta"
+
+msgid "Control plane"
+msgstr "Plano de control"
+
+msgid "Dark"
+msgstr "Oscuro"
+
+msgid "Data plane"
+msgstr "Plano de datos"
+
+msgid "Default"
+msgstr "Predeterminada"
+
+msgid "Density"
+msgstr "Densidad"
+
+msgid "Documentation"
+msgstr "Documentación"
+
+msgid "Get started (CLI)"
+msgstr "Primeros pasos (CLI)"
+
+msgid "Go to the home page"
+msgstr "Ir a la página de inicio"
+
+msgid "High contrast"
+msgstr "Alto contraste"
+
+msgid "Home"
+msgstr "Inicio"
+
+msgid "How it works"
+msgstr "Cómo funciona"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Light"
+msgstr "Claro"
+
+msgid "Main"
+msgstr "Principal"
+
+msgid "Match my browser"
+msgstr "Usar el idioma del navegador"
+
+msgid "Match my device"
+msgstr "Igual que mi dispositivo"
+
+msgid "Need help?"
+msgstr "¿Necesitas ayuda?"
+
+msgid "Orchestrator"
+msgstr "Orquestador"
+
+msgid "Page not found"
+msgstr "Página no encontrada"
+
+msgid "Part of the address or of the form is not in the form this page expects."
+msgstr "Una parte de la dirección o del formulario no tiene la forma que esta página espera."
+
+msgid "References"
+msgstr "Referencias"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Saved in this browser. Colors and density are separate choices."
+msgstr "Se guarda en este navegador. Los colores y la densidad son opciones separadas."
+
+msgid "Service status"
+msgstr "Estado del servicio"
+
+msgid "Settings"
+msgstr "Configuración"
+
+msgid "Settings saved."
+msgstr "Configuración guardada."
+
+msgid "Skip to main content"
+msgstr "Saltar al contenido principal"
+
+msgid "Something went wrong"
+msgstr "Algo salió mal"
+
+msgid "Source"
+msgstr "Código fuente"
+
+msgid "Studies"
+msgstr "Estudios"
+
+msgid "Terms of use"
+msgstr "Términos de uso"
+
+msgid "The form expired or was sent from another site. Open the page again and resubmit it."
+msgstr ""
+"El formulario caducó o se envió desde otro sitio. Vuelve a abrir la página y envíalo "
+"de nuevo."
+
+msgid "The form sent more than this page accepts. Open the page again and resubmit it."
+msgstr "El formulario envió más de lo que esta página acepta. Vuelve a abrir la página y envíalo de nuevo."
+
+msgid "The page exists, but it does not accept this kind of request."
+msgstr "La página existe, pero no acepta este tipo de solicitud."
+
+#, python-format
+msgid "The server answered with status %(status)s and no explanation."
+msgstr "El servidor respondió con el estado %(status)s y sin explicación."
+
+#, python-format
+msgid "The server answered with status %(status)s."
+msgstr "El servidor respondió con el estado %(status)s."
+
+#, python-format
+msgid ""
+"The server could not show this page. Try again later. If it keeps happening, write to"
+" %(contact)s."
+msgstr ""
+"El servidor no pudo mostrar esta página. Inténtalo más tarde. Si sigue pasando, "
+"escribe a %(contact)s."
+
+msgid ""
+"There is no page at this address. Check the address, or start again from the home "
+"page."
+msgstr ""
+"No hay ninguna página en esta dirección. Revisa la dirección o vuelve a empezar desde"
+" la página de inicio."
+
+msgid "These pages need JavaScript. The qiita command-line tool does everything they do."
+msgstr ""
+"Estas páginas necesitan JavaScript. La herramienta de línea de comandos qiita hace "
+"todo lo que ellas hacen."
+
+msgid "This address is not valid"
+msgstr "Esta dirección no es válida"
+
+msgid "This form cannot be accepted"
+msgstr "No se puede aceptar este formulario"
+
+msgid "This form cannot be read"
+msgstr "No se puede leer este formulario"
+
+msgid "This page cannot be shown"
+msgstr "No se puede mostrar esta página"
+
+msgid "This page cannot be used this way"
+msgstr "Esta página no se puede usar de esta forma"
+
+msgid "What can I run"
+msgstr "Qué puedo ejecutar"
+
+msgid "Work tickets"
+msgstr "Tickets de trabajo"
+
+msgid "Your account sees your own studies, public studies, and studies others share with you."
+msgstr ""
+"Tu cuenta ve tus propios estudios, los estudios públicos y los que otras personas "
+"comparten contigo."
+
+msgid "checking…"
+msgstr "comprobando…"
+
+msgid "degraded"
+msgstr "degradado"
+
+msgid "not configured"
+msgstr "sin configurar"
+
+msgid "ok"
+msgstr "activo"
+
+msgid "unknown"
+msgstr "desconocido"
+
+msgid "unreachable"
+msgstr "inaccesible"

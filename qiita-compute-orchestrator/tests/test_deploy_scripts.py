@@ -753,6 +753,37 @@ def test_activate_tests_the_nginx_config_before_restarting_services() -> None:
     assert tested < first_restart
 
 
+def test_activate_compiles_the_page_catalogs_after_sync_and_before_restarting() -> None:
+    """The pages' `.mo` catalogs are not committed; they are compiled with the control
+    plane's own environment once its sync has installed Babel, and before the
+    restart, so a failed compile (under `set -e`) aborts before any restart. The
+    rsync before it has already replaced the source tree and removed the previous
+    `.mo` files, so the old process, until a deploy succeeds, answers a 500 for a
+    page in a language it had not loaded yet (the comment above the call says so)."""
+    src = (_DEPLOY / "activate.sh").read_text()
+    sync = _first_command(src, r'\( cd /opt/qiita/control-plane\s+&& "\$UV" sync ')
+    compiled = _first_command(
+        src,
+        r"\( cd /opt/qiita/control-plane"
+        r" && \.venv/bin/python -m qiita_control_plane\.pages\.compile_catalogs \)",
+    )
+    first_restart = _first_command(src, r"restart_if_env_present qiita-control-plane")
+    assert sync < compiled < first_restart
+
+
+def test_activate_and_make_compile_the_catalogs_through_compile_catalogs() -> None:
+    """Bare `pybabel compile` exits 0 for a catalog it skips (a header marked
+    fuzzy) and 1 for a placeholder mismatch it still compiles; `compile_catalogs`
+    fails on the first and reports the second. Neither the deploy nor the build
+    calls `pybabel compile` directly."""
+    activate = (_DEPLOY / "activate.sh").read_text()
+    makefile = (_REPO_ROOT / "Makefile").read_text()
+    for text in (activate, makefile):
+        commands = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        assert not any("pybabel compile" in line for line in commands)
+        assert any("-m qiita_control_plane.pages.compile_catalogs" in line for line in commands)
+
+
 def test_activate_waits_on_and_restarts_every_local_instance_together() -> None:
     """The idle wait and the restart take the same unit list, and the restart is one
     `systemctl restart` for all of them, so they stop accepting new requests together

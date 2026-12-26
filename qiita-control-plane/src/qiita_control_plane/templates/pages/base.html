@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="{{ page_lang }}" data-scheme="{{ scheme }}" data-density="{{ density }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="{{ color_scheme_meta }}">
+<title>{% block title %}{% endblock %} · qiita-miint</title>
+<link rel="icon" href="{{ asset_url('pages/favicon.ico') }}">
+<link rel="stylesheet" href="{{ asset_url('pages/app.css') }}">
+<noscript><link rel="stylesheet" href="{{ asset_url('pages/noscript.css') }}"></noscript>
+</head>
+<body{% if requires_js %} data-requires-js{% endif %}>
+<a class="skip" href="#main">{{ _("Skip to main content") }}</a>
+<header class="topbar">
+  <a class="brand" href="{{ paths.PAGE_HOME }}">
+    {% if logo_dark_device %}
+    <picture>
+      <source srcset="{{ asset_url(logo_dark_device) }}" media="(prefers-color-scheme: dark)">
+      <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
+    </picture>
+    {% else %}
+    <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
+    {% endif %}
+    <span translate="no">miint</span>
+  </a>
+  <nav aria-label="{{ _attr('Main') }}">
+    <ul class="nav">
+      {% for path, label in [
+        (paths.PAGE_HOME, _("Home")),
+        (paths.PAGE_STUDY_LIST, _("Studies")),
+        (paths.PAGE_TICKET_LIST, _("Work tickets")),
+        (paths.PAGE_WORKFLOW, _("What can I run")),
+        (paths.PAGE_REFERENCE, _("References")),
+        (paths.PAGE_SETTINGS, _("Settings")),
+        (paths.PAGE_ABOUT, _("About")),
+      ] %}
+      <li><a href="{{ path }}"{% if path == nav_current %} aria-current="page"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+  {% if csrf_value %}
+  <form class="language-switch" method="post" action="{{ paths.PAGE_SETTINGS }}" aria-label="{{ _attr('Language') }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+    <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">
+    {% for option, name, flag in language_switch %}
+    <button type="submit" name="{{ field_language }}" value="{{ option.value }}" lang="{{ option.value }}"{% if option == page_language %} aria-pressed="true"{% endif %}><span aria-hidden="true">{{ flag }}</span> {{ name }}</button>
+    {% endfor %}
+  </form>
+  {% endif %}
+</header>
+<main id="main" tabindex="-1">
+  {% if requires_js %}
+  <div class="noscript-message">
+    <p>{{ _("These pages need JavaScript. The qiita command-line tool does everything they do.") }}</p>
+  </div>
+  {% endif %}
+  <div id="live" class="live" role="status" aria-live="polite">{% if live_message %}<p>{{ live_message }}</p>{% endif %}</div>
+  {% block content %}{% endblock %}
+</main>
+<footer>
+  <span>UC San Diego · v{{ version }}{% if build_sha %} (<a href="https://github.com/the-miint/Qiita/commit/{{ build_sha }}" translate="no">{{ build_sha }}</a>){% endif %}</span>
+  <span><a href="{{ paths.PAGE_TERMS }}">{{ _("Terms of use") }}</a></span>
+  <span>{{ _("Need help?") }} <a href="mailto:{{ contact_email }}?subject=qiita-miint%20help" translate="no">{{ contact_email }}</a></span>
+</footer>
+{% block scripts %}{% endblock %}
+</body>
+</html>

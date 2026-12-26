@@ -40,8 +40,8 @@ from .error_responses import declare_dependency_errors
 from .follow_on import reconcile_follow_ons
 from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
-from .landing import router as landing_router
 from .notify import build_transport, run_sweeper
+from .pages.install import install_pages
 from .root_paths import (
     DOCS_OAUTH2_REDIRECT_PATH,
     DOCS_PATH,
@@ -271,7 +271,6 @@ def _echoable(value: object) -> bool:
         return False
 
 
-@app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder(exc.errors())
     for error in errors:
@@ -280,7 +279,9 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
-app.include_router(landing_router)
+# The pages answer a validation error on a page path with an HTML 422 page; every
+# other path keeps the JSON answer above.
+install_pages(app, api_validation_handler=_request_validation_error)
 app.include_router(terms_page_router)
 app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 

@@ -1,0 +1,131 @@
+"""Page handlers calling `/api/v1` in process."""
+
+from fastapi import Header
+from fastapi.responses import JSONResponse, PlainTextResponse
+from qiita_common.auth_constants import API_PREFIX
+from starlette.requests import Request
+from starlette.responses import HTMLResponse
+
+from qiita_control_plane.pages.api_client import ApiAnswer, call_api
+from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, render_page
+
+from .conftest import client_for
+
+_SHOW = PAGE_ENVIRONMENT.from_string(
+    '<p id="label">{{ _("Settings") }}</p><p id="msg">{{ message }}</p>'
+)
+
+
+async def test_a_page_with_an_inner_call_renders_in_its_own_language(page_app):
+    """The inner request runs in the page's task; it must not change the page's
+    language."""
+
+    @page_app.api.get("/probe")
+    async def api_probe() -> dict[str, bool]:
+        return {"ok": True}
+
+    @page_app.pages.get("/probe-page")
+    async def probe(request: Request) -> HTMLResponse:
+        answer = await call_api(request, "GET", f"{API_PREFIX}/probe")
+        assert answer.ok and answer.body == {"ok": True}
+        return await render_page(request, _SHOW, {"message": ""})
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-page", headers={"accept-language": "es-MX"})
+    assert response.status_code == 200
+    assert "<html" not in response.text  # the probe template has no layout
+    assert '<p id="label">Configuración</p>' in response.text
+
+
+async def test_the_callers_token_is_sent_as_a_bearer(page_app):
+    seen: list[str | None] = []
+
+    @page_app.api.get("/probe-auth")
+    async def api_probe(authorization: str | None = Header(default=None)) -> dict[str, bool]:
+        seen.append(authorization)
+        return {"ok": True}
+
+    @page_app.pages.get("/probe-auth-page")
+    async def probe(request: Request) -> HTMLResponse:
+        await call_api(request, "GET", f"{API_PREFIX}/probe-auth")
+        await call_api(request, "GET", f"{API_PREFIX}/probe-auth", token="tok")
+        return await render_page(request, _SHOW, {"message": ""})
+
+    async with client_for(page_app.build()) as client:
+        await client.get("/probe-auth-page")
+    assert seen == [None, "Bearer tok"]
+
+
+async def test_an_exception_in_the_inner_route_reaches_the_pages_500(page_app, caplog):
+    @page_app.api.get("/probe-broken")
+    async def api_probe() -> dict[str, bool]:
+        raise RuntimeError("inner boom")
+
+    @page_app.pages.get("/probe-broken-page")
+    async def probe(request: Request) -> HTMLResponse:
+        await call_api(request, "GET", f"{API_PREFIX}/probe-broken")
+        raise AssertionError("not reached")
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-broken-page")
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<h1>Something went wrong</h1>" in response.text
+    assert "inner boom" in caplog.text
+
+
+async def test_a_non_json_error_body_gets_a_fallback_message(page_app):
+    @page_app.api.get("/probe-proxy")
+    async def api_probe() -> PlainTextResponse:
+        return PlainTextResponse("<html>Bad Gateway</html>", status_code=502)
+
+    @page_app.pages.get("/probe-proxy-page")
+    async def probe(request: Request) -> HTMLResponse:
+        answer = await call_api(request, "GET", f"{API_PREFIX}/probe-proxy")
+        assert answer.body is None and answer.server_detail is None
+        return await render_page(request, _SHOW, {"message": answer.error_message()})
+
+    async with client_for(page_app.build()) as client:
+        en = await client.get("/probe-proxy-page")
+        es = await client.get("/probe-proxy-page", headers={"accept-language": "es"})
+    assert '<p id="msg">The server answered with status 502 and no explanation.</p>' in en.text
+    assert '<p id="msg">El servidor respondió con el estado 502 y sin explicación.</p>' in es.text
+
+
+async def test_a_body_that_claims_json_and_is_not_gets_the_fallback_message(page_app):
+    @page_app.api.get("/probe-bad-json")
+    async def api_probe() -> PlainTextResponse:
+        return PlainTextResponse("{not json", status_code=500, media_type="application/json")
+
+    @page_app.pages.get("/probe-bad-json-page")
+    async def probe(request: Request) -> HTMLResponse:
+        answer = await call_api(request, "GET", f"{API_PREFIX}/probe-bad-json")
+        assert answer.status_code == 500 and answer.body is None
+        return await render_page(request, _SHOW, {"message": answer.error_message()})
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-bad-json-page")
+    assert response.status_code == 200
+    assert "The server answered with status 500 and no explanation." in response.text
+
+
+async def test_a_json_detail_is_shown_as_the_server_wrote_it(page_app):
+    @page_app.api.get("/probe-refused")
+    async def api_probe() -> JSONResponse:
+        return JSONResponse({"detail": {"reason": "reap_pending <now>"}}, status_code=409)
+
+    @page_app.pages.get("/probe-refused-page")
+    async def probe(request: Request) -> HTMLResponse:
+        answer = await call_api(request, "GET", f"{API_PREFIX}/probe-refused")
+        return await render_page(request, _SHOW, {"message": answer.error_message()})
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-refused-page", headers={"accept-language": "es"})
+    assert '<p id="msg"><span lang="en">reap_pending &lt;now&gt;</span></p>' in response.text
+
+
+def test_server_detail_reads_text_or_a_reason():
+    assert ApiAnswer(400, {"detail": "bad"}).server_detail == "bad"
+    assert ApiAnswer(403, {"detail": {"reason": "no", "missing_scopes": []}}).server_detail == "no"
+    assert ApiAnswer(422, {"detail": [{"loc": ["body"]}]}).server_detail is None
+    assert ApiAnswer(502, None).server_detail is None

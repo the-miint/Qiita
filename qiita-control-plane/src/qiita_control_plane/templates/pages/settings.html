@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("Settings") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Settings") }}</h1>
+<p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
+<form method="post" action="{{ paths.PAGE_SETTINGS }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <fieldset>
+    <legend>{{ _("Language") }}</legend>
+    <div class="radio-row">
+      {% for option, name, flag in languages %}
+      <label{% if flag %} lang="{{ option.value }}"{% endif %}><input type="radio" name="{{ field_language }}" value="{{ option.value }}"{% if option == selected_language %} checked{% endif %}>{% if flag %} <span aria-hidden="true">{{ flag }}</span>{% endif %} {{ name }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>{{ _("Color scheme") }}</legend>
+    <div class="radio-row">
+      {% for option, label in color_schemes %}
+      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>{{ _("Density") }}</legend>
+    <div class="radio-row">
+      {% for option, label in densities %}
+      <label><input type="radio" name="{{ field_density }}" value="{{ option.value }}"{% if option == selected_density %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
+</form>
+{% endblock %}

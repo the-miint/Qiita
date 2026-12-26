@@ -161,6 +161,7 @@ build-common:
 
 build-control-plane:
 	cd qiita-control-plane && uv sync --reinstall-package qiita-common
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.pages.compile_catalogs
 
 build-data-plane:
 	cd qiita-data-plane && cargo build --release --features duckdb/bundled
@@ -171,7 +172,7 @@ build-data-plane-debug:
 build-compute-orchestrator:
 	cd qiita-compute-orchestrator && uv sync --reinstall-package qiita-common
 
-build-integration:
+build-integration: build-control-plane
 	cd tests/integration && uv sync \
 	  --reinstall-package qiita-common \
 	  --reinstall-package qiita-control-plane \
