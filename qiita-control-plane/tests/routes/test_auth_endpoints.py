@@ -1517,7 +1517,7 @@ async def test_delete_token_rolls_back_when_audit_fails(
         origin=TokenOrigin.CLI,
     )
 
-    monkeypatch.setattr("qiita_control_plane.routes.auth.record_event", audit_failure)
+    monkeypatch.setattr("qiita_control_plane.auth.token.record_event_bulk", audit_failure)
 
     resp = await fail_safe_client.delete(
         URL_AUTH_TOKEN_BY_IDX.format(token_idx=token_idx),

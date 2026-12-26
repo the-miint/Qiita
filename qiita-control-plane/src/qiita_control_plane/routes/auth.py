@@ -71,7 +71,6 @@ from qiita_common.page_paths import PAGE_HOME
 
 from ..auth import TOKEN_PREFIX
 from ..auth.audit import record_event
-from ..auth.db import rows_affected
 from ..auth.guards import require_scope
 from ..auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
@@ -387,15 +386,13 @@ async def revoke_own_token(
     token_idx values does not enumerate the table.
     """
     async with tx() as conn:
-        # Atomic UPDATE WHERE — only revokes if owner matches and token is not
-        # already revoked. Returns 0 rows if either condition fails.
-        result = await conn.execute(
-            "UPDATE qiita.api_token SET revoked_at = now()"
-            " WHERE token_idx = $1 AND principal_idx = $2 AND revoked_at IS NULL",
-            token_idx,
-            p.principal_idx,
+        revoked = await revoke_token(
+            conn,
+            token_idx=token_idx,
+            principal_idx=p.principal_idx,
+            reason=TokenRevokeReason.SELF_REVOKE,
         )
-        if rows_affected(result) == 0:
+        if not revoked:
             # Either the token doesn't exist, is owned by another principal, or
             # is owned by us but already revoked. To avoid leaking existence to
             # an attacker walking token_idx values, conflate the first two as
@@ -408,15 +405,6 @@ async def revoke_own_token(
             if owner_idx is None or owner_idx != p.principal_idx:
                 raise HTTPException(status_code=404, detail="token not found")
             # Owned by us but already revoked — idempotent success, no audit.
-            return
-
-        await record_event(
-            conn,
-            event_type=AuthEventType.TOKEN_REVOKE,
-            principal_idx=p.principal_idx,
-            actor_principal_idx=p.principal_idx,
-            detail={"token_idx": token_idx, "reason": TokenRevokeReason.SELF_REVOKE},
-        )
 
 
 # ---------------------------------------------------------------------------
