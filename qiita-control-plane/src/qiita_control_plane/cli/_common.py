@@ -236,25 +236,15 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
 
 def read_token(token_file: Path | None = None) -> str:
-    """Read PAT from $QIITA_TOKEN env or from a token file (default ~/.qiita/token).
-    Empty or whitespace-only counts as unset, for both, and a token file that cannot
-    be read raises naming its path, as in `read_optional_token`. Raises with a clear
-    actionable message if neither is set."""
-    env = os.environ.get(QIITA_TOKEN_ENV, "").strip()
-    if env:
-        return env
-    path = token_file or TOKEN_FILE_DEFAULT
-    try:
-        token = path.read_text().strip()
-    except FileNotFoundError:
-        token = ""
-    except OSError as exc:
-        raise RuntimeError(f"cannot read the token file {path}: {exc}") from exc
-    if token:
+    """The PAT as `read_optional_token` reads it, for a command that needs one: raises
+    with an actionable message when neither ${QIITA_TOKEN} nor the token file holds
+    one."""
+    token = read_optional_token(token_file)
+    if token is not None:
         return token
     raise RuntimeError(
-        f"no PAT found — set ${QIITA_TOKEN_ENV} or write a token to {path}"
-        f" (use POST {API_PREFIX}/auth/pat to mint one)"
+        f"no PAT found — set ${QIITA_TOKEN_ENV} or write a token to"
+        f" {token_file or TOKEN_FILE_DEFAULT} (use POST {API_PREFIX}/auth/pat to mint one)"
     )
 
 
@@ -263,9 +253,8 @@ def read_optional_token(token_file: Path | None = None) -> str | None:
     when neither is set: for a command whose route also answers an anonymous caller.
 
     Empty or whitespace-only counts as unset, for both: ${QIITA_TOKEN} then falls
-    through to the file, as an empty ${QIITA_TOKEN} does in `read_token`, and an empty
-    file gives None. Sending it would be `Authorization: Bearer `, which the control
-    plane refuses with 401.
+    through to the file, and an empty file gives None. Sending it would be
+    `Authorization: Bearer `, which the control plane refuses with 401.
 
     A token file that does not exist counts as unset. One that exists but cannot be
     read (an untraversable directory, an unreadable file) raises RuntimeError naming
