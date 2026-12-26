@@ -38,8 +38,10 @@ CO_ENV="${CO_ENV:-/etc/qiita/compute-orchestrator.env}"
 QIITA_API_USER="${QIITA_API_USER:-qiita-api}"
 QIITA_ORCH_USER="${QIITA_ORCH_USER:-qiita-orch}"
 
-# The control plane's own listener on the deploy host (nginx's
-# `qiita_control_plane` upstream), which the verify rows reach without nginx or TLS.
+# The control plane's own listener on the deploy host, which the verify rows reach
+# without nginx or TLS: the port `deploy/systemd/qiita-control-plane.service` passes
+# to uvicorn (`--port`), and the `qiita_control_plane` upstream in
+# `deploy/nginx/qiita.conf`.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts (verify.sh)
 QIITA_CP_LOCAL_URL=http://localhost:8080
 

@@ -17,16 +17,67 @@ from qiita_common.models import (
     UiDensity,
     UiLanguage,
 )
+from qiita_common.models._base import ComputeTarget
+from qiita_common.models.ena_import import DownloadSource, IntegrityCheck
+from qiita_common.models.output_equivalence import (
+    DefinitionKind,
+    DefinitionSettingsEditKind,
+    OutputEquivalenceEventType,
+    OutputEquivalenceVerdict,
+)
+from qiita_common.models.prep_sample_qc_check import QcCheck, QcCheckState, QcSeverity
+from qiita_common.models.processing import ProcessingStatus
+from qiita_common.models.reference import GenomeSource, ReferenceIndexState, ReferenceStatus
+from qiita_common.models.sequencing import AlignmentDefinitionStatus, MaskDefinitionStatus
+from qiita_common.models.upload import EmailReceiptStatus, UploadStatus
+from qiita_common.models.work_ticket import StepProgressState
 
 pytestmark = pytest.mark.db
 
-# (table in the qiita schema, CHECK constraint, its StrEnum twin)
+# (table in the qiita schema, CHECK constraint, its StrEnum twin). Left out:
+# `reference.kind`, whose twin `ReferenceKind` is a Literal, not a StrEnum;
+# `auth_event.event_type`, which has no CHECK; and `ena_import_batch_item.state`,
+# whose `BatchItemState` also holds `done` and `completed_partial`, states the batch
+# status rolls up for display and the CHECK does not allow.
 TEXT_CHECK_TWINS: list[tuple[str, str, type[StrEnum]]] = [
+    ("alignment_definition", "alignment_definition_status_check", AlignmentDefinitionStatus),
     ("api_token", "api_token_origin_check", TokenOrigin),
+    ("definition_settings_edit", "definition_settings_edit_definition_kind_check", DefinitionKind),
+    (
+        "definition_settings_edit",
+        "definition_settings_edit_edit_kind_check",
+        DefinitionSettingsEditKind,
+    ),
+    ("email_receipt", "email_receipt_status_check", EmailReceiptStatus),
+    ("genome", "genome_source_check", GenomeSource),
+    ("mask_definition", "mask_definition_status_check", MaskDefinitionStatus),
+    ("output_equivalence", "output_equivalence_definition_kind_check", DefinitionKind),
+    ("output_equivalence", "output_equivalence_verdict_check", OutputEquivalenceVerdict),
+    (
+        "output_equivalence_event",
+        "output_equivalence_event_event_check",
+        OutputEquivalenceEventType,
+    ),
+    (
+        "output_equivalence_event",
+        "output_equivalence_event_verdict_check",
+        OutputEquivalenceVerdict,
+    ),
+    ("prep_sample_qc_check", "prep_sample_qc_check_check_values", QcCheck),
+    ("prep_sample_qc_check", "prep_sample_qc_check_severity_values", QcSeverity),
+    ("prep_sample_qc_check", "prep_sample_qc_check_state_values", QcCheckState),
+    ("processing", "processing_status_check", ProcessingStatus),
+    ("reference", "reference_status_check", ReferenceStatus),
+    ("reference_index", "reference_index_state_check", ReferenceIndexState),
+    ("sequenced_sample", "sequenced_sample_download_integrity_check_check", IntegrityCheck),
+    ("sequenced_sample", "sequenced_sample_reads_source_check", DownloadSource),
+    ("study", "study_traditional_knowledge_check", TraditionalKnowledgeAnswer),
+    ("upload", "upload_status_check", UploadStatus),
     ("user", "user_ui_language_check", UiLanguage),
     ("user", "user_ui_color_scheme_check", UiColorScheme),
     ("user", "user_ui_density_check", UiDensity),
-    ("study", "study_traditional_knowledge_check", TraditionalKnowledgeAnswer),
+    ("work_ticket_step", "work_ticket_step_compute_target_check", ComputeTarget),
+    ("work_ticket_step", "work_ticket_step_state_check", StepProgressState),
 ]
 
 
