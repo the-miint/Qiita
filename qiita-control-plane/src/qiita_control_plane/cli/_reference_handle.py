@@ -9,7 +9,7 @@ the CLI translates at its edges:
   `*_reference` key holding `{name, version}` in an action context or scope target.
 - Out: `public_body` rewrites every `reference_idx` or `*_reference_idx` key of a
   JSON body the CLI prints (an error body included) into the key without `_idx`,
-  holding `{name, version}`.
+  holding `{name, version}`, through the shared walk in `reference_handle_walk`.
 """
 
 import argparse
@@ -21,6 +21,12 @@ import httpx
 from qiita_common.api_paths import PATH_REFERENCE_BY_IDX, PATH_REFERENCE_PREFIX
 from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle
 
+from ..reference_handle_walk import (
+    ReferenceHandleValue,
+    collect_reference_idxs,
+    names_a_reference,
+    substitute_reference_handles,
+)
 from . import _common
 
 # Every dest registered through `add_reference_argument`; `resolve_reference_args`
@@ -28,18 +34,12 @@ from . import _common
 _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
-_REFERENCE_KEY = "reference"
 _REFERENCE_IDX_KEY = "reference_idx"
 
 # What `ReferenceHandles` gives for a reference whose name it could not look up. A
 # failed lookup does not turn the answer that carried the idx into an error (a POST
 # that answered it has already taken effect), and does not print the idx instead.
 LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
-
-
-def _names_a_reference(key: str) -> bool:
-    """Whether `key` is `reference` or ends in `_reference`."""
-    return key == _REFERENCE_KEY or key.endswith(f"_{_REFERENCE_KEY}")
 
 
 def reference_label(handle: Any) -> str:
@@ -72,7 +72,7 @@ def add_reference_argument(
     `dest` is `reference` or ends in `_reference` (`host_rype_reference`); the handler reads the
     resolved id at `<dest>_idx`, which `resolve_reference_args` sets, and which is
     None when the flag was not given."""
-    if not _names_a_reference(dest):
+    if not names_a_reference(dest):
         raise ValueError(f"reference flag dest {dest!r} must be 'reference' or end in '_reference'")
     parser.add_argument(
         flag,
@@ -179,7 +179,7 @@ def context_with_reference_idx(context: Any, lookup: Callable[[str, str], int | 
         return context
     out: dict[str, Any] = {}
     for key, value in context.items():
-        if not _names_a_reference(key):
+        if not names_a_reference(key):
             out[key] = context_with_reference_idx(value, lookup)
             continue
         idx_key = f"{key}{_IDX_SUFFIX}"
@@ -229,12 +229,12 @@ def resolve_context_references(
 class ReferenceHandles:
     """Turns reference_idx values into `{name, version}`, one GET per distinct idx."""
 
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(self, base_url: str, token: str | None) -> None:
         self._base_url = base_url
         self._token = token
-        self._cache: dict[int, dict[str, str] | str | None] = {}
+        self._cache: dict[int, ReferenceHandleValue] = {}
 
-    def handle(self, reference_idx: int) -> dict[str, str] | str | None:
+    def handle(self, reference_idx: int) -> ReferenceHandleValue:
         """`{name, version}` of the reference, None when it no longer exists
         (deleting a reference deletes its row), or `LOOKUP_FAILED_LABEL` when the
         lookup failed or answered something other than a reference row."""
@@ -271,23 +271,8 @@ class ReferenceHandles:
 def public_body(body: Any, handles: ReferenceHandles) -> Any:
     """`body` with every `reference_idx` or `*_reference_idx` key replaced by the key
     without its `_idx`, holding `{name, version}` (None when no reference holds the
-    idx, `LOOKUP_FAILED_LABEL` when its lookup failed), at any depth.
-
-    A reference row itself (one that already carries `name` and `version` beside
-    its `reference_idx`) only loses the key."""
-    if isinstance(body, list):
-        return [public_body(item, handles) for item in body]
-    if not isinstance(body, dict):
-        return body
-    is_reference_row = "name" in body and "version" in body
-    out: dict[str, Any] = {}
-    for key, value in body.items():
-        if not (
-            key.endswith(_IDX_SUFFIX) and _names_a_reference(key.removesuffix(_IDX_SUFFIX))
-        ) or (value is not None and not isinstance(value, int)):
-            out[key] = public_body(value, handles)
-            continue
-        if key == _REFERENCE_IDX_KEY and is_reference_row:
-            continue
-        out[key.removesuffix(_IDX_SUFFIX)] = None if value is None else handles.handle(value)
-    return out
+    idx, `LOOKUP_FAILED_LABEL` when its lookup failed), at any depth
+    (`reference_handle_walk.substitute_reference_handles`). Each distinct idx is looked
+    up once, and a body that names no reference makes no lookup."""
+    resolved = {idx: handles.handle(idx) for idx in sorted(collect_reference_idxs(body))}
+    return substitute_reference_handles(body, resolved)

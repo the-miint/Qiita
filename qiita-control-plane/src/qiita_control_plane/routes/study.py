@@ -4,7 +4,9 @@ POST creates a study and gates on caller scope plus the lab-tech-on-behalf
 rule, and on system_admin for an explicit study_idx; GET /study lists the
 studies the caller may read, and GET /study/{idx} reads one, both deciding
 through `auth.guards.study_record_view` (the full record, its summary, its
-public view, or nothing); PATCH edits the editable post-create columns and gates on caller
+public view, or nothing); GET /study/public lists the public studies and GET
+/study/handle/{handle} reads one study by its handle, both answering anonymous
+callers too; PATCH edits the editable post-create columns and gates on caller
 scope plus per-study Tier.ADMIN (wet_lab_admin bypass). POST, GET-by-idx and
 PATCH share the row → StudyResponse mapping via a helper in this module.
 DELETE purges the whole study (system_admin, `study:delete`).
@@ -21,20 +23,24 @@ import pyarrow.flight as _flight
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import Field
 from qiita_common.api_paths import (
+    PATH_STUDY_BY_HANDLE,
     PATH_STUDY_BY_IDX,
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
+    PATH_STUDY_PUBLIC,
     PATH_STUDY_ROOT,
     PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
+    STUDY_EXPORT_PREFIX,
     NaturalKeyLookupResponse,
     StudyCreate,
     StudyDeleteResponse,
     StudyLookupRequest,
     StudyPatchRequest,
+    StudyPublicListResponse,
     StudyPublicSummary,
     StudyRecordPublic,
     StudyRecordSummary,
@@ -44,6 +50,7 @@ from qiita_common.models import (
     StudySummaryListResponse,
     Tier,
     TraditionalKnowledgeUpdate,
+    handle_pattern,
 )
 
 from ..actions.library import DataPlaneRefused, delete_pool_reads_data
@@ -68,7 +75,7 @@ from ..auth.guards import (
     study_access_via,
     study_record_view,
 )
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import Anonymous, HumanUser, Principal, get_current_principal
 from ..deps import (
     TxConnFactory,
     get_data_plane_url,
@@ -89,7 +96,7 @@ from ..repositories.study import (
     set_study_traditional_knowledge,
     update_study,
 )
-from ..repositories.study_access import CallerStudyAccessRow
+from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
@@ -98,6 +105,11 @@ from ._helpers import (
     require_etag_match,
     require_if_match,
     resolve_natural_keys,
+)
+from ._study_handle import (
+    STUDY_HANDLE_MAX_LENGTH,
+    require_readable_study_by_handle,
+    resolve_study_handle,
 )
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"])
@@ -387,6 +399,128 @@ async def list_studies(
     return StudySummaryListResponse(studies=studies, next_after_study_idx=next_after)
 
 
+# The caller every row of GET /study/public and every anonymous read by handle is
+# decided for: the public view, whoever asks.
+_ANONYMOUS = Anonymous()
+
+
+def _unknown_study(named_as: int | str) -> HTTPException:
+    """The answer to a study that no study answers to, or that the caller may not
+    see at all: one answer for both, so that a handle, which is sequential, does not
+    tell an anonymous caller which hidden studies exist."""
+    return HTTPException(status_code=404, detail=resource_not_found_detail("study", named_as))
+
+
+async def _anonymous_view(
+    pool: asyncpg.Pool, study_idx: int | None
+) -> tuple[CallerStudyAccessRow, StudyRecordView] | None:
+    """The study's access row and the view an anonymous caller reads of it
+    (`study_record_view`), or None when no study has `study_idx` or the caller has no
+    view of it."""
+    if study_idx is None:
+        return None
+    access = await fetch_caller_study_access(pool, principal_idx=None, study_idx=study_idx)
+    if access is None:
+        return None
+    view = study_record_view(access, caller=_ANONYMOUS)
+    return None if view is None else (access, view)
+
+
+# Declared before GET /study/{study_idx}, which would otherwise take "public" as a
+# study_idx and answer 422.
+@router.get(PATH_STUDY_PUBLIC, responses=error_responses(404))
+async def list_public_studies(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    _principal: Principal = Depends(get_current_principal),
+    after: Annotated[
+        str | None,
+        Query(
+            max_length=STUDY_HANDLE_MAX_LENGTH,
+            pattern=f"^{handle_pattern(STUDY_EXPORT_PREFIX)}$",
+            description="Cursor: the previous page's next_after, a study handle"
+            f" ({STUDY_EXPORT_PREFIX}<digits>). One that names no public study answers"
+            " 404, as GET /study/handle/{handle} answers an unknown study.",
+        ),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+) -> StudyPublicListResponse:
+    """The public studies, highest study first, as an anonymous caller reads them
+    (`StudyPublicSummary`). Every caller gets this same answer, signed in or not.
+
+    The page is filled from public studies only: with no principal, the list query
+    leaves out every study that is not public (`fetch_study_list_candidates` says
+    which of its lines do), so such a study neither fills a row nor moves the
+    cursor, which is the handle of the page's last row."""
+    after_study_idx = None
+    if after is not None:
+        study_idx, _named_as = await resolve_study_handle(pool, after)
+        if await _anonymous_view(pool, study_idx) is None:
+            raise _unknown_study(after)
+        after_study_idx = study_idx
+    # One row past the page says whether another page follows.
+    rows = await fetch_study_list_candidates(
+        pool,
+        principal_idx=None,
+        all_studies=False,
+        role_reads_full_record=False,
+        include_ungranted_public=True,
+        query=None,
+        after_study_idx=after_study_idx,
+        limit=limit + 1,
+    )
+    studies: list[StudyPublicSummary] = []
+    for row in rows[:limit]:
+        access = CallerStudyAccessRow(
+            owner_idx=row["owner_idx"],
+            access_tier=None,
+            default_tier=Tier(row["default_tier"]),
+        )
+        view = study_record_view(access, caller=_ANONYMOUS)
+        match_view = StudyRecordView(row["match_view"]) if row["match_view"] is not None else None
+        if view is not StudyRecordView.PUBLIC or match_view is not view:
+            # The query's anonymous arm and study_record_view's disagree on this row.
+            raise RuntimeError(
+                f"study {row['idx']}: the list query's anonymous view is {match_view},"
+                f" but study_record_view gives {view}"
+            )
+        studies.append(_list_row(row, access=access, view=view, principal=_ANONYMOUS))
+    next_after = studies[-1].export_entity_id if len(rows) > limit else None
+    return StudyPublicListResponse(studies=studies, next_after=next_after)
+
+
+@router.get(
+    PATH_STUDY_BY_HANDLE,
+    response_model=Annotated[
+        StudyResponse | StudyRecordSummary | StudyRecordPublic, Field(discriminator="view")
+    ],
+    responses=error_responses(404),
+)
+async def get_study_by_handle(
+    handle: Annotated[str, Field(min_length=1, max_length=STUDY_HANDLE_MAX_LENGTH)],
+    response: Response,
+    pool: asyncpg.Pool = Depends(get_db_pool),
+    principal: Principal = Depends(get_current_principal),
+) -> StudyResponse | StudyRecordSummary | StudyRecordPublic:
+    """Return the study that `handle` names, its handle (`QS<n>`) or a classic study
+    id, at the view `study_record_view` gives the caller, as GET /study/{idx} does.
+
+    An anonymous caller reads a public study's public view; a study that is not
+    public answers them 404 exactly as a study that does not exist does. A
+    signed-in caller is refused as GET /study/{idx} refuses them
+    (`require_readable_study_by_handle`), 403 for a study they cannot read
+    included."""
+    if isinstance(principal, Anonymous):
+        study_idx, named_as = await resolve_study_handle(pool, handle)
+        anonymous = await _anonymous_view(pool, study_idx)
+        if study_idx is None or anonymous is None:
+            raise _unknown_study(named_as)
+        view = anonymous[1]
+    else:
+        study_idx, view = await require_readable_study_by_handle(pool, principal, handle)
+        named_as = handle
+    return await _study_record_response(pool, study_idx, view, response, named_as=named_as)
+
+
 @router.get(
     PATH_STUDY_BY_IDX,
     response_model=Annotated[
@@ -410,10 +544,23 @@ async def get_study(
     """
     # A 404 here is a study deleted between the existence guard and the read.
     view = await require_readable_study(pool, principal, study_idx, named_as=study_idx)
+    return await _study_record_response(pool, study_idx, view, response, named_as=study_idx)
+
+
+async def _study_record_response(
+    pool: asyncpg.Pool,
+    study_idx: int,
+    view: StudyRecordView,
+    response: Response,
+    *,
+    named_as: int | str,
+) -> StudyResponse | StudyRecordSummary | StudyRecordPublic:
+    """The study's record in the model for `view`, with an `ETag` header on the full
+    record. 404, naming the study as `named_as`, for a study deleted since the caller's
+    view of it was decided."""
     row = await fetch_study(pool, study_idx)
     if row is None:
-        # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", named_as))
     if view is StudyRecordView.SUMMARY:
         return StudyRecordSummary.model_validate(
             {

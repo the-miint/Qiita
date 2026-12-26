@@ -294,7 +294,9 @@ one of these holds:
 
 - they own the study, or hold a `qiita.study_access` row at `viewer` or above;
 - the study's `default_tier` is `public`. This admits every signed-in caller,
-  grant or none.
+  grant or none. It does not admit an anonymous caller to a study's data: an
+  anonymous caller reads only a public study's own record, in its public view
+  (below).
 
 A public default admits reads, and two kinds of mint that only name what a
 caller reads: data tickets, and the `QM`/`QP` handles that name a published
@@ -347,9 +349,12 @@ study's record has three views:
 |---|---|---|
 | **full** | wet_lab_admin+ by role; the owner; a grant at or above the study's `default_tier` | every column of `StudyResponse`: title, alias, description, abstract, funding, notes, `extra_metadata`, accessions, submission state, the owner's traditional-knowledge answer with who gave it and when, owner / PI / creator idxs, tiers, timestamps |
 | **summary** | any other grant: a tier below `default_tier` | `study_idx`, `export_entity_id`, title, alias, `bioproject_accession`, `ena_study_accession`, `default_tier`, `updated_at` |
-| **public** | no grant on a `public`-default study, which only its default admits the caller to | `export_entity_id`, title, alias, description, abstract, funding, `bioproject_accession`, `ena_study_accession`, `default_tier` |
+| **public** | no grant on a `public`-default study, which only its default admits the caller to; an anonymous caller on a `public`-default study | `export_entity_id`, title, alias, description, abstract, funding, `bioproject_accession`, `ena_study_accession`, `default_tier` |
 
-Anyone else gets nothing (403). The summary is what lets someone a study was
+Any other signed-in caller gets nothing (403). An anonymous caller reads the
+public view through `GET /api/v1/study/public` and `GET /api/v1/study/handle/{handle}`
+only; a study that is not public answers them 404, as one that does not exist does,
+since handles are sequential and a 403 would tell which hidden studies exist. The summary is what lets someone a study was
 shared with find it and recognize it, without the fields its tier does not
 reach. The public view is what a reader outside the study sees of a public
 study: what describes it, without its internal idxs, notes, extra metadata or
@@ -358,7 +363,13 @@ leaves out changes. Its `GET /api/v1/study` row carries neither `study_idx` nor
 `updated_at`, and its biosample study-list row carries no `study_idx`;
 `export_entity_id` is the handle. Two places still return a
 `study_idx` to such a caller: the listing's cursor, `next_after_study_idx`, and
-`POST /api/v1/study/lookup`.
+`POST /api/v1/study/lookup`. The public list, `GET /api/v1/study/public`, returns
+none: its rows are public views, and its cursor is the handle of a page's last
+row. Its query keeps studies that are not public out of the page itself (the
+anonymous arm of its view CASE and the WHERE term beside it;
+`repositories.study.fetch_study_list_candidates` says how), so they
+neither fill a row nor move the cursor, and a cursor naming a study that is not
+public answers as an unknown handle does.
 
 Search follows the same line: a summary reader's `q` matches only the summary
 fields, and a public-view reader's only the public view's fields. A study that

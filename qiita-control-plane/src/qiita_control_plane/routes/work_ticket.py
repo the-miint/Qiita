@@ -62,7 +62,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from dataclasses import asdict
 from typing import Any
 
@@ -91,7 +90,6 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import (
     DISPATCH_MAX_INFLIGHT_CHOICES,
-    LEGACY_IDX_RESERVED_CEILING,
     NON_TERMINAL_WORK_TICKET_STATES,
     REDRIVABLE_WORK_TICKET_STATES,
     RUN_APPLICABLE_WORK_TICKET_STATES,
@@ -121,7 +119,6 @@ from qiita_common.models import (
     WorkTicketStepLogs,
     WorkTicketSummary,
     WorkTicketSummaryResponse,
-    handle_pattern,
 )
 from qiita_common.models.work_ticket import (
     WORK_TICKET_LIST_DEFAULT_LIMIT,
@@ -129,9 +126,7 @@ from qiita_common.models.work_ticket import (
 )
 
 from ..auth.guards import (
-    check_scope,
     require_authenticated,
-    require_readable_study,
     require_scope,
     resource_not_found_detail,
 )
@@ -158,7 +153,6 @@ from ..repositories.alignment_definition import (
     lock_active_alignment,
 )
 from ..repositories.block import BLOCK_ABANDONED
-from ..repositories.exported_entity import fetch_study_idx_by_export_entity_id
 from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active_mask
 from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import removed_build_of_ticket
@@ -181,6 +175,7 @@ from ..work_ticket_submit import (
 from ..work_ticket_summary import SummaryGroup, summary_group
 from ..workspace import read_step_log_tail, step_attempt_dir, step_logs_dir, ticket_workspace
 from ._helpers import cap_rows
+from ._study_handle import STUDY_HANDLE_MAX_LENGTH, require_readable_study_by_handle
 
 _log = logging.getLogger(__name__)
 
@@ -246,13 +241,6 @@ if set(_STUDY_ARM_BY_TARGET_KIND) != set(ScopeTargetKind):
         "_STUDY_ARM_BY_TARGET_KIND does not name every ScopeTargetKind:"
         f" {sorted(set(ScopeTargetKind) ^ set(_STUDY_ARM_BY_TARGET_KIND))}"
     )
-
-_STUDY_HANDLE_RE = re.compile(handle_pattern(STUDY_EXPORT_PREFIX))
-_CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
-# The longest `study` value either form can take. A study handle is the prefix and
-# the `qiita.exported_entity.idx` BIGINT identity, at most 19 digits; a classic id is
-# below LEGACY_IDX_RESERVED_CEILING and shorter.
-_STUDY_FILTER_MAX_LENGTH = len(STUDY_EXPORT_PREFIX) + len(str(2**63 - 1))
 
 
 def _study_arms(alias: str, placeholder: str, *, collect: bool) -> str:
@@ -378,34 +366,10 @@ async def _fetch_tickets_reaching_study(
 
 
 async def _resolve_study_filter(conn: asyncpg.Connection, principal: Principal, study: str) -> int:
-    """The idx of the study that `study` names, by its handle (`QS<n>`) or a classic
-    id (an integer below `LEGACY_IDX_RESERVED_CEILING`), after the readability check
-    that `GET /study/{idx}` makes, so a study that the caller cannot read is refused
-    before any ticket is read. An integer at or above the ceiling is an internal idx and
-    answers 404, as a missing study does. 422 for any other spelling."""
-    # Before the lookup, as GET /study/{idx} checks the scope before existence, so a
-    # caller without it cannot tell a handle that exists from one that does not.
-    check_scope(principal, Scope.STUDY_READ)
-    if _STUDY_HANDLE_RE.fullmatch(study):
-        study_idx = await fetch_study_idx_by_export_entity_id(conn, study)
-        named_as: int | str = study
-    elif _CLASSIC_STUDY_ID_RE.fullmatch(study):
-        named_as = int(study)
-        study_idx = named_as if 0 < named_as < LEGACY_IDX_RESERVED_CEILING else None
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                f"study must be a study handle ({STUDY_EXPORT_PREFIX}<digits>) or a classic"
-                f" study id below {LEGACY_IDX_RESERVED_CEILING}, got {study!r}"
-            ),
-        )
-    if study_idx is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=resource_not_found_detail("study", named_as),
-        )
-    await require_readable_study(conn, principal, study_idx, named_as=named_as)
+    """The idx of the study that `study` names, refused as `GET /study/handle/{handle}`
+    refuses a signed-in caller (`require_readable_study_by_handle`), so a study that the
+    caller cannot read is refused before any ticket is read."""
+    study_idx, _view = await require_readable_study_by_handle(conn, principal, study)
     return study_idx
 
 
@@ -1116,7 +1080,7 @@ async def list_work_tickets(
     study: str | None = Query(
         default=None,
         min_length=1,
-        max_length=_STUDY_FILTER_MAX_LENGTH,
+        max_length=STUDY_HANDLE_MAX_LENGTH,
         description=(
             "Filter to tickets whose target reaches this study: its handle"
             f" ({STUDY_EXPORT_PREFIX}<digits>) or a classic study id. A study that the"

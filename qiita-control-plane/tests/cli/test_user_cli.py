@@ -6862,10 +6862,10 @@ def test__add_study_field_create_args_link_flags_exclusive(surface, monkeypatch)
 
 # Subcommands that take --study-export-id and have no export-id test of their own:
 # each case gives the subcommand, its remaining flags, and the request that it
-# sends once the study resolves to 7.
+# sends once the study resolves to 7. `study get` reads by the handle itself
+# (tests/cli/test_study_public_cli.py).
 _UNIQUE_FIELD_PAIR = {"unique_field_display_name": "host subject id", "unique_field_value": "HS-1"}
 _STUDY_EXPORT_ID_CASES = [
-    pytest.param(["study", "get"], [], ("GET", URL_STUDY_BY_IDX), None, id="study-get"),
     pytest.param(
         ["biosample", "create"],
         ["--owner-idx", "3", "--owner-biosample-id-field-name", "sid"]
@@ -6955,12 +6955,11 @@ def test_main_resolves_study_export_id(monkeypatch, subcommand, rest, method_and
 @pytest.mark.parametrize(
     "argv",
     [
-        pytest.param(["study", "get"], id="study-get"),
         pytest.param(["study", "patch", "--ena-study-accession", "PRJEB1"], id="study-patch"),
     ],
 )
 def test_study_unknown_export_id_exits_before_the_route(monkeypatch, capsys, argv):
-    """Tests the case where `study get` or `study patch` names its study by an
+    """Tests the case where `study patch` names its study by an
     --study-export-id that names no study: the command exits 2 with an error naming
     the id, and sends nothing past the lookup."""
     captured: dict = {}

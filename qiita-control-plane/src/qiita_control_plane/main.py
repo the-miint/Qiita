@@ -54,6 +54,7 @@ from .root_paths import (
 from .routes import api_router
 from .terms import load_app_terms
 from .terms_page import router as terms_page_router
+from .translation_catalog import load_app_translation_report
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +102,9 @@ async def lifespan(app: FastAPI):
     # Read once here so the outcome is logged at startup. An unusable file does not
     # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
     load_app_terms(app)
+    # Built once here so the outcome is logged at startup; an unreadable catalog does
+    # not stop the boot (`translation_catalog`).
+    load_app_translation_report(app)
     # Build the OIDC verifier eagerly when AUTHROCKET_* is set.
     # AuthRocketVerifier.from_settings raises on missing env, which makes
     # a misconfigured prod boot fail fast. Tests inject their own verifier

@@ -487,9 +487,11 @@ def _access_row_allows(
     from.
 
     `Anonymous` is refused at every tier, before the fail-open branch: a public
-    default admits signed-in callers only. Each gate answers `Anonymous` with its
-    own 401 before it calls here; this refusal keeps a gate that forgets to from
-    admitting it.
+    default admits signed-in callers to a study's data only. Each gate answers
+    `Anonymous` with its own 401 before it calls here; this refusal keeps a gate
+    that forgets to from admitting it. What an anonymous caller may read is a
+    public study's own record, in its public view, through the two routes that
+    `study_record_view` names, and nothing reached through a study.
     """
     if isinstance(caller, Anonymous):
         return False
@@ -529,7 +531,13 @@ def study_record_view(
     `default_tier`. SUMMARY: any other grant, i.e. one below `default_tier`.
     PUBLIC: no grant on a public-default study, which only that default
     admits the caller to. None: no grant on a study that is not public.
+    `Anonymous` holds no role, ownership or grant: PUBLIC on a public-default
+    study, None otherwise. Only the study-record reads that answer anonymous
+    callers (`GET /study/public`, `GET /study/handle/{handle}`) reach this arm;
+    every gate on a study's data refuses `Anonymous` (`_access_row_allows`).
     """
+    if isinstance(caller, Anonymous):
+        return StudyRecordView.PUBLIC if row.default_tier is Tier.PUBLIC else None
     if caller.has_role_at_least(bypass_role):
         return StudyRecordView.FULL
     if row.access_tier is None and row.owner_idx != caller.principal_idx:
@@ -567,7 +575,10 @@ def caller_effective_tier(row: CallerStudyAccessRow, *, caller: Principal) -> Ti
     """The caller's own tier on the study, as `_access_row_allows` ranks it:
     `admin` for the owner (who passes every tier, row or no row), else their
     qiita.study_access row, else `public` by absence. A public default does not
-    increase it (docs/architecture/data-model.md, "Who reads a study's data")."""
+    increase it (docs/architecture/data-model.md, "Who reads a study's data").
+    `Anonymous` is `public`: it owns nothing and holds no row."""
+    if isinstance(caller, Anonymous):
+        return Tier.PUBLIC
     if row.owner_idx == caller.principal_idx:
         return Tier.ADMIN
     return row.access_tier if row.access_tier is not None else Tier.PUBLIC
@@ -620,7 +631,10 @@ async def caller_metadata_tiers(
 def study_access_via(row: CallerStudyAccessRow, *, caller: Principal) -> StudyAccessVia:
     """Why `caller` may read this study's record — the strongest of the
     reasons `study_record_view` admits on: ownership, a grant, a public
-    default, then a bypass role. Call only for a row it admitted."""
+    default, then a bypass role. Call only for a row it admitted, which for
+    `Anonymous` is a public-default study."""
+    if isinstance(caller, Anonymous):
+        return StudyAccessVia.PUBLIC
     if row.owner_idx == caller.principal_idx:
         return StudyAccessVia.OWNER
     if row.access_tier is not None:

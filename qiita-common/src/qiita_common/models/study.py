@@ -282,6 +282,20 @@ class StudySummaryListResponse(BaseModel):
     next_after_study_idx: int | None
 
 
+class StudyPublicListResponse(BaseModel):
+    """GET /api/v1/study/public — the public studies, as any caller (an anonymous
+    one included) reads them, highest study first. Each row is the
+    `StudyPublicSummary` that GET /api/v1/study gives a caller with no grant.
+
+    `next_after` is the cursor for the next page, the handle of this page's last
+    study (pass it back as `after`), or None on the last page. Every page holds
+    `limit` rows except the last.
+    """
+
+    studies: list[StudyPublicSummary]
+    next_after: str | None
+
+
 class StudyRecordSummary(BaseModel):
     """GET /api/v1/study/{study_idx} for a caller who may read only the
     study's summary: a grant below the study's default_tier. The full record

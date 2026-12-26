@@ -545,3 +545,38 @@ def test_settings_rejects_bad_ena_download_run_concurrency(monkeypatch, bad_valu
 
     with pytest.raises(RuntimeError, match="ENA_DOWNLOAD_RUN_CONCURRENCY"):
         Settings.from_env()
+
+
+def test_content_language_defaults_to_en_us(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/db")
+    monkeypatch.delenv("CONTENT_LANGUAGE", raising=False)
+
+    from qiita_common.models import UiLanguage
+
+    from qiita_control_plane.config import Settings
+
+    assert Settings.from_env().content_language is UiLanguage.EN_US
+    monkeypatch.setenv("CONTENT_LANGUAGE", "")
+    assert Settings.from_env().content_language is UiLanguage.EN_US
+
+
+def test_content_language_takes_an_interface_language(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/db")
+    monkeypatch.setenv("CONTENT_LANGUAGE", "es-MX")
+
+    from qiita_common.models import UiLanguage
+
+    from qiita_control_plane.config import Settings
+
+    assert Settings.from_env().content_language is UiLanguage.ES_MX
+
+
+@pytest.mark.parametrize("bad_value", ["en", "es_MX", "fr-FR", "EN-US", " en-US"])
+def test_content_language_refuses_other_values(monkeypatch, bad_value):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/db")
+    monkeypatch.setenv("CONTENT_LANGUAGE", bad_value)
+
+    from qiita_control_plane.config import Settings
+
+    with pytest.raises(RuntimeError, match="CONTENT_LANGUAGE must be one of"):
+        Settings.from_env()

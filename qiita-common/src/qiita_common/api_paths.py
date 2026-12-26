@@ -914,6 +914,9 @@ PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE = "/output-equivalence/{output_equivalence_
 # The audited edit of a definition's locked settings (system_admin, the kind's
 # lifecycle scope): PATCH.
 PATH_ADMIN_DEFINITION_SETTINGS = "/definition-settings/{definition_kind}/{definition_idx}"
+# The web interface's catalog messages that a language lacks, and the placeholder
+# mismatches between languages (wet_lab_admin+): GET.
+PATH_ADMIN_TRANSLATION = "/translation"
 
 URL_ADMIN_PREFIX = f"{API_PREFIX}{PATH_ADMIN_PREFIX}"
 URL_ADMIN_SERVICE_ACCOUNT = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_SERVICE_ACCOUNT}"
@@ -935,6 +938,7 @@ URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION = (
 )
 URL_ADMIN_OUTPUT_EQUIVALENCE_REVOKE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE}"
 URL_ADMIN_DEFINITION_SETTINGS = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_DEFINITION_SETTINGS}"
+URL_ADMIN_TRANSLATION = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_TRANSLATION}"
 
 
 # =============================================================================
@@ -963,6 +967,13 @@ PATH_STUDY_BY_IDX = "/{study_idx}"
 # Bulk lookup by the natural key that the body names. POST (not GET) so the value
 # list rides in the body, which has no URL-line cap.
 PATH_STUDY_LOOKUP = "/lookup"
+# The public studies, for any caller including an anonymous one, paged by a study
+# handle cursor (GET). Its router declares it before PATH_STUDY_BY_IDX, which would
+# otherwise take "public" as a study_idx.
+PATH_STUDY_PUBLIC = "/public"
+# One study by its handle (QS<n>) or a classic study id, for any caller including an
+# anonymous one (GET).
+PATH_STUDY_BY_HANDLE = "/handle/{handle}"
 # Per-study access rows (qiita.study_access): list/grant against the study,
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
@@ -973,6 +984,8 @@ PATH_STUDY_TRADITIONAL_KNOWLEDGE = "/{study_idx}/traditional-knowledge"
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
+URL_STUDY_PUBLIC = f"{URL_STUDY_PREFIX}{PATH_STUDY_PUBLIC}"
+URL_STUDY_BY_HANDLE = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_HANDLE}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
 URL_STUDY_TRADITIONAL_KNOWLEDGE = f"{URL_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}"

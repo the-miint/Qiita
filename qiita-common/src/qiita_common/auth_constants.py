@@ -225,6 +225,10 @@ class Scope(StrEnum):
     # system_admin in ROLE_IMPLIED_SCOPES; never wet_lab_admin or service
     # accounts.
     ADMIN_BIOSAMPLE_OWNER_ID_READ = "admin:biosample_owner_id_read"
+    # Read which web-interface catalog messages a language lacks, and the
+    # placeholder mismatches between languages (GET /admin/translation). On the
+    # wet_lab_admin and system_admin ceilings; never on a user or service ceiling.
+    ADMIN_TRANSLATION_READ = "admin:translation_read"
 
     # Operator-cancel of in-flight compute: flip a work_ticket terminal
     # (cancelled) so the CP stops driving it AND scancel its SLURM job(s). Privileged

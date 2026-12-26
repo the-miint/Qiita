@@ -217,6 +217,7 @@ from .stored_feature_table import (
 from .study import (
     _handle_study_create,
     _handle_study_delete,
+    _handle_study_get,
     _handle_study_list,
 )
 from .terms import _handle_terms_accept, _handle_terms_show
@@ -709,7 +710,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_study_list = p_study_sub.add_parser(
         "list",
-        help="List your own and shared studies, highest study_idx first (GET /study)",
+        help=(
+            "List your own and shared studies, highest study_idx first (GET /study);"
+            " with --public, the public studies as anyone reads them, no token needed"
+            " (GET /study/public)"
+        ),
+    )
+    p_study_list.add_argument(
+        "--public",
+        action="store_true",
+        help=(
+            "list the public studies (their public view: handle, title, alias,"
+            " accessions), the same for every caller; sends no token, so it works"
+            " without `qiita login`. Takes --limit, --all and --after-study-export-id,"
+            " not --query, --min-tier or --after-study-idx"
+        ),
     )
     p_study_list.add_argument(
         "--query",
@@ -722,7 +737,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_study_list.add_argument(
         "--min-tier",
         choices=tuple(t.value for t in Tier),
-        default=Tier.VIEWER.value,
         help=(
             "only studies where your own tier is at least this (default: viewer, i.e. your"
             " own and shared studies); public also lists public studies you have no grant"
@@ -734,20 +748,35 @@ def _build_parser() -> argparse.ArgumentParser:
         "--after-study-idx", type=int, help="cursor: a page's next_after_study_idx"
     )
     p_study_list.add_argument(
+        "--after-study-export-id",
+        type=_common.study_handle_arg,
+        metavar=_common.handle_metavar(STUDY_EXPORT_PREFIX),
+        help="with --public, the cursor: a page's next_after",
+    )
+    p_study_list.add_argument(
         "--all", dest="all_pages", action="store_true", help="follow the cursor to the end"
     )
     p_study_list.set_defaults(handler=_handle_study_list)
 
     p_study_get = p_study_sub.add_parser(
         "get",
-        help="Fetch a study (GET /study/{study_idx})",
+        help=(
+            "Fetch a study: by --study-export-id through GET /study/handle/{handle},"
+            " which needs no token (without one, a public study's public view); by"
+            " --study-idx through GET /study/{study_idx}"
+        ),
     )
-    _add_study_arg(p_study_get)
-    p_study_get.set_defaults(
-        handler=_handle_read,
-        read_path=study_by_idx_path,
-        read_idx_arg="study_idx",
+    study_get_group = p_study_get.add_mutually_exclusive_group(required=True)
+    study_get_group.add_argument(
+        _common.STUDY_EXPORT_ID_FLAG,
+        metavar=f"{STUDY_EXPORT_PREFIX}<n>|CLASSIC_ID",
+        help=(
+            f"the study's handle ({STUDY_EXPORT_PREFIX}<n>; preferred) or a classic study"
+            " id; works without a token, giving a public study's public view"
+        ),
     )
+    study_get_group.add_argument("--study-idx", type=int)
+    p_study_get.set_defaults(handler=_handle_study_get)
 
     p_study_patch = p_study_sub.add_parser(
         "patch",

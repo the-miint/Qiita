@@ -25,6 +25,8 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_PREFIX,
+    URL_STUDY_BY_HANDLE,
+    URL_STUDY_PUBLIC,
     URL_TERMS,
     URL_TERMS_ACCEPTANCE,
 )
@@ -76,6 +78,8 @@ TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
     ("GET", URL_MISSING_VALUE_REASON_LIST): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_BIOSAMPLE_GLOBAL_FIELD_TERM): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_PREP_SAMPLE_GLOBAL_FIELD_TERM): TermsRoutePolicy.ANONYMOUS,
+    ("GET", URL_STUDY_PUBLIC): TermsRoutePolicy.ANONYMOUS,
+    ("GET", URL_STUDY_BY_HANDLE): TermsRoutePolicy.ANONYMOUS,
 }
 
 # Routes that never resolve a principal, so the gate never runs for them: the

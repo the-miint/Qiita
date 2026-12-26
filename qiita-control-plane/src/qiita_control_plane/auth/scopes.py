@@ -77,6 +77,8 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # qiita-admin CLI, whose reference-add audience includes
             # wet_lab_admin.
             Scope.TICKET_DOPUT,
+            # The missing-translations report; wet_lab_admin+ read it.
+            Scope.ADMIN_TRANSLATION_READ,
         }
     ),
     SystemRole.SYSTEM_ADMIN: frozenset(
@@ -152,6 +154,7 @@ ROLE_IMPLIED_SCOPES: Mapping[SystemRole, frozenset[Scope]] = {
             # "retune the dispatch cap and the fan-out throttle, and pump any cohort".
             Scope.WORK_TICKET_CANCEL,
             Scope.TICKET_DOPUT,
+            Scope.ADMIN_TRANSLATION_READ,
         }
     ),
 }

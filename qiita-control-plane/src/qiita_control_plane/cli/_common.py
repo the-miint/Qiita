@@ -250,6 +250,26 @@ def read_token(token_file: Path | None = None) -> str:
     )
 
 
+def read_optional_token(token_file: Path | None = None) -> str | None:
+    """The PAT from ${QIITA_TOKEN} or the token file (default ~/.qiita/token), or None
+    when neither is set: for a command whose route also answers an anonymous caller.
+
+    Only a token file that does not exist counts as unset. One that exists but cannot
+    be read (an untraversable directory, an unreadable file) raises RuntimeError naming
+    the path: sending that call anonymously would answer a study the caller can read
+    as one that does not exist."""
+    env = os.environ.get(QIITA_TOKEN_ENV)
+    if env:
+        return env.strip()
+    path = token_file or TOKEN_FILE_DEFAULT
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the token file {path}: {exc}") from exc
+
+
 def read_token_or_report() -> str | None:
     """`read_token()`, or None after printing its error as one stderr line, for a
     handler that exits 1 when no token is found."""
@@ -435,15 +455,18 @@ def _api_url(base_url: str, path: str) -> str:
     return f"{base_url.rstrip('/')}{API_PREFIX}{path}"
 
 
-def _auth_headers(token: str, **extra: str) -> dict[str, str]:
-    """The bearer header every authenticated call sends, plus any extras."""
+def _auth_headers(token: str | None, **extra: str) -> dict[str, str]:
+    """The bearer header every authenticated call sends, plus any extras. With no
+    token (None) the call is anonymous and sends only the extras."""
+    if token is None:
+        return dict(extra)
     return {"Authorization": f"{BEARER_PREFIX}{token}", **extra}
 
 
 def _request(
     method: str,
     base_url: str,
-    token: str,
+    token: str | None,
     path: str,
     *,
     json: dict | None = None,
@@ -455,7 +478,8 @@ def _request(
 
     `path` is the post-API-prefix segment (e.g. "/auth/whoami", "/study/7");
     the helper prepends API_PREFIX to the trailing-slash-trimmed base_url
-    and attaches the bearer token plus any `extra_headers`. `params` are
+    and attaches the bearer token (none when `token` is None, for a route that
+    answers anonymous callers) plus any `extra_headers`. `params` are
     URL query parameters (e.g. list-endpoint filters). Returns the raw
     Response so the caller can read body, status, or headers; raises
     httpx.HTTPStatusError on a non-2xx status.
@@ -593,14 +617,15 @@ def filter_params(**filters: int | str | None) -> dict[str, str]:
 def call(
     method: str,
     base_url: str,
-    token: str,
+    token: str | None,
     path: str,
     *,
     json: dict | None = None,
     params: dict | None = None,
     timeout: float = CLI_HTTP_TIMEOUT_SECONDS,
 ) -> dict | list:
-    """Authenticated control-plane call returning the decoded JSON body.
+    """Authenticated control-plane call returning the decoded JSON body; anonymous
+    when `token` is None.
 
     `params` are URL query parameters (e.g. list-endpoint filters). The
     body is usually a JSON object, but list endpoints return a JSON array
@@ -1015,16 +1040,18 @@ def print_request_error(exc: httpx.RequestError) -> None:
 
 # What `rewrite_output` passes a body and the token through before it is printed;
 # None prints the body as the route answered it.
-_output_rewriter: Callable[[dict | list, str], dict | list] | None = None
+_output_rewriter: Callable[[dict | list, str | None], dict | list] | None = None
 
 
-def set_output_rewriter(rewriter: Callable[[dict | list, str], dict | list] | None) -> None:
+def set_output_rewriter(
+    rewriter: Callable[[dict | list, str | None], dict | list] | None,
+) -> None:
     """Install the function `run_http_subcommand` passes each body and the token through."""
     global _output_rewriter
     _output_rewriter = rewriter
 
 
-def rewrite_output(body: dict | list, token: str) -> dict | list:
+def rewrite_output(body: dict | list, token: str | None) -> dict | list:
     """`body` as the installed output rewriter returns it, or unchanged when none is set.
     For a handler that prints a body itself rather than through `run_http_subcommand`."""
     if _output_rewriter is None:
@@ -1089,6 +1116,17 @@ def run_http_subcommand(
         render(body)
     else:
         print(json.dumps(body, indent=2))
+    return 0
+
+
+def print_call_result(read: Callable[[], dict | list]) -> int:
+    """For a command that reads its token itself (or sends none): run `read`, which
+    calls the control plane and returns the body to print, through
+    `report_call_errors`, and print the body as JSON. 0, or 1 when the call failed."""
+    body = report_call_errors(read)
+    if body is CALL_FAILED:
+        return 1
+    print(json.dumps(body, indent=2))
     return 0
 
 

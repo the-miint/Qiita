@@ -498,6 +498,7 @@ from qiita_common.models.study import (
     StudyLookupKey,
     StudyLookupRequest,
     StudyPatchRequest,
+    StudyPublicListResponse,
     StudyPublicSummary,
     StudyRecordPublic,
     StudyRecordSummary,
@@ -528,6 +529,12 @@ from qiita_common.models.terms import (
     TermsAcceptanceResponse,
     TermsAcceptanceState,
     TermsResponse,
+)
+from qiita_common.models.translation import (
+    LanguageTranslationGaps,
+    TranslationMessage,
+    TranslationPlaceholderMismatch,
+    TranslationReportResponse,
 )
 from qiita_common.models.upload import (
     SHA256_HEX_PATTERN,
@@ -971,6 +978,7 @@ __all__ = [
     "StudyPatchRequest",
     "StudyResponse",
     "StudyAccessVia",
+    "StudyPublicListResponse",
     "StudyPublicSummary",
     "StudyRecordPublic",
     "StudyRecordSummary",
@@ -982,6 +990,10 @@ __all__ = [
     "TermsAcceptanceResponse",
     "TermsAcceptanceState",
     "TermsResponse",
+    "LanguageTranslationGaps",
+    "TranslationMessage",
+    "TranslationPlaceholderMismatch",
+    "TranslationReportResponse",
     "ANSWERED_TRADITIONAL_KNOWLEDGE",
     "TraditionalKnowledgeAnswer",
     "TraditionalKnowledgeUpdate",

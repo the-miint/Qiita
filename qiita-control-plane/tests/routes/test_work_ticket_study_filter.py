@@ -20,7 +20,7 @@ from qiita_common.models import (
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import work_ticket as work_ticket_routes
-from qiita_control_plane.routes.work_ticket import _STUDY_FILTER_MAX_LENGTH
+from qiita_control_plane.routes._study_handle import STUDY_HANDLE_MAX_LENGTH
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
     retire_prep_sample_to_study_link,
@@ -473,7 +473,7 @@ async def test_an_unused_classic_id_is_the_404_get_study_gives(ticket_env, graph
 async def test_the_longest_handle_is_accepted_and_one_more_character_is_refused(graph):
     # The handle of the largest BIGINT idx, which no study holds.
     longest = STUDY_EXPORT_PREFIX + str(2**63 - 1)
-    assert len(longest) == _STUDY_FILTER_MAX_LENGTH
+    assert len(longest) == STUDY_HANDLE_MAX_LENGTH
 
     at_most = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": longest})
     past = await graph.caller.client.get(URL_WORK_TICKET_LIST, params={"study": longest + "9"})

@@ -35,10 +35,11 @@ class CallerStudyAccessRow(NamedTuple):
 async def fetch_caller_study_access(
     conn: asyncpg.Connection | asyncpg.Pool,
     *,
-    principal_idx: int,
+    principal_idx: int | None,
     study_idx: int,
 ) -> CallerStudyAccessRow | None:
     """Return the caller's access row for one study, or None if no study.
+    `principal_idx=None` is an anonymous caller, who holds no access row.
 
     Single LEFT JOIN: qiita.study → qiita.study_access on
     (study_idx, principal_idx). Resolves access_tier to a Tier enum

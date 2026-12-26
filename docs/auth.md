@@ -175,8 +175,8 @@ included. The gate covers every route that resolves a principal except those
 listed in `auth.terms_gate` (`TERMS_ROUTE_EXCEPTIONS`,
 `TERMS_ROUTES_WITHOUT_PRINCIPAL`): whoami, the acceptance route, the token list
 and token revocation answer as the caller; the anonymous-OK reads (references,
-prep protocols, missing-value reasons, global-field terms) answer as an
-anonymous caller; and the terms read, `POST /auth/pat` and the sign-in routes
+prep protocols, missing-value reasons, global-field terms, the public study list
+and the study read by handle) answer as an anonymous caller; and the terms read, `POST /auth/pat` and the sign-in routes
 resolve no principal at all. `POST /auth/pat` can mint a token before the user
 accepts; that token is refused like any other until they do. Service accounts
 are never asked. Work that does not go through a user's own request is not
@@ -337,6 +337,8 @@ The hierarchical claim is enforced by a unit test (`test_role_ceilings_are_hiera
 
 `assembly:doget` (mint a Flight DoGet ticket for ONE assembly run's contigs, naming the run yourself) rests on `alignment:doget`'s argument unchanged, and lands in the same place: on **every** role ceiling and absent from `SERVICE_ACCOUNT_SCOPE_CEILING`. It widens *who* may ask for an assembly's contigs — the two sequence surfaces (`assembled_sequence` / `assembled_sequence_chunks`) and the signed filter are the service route's, and `Scope.TICKET_DOGET` already classes an assembled contig as not raw human/host reads. It also signs one surface the service route does not: `bin_quality`, the run's per-subject CheckM rows, whose privacy argument is on the data plane's `ALLOWED_TABLES` entry. The one thing specific to it: its route checks per-study access **before** existence, inverting the alignment mint's ladder, because the thing that may not exist here is `(this prep_sample, this run)` — answering 404 first would tell a caller whether a prep_sample they cannot read was assembled. The run's capped JSON `feature_idx → genome_idx` map beside it is not a ticket and sits at `prep_sample:read`: it returns identifiers and provenance, no sequence. Its uncapped form, `POST .../genome-map/doget`, is a pair of tickets (the run's `assembly_genome_map` and its `bin_quality`) and sits at `assembly:doget`, the scope that opens `bin_quality` to a human.
 
+`admin:translation_read` (read the missing-translations report, `GET /admin/translation`) is on the `wet_lab_admin` and `system_admin` ceilings only, and on no service ceiling. A token carries its mint-time scopes intersected with the live ceiling, so an admin's token minted before this scope existed lacks it: they run `qiita-admin login` again before `qiita-admin translation list`.
+
 `read_masked:export` (the masked-read export: its roster, `GET /read-masked/export`, which names each prep_sample that it lists for export by its mask-kind `QM`, and a Flight DoGet ticket on `read_masked` for one `QM`) lands where `alignment:doget` does: on **every** role ceiling and absent from `SERVICE_ACCOUNT_SCOPE_CEILING`. `Scope.READ_MASKED_EXPORT` carries the argument, and why the roster, which returns handles and resolution states but no reads, needs it rather than `prep_sample:read`.
 
 ### Guards (`auth.guards`)
@@ -452,6 +454,12 @@ All routes require `system_role >= system_admin` AND the scope the row names, so
 | `/api/v1/admin/output-equivalence/{idx}/decision`, `/api/v1/admin/output-equivalence/{idx}/revoke` | POST | Decide `{verdict: same\|similar\|different\|not_benchmarked, reason}` (`same` and `similar` join the group, `different` and `not_benchmarked` keep the two apart), or revoke `{reason}` back to `pending`. 409 with a `reason` code (`definition_similarity` lists them) and `output_equivalence_idx` naming the output equivalences involved; 503 with `Retry-After` when another decision, revoke or deprecation is in progress; the same request can be retried. A decision on an output equivalence naming a placement's processing is 422. Requires its kind's lifecycle scope. |
 | `/api/v1/admin/definition-settings/{kind}/{idx}` | PATCH | The audited edit of a definition's locked settings: body `{params, workflow?, version?, reason}` (workflow / version for a mask or a processing only, 422 for an alignment); params_hash is recomputed from `params`. Returns the recorded edit (`definition_settings_edit_idx`, `old_settings`, `new_settings`, `reason`, `actor_principal_idx`, `occurred_at`) and `repaired_output_equivalence_idx`, the output equivalences that do not join (pending, `different`, `not_benchmarked`) whose `change` was recomputed. 404 for an unknown definition; 422 for a placement's processing, an edit that would make a processing's workflow `placement`, or a reference setting whose value is not a reference_idx; 409 `joining_equivalences` while a joining (`same` or `similar`) output equivalence names it, `live_work` while unfinished work tickets run under it, `published` while a `QP<n>` naming it or a `QM<n>` minted under it is not retired, `params_taken` when another definition has the new params, `no_change`, `reference_missing` when the edit adds a reference that does not exist, or an output-equivalence rule's code when a recomputed output equivalence would be refused; 503 with `Retry-After` when the group lock is busy. `require_human_with_role(system_admin)` plus the kind's lifecycle scope (`definition_settings` holds the steps). |
 
+Under `/api/v1/admin` but open to wet_lab_admin as well:
+
+| Route | Method | Notes |
+|---|---|---|
+| `/api/v1/admin/translation` | GET | The missing-translations report: for each web-interface language other than `en-US`, the catalog messages with no translation (absent from its catalog, empty in any plural form, or fuzzy) and those whose placeholders differ from the `en-US` text by name or by count (`reference_placeholders`, `placeholders`). Built once at startup from the `.po` catalogs under `qiita_control_plane/locale/` (`translation_catalog`); 503 naming the catalog while one could not be read or parsed. `require_human_with_role(wet_lab_admin)` plus `admin:translation_read`. |
+
 The system principal (`idx=1`) is rejected by every mutation endpoint above (`disabled`, `retired`, `system-role`) — bare-actor invariant holds at the API layer in addition to the DB CHECK.
 
 ### User self-service
@@ -483,6 +491,27 @@ caller's `caller_tier`, `access_via` (`owner` / `grant` / `public` / `role`) and
 `record_view`; a row whose `record_view` is `public` carries no `study_idx` or
 `updated_at`. A page can come back shorter than `limit` with a cursor when many
 candidates were filtered out; follow the cursor.
+
+Two reads answer anonymous callers too, and give them a public study's public view
+and nothing else (no biosamples, preps, reads, tickets or Flight tickets: every
+other route that reaches a study answers an anonymous caller 401). A human who has
+not accepted the terms is answered as anonymous here.
+
+- `GET /api/v1/study/public` lists the public studies, highest study first, as
+  `StudyPublicSummary` rows (no `study_idx`); every caller, signed in or not, gets
+  the same rows. It pages by a study handle: `after` is the previous page's
+  `next_after`, the handle of its last row, and `limit` is at most 500 (default
+  100). A page holds `limit` rows unless it is the last: studies that are not
+  public neither fill a row nor move the cursor. A cursor naming a study that is
+  not public, or no study, answers 404 exactly as an unknown handle does below.
+- `GET /api/v1/study/handle/{handle}` reads one study by its handle (`QS<n>`) or
+  by a classic study id, an integer below 25000 (a study carried over from legacy
+  Qiita holds it as its `study_idx`); an integer at or above 25000 answers 404,
+  and any other spelling 422. An anonymous caller gets the public view of a public
+  study; a study that is not public answers them 404 with the same body as one
+  that does not exist, since handles are sequential. A signed-in caller gets what
+  `GET /api/v1/study/{idx}` would give them, its 403 for a study they cannot read
+  included.
 
 ### Traditional knowledge
 
@@ -656,6 +685,7 @@ Installed as the `qiita-admin` console script via `qiita-control-plane`'s pyproj
 | `compute-readiness [--orchestrator-venv …] [--no-slurm-probe] [--json] [--probe-timeout-seconds …]` | subprocess | Subprocess-execs `<venv>/bin/python -m qiita_compute_orchestrator.cli.compute_readiness` to exercise the path `qiita-job` needs and report per-check status (JWT, CP `/healthz`, `SLURM_NATIVE_PYTHON` on host, plus an optional SLURM probe-job). Returns the subprocess exit code verbatim. |
 | `owner-biosample-id --study-idx N [--sequenced-pool-idx P] --output FILE` | HTTP | Calls `GET /api/v1/admin/study/{N}/owner-biosample-id` (forwarding `--sequenced-pool-idx` as a query param) and writes the result as a TSV to `--output` (created mode 0600; the owner names never touch stdout — only a row-count summary does). Requires a PAT carrying `admin:biosample_owner_id_read`. |
 | `reference list [--host] [--active] [--name NAME] [--version VERSION]` | HTTP | Calls `GET /api/v1/reference` and prints each reference with its `reference_idx` (`qiita reference list` drops it). |
+| `translation list` | HTTP | Calls `GET /api/v1/admin/translation` and prints the missing-translations report. wet_lab_admin+, with a token carrying `admin:translation_read`. |
 | `reference exclusion add (--genome-idx N \| --feature-idx N) --reason R` / `remove (…)` / `sync` | HTTP | The write surface for the global reference blocklist, via the `/reference/exclusion` routes above. `add`/`remove` take a required, mutually-exclusive target; `sync` takes none (force-resync the mirror). Requires a PAT carrying `reference:exclusion:write`. The read-only `list` lives under the `qiita` CLI (below), since a `reference:read` query any user can run belongs there. |
 | `reference host-contig-flag add --reference-idx N (--accession A … \| --accession-file F \| --feature-idx N … \| --sequence-file F (--contig NAME … \| --all-records) [--mask-bed B]) --reason R` / `remove --reference-idx N (--accession … \| --accession-file … \| --feature-idx …)` | HTTP | Flag / soft-unflag contigs of a host reference via the `/reference/{idx}/host-contig-flag` routes above. `--sequence-file` hashes the FASTA's records (those named by `--contig`, or every record with `--all-records`) locally with miint and flags them by sequence; `--mask-bed` masks the BED's intervals of the records it names instead of leaving them out. Requires a PAT carrying `reference:exclusion:write`. The read-only `list` lives under the `qiita` CLI. |
 | `host-filter-profile repoint --profile-idx N --rype-reference-idx R [--minimap2-reference-idx M \| --no-minimap2] --reason T` | HTTP | `PATCH /api/v1/host-filter-profile/{N}`. Without either minimap2 option the body omits it, so the route keeps the profile's second stage. Requires a PAT carrying `mask_definition:lifecycle`. `list` / `history` live under the `qiita` CLI. |
@@ -684,6 +714,8 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 | `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails --language ... --color-scheme ... --density ... --[no-]show-cli-commands]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true, and to store the web interface's Settings in the profile (`--language`, `--color-scheme` and `--density` take `''` to clear one). Prints the updated profile. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
 | `study list [--query Q] [--min-tier T] [--limit N] [--after-study-idx C] [--all]` | HTTP | Calls `GET /api/v1/study`. Defaults to your own and shared studies (`--min-tier viewer`); `--min-tier public` lists every study you can read (for wet_lab_admin+, every study); `--all` follows the cursor to the end. |
+| `study list --public [--limit N] [--after-study-export-id QS<n>] [--all]` | HTTP | Calls `GET /api/v1/study/public` with no token, so it works without `qiita login`: the public studies' public view, the same for every caller. `--all` follows the handle cursor (`next_after`) to the end. Refuses `--query`, `--min-tier` and `--after-study-idx`. |
+| `study get (--study-export-id QS<n>\|CLASSIC_ID \| --study-idx S)` | HTTP | By `--study-export-id`, calls `GET /api/v1/study/handle/{handle}`, with the token when one is set and with none otherwise, so a public study's public view needs no login. When the server refuses the token itself (401, a revoked or expired one), it reads once more with none and says so on stderr; a 403 or any other refusal is reported as it is. A token file that exists but cannot be read is an error, not a signed-out read. By `--study-idx`, calls `GET /api/v1/study/{S}`, which needs the token. |
 | `study access list (--study-export-id X \| --study-idx S)` | HTTP | Calls `GET /api/v1/study/{S}/access`. |
 | `study access grant (--study-export-id X \| --study-idx S) --email E --tier T` | HTTP | Calls `POST /api/v1/study/{S}/access`. `--tier` is `viewer`, `member` or `admin`. |
 | `study access set-tier (--study-export-id X \| --study-idx S) --principal-idx P --tier T` | HTTP | Calls `PATCH /api/v1/study/{S}/access/{P}`. |
