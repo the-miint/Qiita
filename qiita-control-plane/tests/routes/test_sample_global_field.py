@@ -310,6 +310,7 @@ _SEEDED_QIITA_SAMPLE_TYPE_TERMS = [
     ("fresh_water", "fresh water", None),
     ("fruit", "fruit", None),
     ("hair", "hair", None),
+    ("honey", "honey", None),
     ("in_vitro_gut_model", "in vitro gut model", None),
     ("intestine_aspirate", "intestine aspirate", None),
     ("intestine_swab", "intestine swab", None),

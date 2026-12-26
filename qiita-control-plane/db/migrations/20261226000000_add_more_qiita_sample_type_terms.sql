@@ -1,8 +1,8 @@
 -- migrate:up
 
 -- =============================================================================
--- MORE QIITA SAMPLE TYPE TERMS: cloacal swab, in vitro gut model, intestine
--- aspirate, intestine swab, stomach content, whole organism
+-- MORE QIITA SAMPLE TYPE TERMS: cloacal swab, honey, in vitro gut model,
+-- intestine aspirate, intestine swab, stomach content, whole organism
 -- =============================================================================
 --
 -- Widens the internally-governed Qiita Sample Type vocabulary and stamps the
@@ -15,6 +15,7 @@ SELECT t.idx, v.term_id, v.label, NULL
   FROM qiita.terminology t,
        (VALUES
            ('cloacal_swab',       'cloacal swab'),
+           ('honey',              'honey'),
            ('in_vitro_gut_model', 'in vitro gut model'),
            ('intestine_aspirate', 'intestine aspirate'),
            ('intestine_swab',     'intestine swab'),
@@ -49,7 +50,7 @@ DELETE FROM qiita.terminology_term
      SELECT idx FROM qiita.terminology WHERE name = 'Qiita Sample Type'
  )
    AND term_id IN (
-       'cloacal_swab', 'in_vitro_gut_model', 'intestine_aspirate',
+       'cloacal_swab', 'honey', 'in_vitro_gut_model', 'intestine_aspirate',
        'intestine_swab', 'stomach_content', 'whole_organism'
    );
 

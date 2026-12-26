@@ -1,4 +1,5 @@
 ### Added
 
-- **`qiita sample type` accepts `cloacal swab`, `in vitro gut model`, `intestine aspirate`,
-  `intestine swab`, `stomach content` and `whole organism` (#TBD).** None of the six is a control.
+- **`qiita sample type` accepts `cloacal_swab`, `honey`, `in_vitro_gut_model`, `intestine_aspirate`,
+  `intestine_swab`, `stomach_content` and `whole_organism` (#TBD).** Each term's label is its id
+  with spaces for underscores (`cloacal swab`). None of the seven is a control.

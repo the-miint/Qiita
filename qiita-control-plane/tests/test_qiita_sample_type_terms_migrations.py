@@ -99,6 +99,7 @@ _MIGRATIONS = [
         "20261226000000_add_more_qiita_sample_type_terms.sql",
         {
             "cloacal_swab": "cloacal swab",
+            "honey": "honey",
             "in_vitro_gut_model": "in vitro gut model",
             "intestine_aspirate": "intestine aspirate",
             "intestine_swab": "intestine swab",
