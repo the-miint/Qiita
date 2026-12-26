@@ -1,5 +1,6 @@
 #!/bin/bash
-# Container entrypoint for the bcl-convert step of the bcl-convert workflow.
+# Container entrypoint for the bcl_convert step of the bcl-convert and
+# golay-demux workflows, which both run this image.
 #
 # Read the inputs from params.json (the SLURM native-step launcher writes
 # this on the host before exec'ing apptainer), run bcl-convert against the
