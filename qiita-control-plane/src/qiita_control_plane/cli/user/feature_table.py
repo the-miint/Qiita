@@ -1271,7 +1271,7 @@ def _tool_versions(con) -> dict[str, str]:
     not the data: a run whose table, sidecars and digests are all correct must not be
     thrown away because a version string could not be resolved. `PackageNotFoundError` is
     the one that actually happens — a from-source run with no installed distribution —
-    and `landing.py` guards the same call the same way for the same reason.
+    and `pages/rendering.py` guards the same call the same way for the same reason.
     """
     duckdb_version = con.execute("SELECT version()").fetchone()[0]
     # Both halves matter: no row at all, and a row whose version is NULL. Testing the
