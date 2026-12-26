@@ -3,7 +3,8 @@
 Each email is a bundle of three templates under `templates/email/`:
 `<name>.subject.j2`, `<name>.html.j2`, `<name>.txt.j2`. Autoescape is on for
 the HTML template (injection guard) and off for subject/text. The subject
-is newline-collapsed so a template can't smuggle a header.
+is newline-collapsed so a template can't smuggle a header. The templates are
+read once (`load_email_templates`, at startup) and not read from disk again.
 
 `render_work_ticket_digest` is the one bundle currently defined; it tallies the
 terminal tickets by state, tallies the originator's still-active tickets by
@@ -13,6 +14,7 @@ truncates the detail list before handing context to the generic `render_email`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from collections import Counter
 from datetime import UTC, datetime
@@ -60,12 +62,40 @@ def _autoescape(template_name: str | None) -> bool:
     return template_name.endswith(_HTML_SUFFIXES)
 
 
-_env = Environment(
-    loader=FileSystemLoader(str(_TEMPLATES_DIR)),
-    autoescape=_autoescape,
-    trim_blocks=True,
-    lstrip_blocks=True,
-)
+def build_email_environment(templates_dir: Path = _TEMPLATES_DIR) -> Environment:
+    """The emails' environment. `auto_reload=False`: a template, once loaded, is not
+    read from disk again. A deploy writes the new templates into the installed tree
+    before the restart (`deploy/activate.sh`), and the running process must keep
+    rendering the templates its code was written for (`load_email_templates` loads
+    every one at startup)."""
+    return Environment(
+        loader=FileSystemLoader(str(templates_dir)),
+        auto_reload=False,
+        autoescape=_autoescape,
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+
+
+EMAIL_ENVIRONMENT = build_email_environment()
+
+# The bundles `template_sha` is asked about; their hashes are taken at the startup
+# load, from the same files the templates are read from then.
+EMAIL_BUNDLES = (WORK_TICKET_DIGEST_TEMPLATE,)
+
+
+def load_email_templates(environment: Environment = EMAIL_ENVIRONMENT) -> None:
+    """Load and compile every email template, so a template that does not parse fails
+    the boot and every later render uses the template read here; for the emails' own
+    environment, also take each bundle's `template_sha`."""
+    names = environment.list_templates()
+    if not names:
+        raise RuntimeError(f"no email templates in {environment.loader!r}")
+    for name in names:
+        environment.get_template(name)
+    if environment is EMAIL_ENVIRONMENT:
+        for bundle in EMAIL_BUNDLES:
+            template_sha(bundle)
 
 
 def _strip_subject(raw: str) -> str:
@@ -76,15 +106,17 @@ def _strip_subject(raw: str) -> str:
 
 def render_email(name: str, /, **context: Any) -> RenderedEmail:
     """Render the `<name>.{subject,html,txt}.j2` bundle against `context`."""
-    subject = _strip_subject(_env.get_template(f"{name}.subject.j2").render(**context))
-    html = _env.get_template(f"{name}.html.j2").render(**context)
-    text = _env.get_template(f"{name}.txt.j2").render(**context)
+    subject = _strip_subject(EMAIL_ENVIRONMENT.get_template(f"{name}.subject.j2").render(**context))
+    html = EMAIL_ENVIRONMENT.get_template(f"{name}.html.j2").render(**context)
+    text = EMAIL_ENVIRONMENT.get_template(f"{name}.txt.j2").render(**context)
     return RenderedEmail(subject=subject, text=text, html=html)
 
 
+@functools.cache
 def template_sha(name: str) -> str:
     """SHA-256 over the three template files' bytes — the rendered revision's
-    content hash, stored on the receipt for reproducibility."""
+    content hash, stored on the receipt for reproducibility. Read once per process,
+    like the templates (`load_email_templates`)."""
     h = hashlib.sha256()
     for suffix in ("subject", "html", "txt"):
         h.update((_TEMPLATES_DIR / f"{name}.{suffix}.j2").read_bytes())

@@ -40,7 +40,7 @@ from .error_responses import declare_dependency_errors
 from .follow_on import reconcile_follow_ons
 from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
-from .notify import build_transport, run_sweeper
+from .notify import build_transport, load_email_templates, run_sweeper
 from .pages.install import install_pages
 from .root_paths import (
     DOCS_OAUTH2_REDIRECT_PATH,
@@ -170,6 +170,7 @@ async def lifespan(app: FastAPI):
     # sweeper is a serial loop that never needs a second connection). asyncpg
     # re-establishes a dropped connection on the next acquire, so a pass that
     # loses its connection just fails and the next pass retries — no manual retry.
+    load_email_templates()
     app.state.email_transport = build_transport(settings)
     app.state.notify_pool = await get_pool(settings.database_url, min_size=1, max_size=1)
     app.state.notify_sweeper_task = asyncio.create_task(

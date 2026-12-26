@@ -1,9 +1,17 @@
 """Unit tests for the email renderer (no DB, no network)."""
 
+import os
 from datetime import UTC, datetime
 
+import pytest
+from jinja2 import TemplateSyntaxError
+
 from qiita_control_plane.notify.render import (
+    EMAIL_BUNDLES,
+    EMAIL_ENVIRONMENT,
     MAX_DETAIL_ROWS,
+    build_email_environment,
+    load_email_templates,
     render_work_ticket_digest,
     template_sha,
 )
@@ -381,3 +389,35 @@ def test_state_order_table_is_immutable():
 
     with pytest.raises(TypeError):
         _STATE_ORDER["cancelled"] = 99
+
+
+def test_a_loaded_template_is_not_read_from_disk_again(tmp_path):
+    """A deploy writes new templates under the running process before its restart;
+    the process keeps the ones it loaded at startup."""
+    template = tmp_path / "digest.txt.j2"
+    template.write_text("old")
+    environment = build_email_environment(tmp_path)
+    load_email_templates(environment)
+    template.write_text("new")
+    later = template.stat().st_mtime + 10
+    os.utime(template, (later, later))
+    assert environment.get_template("digest.txt.j2").render() == "old"
+    assert EMAIL_ENVIRONMENT.auto_reload is False
+
+
+def test_the_startup_load_takes_each_bundles_template_sha():
+    """The receipt's hash is of the files read at startup, like the templates."""
+    template_sha.cache_clear()
+    load_email_templates()
+    assert template_sha.cache_info().currsize == len(EMAIL_BUNDLES)
+
+
+def test_a_template_that_does_not_parse_fails_the_load(tmp_path):
+    (tmp_path / "broken.txt.j2").write_text("{% if %}")
+    with pytest.raises(TemplateSyntaxError):
+        load_email_templates(build_email_environment(tmp_path))
+
+
+def test_an_empty_template_directory_fails_the_load(tmp_path):
+    with pytest.raises(RuntimeError, match="no email templates"):
+        load_email_templates(build_email_environment(tmp_path))
