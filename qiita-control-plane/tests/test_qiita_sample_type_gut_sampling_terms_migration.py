@@ -18,7 +18,7 @@ from qiita_control_plane.testing.migrations import MIGRATIONS_DIR, migrate_down,
 
 pytestmark = pytest.mark.db
 
-_MIGRATION = MIGRATIONS_DIR / "20261226000000_add_qiita_sample_type_classic_16s_terms.sql"
+_MIGRATION = MIGRATIONS_DIR / "20261226000000_add_qiita_sample_type_gut_sampling_terms.sql"
 _TERMS = {
     "cloacal_swab": "cloacal swab",
     "in_vitro_gut_model": "in vitro gut model",
@@ -39,11 +39,12 @@ async def _terms(conn: asyncpg.Connection) -> list[tuple[str, str]]:
     rows = await conn.fetch(
         "SELECT tt.term_id, tt.label FROM qiita.terminology_term tt"
         " JOIN qiita.terminology t ON t.idx = tt.terminology_idx"
-        " WHERE t.name = 'Qiita Sample Type' AND tt.term_id = ANY($1::text[])"
-        " ORDER BY tt.term_id",
+        " WHERE t.name = 'Qiita Sample Type' AND tt.term_id = ANY($1::text[])",
         list(_TERMS),
     )
-    return [(r["term_id"], r["label"]) for r in rows]
+    # Sorted here, not by ORDER BY: the database collation skips '_', so it puts
+    # intestine_aspirate before in_vitro_gut_model, unlike sorted() below.
+    return sorted((r["term_id"], r["label"]) for r in rows)
 
 
 async def test_down_removes_the_terms_and_up_adds_them_back(postgres_pool):
