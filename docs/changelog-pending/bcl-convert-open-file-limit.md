@@ -10,5 +10,6 @@
   limit failed the same way from cycle 239. Strict mode fails the step on a BCL file
   still unreadable; with the limit raised and four parallel tiles it changed nothing on
   the first tile of a MiSeq amplicon run with golay-demux's sample sheet, or of lane 2 of
-  a NovaSeq 6000 run. Runs converted before this deploy from a run folder with one `.bcl`
-  file per cycle per tile (HiSeq 2500/4000) may carry such no-calls.
+  a NovaSeq 6000 run. No run converted before this deploy is affected: the logs of all 38
+  `bcl_convert` steps on the live deploy (9 `bcl-convert`, 29 `golay-demux` tickets) show no
+  missing BCL file, and each read a CBCL or BGZF run folder, not a per-tile, per-cycle one.
