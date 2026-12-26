@@ -415,3 +415,7 @@ No Claude? Do the same two moves by hand, copying the shape of the newest file i
 `docs/deploy-archive/` and running the `git mv` loop in
 `.claude/commands/deploy-archive.md`. Either way, also record the deployed commit somewhere
 durable (deploy log, ops channel).
+
+Once a deploy is archived, its **If this deploy is rolled back** steps are in
+that deploy's `docs/deploy-archive/<date>-<sha>.md`, not in Pending. A rollback
+of that deploy, and a roll-forward after one, run them from there.
