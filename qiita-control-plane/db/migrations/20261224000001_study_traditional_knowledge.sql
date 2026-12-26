@@ -1,9 +1,10 @@
 -- migrate:up
 
 -- The ALTER TABLE below waits for an ACCESS EXCLUSIVE lock on qiita.study, and
--- its foreign key for a SHARE ROW EXCLUSIVE lock on qiita.principal; the
--- running API's queries on those tables queue behind the wait. SET LOCAL bounds
--- it for this file's transaction; when it runs out, rerun `make migrate`. The
+-- its foreign key for a SHARE ROW EXCLUSIVE lock on qiita.principal. The
+-- running API's reads and writes on qiita.study queue behind the first wait,
+-- and its writes to qiita.principal behind the second. SET LOCAL bounds both
+-- for this file's transaction; when it runs out, rerun `make migrate`. The
 -- value and the reason for it are those of the migration that adds
 -- api_token.origin.
 SET LOCAL lock_timeout = '3s';

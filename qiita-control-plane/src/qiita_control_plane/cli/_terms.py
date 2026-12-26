@@ -22,11 +22,7 @@ from . import _common
 
 ACCEPT_PROMPT = "Accept the terms of use and confirm the statement above? [y/N] "
 
-# The data-user notice's file name in the output directory of an export that writes a
-# directory of files (`qiita assembly export`, `qiita mask export`), and its suffix
-# beside the table of an export that writes one table: after the table's stem for
-# `qiita feature-table build|select`, after its whole name for
-# `qiita mask syndna-read-count`.
+# The data-user notice's file name, and its suffix after a table's name.
 NOTICE_FILENAME = "notice.txt"
 NOTICE_SUFFIX = "." + NOTICE_FILENAME
 

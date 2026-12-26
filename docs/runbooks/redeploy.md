@@ -96,12 +96,14 @@ sed -n '/^## Pending deploy/,/^## Deployed history/p' ~/qiita-miint/DEPLOY_CHECK
 
 That section is your deploy, in six ordered buckets: **1. Env vars**,
 **2. One-time host setup**, **3. Migrations**, **4. Deploy**,
-**5. Verify**, **6. After the deploy verifies green**, plus **Notes**
-(no host action). The bucket order *is* the dependency order — buckets
-1–3 must complete before the bucket-4 restart, and bucket 6 must not run
-until bucket 5 is green. Steps 2–6 below are those buckets with the
-surrounding mechanics; if the checklist and this runbook ever disagree on
-order, the runbook's order wins (it encodes the invariants).
+**5. Verify**, **6. After the deploy verifies green**, plus **If this
+deploy is rolled back** (what to do on a rollback, and on rolling forward
+again after one) and **Notes** (no host action). The bucket order *is*
+the dependency order — buckets 1–3 must complete before the bucket-4
+restart, and bucket 6 must not run until bucket 5 is green. Steps 2–6
+below are those buckets with the surrounding mechanics; if the checklist
+and this runbook ever disagree on order, the runbook's order wins (it
+encodes the invariants).
 
 Bucket 6 is for the irreversible cleanup a deploy earns only by
 succeeding — today, retiring the now-unread `HMAC_SECRET_KEY`. Anything

@@ -495,8 +495,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     directory once the first prep_sample's ticket is granted, before any of its files
     is written or found up to date, replacing an earlier export's
     (`_terms.replace_notice_file`). A failed write exits 1 with no file of that
-    prep_sample written. An export whose every prep_sample is left out or refused
-    writes no notice.
+    prep_sample written. An export whose every ticket is refused writes no notice.
 
     A prep_sample whose export fails because the data plane or the control plane is
     unreachable is exported again from the start, for up to `--retry-seconds`

@@ -1867,7 +1867,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " and the mask's public handles, and notice.txt, the notice for data users"
             " from Qiita's terms of use (GET /terms), written before the first"
             " prep_sample whose ticket is granted and replacing an earlier export's;"
-            " an export whose every prep_sample is left out or refused writes none."
+            " an export whose every ticket is refused writes none."
             " An export that would write a file that"
             " the manifest records under a different mask is refused. Otherwise, on"
             " re-export, an"
