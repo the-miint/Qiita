@@ -28,7 +28,7 @@ _CONTACT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DEFAULT_JWT_LEEWAY_SECONDS = 30
 _DEFAULT_PAT_MAX_AUTH_AGE_SECONDS = 300
 _DEFAULT_TOKEN_TTL_DAYS = 90
-# Cookie holding {state, timestamp_ms, cli, port} is set on /auth/login and
+# The login cookie (its payload: `auth/handoff.py`) is set on /auth/login and
 # read on /auth/handoff. The window bounds how long a user may take to
 # complete the AuthRocket round-trip; longer windows expand replay risk.
 _DEFAULT_AUTH_HANDOFF_FRESHNESS_SECONDS = 60
