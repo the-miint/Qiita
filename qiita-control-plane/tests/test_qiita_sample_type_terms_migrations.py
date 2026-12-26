@@ -1,6 +1,6 @@
-"""DB tests for the migrations that add terms to the Qiita Sample Type terminology.
+"""DB tests for the Qiita Sample Type terms migrations listed in ``_MIGRATIONS``.
 
-Each such migration's up step inserts its terms and moves the terminology's
+Each one's up step inserts its terms and moves the terminology's
 version from one date to the next, refusing when the version is another one or a
 term already exists; its down step removes its terms and restores the earlier
 version. One row of ``_MIGRATIONS`` per migration.
@@ -36,7 +36,7 @@ _MIGRATIONS = [
         "2026-12-18",
     ),
     _TermsMigration(
-        "20261226000000_add_qiita_sample_type_gut_sampling_terms.sql",
+        "20261226000000_add_more_qiita_sample_type_terms.sql",
         {
             "cloacal_swab": "cloacal swab",
             "in_vitro_gut_model": "in vitro gut model",
@@ -66,8 +66,8 @@ async def _terms(conn: asyncpg.Connection, term_ids: list[str]) -> list[tuple[st
         " WHERE t.name = 'Qiita Sample Type' AND tt.term_id = ANY($1::text[])",
         term_ids,
     )
-    # Sorted here, not by ORDER BY: the database collation skips '_', so it puts
-    # intestine_aspirate before in_vitro_gut_model, unlike sorted() below.
+    # Sorted here, not by ORDER BY: ORDER BY follows the database's collation, which
+    # need not match the code-point order of sorted() below.
     return sorted((r["term_id"], r["label"]) for r in rows)
 
 
