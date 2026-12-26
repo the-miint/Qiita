@@ -5,6 +5,7 @@ method, fails validation, refuses a form, or fails.
 `is_page_path` decides which side a request is on.
 """
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 
 from fastapi.exception_handlers import (
@@ -13,51 +14,21 @@ from fastapi.exception_handlers import (
 )
 from fastapi.exceptions import RequestValidationError
 from markupsafe import Markup
-from qiita_common.page_paths import API_FIRST_SEGMENT
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
 from ..deps import get_settings
-from ..root_paths import (
-    DOCS_OAUTH2_REDIRECT_PATH,
-    DOCS_PATH,
-    HEALTH_PATH,
-    HEALTHZ_PATH,
-    OPENAPI_PATH,
-    REDOC_PATH,
-    STATIC_PATH,
-)
 from .i18n import page_language, page_text, resolve_page_language
+from .paths import is_page_path
 from .rendering import render_page
+from .session import cached_viewer, load_page_viewer
+
+_log = logging.getLogger(__name__)
 
 ERROR_TEMPLATE = "error.html"
 
-# Paths outside the pages, whose errors keep FastAPI's and Starlette's own answers.
-_NON_PAGE_PATHS = frozenset(
-    {
-        DOCS_PATH,
-        DOCS_OAUTH2_REDIRECT_PATH,
-        REDOC_PATH,
-        OPENAPI_PATH,
-        HEALTH_PATH,
-        HEALTHZ_PATH,
-        STATIC_PATH,
-    }
-)
-_NON_PAGE_PREFIXES = (f"{STATIC_PATH}/",)
-
 ValidationErrorHandler = Callable[[Request, RequestValidationError], Awaitable[Response]]
-
-
-def is_page_path(path: str) -> bool:
-    """Whether a request path is answered as a page: everything outside the REST
-    API, the API documentation, the static files and the health probes. An
-    unknown path is a page path, except one whose first segment is the API's
-    (`/api`, `/api/v2/...`), which keeps the API's JSON errors."""
-    if path.split("/")[1] == API_FIRST_SEGMENT:
-        return False
-    return not (path in _NON_PAGE_PATHS or path.startswith(_NON_PAGE_PREFIXES))
 
 
 def _error_text(status_code: int, contact_email: str) -> tuple[Markup, Markup]:
@@ -113,8 +84,14 @@ def _error_text(status_code: int, contact_email: str) -> tuple[Markup, Markup]:
 async def render_error_page(
     request: Request, status_code: int, *, headers: Mapping[str, str] | None = None
 ) -> HTMLResponse:
-    """An error page in the request's page language, with the pages' layout."""
-    with page_language(resolve_page_language(request)):
+    """An error page in the request's page language, with the pages' layout and,
+    for a browser session, its header. It shows without JavaScript too."""
+    try:
+        viewer = await load_page_viewer(request)
+    except Exception:
+        _log.exception("error page for %s: reading the session failed", request.url.path)
+        viewer = cached_viewer(request)
+    with page_language(resolve_page_language(request, viewer.profile)):
         heading, explanation = _error_text(
             status_code, get_settings(request).require_contact_email()
         )
@@ -124,6 +101,7 @@ async def render_error_page(
             {
                 "heading": heading,
                 "explanation": explanation,
+                "requires_js": False,
             },
             status_code=status_code,
             headers=headers,

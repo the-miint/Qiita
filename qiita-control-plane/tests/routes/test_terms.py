@@ -32,6 +32,7 @@ from qiita_common.auth_constants import (
     TokenOrigin,
 )
 from qiita_common.models import TERMS_VERSION_MAX_LENGTH, TermsAcceptanceState
+from qiita_common.page_paths import PAGE_TERMS
 
 from qiita_control_plane.auth import terms_gate
 from qiita_control_plane.auth.principal import (
@@ -46,7 +47,6 @@ from qiita_control_plane.auth.terms_gate import TermsRoutePolicy, terms_acceptan
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.config import Settings
 from qiita_control_plane.main import app
-from qiita_control_plane.root_paths import TERMS_PAGE_PATH
 from qiita_control_plane.terms import (
     Terms,
     TermsUnavailable,
@@ -138,7 +138,7 @@ async def test_the_terms_route_answers_anyone(anonymous_client):
     terms = load_app_terms(app)
     assert resp.json() == {
         "version": terms.version,
-        "terms_url": f"{_ENDPOINT}{TERMS_PAGE_PATH}",
+        "terms_url": f"{_ENDPOINT}{PAGE_TERMS}",
         "terms": terms.body,
         "abs_statement": terms.abs_statement,
         "data_user_notice": terms.data_user_notice,

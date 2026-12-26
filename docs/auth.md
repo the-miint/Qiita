@@ -74,11 +74,13 @@ Single FK to `principal(idx)` — there's no separate user/service token table. 
 
 | `origin` | Minted by |
 |---|---|
-| `cli` | `/auth/handoff` (both `qiita login` / `qiita-admin login` and the browser page that shows a token to save to `~/.qiita/token`), and `POST /auth/pat` |
-| `browser` | a browser session (no route mints one) |
+| `cli` | `/auth/handoff`'s CLI branch (`qiita login` / `qiita-admin login`), and `POST /auth/pat` |
+| `browser` | `/auth/handoff`'s browser branch: a browser session, held in the `__Host-qiita_session` cookie ([Browser session](#browser-session)) |
 | `service` | `POST /admin/service-account` |
 
-A user's token is `cli` and a service account's is `service`; no route mints a `browser` token. The trigger `api_token_fill_origin` (function `qiita.api_token_origin_for_principal`) applies that rule to an insert that leaves `origin` NULL, which is what code that predates the column does: the old code still running between `make migrate` and the restart. The trigger fails for a principal that is neither. An insert that names an `origin` keeps it, as `auth.token.mint_api_token` does. The migration that added the column backfilled the existing tokens by the same rule, so it refuses to run while a token belongs to a principal that is neither. A change of `system_role` revokes the principal's `browser` tokens, through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin set-system-role` alike, with one `token_revoke` event each (`reason: system_role_change`).
+`csrf_value TEXT` holds a browser session's CSRF value, which a request authenticated by its session cookie must echo; the CHECK `api_token_csrf_value_browser_only_check` (`(origin = 'browser') = (csrf_value IS NOT NULL)`) sets it on exactly the `browser` tokens. `auth.token.mint_api_token` gives a `browser` token one; `auth.token.mint_browser_token` mints a session's token and returns it.
+
+A token minted without a named origin is a user's `cli` or a service account's `service`. The trigger `api_token_fill_origin` (function `qiita.api_token_origin_for_principal`) applies that rule to an insert that leaves `origin` NULL, which is what code that predates the column does: the old code still running between `make migrate` and the restart. The trigger fails for a principal that is neither. An insert that names an `origin` keeps it, as `auth.token.mint_api_token` does. The migration that added the column backfilled the existing tokens by the same rule, so it refuses to run while a token belongs to a principal that is neither. A change of `system_role` revokes the principal's `browser` tokens, through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin set-system-role` alike, with one `token_revoke` event each (`reason: system_role_change`).
 
 ### `auth_event`
 
@@ -126,15 +128,17 @@ class Anonymous(Principal):       # no Authorization header
 
 ### Resolver dispatch (`auth.principal.get_current_principal`)
 
-| Bearer shape | Path | Behavior |
+| Credential | Path | Behavior |
 |---|---|---|
-| absent / non-Bearer | — | returns `Anonymous()` |
+| no `Authorization` header, no session cookie | — | returns `Anonymous()` |
+| no `Authorization` header, the `__Host-qiita_session` cookie | session | counts only when the `X-Qiita-CSRF` header carries the session's CSRF value, on every method (GETs included, so the API docs' "Try it out" never runs on the cookie): `verify_api_token` with `origin=browser` → `HumanUser`. A cookie that does not count (no or a wrong header, a revoked, expired or idle session, a token of another origin) is `Anonymous()`, never a 401 |
+| non-Bearer `Authorization` | — | 401 `unsupported authentication scheme` |
 | `Bearer ` (empty) | — | 401 `empty bearer credential` (an empty bearer is rejected, not treated as anonymous) |
 | `Bearer qk_...` | token | `verify_api_token` → load principal subtype → `HumanUser` or `ServiceAccount` |
 | `Bearer eyJ...x.y.z` | OIDC | `JwtVerifier.verify` → upsert / load → `HumanUser` |
 | anything else | malformed | 401 |
 
-The resolver returns `503` if a JWT-shaped bearer arrives but the OIDC verifier is not configured (e.g., `AUTHROCKET_*` env vars missing in dev). This is the fail-fast point referenced in the OIDC section above.
+A request with an `Authorization` header is authenticated by it alone and never falls back to the session cookie. The resolver returns `503` if a JWT-shaped bearer arrives but the OIDC verifier is not configured (e.g., `AUTHROCKET_*` env vars missing in dev). This is the fail-fast point referenced in the OIDC section above.
 
 `get_current_principal` passes a resolved `HumanUser` through the terms gate before returning it ([Terms of use](#terms-of-use)); `resolve_principal` is the resolver on its own.
 
@@ -224,25 +228,27 @@ plaintext, token_idx = await mint_api_token(
 )
 ```
 
-Validates every requested scope against `auth.scopes.VALID_SCOPES` and `origin` against `TokenOrigin` (raises `ValueError` on either unknown). Surfaces a token-hash collision as `RuntimeError` rather than silently shadowing — collision is astronomically unlikely with 256 bits of entropy, but the principle is "fail loudly."
+Validates every requested scope against `auth.scopes.VALID_SCOPES` and `origin` against `TokenOrigin` (raises `ValueError` on either unknown). A `browser` token gets a CSRF value. `mint_browser_token(pool, principal_idx=..., label=..., scopes=...)` mints a session's token, with `expires_at` `BROWSER_SESSION_LIFETIME` (8 hours) from now, and returns its plaintext, `token_idx`, CSRF value and expiry. Surfaces a token-hash collision as `RuntimeError` rather than silently shadowing — collision is astronomically unlikely with 256 bits of entropy, but the principle is "fail loudly."
 
 ### Verify (`auth.tokens.verify_api_token`)
 
 ```python
-verified = await verify_api_token(pool, plaintext)  # → VerifiedToken | None
+verified = await verify_api_token(pool, plaintext, origin=None, record_use=True)
+# → VerifiedToken(principal_idx, token_idx, scopes, origin, csrf_value) | None
 ```
 
-Returns `None` for any rejection condition: malformed prefix or length, no matching active row (`revoked_at IS NULL`), token expired, or owning principal `disabled`/`retired`. Side effect on success: schedules a fire-and-forget `record_token_use` via `asyncio.create_task` to advance `last_used_at`. Verify never blocks on the `last_used_at` write — the helper catches `asyncpg.PostgresError` and logs a warning.
+Returns `None` for any rejection condition: malformed prefix or length, no matching active row (`revoked_at IS NULL`), token expired, owning principal `disabled`/`retired`, a `browser` token whose last use (`COALESCE(last_used_at, created_at)`) is older than `BROWSER_SESSION_IDLE_LIMIT` (30 minutes), or, when `origin` is given, a token of another origin (the session cookie passes `browser`). Every condition sits in the one query's WHERE clause, so the idle check reads the `last_used_at` written before this request, and it applies to a session cookie and to a page's in-process bearer call with the same token alike. Side effect on success: unless `record_use` is False, schedules a fire-and-forget `record_token_use` via `asyncio.create_task` to advance `last_used_at`. A request that carries the `X-Qiita-Refresh` header (a page's background refresh) records no use, so a page left refreshing reaches the idle limit. Verify never blocks on the `last_used_at` write — the helper catches `asyncpg.PostgresError` and logs a warning.
 
 ### Last-used coalescing (`auth.tokens.record_token_use`)
 
 ```sql
 UPDATE qiita.api_token SET last_used_at = now()
  WHERE token_idx = $1
-   AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');
+   AND (last_used_at IS NULL OR last_used_at < now() - $2::interval);
+   -- $2 = LAST_USED_AT_COALESCE_INTERVAL (one minute)
 ```
 
-Coalesces to ≤1 write per token per minute via the predicate. Pure observability — `last_used_at` is never used for auth decisions, so failures here are absorbed.
+Coalesces to ≤1 write per token per `LAST_USED_AT_COALESCE_INTERVAL` via the predicate, so `last_used_at` can trail the latest request by up to that interval. For a `cli` or `service` token it is observability. For a `browser` token it is also the idle clock that verify reads; a failed write is absorbed (logged), which can only end a session early, never extend one.
 
 ## OIDC verification
 
@@ -287,7 +293,7 @@ These fields are *optional* on `Settings` so non-auth tests don't have to set ev
 
 ## Login flow
 
-Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The user-facing entry point is `GET /auth/login`, which sets a signed login cookie (`__Host-qiita_login_state`) and redirects to the realm's hosted login UI with the return address `/auth/handoff?n=<value>`. After successful authentication, AuthRocket bounces back to `GET /auth/handoff?n=<value>&token=<JWT>`. The handoff route verifies the cookie (signature, freshness, `n`), verifies the JWT, runs the standard OIDC resolver upsert, and mints a PAT of origin `cli`.
+Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The user-facing entry point is `GET /auth/login`, which sets a signed login cookie (`__Host-qiita_login_state`) and redirects to the realm's hosted login UI with the return address `/auth/handoff?n=<value>`. After successful authentication, AuthRocket bounces back to `GET /auth/handoff?n=<value>&token=<JWT>`. The handoff route verifies the cookie (signature, freshness, `n`), verifies the JWT, runs the standard OIDC resolver upsert, and mints a PAT of origin `cli` for the CLI or a browser session of origin `browser`. A browser sign-in may name the page to return to, `/auth/login?next=<path>`; the cookie carries it when it is a path on this host that a page answers (`pages.return_path.safe_return_path`: not an absolute URL, `//host`, `/\host` or their percent-encoded forms) and drops it otherwise.
 
 ```
                   GET /auth/login (sets signed cookie carrying n)
@@ -301,9 +307,10 @@ Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The u
                        │        n matches the query's),
                        │        verify JWT (sig/iss/exp),
                        │        upsert principal/user/identity,
-                       │        mint PAT
+                       │        mint a token
                        ▼
-   browser flow:  HTML page renders the PAT for the user to copy
+   browser flow:  set __Host-qiita_session, 303 to the cookie's `next` (or /),
+                  or to /terms/accept?next=<path> before the terms are accepted
    CLI flow:      302 to http://127.0.0.1:<port>/?ot_code=<plaintext>
                   (CLI's loopback captures it; POSTs to /auth/cli-exchange)
 ```
@@ -314,13 +321,23 @@ Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The u
 
 **Cookie name.** The login cookie is `__Host-qiita_login_state`. `LOGIN_COOKIE_NAME` in `auth/handoff.py` says why the name has the `__Host-` prefix; `_LOGIN_COOKIE_TRANSPORT` in `routes/auth.py` says what the prefix requires of the cookie. The handoff reads only the prefixed name; a cookie under the plain name `qiita_login_state` is ignored.
 
-**Refusals.** Every refusal by the login-cookie checks answers the same static `401 {"detail": "login session invalid or expired"}`, on the browser and CLI branches alike. A handoff that passes them can still answer `400` (`missing token query parameter`), `401` (`invalid jwt`; `principal disabled or retired` for a disabled or retired user; `user record not found for principal` for a linked identity with no user row), `409` (`email already linked to a different identity`, a first sign-in whose email another identity holds) or `500` (`OIDC resolver returned non-human principal`); those answers keep the login cookie. The control plane's log line `login handoff refused: refusal=<r> reason=<text>` names the check: `forged` (bad signature, or a malformed cookie or payload), `stale` (genuine, older than `AUTH_HANDOFF_FRESHNESS_SECONDS`), `future_dated` (genuine, dated after the server's clock), `missing_n` (the return address carries no `n`) or `mismatched_n`. The signature is checked first, so `stale` and `future_dated` are reported only for a cookie this server signed. A `forged`, `stale` or `future_dated` refusal also clears the login cookie; a `missing_n` or `mismatched_n` refusal leaves it (why: `_REFUSALS_THAT_CLEAR_THE_COOKIE` in `routes/auth.py`). For what a `missing_n` on every sign-in means, see [the realm setup runbook](runbooks/authrocket-realm-setup.md#2-app-or-login-url-optional).
+**Refusals.** A refusal by the login-cookie checks answers by branch, and the branch is read from the cookie only when the server trusts its payload. On the CLI branch a `stale`, `missing_n` or `mismatched_n` refusal answers the static `401 {"detail": "login session invalid or expired"}`. On the browser branch a `stale` cookie gets a page saying the sign-in took too long, whose "Sign in again" goes back to `/auth/login` with the cookie's `next`; a `missing_n` or `mismatched_n` gets a page saying the sign-in could not be completed, whose "Sign in again" carries no `next`. A `forged` or `future_dated` cookie has no payload the server trusts, so no branch: it gets the "could not be completed" page on either. Both pages are 401s rendered as pages (`pages.sign_in`): the request's page language, the pages' layout, Content-Security-Policy and headers. A handoff that passes them can still answer `400` (`missing token query parameter`), `401` (`invalid jwt`; `principal disabled or retired` for a disabled or retired user; `user record not found for principal` for a linked identity with no user row), `409` (`email already linked to a different identity`, a first sign-in whose email another identity holds) or `500` (`OIDC resolver returned non-human principal`); those answers keep the login cookie. The control plane's log line `login handoff refused: refusal=<r> reason=<text>` names the check: `forged` (bad signature, or a malformed cookie or payload; also what a sign-in in flight across a `LOGIN_COOKIE_SECRET_KEY` rotation is logged as), `stale` (genuine, older than `AUTH_HANDOFF_FRESHNESS_SECONDS`), `future_dated` (genuine, dated after the server's clock), `missing_n` (the return address carries no `n`) or `mismatched_n`. The signature is checked first, so `stale` and `future_dated` are reported only for a cookie this server signed. A `forged`, `stale` or `future_dated` refusal also clears the login cookie; a `missing_n` or `mismatched_n` refusal leaves it (why: `_REFUSALS_THAT_CLEAR_THE_COOKIE` in `routes/auth.py`). For what a `missing_n` on every sign-in means, see [the realm setup runbook](runbooks/authrocket-realm-setup.md#2-app-or-login-url-optional).
 
 `/auth/login` always appends `&prompt=login` to the AuthRocket URL. AuthRocket honors it (shows the login form) even when a session is cached — this is independent of the JWT-reuse behavior above and is what blocks "logged-in browser walked away → attacker pivots."
 
 **CLI flow.** This is the same browser-handoff pattern used by `gh auth login` and the `claude` CLI — the CLI opens a browser, the user authenticates, and the credential lands back in the CLI's hands. When `qiita-admin login` invokes `/auth/login?cli=1&port=N`, the cookie carries `cli=true` and the loopback port. The handoff branches on `cli`: it generates a one-time code, inserts the freshly-minted PAT plaintext into `qiita.cli_login_code` keyed by `SHA-256(ot_code)`, and redirects the browser to `http://127.0.0.1:<port>/?ot_code=<plaintext>`. The CLI's loopback HTTP server captures the code and POSTs it to `/auth/cli-exchange`, which atomically consumes the row (`UPDATE … SET consumed_at = now() WHERE consumed_at IS NULL RETURNING …`) and returns the PAT plaintext exactly once. TTL on `cli_login_code` is `CLI_LOGIN_CODE_TTL_SECONDS` (30s by default) — short enough that an intercepted code dies almost immediately.
 
 `/auth/cli-exchange` returns `404` for any of: unknown code, expired code, already-consumed code. Conflating these prevents an attacker walking ot-code values from distinguishing "wrong" from "right but redeemed."
+
+## Browser session
+
+The web pages' sign-in is the handoff's browser branch above; the GUI has no login form of its own. It mints a `browser` token (`mint_browser_token`) carrying the user's full role ceiling, and sets it in `__Host-qiita_session`: `HttpOnly`, `Secure`, `Path=/`, no `Domain`, `SameSite=Strict`, `Max-Age` the session's lifetime. A link from another site or from email arrives without it, and gets the page's anonymous view or the sign-in.
+
+- **Limits.** Absolute: `BROWSER_SESSION_LIFETIME` (8 hours), the token's `expires_at`. Idle: `BROWSER_SESSION_IDLE_LIMIT` (30 minutes), in verify (above). The server enforces both; the cookie's `Max-Age` only matches the first. Pages rendered for a session carry an idle warning (`static/pages/session.js`) that takes both values, and `LAST_USED_AT_COALESCE_INTERVAL`, from the page; its "Stay signed in" posts to `POST /stay-signed-in`, which makes an in-process `GET /auth/whoami` with the session's token and writes nothing itself: that verified call records the use.
+- **Where the cookie counts.** On `/api/v1`, only with the `X-Qiita-CSRF` header carrying the session's CSRF value ([Resolver dispatch](#resolver-dispatch-authprincipalget_current_principal)); a cookie-only call is anonymous. On a page, as the session (`pages.session`). A token of another origin in the cookie is no session.
+- **CSRF.** Every request on a page path with a method other than GET, HEAD or OPTIONS must carry the browser's CSRF value in its `csrf_token` form field or `X-Qiita-CSRF` header (`pages.csrf`, a middleware no page route can skip): the session's value, or, without a session, the random value in the anonymous preferences cookie `__Host-qiita_prefs`. A request authenticated by an `Authorization` header is not checked, as before.
+- **Pages call the API as the user.** A page handler calls `/api/v1` in process with the session's token as `Authorization: Bearer` (so those calls are bearer requests), and forwards `X-Qiita-Refresh` when its own request carries it. Until the user accepts the current terms the pages render their anonymous view and call the API without the token; the pages with no anonymous view send the user to `/terms/accept?next=<path>`.
+- **Sign-out.** `POST /logout` revokes the session's token through `POST /auth/token/revoke-current`, clears `__Host-qiita_session` and `__Host-qiita_prefs` by name with the attributes they were set with, sends `Clear-Site-Data: "cache", "storage"`, and goes to `/`. `POST /settings/sign-out-all-browsers` (after a confirmation page) revokes every `browser` token of the user's through `POST /auth/token/revoke-all?origin=browser` and answers the same way. A change of system role revokes the user's `browser` tokens (`api_token` above), which ends their sessions.
 
 ## Scopes and roles
 
@@ -415,6 +432,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 | `/api/v1/auth/pat` | POST | **Requires a fresh OIDC JWT** — the `auth_time` claim must be present, ≥ now − `AUTHROCKET_PAT_MAX_AUTH_AGE_SECONDS`, and ≤ now + `AUTHROCKET_JWT_LEEWAY_SECONDS` (the upper bound rejects forward IdP clock skew, the lower bound enforces interactive freshness). PAT-via-PAT (`Bearer qk_...`) is rejected. Body: `{label, scopes?, ttl_days?}`. Returns plaintext + metadata exactly once. |
 | `/api/v1/auth/token` | GET | Lists the caller's own tokens: `token_idx`, `label`, `scopes`, `origin`, `expires_at`, `revoked_at`, `last_used_at`, `created_at`. Metadata only — no plaintext, no hash. Requires `self:token` scope. |
 | `/api/v1/auth/token/revoke-all?origin=O` | POST | Revokes every active token of the caller's whose `origin` is `O` (`cli`, `browser` or `service`), with one `token_revoke` event each (`reason: self_bulk`), and returns `{revoked_token_idxs, already_revoked_count}` (the count covers the same origin). `origin` is required: without it the route answers 422 and revokes nothing. `origin=cli` revokes the token that sends the request too. Requires `self:token`. |
+| `/api/v1/auth/token/revoke-current` | POST | Revokes the opaque token the request is authenticated with (bearer or browser session cookie), with a `token_revoke` event (`reason: self_revoke_current`), and answers 204; the caller needs no `token_idx`. A browser's sign-out (`POST /logout`) calls it. 400 for a request authenticated by a JWT, which has no token row. Requires `self:token`; answers a human who has not accepted the terms as themselves. |
 | `/api/v1/auth/token/{idx}` | DELETE | Revokes the caller's token. Requires `self:token`. Returns 404 for both "no such token" and "exists but owned by someone else" so probing `token_idx` values cannot enumerate the table. |
 
 **PAT mint validation:**
@@ -429,7 +447,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, terms, abs_statement, data_user_notice}`, from the terms file's version line and its three sections (`terms` is the full body); `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the terms page (`terms_page.py`: the same text as plain HTML, no token). 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
+| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, terms, abs_statement, data_user_notice}`, from the terms file's version line and its three sections (`terms` is the full body); `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the terms page (`pages/terms.py`: the same text rendered from its Markdown, no sign-in). 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
 | `/api/v1/terms/acceptance` | POST | Body `{version}`: the version the caller was shown. Records the caller's acceptance with a `terms_accept` event; a repeat for an accepted version answers the first acceptance and writes nothing. 409 when `version` is not the current one; 503 while the terms are unavailable. Humans only (`require_human`); no scope. |
 
 ### Admin (system_admin only)
@@ -677,7 +695,7 @@ Installed as the `qiita-admin` console script via `qiita-control-plane`'s pyproj
 | `set-system-role --email X --role Y` | direct DB | Bootstrap path — sets `qiita.principal.system_role` by email lookup against `qiita.user`. A change of role revokes the user's `browser` tokens in the same transaction, one `token_revoke` event each with no actor; the role change itself writes no event. Refuses to operate on `idx=1`. The user must have logged in via AuthRocket at least once (which is what creates their `principal+user` rows). |
 | `principal set-role --email X --role Y --reason R` | HTTP | Resolves the email via `POST /api/v1/admin/principal/lookup-by-email`, then calls `PATCH /api/v1/admin/principal/{idx}/system-role`, so the change is audited with its reason (which must not be blank). Refuses a disabled or retired user, and sends nothing when the user already holds the role. Requires a PAT carrying `admin:user`. `--help` says when the change reaches the user's existing tokens and that it revokes the user's browser tokens. Prefer this over `set-system-role` once a `system_admin` exists. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. PAT read from `QIITA_TOKEN` env or `~/.qiita/token` (mode 0600 expected). |
-| `token revoke-all --principal-idx N (--origin O \| --all)` | HTTP | `--origin O` calls `POST /api/v1/admin/principal/{N}/revoke-tokens?origin=O`; `--all` calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`, which revokes every token of the principal. One of the two is required. `cli` covers the tokens `qiita login` / `qiita-admin login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`; `browser` covers browser sessions (the token the web sign-in page shows to save is a `cli` token, not one of these); `service` covers a service account's tokens. |
+| `token revoke-all --principal-idx N (--origin O \| --all)` | HTTP | `--origin O` calls `POST /api/v1/admin/principal/{N}/revoke-tokens?origin=O`; `--all` calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`, which revokes every token of the principal. One of the two is required. `cli` covers the tokens `qiita login` / `qiita-admin login` saved and any minted by `POST /auth/pat`; `browser` covers browser sessions; `service` covers a service account's tokens. |
 | `login` | HTTP | Drives the LoginRocket Web flow end-to-end. Spawns a localhost loopback HTTP server, opens the browser to `/api/v1/auth/login?cli=1&port=N`, captures the one-time code from the redirect, exchanges it at `/api/v1/auth/cli-exchange`, and writes the PAT to `--token-file` (default `~/.qiita/token`, mode 0600). On timeout or error, prints an actionable message and exits non-zero. Then offers the terms of use as `qiita login` does. |
 | `actions sync [--workflows-dir DIR]` | direct DB | Loads every action YAML under `--workflows-dir` (default `./workflows`) and upserts the YAML-authoritative columns into `qiita.action` in one transaction. Idempotent — re-runs converge to YAML state without touching operational columns (`enabled` / `first_seen_at` / `disabled_*`). Reads `DATABASE_URL` from env. |
 | `ticket force-fail --idx N --reason R --stage S [--step-name …]` | direct DB | Transitions a non-terminal `work_ticket` to `state=failed` with captured `failure_type` (`permanent`) / `failure_stage` / `failure_step_name` / `failure_reason`. Mirrors the schema CHECK (`--step-name` required iff `--stage=step_run`); refuses already-terminal tickets. Replaces the hand-written `UPDATE qiita.work_ticket` recovery pattern. Reads `DATABASE_URL` from env. |
@@ -712,7 +730,7 @@ End-user companion to `qiita-admin`, installed as the `qiita` console script via
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. |
 | `terms show` | HTTP | Calls `GET /api/v1/terms` without a token and prints the terms' link and version, their full text, the ABS statement and the notice for data users. |
 | `terms accept` | HTTP | Calls `GET /api/v1/terms`, prints the terms' link and the ABS statement, then `POST /api/v1/terms/acceptance` with that version. Running it is the acceptance. |
-| `token revoke-all --origin O` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?origin=O`, `O` being `cli` or `browser` (a user holds no `service` token). `--origin cli` revokes the tokens `qiita login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`, the one the command uses included, so run `qiita login` afterwards. `--origin browser` revokes your browser sessions, signing you out of every browser; the token the web sign-in page shows to save is a `cli` token, not one of these. `--origin` is required. |
+| `token revoke-all --origin O` | HTTP | Calls `POST /api/v1/auth/token/revoke-all?origin=O`, `O` being `cli` or `browser` (a user holds no `service` token). `--origin cli` revokes the tokens `qiita login` saved and any minted by `POST /auth/pat`, the one the command uses included, so run `qiita login` afterwards. `--origin browser` revokes your browser sessions, signing you out of every browser (the web pages' "Sign out of all browsers" does the same). `--origin` is required. |
 | `profile set [--affiliation ... --address ... --phone ... --orcid ... --[no-]receive-processing-emails --language ... --color-scheme ... --density ... --[no-]show-cli-commands]` | HTTP | Calls `PATCH /api/v1/user/me` with only the fields the caller actually supplied (matches the server's `exclude_unset` semantics). Used to fill `affiliation`/`address`/`phone` so `qiita.user.profile_complete` flips to true, and to store the web interface's Settings in the profile (`--language`, `--color-scheme` and `--density` take `''` to clear one). Prints the updated profile. |
 | `study create --title T [--alias … --description … …] [--owner-email E] [--study-idx N]` | HTTP | Calls `POST /api/v1/study`. The caller owns the study unless `--owner-email` names another user, resolved through `POST /api/v1/admin/principal/lookup-by-email`, which requires a system_admin token carrying `admin:user` (the create itself admits wet_lab_admin on behalf); that user must have a complete profile and be neither disabled nor retired, or the create answers 422. `--study-idx` creates the study at that idx in the band reserved for studies from legacy Qiita (see [the data model](architecture/data-model.md#legacy-import-reserved-range--study-prep_sample-and-sequenced_pool)); system_admin only. |
 | `study list [--query Q] [--min-tier T] [--limit N] [--after-study-idx C] [--all]` | HTTP | Calls `GET /api/v1/study`. Defaults to your own and shared studies (`--min-tier viewer`); `--min-tier public` lists every study you can read (for wet_lab_admin+, every study); `--all` follows the cursor to the end. |

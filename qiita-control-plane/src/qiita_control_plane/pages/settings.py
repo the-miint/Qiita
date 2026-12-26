@@ -1,24 +1,30 @@
-"""Settings for an anonymous visitor: language, color scheme and density, kept in
-the preferences cookie (`pages.preferences`).
+"""Settings: language, color scheme and density, and, for a signed-in user, whether
+pages show the matching `qiita` command.
 
-Every page sets the cookie with a random CSRF value when it has none
-(`rendering.render_page`), so the form's hidden field has a value to match. The
-POST refuses a form whose field does not match the cookie's value (a post from
-another site cannot read it), saves the choices, renews the cookie and redirects:
-back to Settings with a "saved" notice, or, for the header's language switch, to
-the page it was sent from.
+Where they are kept (`_save`, the one save point for the Settings form and the
+header's language switch): a signed-in user who has accepted the terms keeps them
+in their profile, written through `PATCH /user/me`; anyone else (no session, or a
+session whose user has not yet accepted) in the preferences cookie
+(`pages.preferences`). Signing in and a signed-in save do not write the cookie;
+the cookie fills the profile's empty settings when the user accepts the terms
+(`pages.terms`).
 
-Each setting offers an unset choice, preselected when nothing is stored: the
-language then follows the browser's `Accept-Language`, and the density is
-Comfortable.
+The pages' CSRF check (`pages.csrf`) has passed before the POST runs: an anonymous
+form echoes the cookie's random value, which every page sets when it has none
+(`rendering.render_page`); a session's form echoes the session's. The POST saves
+the choices and redirects: back to Settings with a "saved" notice, or, for the
+header's language switch, to the page it was sent from.
+
+Each setting offers an unset choice, preselected when nothing is stored, and saved
+as `''`: the language then follows the browser's `Accept-Language`, and the density
+is Comfortable.
 """
 
-import hmac
 from typing import assert_never
-from urllib.parse import unquote, urlsplit
 
 from fastapi import Query
 from markupsafe import Markup
+from qiita_common.api_paths import URL_USER_ME
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from qiita_common.page_paths import PAGE_SETTINGS
 from starlette.datastructures import FormData
@@ -26,15 +32,16 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..languages import INTERFACE_LANGUAGES
-from .errors import is_page_path, render_error_page
+from .access import PageAccess
+from .api_client import call_api
 from .forms import read_page_form
 from .i18n import page_text
 from .names import (
-    CSRF_FORM_FIELD,
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
     FIELD_LANGUAGE,
     FIELD_RETURN_TO,
+    FIELD_SHOW_CLI_COMMANDS,
 )
 from .preferences import (
     Preferences,
@@ -45,24 +52,25 @@ from .preferences import (
     set_preferences_cookie,
 )
 from .rendering import language_flag, language_name, render_page
+from .return_path import safe_return_path
 from .routing import page_router
+from .session import PageViewer, cached_viewer
 
-router = page_router()
+router = page_router(PageAccess.PUBLIC)
 
 # The query parameter the redirect after a save carries, which shows the notice.
 SAVED_QUERY = "saved"
 SAVED_LOCATION = f"{PAGE_SETTINGS}?{SAVED_QUERY}=true"
 
-# The Settings form sends four fields (`csrf_token`, language, color scheme,
-# density), the language switch three (`csrf_token`, language, return path); the
-# limit leaves room for a field a later release adds before the page changes.
-_MAX_FORM_FIELDS = 8
+# The Settings form sends up to six fields (`csrf_token`, language, color scheme,
+# density, and the CLI-command toggle's hidden "false" and checked "true"), the
+# language switch three (`csrf_token`, language, return path); the limit leaves
+# room for a field a later release adds before the page changes.
+_MAX_FORM_FIELDS = 10
 
-# A return path longer than this falls back to Settings.
-_MAX_RETURN_PATH_LENGTH = 2048
-# How many times a return path is percent-decoded and checked again, for a path
-# encoded more than once.
-_DECODE_ROUNDS = 3
+# The CLI-command toggle sends a hidden "false" and, when checked, a "true" after
+# it; the last value wins.
+_TOGGLE_ON = "true"
 
 
 def color_scheme_label(option: UiColorScheme) -> Markup:
@@ -91,31 +99,6 @@ def density_label(option: UiDensity) -> Markup:
     assert_never(option)
 
 
-def safe_return_path(value: object) -> str | None:
-    """`value` when it is a path on this host that a page answers, else None.
-
-    Refused: anything not starting with one `/` (an absolute URL, `//host`), a
-    backslash or control character anywhere (the WHATWG URL parser reads `\\` as
-    `/` in an http(s) URL, so `/\\host` is `//host`), and the same forms
-    percent-encoded (`/%2F%2Fhost`, `/%5Chost`)."""
-    if not isinstance(value, str) or len(value) > _MAX_RETURN_PATH_LENGTH:
-        return None
-    decoded = value
-    for _ in range(_DECODE_ROUNDS + 1):
-        if (
-            not decoded.startswith("/")
-            or decoded.startswith("//")
-            or "\\" in decoded
-            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
-        ):
-            return None
-        decoded = unquote(decoded)
-    parts = urlsplit(value)
-    if parts.scheme or parts.netloc or not is_page_path(parts.path):
-        return None
-    return value
-
-
 def _submitted_preferences(form: FormData, stored: Preferences) -> Preferences:
     """The choices a form saves: a field it carries, parsed; one it leaves out
     (the language switch sends only the language), the stored value."""
@@ -136,24 +119,61 @@ def _submitted_preferences(form: FormData, stored: Preferences) -> Preferences:
     )
 
 
-def _save(response: Response, preferences: Preferences) -> None:
-    """Keep an anonymous visitor's choices in the preferences cookie. (A signed-in
-    visitor's choices belong in their profile; that save goes here too, so both
-    forms keep one save path.)"""
-    set_preferences_cookie(response, preferences)
+def _profile_update(form: FormData) -> dict[str, object]:
+    """The `PATCH /user/me` body a form saves: each field it carries."""
+    update: dict[str, object] = {}
+    if FIELD_LANGUAGE in form:
+        update["ui_language"] = parse_language(form.get(FIELD_LANGUAGE)).value
+    if FIELD_COLOR_SCHEME in form:
+        update["ui_color_scheme"] = parse_color_scheme(form.get(FIELD_COLOR_SCHEME)).value
+    if FIELD_DENSITY in form:
+        update["ui_density"] = parse_density(form.get(FIELD_DENSITY)).value
+    if FIELD_SHOW_CLI_COMMANDS in form:
+        update["ui_show_cli_commands"] = form.getlist(FIELD_SHOW_CLI_COMMANDS)[-1] == _TOGGLE_ON
+    return update
 
 
-@router.get(PAGE_SETTINGS, response_class=HTMLResponse)
-async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLResponse:
-    stored = read_preferences(request)
+async def _save(request: Request, response: Response, form: FormData) -> Response:
+    """Keep the form's choices: in the profile for a signed-in user, else in the
+    preferences cookie. Answers `response`, or the Settings page with the API's
+    reason when the profile write fails."""
+    viewer = cached_viewer(request)
+    if viewer.signed_in:
+        answer = await call_api(
+            request, "PATCH", URL_USER_ME, token=viewer.api_token, json=_profile_update(form)
+        )
+        if not answer.ok:
+            return await _render(
+                request, viewer, message=answer.error_message(), status_code=answer.status_code
+            )
+        return response
+    set_preferences_cookie(response, _submitted_preferences(form, read_preferences(request)))
+    return response
+
+
+async def _render(
+    request: Request,
+    viewer: PageViewer,
+    *,
+    message: Markup | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    shown = read_preferences(request)
+    if viewer.profile is not None:
+        shown = Preferences(
+            language=parse_language(viewer.profile.get("ui_language")),
+            color_scheme=parse_color_scheme(viewer.profile.get("ui_color_scheme")),
+            density=parse_density(viewer.profile.get("ui_density")),
+        )
     return await render_page(
         request,
         "settings.html",
         {
             "nav_current": PAGE_SETTINGS,
-            "live_message": page_text("Settings saved.") if saved else None,
+            "live_message": message,
             "field_color_scheme": FIELD_COLOR_SCHEME,
             "field_density": FIELD_DENSITY,
+            "field_show_cli_commands": FIELD_SHOW_CLI_COMMANDS,
             "languages": [
                 (UiLanguage.UNSET, page_text("Match my browser"), None),
                 *(
@@ -161,29 +181,32 @@ async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLRes
                     for option in INTERFACE_LANGUAGES
                 ),
             ],
-            "selected_language": stored.language,
+            "selected_language": shown.language,
             "color_schemes": [(option, color_scheme_label(option)) for option in UiColorScheme],
-            "selected_color_scheme": stored.color_scheme,
+            "selected_color_scheme": shown.color_scheme,
             "densities": [(option, density_label(option)) for option in UiDensity],
-            "selected_density": stored.density,
+            "selected_density": shown.density,
+            "show_cli_commands": bool(
+                viewer.profile is not None and viewer.profile.get("ui_show_cli_commands")
+            ),
         },
+        status_code=status_code,
+    )
+
+
+@router.get(PAGE_SETTINGS, response_class=HTMLResponse)
+async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLResponse:
+    return await _render(
+        request,
+        cached_viewer(request),
+        message=page_text("Settings saved.") if saved else None,
     )
 
 
 @router.post(PAGE_SETTINGS)
 async def save_settings(request: Request) -> Response:
-    stored = read_preferences(request)
     form = await read_page_form(request, max_fields=_MAX_FORM_FIELDS)
-    submitted = form.get(CSRF_FORM_FIELD)
-    if (
-        stored.csrf_value is None
-        or not isinstance(submitted, str)
-        or not hmac.compare_digest(submitted.encode(), stored.csrf_value.encode())
-    ):
-        return await render_error_page(request, 403, headers={"Cache-Control": "no-store"})
     location = SAVED_LOCATION
     if FIELD_RETURN_TO in form:
         location = safe_return_path(form.get(FIELD_RETURN_TO)) or SAVED_LOCATION
-    response = RedirectResponse(location, status_code=303)
-    _save(response, _submitted_preferences(form, stored))
-    return response
+    return await _save(request, RedirectResponse(location, status_code=303), form)

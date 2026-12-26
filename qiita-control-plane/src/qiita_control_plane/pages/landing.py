@@ -1,6 +1,8 @@
-"""The landing page (`GET /`): what a browser sees at the bare host, e.g.
-https://qiita-miint.ucsd.edu/. Every visitor gets the same content, in their page
-language and look.
+"""The home path (`GET /`), e.g. https://qiita-miint.ucsd.edu/: the landing page for
+a visitor without a session, and Home for a signed-in user who has accepted the
+terms. A session whose user has not yet accepted sees the landing page with a link
+to the terms prompt. The landing page says how to sign in here or with the `qiita`
+command-line tool, and the session limits, from the constants that set them.
 
 Its mailto links read `Settings.contact_email`; changing the address is an
 env-file edit + restart, no code change.
@@ -20,12 +22,15 @@ from qiita_common.page_paths import PAGE_HOME
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
+from ..auth.token import BROWSER_SESSION_LIFETIME
 from ..root_paths import DOCS_PATH, HEALTH_PATH
+from .access import PageAccess
 from .i18n import page_text
 from .rendering import render_page
 from .routing import page_router
+from .session import cached_viewer
 
-router = page_router()
+router = page_router(PageAccess.PUBLIC)
 
 # The `<template>` id suffix for a status value outside `HealthStatus`.
 STATUS_TEXT_UNKNOWN = "unknown"
@@ -46,6 +51,8 @@ def health_status_label(status: HealthStatus) -> Markup:
 
 @router.get(PAGE_HOME, response_class=HTMLResponse)
 async def landing(request: Request) -> HTMLResponse:
+    if cached_viewer(request).signed_in:
+        return await render_page(request, "home.html", {"nav_current": PAGE_HOME})
     status_texts = [(status.value, health_status_label(status)) for status in HealthStatus]
     status_texts.append((STATUS_TEXT_UNKNOWN, page_text("unknown")))
     return await render_page(
@@ -56,5 +63,6 @@ async def landing(request: Request) -> HTMLResponse:
             "docs_path": DOCS_PATH,
             "health_path": HEALTH_PATH,
             "status_texts": status_texts,
+            "session_lifetime_hours": int(BROWSER_SESSION_LIFETIME.total_seconds() // 3600),
         },
     )

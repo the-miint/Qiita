@@ -53,7 +53,6 @@ from .root_paths import (
 )
 from .routes import api_router
 from .terms import load_app_terms
-from .terms_page import router as terms_page_router
 from .translation_catalog import load_app_translation_report
 
 _log = logging.getLogger(__name__)
@@ -286,7 +285,6 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
 # The pages answer a validation error on a page path with an HTML 422 page; every
 # other path keeps the JSON answer above.
 install_pages(app, api_validation_handler=_request_validation_error)
-app.include_router(terms_page_router)
 app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 

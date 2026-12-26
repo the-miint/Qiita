@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("Accept the terms of use") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Accept the terms of use") }}</h1>
+<p>{{ _("Before you use qiita-miint, read and accept its terms of use, and confirm the access and benefit-sharing statement in them.") }}</p>
+{% include "terms_text.html" %}
+<form method="post" action="{{ paths.PAGE_TERMS_ACCEPT }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <input type="hidden" name="{{ field_version }}" value="{{ terms_version }}">
+  <input type="hidden" name="{{ field_next }}" value="{{ next_path }}">
+  <fieldset>
+    <legend>{{ _("Confirmation") }}</legend>
+    <label><input type="checkbox" name="{{ field_confirm_abs }}" value="{{ confirm_abs_value }}" required> {{ _("I have read the terms of use and confirm the access and benefit-sharing statement.") }}</label>
+  </fieldset>
+  <button type="submit" class="btn btn-primary">{{ _("Accept") }}</button>
+</form>
+{% endblock %}

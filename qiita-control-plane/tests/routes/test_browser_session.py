@@ -1,0 +1,630 @@
+"""The browser session against the test database: the sign-in handoff's browser
+branch, the session cookie on pages and on `/api/v1`, the idle limit, sign-out,
+the terms prompt, and the role-change revocation.
+
+Tokens are minted with `testing.sessions.mint_browser_session`, as the handoff
+mints them; the handoff tests sign JWTs with the repo's JWKS harness.
+"""
+
+import asyncio
+import json
+import time
+from datetime import timedelta
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import (
+    URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
+    URL_AUTH_HANDOFF,
+    URL_AUTH_LOGIN,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
+    URL_AUTH_WHOAMI,
+    URL_REFERENCE_PREFIX,
+)
+from qiita_common.auth_constants import (
+    AuthEventType,
+    SystemRole,
+    TokenOrigin,
+    TokenRevokeReason,
+)
+from qiita_common.page_paths import (
+    PAGE_HOME,
+    PAGE_LOGOUT,
+    PAGE_SETTINGS,
+    PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+    PAGE_TERMS_ACCEPT,
+)
+
+from qiita_control_plane.auth.handoff import (
+    LOGIN_COOKIE_NAME,
+    LOGIN_NONCE_KEY,
+    LOGIN_RETURN_TO_KEY,
+    sign_login_cookie,
+    verify_login_cookie,
+)
+from qiita_control_plane.auth.token import (
+    BROWSER_SESSION_IDLE_LIMIT,
+    BROWSER_SESSION_LIFETIME,
+    mint_api_token,
+    verify_api_token,
+)
+from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
+from qiita_control_plane.pages.names import (
+    CSRF_FORM_FIELD,
+    CSRF_HEADER,
+    PREFERENCES_COOKIE_NAME,
+    REFRESH_HEADER,
+    SESSION_COOKIE_NAME,
+)
+from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
+from qiita_control_plane.testing.db_seeds import current_terms_version
+from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.sessions import mint_browser_session
+
+pytestmark = pytest.mark.db
+
+_LOGIN_SECRET = b"\x22" * 32
+_NONCE = "session-test-nonce"
+
+
+@pytest.fixture
+async def client(postgres_pool, jwks_harness):
+    """The production app over https (the `__Host-` cookies are `Secure`), with the
+    test pool, a verifier for the JWKS harness's LoginRocket-shaped JWTs, and a
+    record of the principals each test creates for teardown."""
+    from qiita_control_plane.auth.oidc import JwtVerifier
+    from qiita_control_plane.config import Settings
+    from qiita_control_plane.main import app
+
+    saved = {name: getattr(app.state, name, None) for name in ("pool", "oidc_verifier", "settings")}
+    app.state.pool = postgres_pool
+    app.state.oidc_verifier = JwtVerifier(
+        jwks_url=jwks_harness.jwks_url, issuer=jwks_harness.issuer, audience=None, leeway_seconds=30
+    )
+    app.state.settings = Settings(
+        database_url="unused",
+        flight_signing_key=b"\x00" * 32,
+        login_cookie_secret_key=_LOGIN_SECRET,
+        data_plane_url="unused",
+        authrocket_loginrocket_url="https://test-realm.example/lr",
+        qiita_endpoint_url="https://test-qiita.example",
+        auth_handoff_freshness_seconds=60,
+        contact_email="qiita-help@example.org",
+    )
+    created: list[int] = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as ac:
+        ac.created = created  # type: ignore[attr-defined]
+        yield ac
+    await teardown_principals(postgres_pool, created)
+    for name, value in saved.items():
+        setattr(app.state, name, value)
+
+
+async def _session(client, pool, **kwargs):
+    session = await mint_browser_session(pool, **kwargs)
+    client.created.append(session.principal_idx)
+    return session
+
+
+def _cookies(response) -> dict[str, str]:
+    return {h.split("=", 1)[0]: h for h in response.headers.get_list("set-cookie")}
+
+
+def _attributes(set_cookie: str) -> dict[str, str]:
+    out = {}
+    for part in set_cookie.split(";")[1:]:
+        key, _, value = part.strip().partition("=")
+        out[key.lower()] = value
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The handoff's browser branch
+# ---------------------------------------------------------------------------
+
+
+def _login_cookie(*, age_ms: int = 0, cli: bool = False, next_path: str | None = None) -> str:
+    payload = {
+        "timestamp_ms": int(time.time() * 1000) - age_ms,
+        LOGIN_NONCE_KEY: _NONCE,
+        "cli": cli,
+    }
+    if cli:
+        payload["port"] = 14777
+    if next_path is not None:
+        payload[LOGIN_RETURN_TO_KEY] = next_path
+    return sign_login_cookie(payload, _LOGIN_SECRET)
+
+
+async def _handoff(client, jwks_harness, cookie: str, *, subject: str, nonce: str | None = _NONCE):
+    token = jwks_harness.sign(
+        {
+            "iss": jwks_harness.issuer,
+            "sub": subject,
+            "email": f"{subject}@example.com",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 3600,
+        }
+    )
+    params = {"token": token}
+    if nonce is not None:
+        params[LOGIN_NONCE_KEY] = nonce
+    return await client.get(
+        URL_AUTH_HANDOFF,
+        params=params,
+        cookies={LOGIN_COOKIE_NAME: cookie},
+        follow_redirects=False,
+    )
+
+
+async def _principal_of_subject(client, pool, issuer: str, subject: str) -> int | None:
+    pidx = await pool.fetchval(
+        "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
+        issuer,
+        subject,
+    )
+    if pidx is not None:
+        client.created.append(pidx)
+    return pidx
+
+
+async def _accept_terms_for(pool, pidx: int) -> None:
+    await pool.execute(
+        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)"
+        " ON CONFLICT DO NOTHING",
+        pidx,
+        current_terms_version(),
+    )
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_browser_sign_in_sets_the_session_cookie_and_goes_to_the_return_page(
+    client, postgres_pool, jwks_harness, accepted
+):
+    """With the terms accepted the handoff goes to the return page; without, to the
+    prompt carrying it. Either way the session cookie is set with the `__Host-`
+    attributes, SameSite=Strict and the 8-hour Max-Age, and the login cookie is
+    cleared."""
+    subject = f"browser-signin-{int(accepted)}-{time.time_ns()}"
+    if accepted:
+        # The first handoff provisions the user; accept for them, then sign in again.
+        await _handoff(client, jwks_harness, _login_cookie(), subject=subject)
+        pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+        await _accept_terms_for(postgres_pool, pidx)
+    response = await _handoff(
+        client, jwks_harness, _login_cookie(next_path="/study?after=QS3"), subject=subject
+    )
+    pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    assert response.status_code == 303
+    expected = "/study?after=QS3" if accepted else terms_prompt_location("/study?after=QS3")
+    assert response.headers["location"] == expected
+    cookies = _cookies(response)
+    attributes = _attributes(cookies[SESSION_COOKIE_NAME])
+    assert {"httponly", "secure"} <= set(attributes)
+    assert attributes["path"] == "/"
+    assert attributes["samesite"].lower() == "strict"
+    assert attributes["max-age"] == str(SESSION_COOKIE_MAX_AGE_SECONDS)
+    assert "domain" not in attributes
+    assert _attributes(cookies[LOGIN_COOKIE_NAME])["max-age"] == "0"
+    plaintext = cookies[SESSION_COOKIE_NAME].split(";")[0].split("=", 1)[1]
+    row = await postgres_pool.fetchrow(
+        "SELECT origin, csrf_value, expires_at - created_at AS lifetime FROM qiita.api_token"
+        " WHERE token_hash = sha256(convert_to($1, 'UTF8'))",
+        plaintext,
+    )
+    assert row["origin"] == TokenOrigin.BROWSER
+    assert row["csrf_value"]
+    assert abs(row["lifetime"] - BROWSER_SESSION_LIFETIME) < timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    "unsafe", ["//evil.example/", "/\\evil.example", "/%2F%2Fevil.example", "/%5Cevil.example"]
+)
+async def test_a_return_page_that_leaves_the_site_is_dropped_at_sign_in_and_at_the_handoff(
+    client, postgres_pool, jwks_harness, unsafe
+):
+    login = await client.get(URL_AUTH_LOGIN, params={"next": unsafe}, follow_redirects=False)
+    payload = verify_login_cookie(
+        login.cookies[LOGIN_COOKIE_NAME], _LOGIN_SECRET, max_age_seconds=60
+    )
+    assert LOGIN_RETURN_TO_KEY not in payload
+    # A cookie signed with one anyway (a leaked key) still lands on the home page.
+    subject = f"unsafe-next-{time.time_ns()}"
+    await _handoff(client, jwks_harness, _login_cookie(), subject=subject)
+    pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    await _accept_terms_for(postgres_pool, pidx)
+    response = await _handoff(
+        client, jwks_harness, _login_cookie(next_path=unsafe), subject=subject
+    )
+    assert response.headers["location"] == PAGE_HOME
+
+
+async def test_sign_in_carries_a_page_path_in_the_login_cookie(client):
+    login = await client.get(URL_AUTH_LOGIN, params={"next": "/ticket/7"}, follow_redirects=False)
+    payload = verify_login_cookie(
+        login.cookies[LOGIN_COOKIE_NAME], _LOGIN_SECRET, max_age_seconds=60
+    )
+    assert payload[LOGIN_RETURN_TO_KEY] == "/ticket/7"
+
+
+async def test_a_stale_browser_sign_in_offers_sign_in_again_back_to_its_page(client, jwks_harness):
+    response = await _handoff(
+        client,
+        jwks_harness,
+        _login_cookie(age_ms=5 * 60 * 1000, next_path="/study"),
+        subject=f"stale-{time.time_ns()}",
+    )
+    assert response.status_code == 401
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<h1>The sign-in took too long</h1>" in response.text
+    assert "within 60 seconds" in response.text
+    assert f'href="{sign_in_location("/study")}"' in response.text
+    assert "content-security-policy" in response.headers
+
+
+@pytest.mark.parametrize("case", ["forged", "future_dated", "missing_n", "mismatched_n"])
+async def test_a_browser_sign_in_that_cannot_be_trusted_offers_sign_in_without_a_page(
+    client, jwks_harness, case
+):
+    cookie = _login_cookie(next_path="/study")
+    nonce: str | None = _NONCE
+    if case == "forged":
+        cookie = cookie.split(".")[0] + ".AAAA"
+    elif case == "future_dated":
+        cookie = _login_cookie(age_ms=-60_000, next_path="/study")
+    elif case == "missing_n":
+        nonce = None
+    else:
+        nonce = "another-n"
+    response = await _handoff(
+        client, jwks_harness, cookie, subject=f"untrusted-{time.time_ns()}", nonce=nonce
+    )
+    assert response.status_code == 401
+    assert "<h1>The sign-in could not be completed</h1>" in response.text
+    assert f'href="{URL_AUTH_LOGIN}"' in response.text
+    assert "next=" not in response.text
+
+
+async def test_a_stale_cli_sign_in_keeps_the_static_401(client, jwks_harness):
+    response = await _handoff(
+        client, jwks_harness, _login_cookie(age_ms=5 * 60 * 1000, cli=True), subject="stale-cli"
+    )
+    assert response.status_code == 401
+    assert response.json() == {"detail": "login session invalid or expired"}
+
+
+# ---------------------------------------------------------------------------
+# The session cookie on /api/v1
+# ---------------------------------------------------------------------------
+
+
+async def _whoami_kind(client, *, cookie: str | None, headers: dict[str, str] | None = None):
+    client.cookies.clear()
+    if cookie is not None:
+        client.cookies.set(SESSION_COOKIE_NAME, cookie)
+    response = await client.get(URL_AUTH_WHOAMI, headers=headers or {})
+    return response.status_code, response.json().get("kind")
+
+
+async def test_the_api_counts_the_cookie_only_with_the_matching_csrf_header(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    assert await _whoami_kind(client, cookie=session.token) == (200, "anonymous")
+    wrong = {CSRF_HEADER: "x" * 43}
+    assert await _whoami_kind(client, cookie=session.token, headers=wrong) == (200, "anonymous")
+    right = {CSRF_HEADER: session.csrf_value}
+    assert await _whoami_kind(client, cookie=session.token, headers=right) == (200, "human")
+
+
+async def test_a_cookie_only_call_to_a_route_that_needs_a_principal_is_refused(
+    client, postgres_pool
+):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    refused = await client.post(URL_AUTH_TOKEN_REVOKE_CURRENT)
+    public = await client.get(URL_REFERENCE_PREFIX)
+    assert refused.status_code == 401
+    assert public.status_code == 200
+
+
+async def test_an_authorization_header_never_falls_back_to_the_cookie(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    response = await client.get(
+        URL_AUTH_WHOAMI,
+        headers={"Authorization": "Bearer qk_" + "x" * 43, CSRF_HEADER: session.csrf_value},
+    )
+    assert response.status_code == 401
+
+
+async def test_a_cli_token_in_the_session_cookie_is_no_session(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    cli_token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=session.principal_idx,
+        label="cli",
+        scopes=[],
+        origin=TokenOrigin.CLI,
+    )
+    assert await _whoami_kind(
+        client, cookie=cli_token, headers={CSRF_HEADER: session.csrf_value}
+    ) == (200, "anonymous")
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE_NAME, cli_token)
+    page = await client.get(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS, follow_redirects=False)
+    assert page.status_code == 303
+    assert page.headers["location"].startswith(URL_AUTH_LOGIN)
+
+
+# ---------------------------------------------------------------------------
+# The idle limit
+# ---------------------------------------------------------------------------
+
+
+async def _age(pool, token_idx: int, *, created: timedelta, last_used: timedelta | None) -> None:
+    await pool.execute(
+        "UPDATE qiita.api_token SET created_at = now() - $2::interval,"
+        " last_used_at = CASE WHEN $3::interval IS NULL THEN NULL ELSE now() - $3::interval END"
+        " WHERE token_idx = $1",
+        token_idx,
+        created,
+        last_used,
+    )
+
+
+async def _drain_use_writes() -> None:
+    from qiita_control_plane.auth import token as token_module
+
+    if token_module._background_tasks:
+        await asyncio.gather(*token_module._background_tasks)
+
+
+@pytest.mark.parametrize(
+    ("created", "last_used", "alive"),
+    [
+        (timedelta(hours=1), timedelta(minutes=29), True),
+        (timedelta(hours=1), timedelta(minutes=31), False),
+        (timedelta(minutes=29), None, True),
+        (timedelta(minutes=31), None, False),
+    ],
+)
+async def test_a_browser_token_idle_past_the_limit_is_refused(
+    client, postgres_pool, created, last_used, alive
+):
+    session = await _session(client, postgres_pool)
+    await _age(postgres_pool, session.token_idx, created=created, last_used=last_used)
+    verified = await verify_api_token(postgres_pool, session.token, record_use=False)
+    assert (verified is not None) is alive
+
+
+async def test_the_idle_limit_does_not_apply_to_a_cli_token(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    token, token_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=session.principal_idx,
+        label="cli",
+        scopes=[],
+        origin=TokenOrigin.CLI,
+    )
+    await _age(postgres_pool, token_idx, created=timedelta(days=2), last_used=timedelta(days=1))
+    assert await verify_api_token(postgres_pool, token, record_use=False) is not None
+
+
+async def test_a_refresh_request_records_no_use_and_an_ordinary_one_does(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    await client.get(PAGE_HOME, headers={REFRESH_HEADER: "1"})
+    await _drain_use_writes()
+    after_refresh = await postgres_pool.fetchval(
+        "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", session.token_idx
+    )
+    await client.get(PAGE_HOME)
+    await _drain_use_writes()
+    after_visit = await postgres_pool.fetchval(
+        "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", session.token_idx
+    )
+    assert after_refresh is None
+    assert after_visit is not None
+
+
+async def test_refreshing_past_the_idle_limit_ends_the_session(client, postgres_pool):
+    """A page left refreshing does not keep the session: refreshes up to the limit
+    pass and record nothing, and the first one past it finds no session."""
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    almost = BROWSER_SESSION_IDLE_LIMIT - timedelta(seconds=2)
+    await _age(postgres_pool, session.token_idx, created=almost, last_used=None)
+    before = await client.get(PAGE_HOME, headers={REFRESH_HEADER: "1"})
+    await _drain_use_writes()
+    await asyncio.sleep(3)
+    after = await client.get(PAGE_HOME, headers={REFRESH_HEADER: "1"})
+    assert "<h1>Home</h1>" in before.text
+    assert "<h1>Home</h1>" not in after.text
+    assert f'action="{PAGE_LOGOUT}"' not in after.text
+
+
+# ---------------------------------------------------------------------------
+# Sign-out and revoke-current
+# ---------------------------------------------------------------------------
+
+
+async def test_revoke_current_revokes_the_calling_token_with_its_own_reason(client, postgres_pool):
+    session = await _session(client, postgres_pool, accept_terms=False)
+    token, token_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=session.principal_idx,
+        label="cli",
+        scopes=["self:token"],
+        origin=TokenOrigin.CLI,
+    )
+    response = await client.post(
+        URL_AUTH_TOKEN_REVOKE_CURRENT, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 204
+    again = await client.get(URL_AUTH_WHOAMI, headers={"Authorization": f"Bearer {token}"})
+    assert again.status_code == 401
+    detail = await postgres_pool.fetchval(
+        "SELECT detail FROM qiita.auth_event WHERE event_type = $1 AND principal_idx = $2",
+        AuthEventType.TOKEN_REVOKE,
+        session.principal_idx,
+    )
+    detail = json.loads(detail) if isinstance(detail, str) else detail
+    assert detail == {"token_idx": token_idx, "reason": TokenRevokeReason.SELF_REVOKE_CURRENT}
+    other = await verify_api_token(postgres_pool, session.token, record_use=False)
+    assert other is not None
+
+
+async def test_revoke_current_needs_a_principal(client):
+    response = await client.post(URL_AUTH_TOKEN_REVOKE_CURRENT)
+    assert response.status_code == 401
+
+
+async def test_logout_revokes_the_session_and_clears_both_cookies(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
+    response = await client.post(
+        PAGE_LOGOUT, data={CSRF_FORM_FIELD: session.csrf_value}, follow_redirects=False
+    )
+    assert (response.status_code, response.headers["location"]) == (303, PAGE_HOME)
+    assert response.headers["clear-site-data"] == '"cache", "storage"'
+    revoked = await postgres_pool.fetchval(
+        "SELECT revoked_at IS NOT NULL FROM qiita.api_token WHERE token_idx = $1",
+        session.token_idx,
+    )
+    assert revoked
+    for name in (SESSION_COOKIE_NAME, PREFERENCES_COOKIE_NAME):
+        cleared = _cookies(response)[name]
+        assert cleared.split(";")[0] in (f"{name}=", f'{name}=""')
+        attributes = _attributes(cleared)
+        assert attributes["max-age"] == "0" and attributes["path"] == "/"
+        assert "secure" in attributes and "domain" not in attributes
+    # The revoked token is no session even if a browser kept the cookie.
+    after = await client.get(PAGE_HOME)
+    assert f'action="{PAGE_LOGOUT}"' not in after.text
+
+
+async def test_logout_without_the_csrf_value_is_refused_and_keeps_the_session(
+    client, postgres_pool
+):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    response = await client.post(PAGE_LOGOUT, data={"x": "1"})
+    assert response.status_code == 403
+    assert await verify_api_token(postgres_pool, session.token, record_use=False) is not None
+
+
+async def test_sign_out_of_all_browsers_revokes_only_browser_tokens(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    other = await mint_browser_session(postgres_pool, principal_idx=session.principal_idx)
+    cli_token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=session.principal_idx,
+        label="cli",
+        scopes=[],
+        origin=TokenOrigin.CLI,
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    response = await client.post(
+        PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+        data={CSRF_FORM_FIELD: session.csrf_value},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert await verify_api_token(postgres_pool, session.token, record_use=False) is None
+    assert await verify_api_token(postgres_pool, other.token, record_use=False) is None
+    assert await verify_api_token(postgres_pool, cli_token, record_use=False) is not None
+
+
+# ---------------------------------------------------------------------------
+# The terms prompt and page gating
+# ---------------------------------------------------------------------------
+
+
+async def test_before_acceptance_signed_in_pages_send_the_user_to_the_prompt(client, postgres_pool):
+    session = await _session(client, postgres_pool, accept_terms=False)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    gated = await client.get(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS, follow_redirects=False)
+    landing = await client.get(PAGE_HOME)
+    assert gated.headers["location"] == terms_prompt_location(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
+    assert f'href="{terms_prompt_location(PAGE_HOME)}"' in landing.text
+    assert "<h1>Home</h1>" not in landing.text
+
+
+async def test_accepting_through_the_prompt_records_it_and_merges_the_cookie(client, postgres_pool):
+    session = await _session(client, postgres_pool, accept_terms=False)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_color_scheme = 'light' WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:bogus")
+    prompt = await client.get(f"{PAGE_TERMS_ACCEPT}?next=/settings")
+    assert prompt.status_code == 200
+    assert f'name="version" value="{current_terms_version()}"' in prompt.text
+    response = await client.post(
+        PAGE_TERMS_ACCEPT,
+        data={
+            CSRF_FORM_FIELD: session.csrf_value,
+            "version": current_terms_version(),
+            "next": "/settings",
+            "confirm_abs": "yes",
+        },
+        follow_redirects=False,
+    )
+    assert (response.status_code, response.headers["location"]) == (303, "/settings")
+    accepted = await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.terms_acceptance WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    profile = await postgres_pool.fetchrow(
+        "SELECT ui_language, ui_color_scheme, ui_density FROM qiita.user WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    assert accepted == 1
+    assert dict(profile) == {"ui_language": "es-MX", "ui_color_scheme": "light", "ui_density": ""}
+    home = await client.get(PAGE_HOME)
+    assert '<html lang="es-MX"' in home.text
+    assert "<h1>Inicio</h1>" in home.text
+
+
+async def test_a_signed_in_settings_save_writes_the_profile(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    response = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, "density": "compact", "language": ""},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert PREFERENCES_COOKIE_NAME not in _cookies(response)
+    profile = await postgres_pool.fetchrow(
+        "SELECT ui_language, ui_density FROM qiita.user WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    assert dict(profile) == {"ui_language": "", "ui_density": "compact"}
+
+
+# ---------------------------------------------------------------------------
+# A change of system role
+# ---------------------------------------------------------------------------
+
+
+async def test_a_role_change_ends_the_browser_session(client, postgres_pool, human_admin_session):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    before = await client.get(PAGE_HOME)
+    client.cookies.clear()
+    changed = await client.patch(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE.format(principal_idx=session.principal_idx),
+        json={"system_role": SystemRole.WET_LAB_ADMIN, "reason": "test"},
+        headers={"Authorization": f"Bearer {human_admin_session['token']}"},
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    after = await client.get(PAGE_HOME)
+    api = await _whoami_kind(
+        client, cookie=session.token, headers={CSRF_HEADER: session.csrf_value}
+    )
+    assert changed.status_code == 204, changed.text
+    assert "<h1>Home</h1>" in before.text
+    assert "<h1>Home</h1>" not in after.text
+    assert api == (200, "anonymous")

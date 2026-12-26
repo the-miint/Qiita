@@ -11,6 +11,7 @@ removes) reads as unset.
 import re
 import secrets
 from dataclasses import dataclass, replace
+from typing import Any
 
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
@@ -108,15 +109,26 @@ def preferences_cookie_value(preferences: Preferences) -> str:
     return "|".join(f"{key}:{value}" for key, value in pairs if value)
 
 
+# The cookie's attributes. `__Host-` makes browsers refuse it unless it is
+# `Secure`, `Path=/` and has no `Domain`.
+PREFERENCES_COOKIE_TRANSPORT: dict[str, Any] = {
+    "path": "/",
+    "secure": True,
+    "httponly": True,
+    "samesite": "lax",
+}
+
+
 def set_preferences_cookie(response: Response, preferences: Preferences) -> None:
-    """Write the cookie for another year. `__Host-` makes browsers refuse it unless
-    it is `Secure`, `Path=/` and has no `Domain`."""
+    """Write the cookie for another year."""
     response.set_cookie(
         PREFERENCES_COOKIE_NAME,
         preferences_cookie_value(preferences),
         max_age=PREFERENCES_COOKIE_MAX_AGE_SECONDS,
-        path="/",
-        secure=True,
-        httponly=True,
-        samesite="lax",
+        **PREFERENCES_COOKIE_TRANSPORT,
     )
+
+
+def clear_preferences_cookie(response: Response) -> None:
+    """Delete the cookie: empty, `Max-Age=0`, with the attributes it was set with."""
+    response.set_cookie(PREFERENCES_COOKIE_NAME, "", max_age=0, **PREFERENCES_COOKIE_TRANSPORT)

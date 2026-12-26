@@ -11,6 +11,7 @@ compares against bare strings (e.g. `system_role == "user"`) keeps working,
 and JSON / DB serialization round-trips through the same lowercase values.
 """
 
+from datetime import timedelta
 from enum import StrEnum
 
 
@@ -279,6 +280,9 @@ class TokenRevokeReason(StrEnum):
     SELF_BULK = "self_bulk"
     # A change of the principal's system_role, which revokes its browser tokens.
     SYSTEM_ROLE_CHANGE = "system_role_change"
+    # POST /auth/token/revoke-current: the holder revokes the token it sends the
+    # request with (a browser's sign-out).
+    SELF_REVOKE_CURRENT = "self_revoke_current"
 
 
 class AuthEventType(StrEnum):
@@ -390,11 +394,11 @@ AUDIT_QUERY_DEFAULT_LIMIT = 100
 AUDIT_QUERY_MAX_LIMIT = 1000
 
 
-# Postgres interval string used to coalesce repeated last_used_at writes on
-# api_tokens — within this window the UPDATE is skipped to avoid hot-row
-# contention on a frequently-validated token. Embedded in a SQL fragment, so
-# the value must be a valid `interval` literal.
-LAST_USED_AT_COALESCE_INTERVAL = "1 minute"
+# Coalesces repeated last_used_at writes on api_token: within this window the
+# UPDATE is skipped to avoid hot-row contention on a frequently-validated token.
+# Bound into SQL as an `interval` parameter, and rendered into the pages' idle
+# warning, which counts it as how far the server's idle clock can trail.
+LAST_USED_AT_COALESCE_INTERVAL = timedelta(minutes=1)
 
 
 # Shared HTTPException detail strings. Kept here so the resolver, route

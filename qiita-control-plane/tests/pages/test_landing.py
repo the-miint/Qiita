@@ -12,8 +12,11 @@ from urllib.parse import quote
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import URL_AUTH_LOGIN
 from qiita_common.page_paths import PAGE_HOME as LANDING_PATH
+from qiita_common.page_paths import PAGE_LOGOUT
 
+from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT, BROWSER_SESSION_LIFETIME
 from qiita_control_plane.pages.rendering import asset_url
 from qiita_control_plane.root_paths import DOCS_PATH, HEALTH_PATH, STATIC_PATH
 
@@ -50,17 +53,28 @@ async def test_landing_returns_html(app):
     assert response.headers["content-type"].startswith("text/html")
 
 
-async def test_landing_advertises_alpha_open_signup_cli(app):
-    """The page must surface the three state declarations that justify
-    its existence — they're the reason a visitor isn't getting a working
-    web app."""
+async def test_landing_advertises_alpha_open_signup_and_sign_in(app):
+    """The page states the service's status and how to sign in, here or with the
+    CLI; it no longer says the CLI is the only way in."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get(LANDING_PATH)
     body = response.text
     assert "alpha" in body
     assert "open sign-up" in body
     assert "invitation" not in body
-    assert "CLI-only" in body
+    assert "CLI-only" not in body
+    assert "no web UI" not in body
+    assert f'href="{URL_AUTH_LOGIN}?next=/"' in body
+    assert '<code translate="no">qiita login</code>' in body
+
+
+async def test_landing_states_the_session_limits_from_their_constants(app):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.get(LANDING_PATH)
+    minutes = int(BROWSER_SESSION_IDLE_LIMIT.total_seconds() // 60)
+    hours = int(BROWSER_SESSION_LIFETIME.total_seconds() // 3600)
+    assert f"ends after {minutes} minutes without activity" in response.text
+    assert f"It lasts at most {hours} hours." in response.text
 
 
 async def test_landing_renders_contact_email_in_mailto_links(app):
@@ -89,15 +103,13 @@ async def test_landing_links_into_repo_docs(app):
     assert f'href="{DOCS_PATH}"' in body
 
 
-async def test_landing_does_not_render_session_banner(app):
-    """The codebase has no persistent browser session (the login cookie
-    is single-use, scrubbed at /auth/handoff). The landing page must
-    not pretend otherwise — no 'logged in as' string anywhere."""
+async def test_landing_without_a_session_offers_sign_in_and_no_sign_out(app):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get(LANDING_PATH)
-    body = response.text.lower()
-    assert "logged in as" not in body
-    assert "log out" not in body
+    body = response.text
+    assert f'action="{PAGE_LOGOUT}"' not in body
+    assert "Sign out" not in body
+    assert ">Sign in<" in body
 
 
 async def test_landing_loads_its_assets_from_the_static_path(app):

@@ -1,0 +1,23 @@
+{# The terms, the ABS statement and the data-user notice, shared by /terms and the prompt. #}
+<p class="muted">{{ _("Version %(version)s", version=terms_version) }}</p>
+<div class="terms-text" lang="en">
+  {% for paragraph in terms_paragraphs %}
+  <p>{{ paragraph }}</p>
+  {% endfor %}
+</div>
+<section class="terms-section" aria-labelledby="abs-heading">
+  <h2 id="abs-heading">{{ _("Access and benefit-sharing statement") }}</h2>
+  <div lang="en">
+    {% for paragraph in abs_paragraphs %}
+    <p>{{ paragraph }}</p>
+    {% endfor %}
+  </div>
+</section>
+<section class="terms-section" aria-labelledby="notice-heading">
+  <h2 id="notice-heading">{{ _("Notice for data users") }}</h2>
+  <div lang="en">
+    {% for paragraph in notice_paragraphs %}
+    <p>{{ paragraph }}</p>
+    {% endfor %}
+  </div>
+</section>

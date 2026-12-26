@@ -9,10 +9,12 @@ instead and bypasses the resolver:
                             prompt=login and a return address carrying
                             ?n=<the cookie's random value>. Optional
                             cli=1&port=N branches the handoff into the CLI
-                            loopback flow.
+                            loopback flow; otherwise `next=<path>` names the
+                            page a browser sign-in returns to.
   GET  /auth/handoff      — Receive ?n=…&token=<JWT> from AuthRocket.
                             Verify the cookie, its freshness and its `n`,
-                            then the JWT; run resolver upsert, mint a PAT.
+                            then the JWT; run resolver upsert, then mint a
+                            PAT for the CLI or a browser session.
   POST /auth/cli-exchange — CLI redeems a one-time code captured from
                             the loopback redirect; we return the PAT
                             plaintext exactly once.
@@ -22,15 +24,14 @@ compatibility with the operator out-of-band path; the /auth/login flow
 above is the supported route forward.
 """
 
-import html
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, NoReturn
+from typing import Annotated
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from qiita_common.api_paths import (
     LOOPBACK_HOST,
     PATH_AUTH_CLI_EXCHANGE,
@@ -41,6 +42,7 @@ from qiita_common.api_paths import (
     PATH_AUTH_TOKEN,
     PATH_AUTH_TOKEN_BY_IDX,
     PATH_AUTH_TOKEN_REVOKE_ALL,
+    PATH_AUTH_TOKEN_REVOKE_CURRENT,
     PATH_AUTH_WHOAMI,
     URL_AUTH_HANDOFF,
     URL_AUTH_LOGIN,
@@ -59,11 +61,13 @@ from qiita_common.models import (
     ApiTokenSummary,
     CliLoginExchangeRequest,
     RevokeAllTokensResponse,
+    TermsAcceptanceState,
     WhoAmIAnonymousResponse,
     WhoAmIHumanResponse,
     WhoAmIResponse,
     WhoAmIServiceResponse,
 )
+from qiita_common.page_paths import PAGE_HOME
 
 from ..auth import TOKEN_PREFIX
 from ..auth.audit import record_event
@@ -73,6 +77,7 @@ from ..auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
     LOGIN_COOKIE_NAME,
     LOGIN_NONCE_KEY,
+    LOGIN_RETURN_TO_KEY,
     CookieInvalid,
     LoginRefusal,
     build_authrocket_login_url,
@@ -85,6 +90,7 @@ from ..auth.handoff import (
 )
 from ..auth.oidc import InvalidJwt
 from ..auth.principal import (
+    REQUEST_TOKEN_IDX_STATE,
     Anonymous,
     HumanUser,
     Principal,
@@ -98,10 +104,19 @@ from ..auth.scopes import (
     validate_scopes_against_ceiling,
 )
 from ..auth.terms_gate import terms_acceptance_state
-from ..auth.token import mint_api_token, revoke_principal_tokens
+from ..auth.token import (
+    mint_api_token,
+    mint_browser_token,
+    revoke_principal_tokens,
+    revoke_token,
+)
+from ..config import Settings
 from ..deps import TxConnFactory, get_db_pool, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses, unprocessable_or
-from ..pages.rendering import asset_url
+from ..pages.locations import terms_prompt_location
+from ..pages.return_path import safe_return_path
+from ..pages.session import set_session_cookie
+from ..pages.sign_in import SignInProblem, render_sign_in_problem
 from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
@@ -434,6 +449,37 @@ async def revoke_own_tokens_of_origin(
 
 
 # ---------------------------------------------------------------------------
+# POST /auth/token/revoke-current — revoke the token the request is sent with
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_AUTH_TOKEN_REVOKE_CURRENT, status_code=204, responses=error_responses(400))
+async def revoke_current_token(
+    request: Request,
+    p: Principal = Depends(require_scope(Scope.SELF_TOKEN)),
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+) -> None:
+    """Revoke the opaque token that authenticates this request, with a
+    `token_revoke` event (`reason: self_revoke_current`); a browser's sign-out. The
+    caller needs no `token_idx`. 400 when the request is authenticated by a JWT
+    rather than a token, since there is no token row to revoke. Requires
+    `self:token`."""
+    token_idx = getattr(request.state, REQUEST_TOKEN_IDX_STATE, None)
+    if token_idx is None:
+        raise HTTPException(
+            status_code=400,
+            detail="the request is not authenticated by an API token; there is none to revoke",
+        )
+    async with tx() as conn:
+        await revoke_token(
+            conn,
+            token_idx=token_idx,
+            principal_idx=p.principal_idx,
+            reason=TokenRevokeReason.SELF_REVOKE_CURRENT,
+        )
+
+
+# ---------------------------------------------------------------------------
 # GET /auth/login — start the AuthRocket LoginRocket Web round-trip
 # ---------------------------------------------------------------------------
 
@@ -458,11 +504,14 @@ async def begin_login(
     request: Request,
     cli: int = 0,
     port: int | None = None,
+    next_path: Annotated[str | None, Query(alias=LOGIN_RETURN_TO_KEY)] = None,
 ) -> RedirectResponse:
     """Start the LoginRocket Web flow.
 
     Sets a signed cookie carrying the timestamp, a fresh random value `n`
-    (and the CLI loopback port if `cli=1`), then 302s the browser to
+    (and the CLI loopback port if `cli=1`; on a browser sign-in, `next`, the page
+    to return to, when it is a path on this host that a page answers, otherwise
+    dropped), then 302s the browser to
     AuthRocket's hosted login UI with `prompt=login` appended so AuthRocket
     forces interactive re-auth. The return address handed to AuthRocket is
     `/auth/handoff?n=<the same value>`; AuthRocket appends `&token=<JWT>` to
@@ -500,6 +549,10 @@ async def begin_login(
     }
     if cli == 1:
         cookie_payload["port"] = port
+    else:
+        return_path = safe_return_path(next_path)
+        if return_path is not None:
+            cookie_payload[LOGIN_RETURN_TO_KEY] = return_path
 
     cookie_value = sign_login_cookie(cookie_payload, settings.login_cookie_secret_key)
 
@@ -527,32 +580,6 @@ async def begin_login(
 # ---------------------------------------------------------------------------
 
 
-# The browser flow's page loads its style from the static files, so the pages'
-# Content-Security-Policy (`pages/security.py`), which refuses inline style and
-# script, leaves it styled.
-HANDOFF_STYLESHEET = "pages/handoff.css"
-
-_HANDOFF_BROWSER_HTML = """\
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>qiita login</title>
-<link rel="stylesheet" href="{stylesheet}">
-</head>
-<body>
-<h1>Logged in</h1>
-<p>Logged in as <strong>{email}</strong>.</p>
-<p>Save this Personal Access Token to <code>~/.qiita/token</code> (mode <code>0600</code>):</p>
-<pre>{plaintext}</pre>
-<p class="muted">This token is shown <strong>once</strong>; it cannot be recovered if lost.
-To rotate, run <code>qiita-admin login</code> again or visit
-<code>{login_path}</code>.</p>
-</body>
-</html>
-"""
-
-
 # PAT labels surfaced via `api_token.label` and listed by `GET /auth/token`
 # — pin the spelling so a typo in a future
 # refactor doesn't silently change what users see in their token table.
@@ -573,18 +600,24 @@ async def handoff(
     nonce: Annotated[str | None, Query(alias=LOGIN_NONCE_KEY)] = None,
     pool: asyncpg.Pool = Depends(get_db_pool),
 ) -> Response:
-    """Receive `?n=<value>&token=<JWT>` from AuthRocket and mint a PAT for the user.
+    """Receive `?n=<value>&token=<JWT>` from AuthRocket and sign the user in: a PAT
+    for the CLI, or a browser session.
 
     With a login cookie present, checks it before the JWT is read: its
     signature, its age against `auth_handoff_freshness_seconds`, and that the
-    return address's `n` is the cookie's (constant-time). Any failure is the
-    same 401; the log line names the check (`LoginRefusal`).
+    return address's `n` is the cookie's (constant-time). The log line names the
+    check that refused (`LoginRefusal`). A refusal on the CLI branch is the static
+    401; on the browser branch it is a page (`pages.sign_in`): "the sign-in took
+    too long" for a genuine but stale cookie, with "Sign in again" back to the page
+    it carried, and "the sign-in could not be completed" for a missing or
+    mismatched `n`. A forged, malformed or future-dated cookie has no payload this
+    server trusts, so no branch: it always gets the "could not be completed" page.
 
     Verifies the JWT through the configured AuthRocketVerifier, runs the
     standard OIDC resolver upsert (first-login, email drift, race
-    handling), then mints a PAT scoped to the user's role ceiling.
+    handling), then mints a token scoped to the user's role ceiling.
 
-    The post-resolver writes — PAT mint, TOKEN_MINT audit, and (CLI flow)
+    The post-resolver writes — token mint, TOKEN_MINT audit, and (CLI flow)
     the cli_login_code row — share one transaction so a failure in any
     later write rolls back the earlier ones. The resolver upsert runs on
     the bare pool *before* that transaction opens: it owns its own
@@ -594,26 +627,27 @@ async def handoff(
     Three flows, discriminated by the presence and contents of the login
     cookie set by `/auth/login`:
 
-    - **CLI flow** (cookie present, `cli=true`): store PAT under a
-      one-time code in `qiita.cli_login_code`, redirect browser to
-      `http://127.0.0.1:<port>/?ot_code=<plaintext>` with the cookie
-      scrubbed. The CLI's loopback HTTP server captures the code and POSTs
-      it back to /auth/cli-exchange.
-    - **Browser-login flow** (cookie present, no `cli`): render an HTML
-      page displaying the PAT plaintext for the user to copy into
-      `~/.qiita/token`.
+    - **CLI flow** (cookie present, `cli=true`): mint a token of origin `cli`,
+      store it under a one-time code in `qiita.cli_login_code`, redirect
+      browser to `http://127.0.0.1:<port>/?ot_code=<plaintext>` with the
+      cookie scrubbed. The CLI's loopback HTTP server captures the code and
+      POSTs it back to /auth/cli-exchange.
+    - **Browser flow** (cookie present, no `cli`): mint a browser session token
+      (`auth.token.mint_browser_token`), set it in the session cookie, scrub the
+      login cookie, and 303 to the page the cookie carried (checked again as a
+      path on this host; `/` when none) or, when the user has not accepted the
+      current terms (or they are unavailable), to the terms prompt with that page
+      as its `next`.
     - **Invitation flow** (cookie absent): AuthRocket's invitation-acceptance
       redirect sends the user here directly without ever traversing
       `/auth/login`, so there is no cookie and thus no freshness anchor.
-      Rather than mint a full-ceiling, 90-day PAT from that un-anchored (and
-      therefore replayable) JWT, this flow provisions the user via the OIDC
-      resolver and then **redirects to `/auth/login`** so the PAT is minted
-      only through the cookie-anchored path. No CLI dispatch possible —
+      Rather than mint a token from that un-anchored (and therefore
+      replayable) JWT, this flow provisions the user via the OIDC resolver
+      and then **redirects to `/auth/login`** so a token is minted only
+      through the cookie-anchored path. No CLI dispatch possible —
       invitations are browser-only.
 
-    Both cookie-anchored flows mint a token of origin `cli`.
-
-    **Only the two cookie-anchored flows mint here.** CLI and browser-login
+    **Only the two cookie-anchored flows mint here.** CLI and browser
     bound the AuthRocket round-trip with the signed cookie's
     `auth_handoff_freshness_seconds` timestamp; the invitation flow mints
     nothing (it bounces to `/auth/login`), so a replayed invitation URL
@@ -630,8 +664,7 @@ async def handoff(
     if cookie:
         # A *present-but-invalid* cookie is refused rather than treated as
         # absent: an attacker cannot forge "no cookie" but can plant a
-        # malformed one. Every refusal answers the same static 401, so the
-        # response does not say which check failed; the log line does, for the
+        # malformed one. The log line names the check that refused, for the
         # operator (`docs/runbooks/authrocket-realm-setup.md` says what a
         # `missing_n` on every sign-in means).
         try:
@@ -641,11 +674,23 @@ async def handoff(
                 max_age_seconds=settings.auth_handoff_freshness_seconds,
             )
         except CookieInvalid as exc:
-            _refuse_login(exc.refusal, str(exc), exc)
+            return await _refuse_login(
+                request, exc.refusal, str(exc), payload=exc.stale_payload, cause=exc
+            )
         if nonce is None:
-            _refuse_login(LoginRefusal.MISSING_N, "return address carries no n")
+            return await _refuse_login(
+                request,
+                LoginRefusal.MISSING_N,
+                "return address carries no n",
+                payload=cookie_payload,
+            )
         if not login_nonce_matches(cookie_payload[LOGIN_NONCE_KEY], nonce):
-            _refuse_login(LoginRefusal.MISMATCHED_N, "return address n differs from the cookie's")
+            return await _refuse_login(
+                request,
+                LoginRefusal.MISMATCHED_N,
+                "return address n differs from the cookie's",
+                payload=cookie_payload,
+            )
 
     if not token:
         raise HTTPException(status_code=400, detail="missing token query parameter")
@@ -658,44 +703,39 @@ async def handoff(
         # PAT-mint policy rather than reusing the human ceiling.
         raise HTTPException(status_code=500, detail="OIDC resolver returned non-human principal")
 
-    is_cli = bool(cookie_payload and cookie_payload.get("cli"))
-    is_invitation = cookie_payload is None
-
-    if is_invitation:
+    if cookie_payload is None:
         # An invitation redirect reaches /auth/handoff with no login cookie, so
         # it has NO freshness anchor — and the realm emits no auth_time, leaving
-        # only the JWT's short exp. Rather than mint a full-ceiling, 90-day PAT
+        # only the JWT's short exp. Rather than mint a full-ceiling token
         # from that un-anchored (replayable) JWT, send the now-provisioned user
         # (resolve_oidc upserted them above) through the normal cookie-anchored
         # login. A replayed invitation URL then yields only this redirect, which
         # is useless without the user's actual AuthRocket credentials.
         return RedirectResponse(URL_AUTH_LOGIN, status_code=302)
 
-    # Mint the PAT against the user's role ceiling. The scope set comes from
-    # role_ceiling — same as POST /auth/pat with scopes=None — so the auto-
-    # minted PAT mirrors what an interactive PAT mint would produce.
+    # The scope set comes from role_ceiling — same as POST /auth/pat with
+    # scopes=None — so the token mirrors what an interactive PAT mint would
+    # produce, on both branches.
     scopes = sorted(role_ceiling(principal.system_role))
+    if cookie_payload.get("cli"):
+        return await _handoff_cli(pool, settings, principal, scopes, cookie_payload["port"])
+    return await _handoff_browser(request, pool, principal, scopes, cookie_payload)
+
+
+async def _handoff_cli(
+    pool: asyncpg.Pool, settings: Settings, principal: HumanUser, scopes: list[str], port: int
+) -> Response:
+    """The CLI branch: a PAT stored under a one-time code, and a redirect to the
+    CLI's loopback server, which redeems the code at /auth/cli-exchange."""
     expires_at = datetime.now(UTC) + timedelta(days=settings.token_default_ttl_days)
-    # Label + audit `via` distinguish the two anchored entry points (CLI vs
-    # browser login) so audit-log readers and end users (via `GET /auth/token`)
-    # can tell which flow produced a given PAT.
-    if is_cli:
-        label, via = _LABEL_CLI, _VIA_CLI
-    else:
-        label, via = _LABEL_BROWSER, _VIA_BROWSER
+    ot_plaintext, ot_hash = generate_ot_code()
+    ot_expires = datetime.now(UTC) + timedelta(seconds=settings.cli_login_code_ttl_seconds)
 
-    # CLI flow: generate the one-time code up front so its cli_login_code
-    # INSERT can join the mint + audit transaction below.
-    ot_plaintext: str | None = None
-    if is_cli:
-        ot_plaintext, ot_hash = generate_ot_code()
-        ot_expires = datetime.now(UTC) + timedelta(seconds=settings.cli_login_code_ttl_seconds)
-
-    # Mint + audit + (CLI) cli_login_code INSERT share one transaction so a
-    # failure in any later write rolls back the earlier ones — never a token
-    # without its audit row, never token + audit without a redeemable
-    # cli_login_code row. resolve_oidc above ran on the bare pool, outside
-    # this transaction, on purpose (see the docstring).
+    # Mint + audit + cli_login_code INSERT share one transaction so a failure in
+    # any later write rolls back the earlier ones — never a token without its
+    # audit row, never token + audit without a redeemable cli_login_code row.
+    # resolve_oidc ran on the bare pool, outside this transaction, on purpose
+    # (see the handoff's docstring).
     #
     # Inline pool.acquire() rather than the TxConnFactory dep: the cookie /
     # JWT / resolver work ahead of this block is non-transactional, so the
@@ -706,7 +746,7 @@ async def handoff(
             plaintext_pat, token_idx = await mint_api_token(
                 conn,
                 principal_idx=principal.principal_idx,
-                label=label,
+                label=_LABEL_CLI,
                 scopes=scopes,
                 origin=TokenOrigin.CLI,
                 expires_at=expires_at,
@@ -720,51 +760,71 @@ async def handoff(
                     "token_idx": token_idx,
                     "kind": "pat",
                     "origin": TokenOrigin.CLI,
-                    "via": via,
+                    "via": _VIA_CLI,
                 },
             )
-            if is_cli:
-                # Persist the PAT plaintext under the single-use ot_code so
-                # the CLI loopback can redeem it.
-                await conn.execute(
-                    "INSERT INTO qiita.cli_login_code"
-                    "  (ot_code, principal_idx, token_idx, plaintext_pat, expires_at)"
-                    " VALUES ($1, $2, $3, $4, $5)",
-                    ot_hash,
-                    principal.principal_idx,
-                    token_idx,
-                    plaintext_pat,
-                    ot_expires,
-                )
+            # Persist the PAT plaintext under the single-use ot_code so the CLI
+            # loopback can redeem it.
+            await conn.execute(
+                "INSERT INTO qiita.cli_login_code"
+                "  (ot_code, principal_idx, token_idx, plaintext_pat, expires_at)"
+                " VALUES ($1, $2, $3, $4, $5)",
+                ot_hash,
+                principal.principal_idx,
+                token_idx,
+                plaintext_pat,
+                ot_expires,
+            )
 
-    # The login cookie is single-use: both branches below clear it, so a
-    # replay of the redirect URL (by a network observer, say) finds no cookie
-    # and cannot repeat the flow.
-    if is_cli:
-        # Redirect the browser to the CLI's loopback so the CLI can redeem
-        # the ot_code.
-        port = cookie_payload["port"]
-        loopback_url = f"http://{LOOPBACK_HOST}:{port}/?ot_code={ot_plaintext}"
-        response = RedirectResponse(loopback_url, status_code=302)
-        _scrub_login_cookie(response)
-        return response
-
-    # Browser flow — render the PAT plaintext once, clear the cookie. Email
-    # and PAT both come from trusted sources (verifier-extracted email,
-    # server-minted PAT) but escape anyway so a future change that pipes
-    # user-controlled data through this template can't introduce XSS.
-    page = _HANDOFF_BROWSER_HTML.format(
-        email=html.escape(principal.email, quote=True),
-        plaintext=html.escape(plaintext_pat, quote=True),
-        login_path=URL_AUTH_LOGIN,
-        stylesheet=html.escape(asset_url(get_settings(request), HANDOFF_STYLESHEET), quote=True),
-    )
-    response = HTMLResponse(content=page, status_code=200)
+    # The login cookie is single-use: both branches clear it, so a replay of the
+    # redirect URL (by a network observer, say) finds no cookie and cannot repeat
+    # the flow.
+    loopback_url = f"http://{LOOPBACK_HOST}:{port}/?ot_code={ot_plaintext}"
+    response = RedirectResponse(loopback_url, status_code=302)
     _scrub_login_cookie(response)
     return response
 
 
-# The refusals whose 401 also clears the login cookie: a stale, forged or
+async def _handoff_browser(
+    request: Request,
+    pool: asyncpg.Pool,
+    principal: HumanUser,
+    scopes: list[str],
+    cookie_payload: dict,
+) -> Response:
+    """The browser branch: a session token in the session cookie, and a 303 to the
+    page the sign-in carried, or to the terms prompt first."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            minted = await mint_browser_token(
+                conn, principal_idx=principal.principal_idx, label=_LABEL_BROWSER, scopes=scopes
+            )
+            await record_event(
+                conn,
+                event_type=AuthEventType.TOKEN_MINT,
+                principal_idx=principal.principal_idx,
+                actor_principal_idx=principal.principal_idx,
+                detail={
+                    "token_idx": minted.token_idx,
+                    "kind": "browser_session",
+                    "origin": TokenOrigin.BROWSER,
+                    "via": _VIA_BROWSER,
+                },
+            )
+    return_path = safe_return_path(cookie_payload.get(LOGIN_RETURN_TO_KEY))
+    terms = await terms_acceptance_state(pool, load_app_terms(request.app), principal.principal_idx)
+    if terms is TermsAcceptanceState.ACCEPTED:
+        location = return_path or PAGE_HOME
+    else:
+        # Not yet accepted, or the terms are unavailable: the prompt says which.
+        location = terms_prompt_location(return_path)
+    response = RedirectResponse(location, status_code=303)
+    set_session_cookie(response, minted)
+    _scrub_login_cookie(response)
+    return response
+
+
+# The refusals whose answer also clears the login cookie: a stale, forged or
 # future-dated cookie can never pass, so the browser has no use for it. The two
 # `n` refusals keep it. They turn on the return address, not the cookie, and
 # anyone can send a browser to /auth/handoff with a wrong or no `n`; clearing
@@ -774,20 +834,50 @@ _REFUSALS_THAT_CLEAR_THE_COOKIE = frozenset(
 )
 
 
-def _refuse_login(refusal: LoginRefusal, reason: str, cause: Exception | None = None) -> NoReturn:
-    """Log which check refused a cookie-carrying handoff, then raise the static
-    401, clearing the cookie for the refusals in `_REFUSALS_THAT_CLEAR_THE_COOKIE`."""
+async def _refuse_login(
+    request: Request,
+    refusal: LoginRefusal,
+    reason: str,
+    *,
+    payload: dict | None,
+    cause: Exception | None = None,
+) -> Response:
+    """Log which check refused a cookie-carrying handoff and answer it, clearing
+    the cookie for the refusals in `_REFUSALS_THAT_CLEAR_THE_COOKIE`.
+
+    `payload` is the cookie's, when its signature verified and its date is not in
+    the future: it says the branch. The CLI branch gets the static 401 (raised);
+    the browser branch, and a cookie with no trusted payload, get a page."""
     log.warning("login handoff refused: refusal=%s reason=%s", refusal, reason)
-    headers = None
-    if refusal in _REFUSALS_THAT_CLEAR_THE_COOKIE:
-        scrub = Response()
-        _scrub_login_cookie(scrub)
-        headers = {"set-cookie": scrub.headers["set-cookie"]}
-    raise HTTPException(
-        status_code=401,
-        detail="login session invalid or expired",
-        headers=headers,
-    ) from cause
+    clears = refusal in _REFUSALS_THAT_CLEAR_THE_COOKIE
+    if payload is not None and payload.get("cli"):
+        headers = None
+        if clears:
+            scrub = Response()
+            _scrub_login_cookie(scrub)
+            headers = {"set-cookie": scrub.headers["set-cookie"]}
+        raise HTTPException(
+            status_code=401,
+            detail="login session invalid or expired",
+            headers=headers,
+        ) from cause
+    if refusal is LoginRefusal.STALE and payload is not None:
+        response = await render_sign_in_problem(
+            request,
+            SignInProblem.TOO_SLOW,
+            return_path=safe_return_path(payload.get(LOGIN_RETURN_TO_KEY)),
+            window_seconds=get_settings(request).auth_handoff_freshness_seconds,
+        )
+    else:
+        response = await render_sign_in_problem(
+            request,
+            SignInProblem.NOT_COMPLETED,
+            return_path=None,
+            window_seconds=get_settings(request).auth_handoff_freshness_seconds,
+        )
+    if clears:
+        _scrub_login_cookie(response)
+    return response
 
 
 def _scrub_login_cookie(response: Response) -> None:

@@ -13,7 +13,7 @@ from collections.abc import AsyncGenerator
 
 from fastapi import HTTPException
 from python_multipart.multipart import parse_options_header
-from starlette.datastructures import FormData
+from starlette.datastructures import FormData, Headers
 from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
 from starlette.requests import Request
 
@@ -29,7 +29,9 @@ def _refuse(detail: str) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
 
 
-async def _bounded_body(request: Request, max_body_bytes: int) -> bytes:
+async def read_bounded_body(
+    request: Request, max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+) -> bytes:
     """The request body, refused as soon as it is longer than the limit, whether
     or not it declares a `Content-Length`."""
     declared = request.headers.get("content-length")
@@ -56,16 +58,34 @@ async def read_page_form(
     """The form a page posted; raises a 400 `HTTPException` for a body over
     `max_body_bytes`, more than `max_fields` fields, a file part (`max_files=0`:
     the multipart parser refuses it), or a content type that is not a form."""
-    content_type, _ = parse_options_header(request.headers.get("content-type"))
+    _require_form_content_type(request.headers)
+    body = await read_bounded_body(request, max_body_bytes)
+    return await parse_form_body(request.headers, body, max_fields=max_fields)
+
+
+def is_form(headers: Headers) -> bool:
+    """Whether the request declares a form body (urlencoded or multipart)."""
+    content_type, _ = parse_options_header(headers.get("content-type"))
+    return content_type in (FORM_URLENCODED, FORM_MULTIPART)
+
+
+def _require_form_content_type(headers: Headers) -> bytes:
+    content_type, _ = parse_options_header(headers.get("content-type"))
     if content_type not in (FORM_URLENCODED, FORM_MULTIPART):
         raise _refuse("the body is not a form")
-    body = await _bounded_body(request, max_body_bytes)
+    return content_type
+
+
+async def parse_form_body(headers: Headers, body: bytes, *, max_fields: int) -> FormData:
+    """Parse a form body already read (`read_bounded_body`), with the limits of
+    `read_page_form`."""
+    content_type = _require_form_content_type(headers)
     if content_type == FORM_URLENCODED:
-        form = await FormParser(request.headers, _replay(body)).parse()
+        form = await FormParser(headers, _replay(body)).parse()
     else:
         try:
             form = await MultiPartParser(
-                request.headers, _replay(body), max_files=0, max_fields=max_fields
+                headers, _replay(body), max_files=0, max_fields=max_fields
             ).parse()
         except MultiPartException as exc:
             raise _refuse(exc.message) from exc

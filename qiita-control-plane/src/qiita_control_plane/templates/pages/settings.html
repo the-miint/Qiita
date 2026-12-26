@@ -2,7 +2,11 @@
 {% block title %}{{ _attr("Settings") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Settings") }}</h1>
+{% if signed_in %}
+<p class="muted">{{ _("Saved in your profile. Colors and density are separate choices.") }}</p>
+{% else %}
 <p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
+{% endif %}
 <form method="post" action="{{ paths.PAGE_SETTINGS }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
   <fieldset>
@@ -29,6 +33,17 @@
       {% endfor %}
     </div>
   </fieldset>
+  {% if signed_in %}
+  <fieldset>
+    <legend>{{ _("Command-line equivalents") }}</legend>
+    <input type="hidden" name="{{ field_show_cli_commands }}" value="false">
+    <label><input type="checkbox" name="{{ field_show_cli_commands }}" value="true"{% if show_cli_commands %} checked{% endif %}> {{ _("Show the matching qiita command on each page") }}</label>
+  </fieldset>
+  {% endif %}
   <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
 </form>
+{% if signed_in %}
+<h2>{{ _("Browser sessions") }}</h2>
+<p><a href="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">{{ _("Sign out of all browsers") }}</a></p>
+{% endif %}
 {% endblock %}

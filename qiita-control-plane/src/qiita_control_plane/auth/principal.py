@@ -4,13 +4,16 @@ A Principal is the typed view of an authenticated request. Three runtime
 kinds:
   - HumanUser   — has rows in qiita.user (subtype of principal)
   - ServiceAccount — has rows in qiita.service_account (subtype of principal)
-  - Anonymous   — no Authorization header
+  - Anonymous   — no credential
 
 The resolver dispatches by Authorization-header shape:
   - "Bearer qk_..."         → token path (opaque-token verifier)
   - "Bearer eyJ...x.y.z"    → OIDC path (JWT verifier + first-login UPSERT)
   - "Bearer <other>"        → 401 malformed
-  - missing / non-Bearer    → Anonymous
+  - non-Bearer              → 401
+  - missing                 → the browser session cookie, when the request's
+                              `X-Qiita-CSRF` header carries the session's CSRF
+                              value (`auth.browser_session`); otherwise Anonymous
 
 For OIDC, first-login creates principal + user + user_identity atomically.
 Email-collision-with-different-(iss,sub) returns 409 + audit event. Concurrent
@@ -38,20 +41,27 @@ from qiita_common.auth_constants import (
 
 from ..deps import get_db_pool
 from ..error_responses import raises
+from ..pages.names import CSRF_HEADER
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
+from .browser_session import (
+    csrf_values_match,
+    records_use,
+    session_cookie,
+    verify_session_token,
+)
 from .db import insert_principal
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
 from .terms_gate import TermsGateOutcome, gate_human
-from .token import verify_api_token
+from .token import VerifiedToken, verify_api_token
 
 
 def _human_user_from_row(row, *, scopes: frozenset[str]) -> HumanUser:
     """Construct a HumanUser from a row exposing
     `idx, email, system_role, profile_complete, disabled, retired`.
 
-    Both call sites (`_resolve_token` and `_build_human_user`) select these
+    Both call sites (`_principal_for_token` and `_build_human_user`) select these
     columns; only the surrounding query and scopes-source differ.
     """
     return HumanUser(
@@ -69,7 +79,7 @@ def _service_account_from_row(row, *, scopes: frozenset[str]) -> ServiceAccount:
     """Construct a ServiceAccount from a row exposing
     `idx, service_name, disabled, retired`.
 
-    `service_name` is the LEFT JOIN alias used by `_resolve_token`'s SELECT;
+    `service_name` is the LEFT JOIN alias used by `_principal_for_token`'s SELECT;
     future loaders reading from `qiita.service_account` directly should
     alias their `name` column the same way.
     """
@@ -147,6 +157,11 @@ class Anonymous(Principal):
 # Resolver
 # ---------------------------------------------------------------------------
 
+# The `request.state` attribute holding the `token_idx` of the opaque token that
+# authenticated the request (bearer or session cookie); absent for a JWT or an
+# anonymous request. `POST /auth/token/revoke-current` revokes it.
+REQUEST_TOKEN_IDX_STATE = "api_token_idx"
+
 
 def _looks_like_jwt(s: str) -> bool:
     """Cheap structural check: a JWT has exactly two dots separating
@@ -182,7 +197,8 @@ async def resolve_principal(request: Request) -> Principal:
     """Resolve the principal the request's Authorization header names.
 
     Returns:
-      - Anonymous() when no Authorization header is present at all.
+      - Anonymous() when no Authorization header is present at all, unless the
+        session cookie counts (`_resolve_session_cookie`).
       - HumanUser / ServiceAccount on successful auth.
 
     Raises HTTPException 401 on any malformed authentication attempt:
@@ -201,7 +217,7 @@ async def resolve_principal(request: Request) -> Principal:
     """
     auth = request.headers.get("Authorization", "")
     if not auth:
-        return Anonymous()
+        return await _resolve_session_cookie(request)
     if not auth.startswith(BEARER_PREFIX):
         raise HTTPException(
             status_code=401,
@@ -214,7 +230,7 @@ async def resolve_principal(request: Request) -> Principal:
     pool = get_db_pool(request)
 
     if bearer.startswith(TOKEN_PREFIX):
-        return await _resolve_token(pool, bearer)
+        return await _resolve_token(request, pool, bearer)
     if _looks_like_jwt(bearer):
         verifier = get_oidc_verifier(request)
         return await resolve_oidc(pool, verifier, bearer)
@@ -243,11 +259,34 @@ def get_oidc_verifier(request: Request) -> JwtVerifier:
 # ---------------------------------------------------------------------------
 
 
-async def _resolve_token(pool: asyncpg.Pool, plaintext: str) -> Principal:
-    verified = await verify_api_token(pool, plaintext)
+async def _resolve_session_cookie(request: Request) -> Principal:
+    """The principal of a request with no `Authorization` header: the browser
+    session's, when the session cookie names a live browser token and the
+    `X-Qiita-CSRF` header carries its CSRF value; Anonymous otherwise. A cookie that
+    does not count is not an authentication attempt (the browser sends it on every
+    request), so it never answers 401."""
+    cookie = session_cookie(request)
+    submitted = request.headers.get(CSRF_HEADER)
+    if cookie is None or not submitted:
+        return Anonymous()
+    verified = await verify_session_token(
+        get_db_pool(request), cookie, record_use=records_use(request)
+    )
+    if verified is None or not csrf_values_match(verified.csrf_value, submitted):
+        return Anonymous()
+    setattr(request.state, REQUEST_TOKEN_IDX_STATE, verified.token_idx)
+    return await _principal_for_token(get_db_pool(request), verified)
+
+
+async def _resolve_token(request: Request, pool: asyncpg.Pool, plaintext: str) -> Principal:
+    verified = await verify_api_token(pool, plaintext, record_use=records_use(request))
     if verified is None:
         raise HTTPException(status_code=401, detail="invalid or revoked token")
+    setattr(request.state, REQUEST_TOKEN_IDX_STATE, verified.token_idx)
+    return await _principal_for_token(pool, verified)
 
+
+async def _principal_for_token(pool: asyncpg.Pool, verified: VerifiedToken) -> Principal:
     # verify_api_token already filters disabled/retired. Re-fetch principal
     # info to populate the typed Principal. The CASE expression makes the
     # kind dispatch explicit rather than inferring it from "which LEFT-JOIN

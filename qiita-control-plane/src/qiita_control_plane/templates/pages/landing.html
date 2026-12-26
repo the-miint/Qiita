@@ -19,13 +19,26 @@
 {% endfor %}
 
 <p class="callout">
-  {{ _("<strong>Status:</strong> alpha · open sign-up · CLI-only") }}
+  {{ _("<strong>Status:</strong> alpha · open sign-up") }}
 </p>
 
+{% if session_active %}
+{% set accept_link %}<a href="{{ terms_prompt_href }}">{{ _("accept the terms of use") }}</a>{% endset %}
+<p class="callout gap">{{ _("You are signed in. Before you can use qiita-miint, %(accept)s.", accept=accept_link) }}</p>
+{% else %}
+{% set sign_in_link %}<a href="{{ sign_in_href }}">{{ _("Sign in") }}</a>{% endset %}
 <p>
-  {{ _("Anyone can create an account. There is no web UI today; all interactions go through the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an account and verify your email. If %(login)s does not finish, run it again once your email is verified. Then fill in your profile.",
+  {{ _("Anyone can create an account: choose %(sign_in)s, create an account on the page it opens, and verify your email. Then fill in your profile.",
+       sign_in=sign_in_link) }}
+</p>
+{% endif %}
+
+<p>
+  {{ _("You can work in these web pages or with the %(cli)s, which does everything the pages do. To sign in from the command line, install it and run %(login)s.",
        cli=cli_link, login=login_command) }}
 </p>
+
+<p>{{ ngettext("A browser session ends after %(num)s minute without activity.", "A browser session ends after %(num)s minutes without activity.", idle_limit_seconds // 60) }} {{ ngettext("It lasts at most %(num)s hour.", "It lasts at most %(num)s hours.", session_lifetime_hours) }}</p>
 
 <p>{{ _("Your account sees your own studies, public studies, and studies others share with you.") }}</p>
 

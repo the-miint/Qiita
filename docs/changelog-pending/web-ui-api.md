@@ -19,9 +19,9 @@
   `{version, terms_url, terms, abs_statement, data_user_notice}`, where `terms`
   is the full text of the terms and `terms_url` is `QIITA_ENDPOINT_URL` +
   `/terms`. The control plane serves that page, outside `/api/v1` and without a
-  token: the version line, the terms, the ABS statement and the notice for data
-  users as preformatted text in an HTML page, or 503 while the terms file is
-  unavailable.
+  token: the version, the terms, the ABS statement and the notice for data users,
+  rendered from their Markdown, or a page saying they are unavailable, with 503,
+  while the terms file is unavailable.
   `POST /api/v1/terms/acceptance` with `{version}` records the acceptance, which also
   confirms the ABS statement; it answers 409, naming the current version, for any
   other version. Until a human accepts the current version, every route that

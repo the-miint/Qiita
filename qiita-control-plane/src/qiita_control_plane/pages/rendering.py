@@ -10,6 +10,8 @@ render reads the page language set for the request.
 import asyncio
 import hashlib
 from collections.abc import Mapping
+from dataclasses import replace
+from datetime import timedelta
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -18,17 +20,29 @@ from typing import assert_never
 from babel import Locale
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, Template
 from qiita_common import page_paths
+from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
+from ..auth.token import BROWSER_SESSION_IDLE_LIMIT
 from ..config import Settings
 from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
 from .i18n import current_translations, install_page_gettext
-from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
-from .preferences import Preferences, read_preferences, set_preferences_cookie, with_csrf_value
+from .locations import sign_in_location, terms_prompt_location
+from .names import CSRF_FORM_FIELD, CSRF_HEADER, FIELD_LANGUAGE, FIELD_RETURN_TO
+from .preferences import (
+    Preferences,
+    parse_color_scheme,
+    parse_density,
+    read_preferences,
+    set_preferences_cookie,
+    with_csrf_value,
+)
+from .return_path import safe_return_path
+from .session import PageViewer, cached_viewer
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "pages"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -37,6 +51,15 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 # page with no CSRF value (an error page for a visitor without the cookie) may be
 # stored; every other page is sent `no-store` (`render_page`).
 ANONYMOUS_PAGE_VARY = "Cookie, Accept-Language"
+# A page rendered for a browser session carries its sign-out form and CSRF value,
+# so neither the browser nor a proxy keeps it.
+SESSION_PAGE_CACHE_CONTROL = "private, no-store"
+SESSION_PAGE_VARY = "Cookie"
+
+# How long before the idle limit the idle warning appears (`static/pages/session.js`).
+# WCAG 2.2.1 asks for at least 20 seconds to extend a time limit; the warning comes
+# this long before the earliest moment the server can refuse.
+IDLE_WARNING_LEAD = timedelta(minutes=2)
 
 # `<html data-scheme>` for a visitor who chose none: the stylesheet follows the
 # device's `prefers-color-scheme`.
@@ -158,12 +181,52 @@ def request_page_path(request: Request) -> str:
     return f"{request.url.path}?{query}" if query else request.url.path
 
 
+def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
+    """The look a page renders with: a signed-in user's profile setting where it has
+    one, else the preferences cookie's."""
+    profile = viewer.profile
+    if profile is None:
+        return stored
+    color_scheme = parse_color_scheme(profile.get("ui_color_scheme"))
+    density = parse_density(profile.get("ui_density"))
+    return Preferences(
+        language=stored.language,
+        color_scheme=(
+            color_scheme if color_scheme is not UiColorScheme.UNSET else stored.color_scheme
+        ),
+        density=density if density is not UiDensity.UNSET else stored.density,
+        csrf_value=stored.csrf_value,
+    )
+
+
+def _session_context(request: Request, viewer: PageViewer) -> dict[str, object]:
+    """What the header and the idle warning need: the sign-in link without a
+    session; with one, the sign-out form, the terms prompt link before acceptance,
+    and the idle limit for `session.js`, from the constants the server enforces."""
+    session = viewer.session
+    # Only a page path is carried: a page rendered under the API (the sign-in
+    # handoff's) has a query, the sign-in's token included, that must not be copied
+    # into a link.
+    return_to = safe_return_path(request_page_path(request))
+    return {
+        "session_active": session is not None,
+        "signed_in": viewer.signed_in,
+        "sign_in_href": sign_in_location(return_to),
+        "terms_prompt_href": terms_prompt_location(return_to),
+        "csrf_header": CSRF_HEADER,
+        "idle_limit_seconds": int(BROWSER_SESSION_IDLE_LIMIT.total_seconds()),
+        "idle_slack_seconds": int(LAST_USED_AT_COALESCE_INTERVAL.total_seconds()),
+        "idle_warning_lead_seconds": int(IDLE_WARNING_LEAD.total_seconds()),
+    }
+
+
 def _base_context(
-    request: Request, settings: Settings, preferences: Preferences
+    request: Request, settings: Settings, preferences: Preferences, viewer: PageViewer
 ) -> dict[str, object]:
     language = current_translations().language
     logo, logo_dark_device = logo_sources(preferences.color_scheme)
     return {
+        **_session_context(request, viewer),
         "page_lang": language.value,
         "page_language": language,
         "scheme": scheme_attribute(preferences.color_scheme),
@@ -178,7 +241,9 @@ def _base_context(
         "build_sha": settings.build_sha,
         "nav_current": None,
         "live_message": None,
-        "requires_js": False,
+        # A page in its signed-in view needs JavaScript (the idle warning); without
+        # it the page shows only the no-JavaScript message and the header.
+        "requires_js": viewer.signed_in,
         "csrf_field": CSRF_FORM_FIELD,
         "csrf_value": preferences.csrf_value,
         "field_language": FIELD_LANGUAGE,
@@ -208,22 +273,35 @@ async def render_page(
     issue_csrf_value: bool = True,
 ) -> HTMLResponse:
     """Render a page template off the event loop into an HTML response. The page
-    language must already be set (`i18n.page_language`).
+    language must already be set (`i18n.page_language`), and the viewer read
+    (`session.load_page_viewer`; a page rendered before then is anonymous).
 
     Every page carries a CSRF value for its forms (the header's language switch
-    among them): an anonymous visitor's is the preferences cookie's, and a cookie
-    without one gets one here, set on the response, unless `issue_csrf_value` is
-    False (an error page); then a visitor without a value gets no forms that need
-    it. A page carrying the value is `no-store`, since it is tied to one browser.
+    among them). A browser session's is the session's, and its page is
+    `private, no-store`. An anonymous visitor's is the preferences cookie's, and a
+    cookie without one gets one here, set on the response, unless
+    `issue_csrf_value` is False (an error page); then a visitor without a value
+    gets no forms that need it. A page carrying the value is `no-store`, since it
+    is tied to one browser.
     """
     settings = get_settings(request)
+    viewer = cached_viewer(request)
     stored = read_preferences(request)
-    preferences = with_csrf_value(stored) if issue_csrf_value else stored
-    full_context = _base_context(request, settings, preferences)
+    if viewer.session is not None:
+        preferences = replace(
+            page_preferences(stored, viewer), csrf_value=viewer.session.csrf_value
+        )
+    else:
+        preferences = with_csrf_value(stored) if issue_csrf_value else stored
+    full_context = _base_context(request, settings, preferences, viewer)
     full_context.update(context or {})
     compiled = PAGE_ENVIRONMENT.get_template(template)
     body = await asyncio.to_thread(compiled.render, full_context)
     response = HTMLResponse(body, status_code=status_code, headers=dict(headers or {}))
+    if viewer.session is not None:
+        response.headers["Vary"] = SESSION_PAGE_VARY
+        response.headers["Cache-Control"] = SESSION_PAGE_CACHE_CONTROL
+        return response
     response.headers["Vary"] = ANONYMOUS_PAGE_VARY
     if preferences.csrf_value is not None:
         response.headers["Cache-Control"] = "no-store"

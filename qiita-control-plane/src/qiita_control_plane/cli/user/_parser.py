@@ -621,8 +621,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "revoke-all",
         help="Revoke every one of your tokens of one origin: --origin browser signs you"
         " out of every browser session; --origin cli revokes the tokens `qiita login`"
-        " saved, the token the web sign-in page showed you to save and any minted by"
-        " POST /auth/pat, the one this command uses included, so run `qiita login`"
+        " saved and any minted by POST /auth/pat, the one this command uses"
+        " included, so run `qiita login`"
         " again afterwards",
     )
     p_token_revoke_all.add_argument(
@@ -631,10 +631,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=TokenOrigin,
         # A user holds no `service` token: service accounts are not users.
         choices=[TokenOrigin.CLI, TokenOrigin.BROWSER],
-        help="Which tokens to revoke. cli: the tokens `qiita login` saved, the token"
-        " the web sign-in page shows to save to ~/.qiita/token, and any minted by"
-        " POST /auth/pat; browser: your browser sessions (the token the web sign-in"
-        " page shows you to save is a cli token, not one of these)",
+        help="Which tokens to revoke. cli: the tokens `qiita login` saved, and any"
+        " minted by POST /auth/pat; browser: your web browser sessions, which signs"
+        " you out of every browser",
     )
     p_token_revoke_all.set_defaults(handler=_handle_token_revoke_all)
 

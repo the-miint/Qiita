@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: qiita-control-plane VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 07:16-0700\n"
+"POT-Creation-Date: 2026-12-26 09:08-0700\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: es_MX\n"
@@ -19,8 +19,15 @@ msgstr ""
 msgid "%(qiita)s command-line tool"
 msgstr "herramienta de línea de comandos de %(qiita)s"
 
-msgid "<strong>Status:</strong> alpha · open sign-up · CLI-only"
-msgstr "<strong>Estado:</strong> alfa · registro abierto · solo CLI"
+msgid "<strong>Status:</strong> alpha · open sign-up"
+msgstr "<strong>Estado:</strong> alfa · registro abierto"
+
+#, python-format
+msgid "A browser session ends after %(num)s minute without activity."
+msgid_plural "A browser session ends after %(num)s minutes without activity."
+msgstr[0] "Una sesión en el navegador termina tras %(num)s minuto sin actividad."
+msgstr[1] "Una sesión en el navegador termina tras %(num)s de minutos sin actividad."
+msgstr[2] "Una sesión en el navegador termina tras %(num)s minutos sin actividad."
 
 msgid "API reference"
 msgstr "Referencia de la API"
@@ -28,17 +35,55 @@ msgstr "Referencia de la API"
 msgid "About"
 msgstr "Acerca de"
 
+msgid "Accept"
+msgstr "Aceptar"
+
+msgid "Accept the terms of use"
+msgstr "Aceptar las condiciones de uso"
+
+msgid "Access and benefit-sharing statement"
+msgstr "Declaración de acceso y participación en los beneficios"
+
 #, python-format
 msgid ""
-"Anyone can create an account. There is no web UI today; all interactions go through "
-"the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an "
-"account and verify your email. If %(login)s does not finish, run it again once your "
-"email is verified. Then fill in your profile."
+"After %(num)s minute without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgid_plural ""
+"After %(num)s minutes without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgstr[0] ""
+"Tras %(num)s minuto sin actividad se cierra tu sesión. Para seguir trabajando, elige "
+"Seguir con la sesión iniciada."
+msgstr[1] ""
+"Tras %(num)s de minutos sin actividad se cierra tu sesión. Para seguir trabajando, "
+"elige Seguir con la sesión iniciada."
+msgstr[2] ""
+"Tras %(num)s minutos sin actividad se cierra tu sesión. Para seguir trabajando, elige"
+" Seguir con la sesión iniciada."
+
+#, python-format
+msgid ""
+"Anyone can create an account: choose %(sign_in)s, create an account on the page it "
+"opens, and verify your email. Then fill in your profile."
 msgstr ""
-"Cualquier persona puede crear una cuenta. Hoy no hay interfaz web; todo se hace con "
-"la %(cli)s. Instálala y ejecuta %(login)s: en la página de inicio de sesión que abre,"
-" crea una cuenta y verifica tu correo. Si %(login)s no termina, vuelve a ejecutarlo "
-"cuando tu correo esté verificado. Después completa tu perfil."
+"Cualquier persona puede crear una cuenta: elige %(sign_in)s, crea una cuenta en la "
+"página que se abre y verifica tu correo. Después completa tu perfil."
+
+msgid "Are you still there?"
+msgstr "¿Sigues ahí?"
+
+msgid ""
+"Before you use qiita-miint, read and accept its terms of use, and confirm the access "
+"and benefit-sharing statement in them."
+msgstr ""
+"Antes de usar qiita-miint, lee y acepta sus condiciones de uso, y confirma la "
+"declaración de acceso y participación en los beneficios que incluyen."
+
+msgid "Browser sessions"
+msgstr "Sesiones en el navegador"
+
+msgid "Cancel"
+msgstr "Cancelar"
 
 msgid "Classic"
 msgstr "Clásico"
@@ -49,8 +94,17 @@ msgstr "Esquema de colores"
 msgid "Comfortable"
 msgstr "Cómoda"
 
+msgid "Command-line equivalents"
+msgstr "Equivalentes en la línea de comandos"
+
 msgid "Compact"
 msgstr "Compacta"
+
+msgid "Confirm the access and benefit-sharing statement to accept."
+msgstr "Para aceptar, confirma la declaración de acceso y participación en los beneficios."
+
+msgid "Confirmation"
+msgstr "Confirmación"
 
 msgid "Control plane"
 msgstr "Plano de control"
@@ -70,6 +124,14 @@ msgstr "Densidad"
 msgid "Documentation"
 msgstr "Documentación"
 
+#, python-format
+msgid ""
+"For your security, a sign-in must finish within %(seconds)s seconds of starting. Sign"
+" in again to continue."
+msgstr ""
+"Por tu seguridad, un inicio de sesión debe terminar en %(seconds)s segundos desde que"
+" empieza. Vuelve a iniciar sesión para continuar."
+
 msgid "Get started (CLI)"
 msgstr "Primeros pasos (CLI)"
 
@@ -84,6 +146,18 @@ msgstr "Inicio"
 
 msgid "How it works"
 msgstr "Cómo funciona"
+
+msgid "I have read the terms of use and confirm the access and benefit-sharing statement."
+msgstr ""
+"Leí las condiciones de uso y confirmo la declaración de acceso y participación en los"
+" beneficios."
+
+#, python-format
+msgid "It lasts at most %(num)s hour."
+msgid_plural "It lasts at most %(num)s hours."
+msgstr[0] "Dura como máximo %(num)s hora."
+msgstr[1] "Dura como máximo %(num)s de horas."
+msgstr[2] "Dura como máximo %(num)s horas."
 
 msgid "Language"
 msgstr "Idioma"
@@ -103,6 +177,9 @@ msgstr "Igual que mi dispositivo"
 msgid "Need help?"
 msgstr "¿Necesitas ayuda?"
 
+msgid "Notice for data users"
+msgstr "Aviso para quienes usan los datos"
+
 msgid "Orchestrator"
 msgstr "Orquestador"
 
@@ -121,6 +198,9 @@ msgstr "Guardar"
 msgid "Saved in this browser. Colors and density are separate choices."
 msgstr "Se guarda en este navegador. Los colores y la densidad son opciones separadas."
 
+msgid "Saved in your profile. Colors and density are separate choices."
+msgstr "Se guarda en tu perfil. Los colores y la densidad son opciones independientes."
+
 msgid "Service status"
 msgstr "Estado del servicio"
 
@@ -130,6 +210,21 @@ msgstr "Configuración"
 msgid "Settings saved."
 msgstr "Configuración guardada."
 
+msgid "Show the matching qiita command on each page"
+msgstr "Mostrar en cada página el comando qiita equivalente"
+
+msgid "Sign in"
+msgstr "Iniciar sesión"
+
+msgid "Sign in again"
+msgstr "Volver a iniciar sesión"
+
+msgid "Sign out"
+msgstr "Cerrar sesión"
+
+msgid "Sign out of all browsers"
+msgstr "Cerrar sesión en todos los navegadores"
+
 msgid "Skip to main content"
 msgstr "Saltar al contenido principal"
 
@@ -138,6 +233,9 @@ msgstr "Algo salió mal"
 
 msgid "Source"
 msgstr "Código fuente"
+
+msgid "Stay signed in"
+msgstr "Seguir con la sesión iniciada"
 
 msgid "Studies"
 msgstr "Estudios"
@@ -151,7 +249,9 @@ msgstr ""
 "de nuevo."
 
 msgid "The form sent more than this page accepts. Open the page again and resubmit it."
-msgstr "El formulario envió más de lo que esta página acepta. Vuelve a abrir la página y envíalo de nuevo."
+msgstr ""
+"El formulario envió más de lo que esta página acepta. Vuelve a abrir la página y "
+"envíalo de nuevo."
 
 msgid "The page exists, but it does not accept this kind of request."
 msgstr "La página existe, pero no acepta este tipo de solicitud."
@@ -172,6 +272,15 @@ msgstr ""
 "El servidor no pudo mostrar esta página. Inténtalo más tarde. Si sigue pasando, "
 "escribe a %(contact)s."
 
+msgid "The sign-in could not be completed"
+msgstr "No se pudo completar el inicio de sesión"
+
+msgid "The sign-in took too long"
+msgstr "El inicio de sesión tardó demasiado"
+
+msgid "The terms of use are unavailable"
+msgstr "Las condiciones de uso no están disponibles"
+
 msgid ""
 "There is no page at this address. Check the address, or start again from the home "
 "page."
@@ -182,11 +291,18 @@ msgstr ""
 #, python-format
 msgid "These pages need JavaScript. The %(qiita)s command-line tool does everything they do."
 msgstr ""
-"Estas páginas necesitan JavaScript. La herramienta de línea de comandos %(qiita)s hace "
-"todo lo que ellas hacen."
+"Estas páginas necesitan JavaScript. La herramienta de línea de comandos %(qiita)s "
+"hace todo lo que ellas hacen."
 
 msgid "This address is not valid"
 msgstr "Esta dirección no es válida"
+
+msgid ""
+"This ends your qiita-miint session in every browser where you are signed in, this one"
+" included. Your command-line tokens keep working."
+msgstr ""
+"Esto cierra tu sesión de qiita-miint en todos los navegadores donde la tengas "
+"iniciada, incluido este. Tus tokens de la línea de comandos siguen funcionando."
 
 msgid "This form cannot be accepted"
 msgstr "No se puede aceptar este formulario"
@@ -200,16 +316,46 @@ msgstr "No se puede mostrar esta página"
 msgid "This page cannot be used this way"
 msgstr "Esta página no se puede usar de esta forma"
 
+msgid ""
+"This sign-in did not start from this browser, or its details were changed on the way."
+" Sign in again from the start."
+msgstr ""
+"Este inicio de sesión no empezó en este navegador, o sus datos se modificaron en el "
+"camino. Vuelve a iniciar sesión desde el principio."
+
+#, python-format
+msgid "Version %(version)s"
+msgstr "Versión %(version)s"
+
 msgid "What can I run"
 msgstr "Qué puedo ejecutar"
 
 msgid "Work tickets"
 msgstr "Tickets de trabajo"
 
+#, python-format
+msgid "You are signed in. Before you can use qiita-miint, %(accept)s."
+msgstr "Iniciaste sesión. Antes de poder usar qiita-miint, %(accept)s."
+
+#, python-format
+msgid ""
+"You can work in these web pages or with the %(cli)s, which does everything the pages "
+"do. To sign in from the command line, install it and run %(login)s."
+msgstr ""
+"Puedes trabajar en estas páginas web o con la %(cli)s, que hace todo lo que hacen las"
+" páginas. Para iniciar sesión desde la línea de comandos, instálala y ejecuta "
+"%(login)s."
+
+msgid "You were signed out because you were inactive."
+msgstr "Se cerró tu sesión por inactividad."
+
 msgid "Your account sees your own studies, public studies, and studies others share with you."
 msgstr ""
 "Tu cuenta tiene acceso a tus propios estudios, a los estudios públicos y a los que "
 "otras personas comparten contigo."
+
+msgid "accept the terms of use"
+msgstr "acepta las condiciones de uso"
 
 msgid "checking…"
 msgstr "comprobando…"
@@ -222,6 +368,13 @@ msgstr "sin configurar"
 
 msgid "ok"
 msgstr "activo"
+
+msgid ""
+"qiita-miint cannot show its terms of use right now, so it cannot record that you "
+"accept them."
+msgstr ""
+"qiita-miint no puede mostrar sus condiciones de uso en este momento, así que no puede"
+" registrar que las aceptas."
 
 msgid "unknown"
 msgstr "desconocido"

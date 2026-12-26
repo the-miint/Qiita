@@ -4,6 +4,7 @@ fails on a route this module does not know how to classify."""
 import string
 
 from fastapi.routing import APIRoute
+from qiita_common.api_paths import URL_AUTH_LOGIN
 from qiita_common.auth_constants import API_PREFIX
 from qiita_common.page_paths import PAGE_PATHS, RESERVED_PORTAL_FOLDER_NAMES
 from starlette.requests import Request
@@ -26,17 +27,12 @@ from qiita_control_plane.root_paths import (
     OPENAPI_PATH,
     REDOC_PATH,
     STATIC_PATH,
-    TERMS_PAGE_PATH,
 )
 
 from .conftest import client_for
 
 # Routes outside the API and the pages that answer something other than HTML.
 _NON_HTML_PATHS = frozenset({OPENAPI_PATH, HEALTH_PATH, HEALTHZ_PATH})
-
-# The terms page (`terms_page.py`): plain HTML outside the pages, which takes the
-# headers from PageHeadersMiddleware as any HTML response does.
-_PLAIN_HTML_PATHS = frozenset({TERMS_PAGE_PATH})
 
 
 def _page_route_keys() -> set[tuple[str, str]]:
@@ -77,7 +73,7 @@ def test_every_route_is_classified(main_app):
             continue
         for method in route.methods - {"HEAD"}:
             key = (method, route.path)
-            if key in pages or route.path in CSP_EXEMPT_PATHS | _NON_HTML_PATHS | _PLAIN_HTML_PATHS:
+            if key in pages or route.path in CSP_EXEMPT_PATHS | _NON_HTML_PATHS:
                 continue
             unclassified.append(key)
     assert not unclassified, f"routes outside the API with no header decision: {unclassified}"
@@ -107,6 +103,10 @@ async def test_every_page_route_sends_the_headers(main_app):
     async with client_for(main_app) as client:
         for path in gets:
             response = await client.get(_filled(path))
+            if response.status_code == 303:
+                # A page that needs a session sends a visitor without one to sign in.
+                assert response.headers["location"].startswith(URL_AUTH_LOGIN), path
+                continue
             assert response.headers["content-type"].startswith("text/html"), path
             for name, value in PAGE_SECURITY_HEADERS:
                 assert response.headers.get(name) == value, (path, name)

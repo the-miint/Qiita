@@ -23,5 +23,7 @@ REFRESH_HEADER = "X-Qiita-Refresh"
 FIELD_LANGUAGE = "language"
 FIELD_COLOR_SCHEME = "color_scheme"
 FIELD_DENSITY = "density"
+# The signed-in Settings form's toggle for showing the matching `qiita` command.
+FIELD_SHOW_CLI_COMMANDS = "show_cli_commands"
 # The page the header's language switch returns to after the save.
 FIELD_RETURN_TO = "return_to"

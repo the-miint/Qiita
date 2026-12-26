@@ -211,15 +211,6 @@ def test_templates_carry_no_inline_style_script_or_handler():
         assert_no_inline_style_or_script(path.read_text(), path)
 
 
-def test_the_browser_handoff_page_carries_no_inline_style_or_script():
-    """The browser sign-in's token page is HTML under `/api/v1`, so the CSP covers
-    it too; the DB-tier handoff test checks the served page the same way."""
-    from qiita_control_plane.routes.auth import _HANDOFF_BROWSER_HTML
-
-    assert_no_inline_style_or_script(_HANDOFF_BROWSER_HTML)
-    assert '<link rel="stylesheet" href="{stylesheet}">' in _HANDOFF_BROWSER_HTML
-
-
 def test_python_and_attribute_text_fall_back_to_marked_en_us_on_a_format_error(caplog):
     from qiita_control_plane.pages.i18n import attribute_text, page_text
 

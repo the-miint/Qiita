@@ -18,6 +18,7 @@ from qiita_common.api_paths import (
     URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
     URL_AUTH_WHOAMI,
     URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_MISSING_VALUE_REASON_LIST,
@@ -32,7 +33,15 @@ from qiita_common.api_paths import (
 )
 from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
 from qiita_common.models import TermsAcceptanceState
-from qiita_common.page_paths import PAGE_HOME, PAGE_SETTINGS
+from qiita_common.page_paths import (
+    PAGE_HOME,
+    PAGE_LOGOUT,
+    PAGE_SETTINGS,
+    PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+    PAGE_STAY_SIGNED_IN,
+    PAGE_TERMS,
+    PAGE_TERMS_ACCEPT,
+)
 
 from ..config import Settings
 from ..deps import get_db_pool, get_settings
@@ -43,7 +52,6 @@ from ..root_paths import (
     HEALTHZ_PATH,
     OPENAPI_PATH,
     REDOC_PATH,
-    TERMS_PAGE_PATH,
 )
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
@@ -72,6 +80,7 @@ TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
     ("GET", URL_AUTH_TOKEN): TermsRoutePolicy.CALLER,
     ("DELETE", URL_AUTH_TOKEN_BY_IDX): TermsRoutePolicy.CALLER,
     ("POST", URL_AUTH_TOKEN_REVOKE_ALL): TermsRoutePolicy.CALLER,
+    ("POST", URL_AUTH_TOKEN_REVOKE_CURRENT): TermsRoutePolicy.CALLER,
     ("GET", f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_ROOT}"): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_REFERENCE_BY_IDX): TermsRoutePolicy.ANONYMOUS,
     ("GET", f"{URL_PREP_PROTOCOL_PREFIX}{PATH_PREP_PROTOCOL_ROOT}"): TermsRoutePolicy.ANONYMOUS,
@@ -84,7 +93,9 @@ TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
 
 # Routes that never resolve a principal, so the gate never runs for them: the
 # terms themselves; the sign-in routes, which read a JWT or a one-time code in their
-# own body; and the pages and probes outside the API. `POST /auth/pat` mints a token
+# own body; and the pages and probes outside the API. A page reaches the API
+# through in-process calls, which the gate covers; which pages a user who has not
+# accepted may open is `pages.access`. `POST /auth/pat` mints a token
 # before acceptance as the sign-in handoff does; the token it mints is refused like
 # any other until the user accepts.
 TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
@@ -97,7 +108,13 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", PAGE_HOME),
         ("GET", PAGE_SETTINGS),
         ("POST", PAGE_SETTINGS),
-        ("GET", TERMS_PAGE_PATH),
+        ("GET", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
+        ("POST", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
+        ("GET", PAGE_TERMS),
+        ("GET", PAGE_TERMS_ACCEPT),
+        ("POST", PAGE_TERMS_ACCEPT),
+        ("POST", PAGE_LOGOUT),
+        ("POST", PAGE_STAY_SIGNED_IN),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),
         ("GET", REDOC_PATH),

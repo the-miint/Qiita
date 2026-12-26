@@ -40,7 +40,7 @@ async def test_an_urlencoded_form_with_too_many_fields_is_refused(main_app):
 async def test_a_repeated_field_counts_toward_the_limit(main_app):
     async with client_for(main_app) as client:
         csrf = await _csrf(client)
-        body = f"{CSRF_FORM_FIELD}={csrf}&" + "&".join(["density=compact"] * 9)
+        body = f"{CSRF_FORM_FIELD}={csrf}&" + "&".join(["density=compact"] * 10)
         response = await client.post(PAGE_SETTINGS, content=body, headers=_FORM)
     _assert_refused(response)
 

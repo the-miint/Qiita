@@ -1,0 +1,705 @@
+"""Pages rendered for a browser session, without a database: the session's viewer
+is stubbed (`as_viewer`) and the pages' in-process API calls are recorded
+(`api_stub`). The DB-tier tests in `tests/routes/test_browser_session.py` drive
+the same paths with real tokens."""
+
+import re
+from http.cookies import SimpleCookie
+
+import pytest
+from fastapi.routing import APIRoute
+from qiita_common.api_paths import (
+    URL_AUTH_LOGIN,
+    URL_AUTH_TOKEN_REVOKE_ALL,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
+    URL_AUTH_WHOAMI,
+    URL_TERMS,
+    URL_TERMS_ACCEPTANCE,
+    URL_USER_ME,
+)
+from qiita_common.auth_constants import API_PREFIX, LAST_USED_AT_COALESCE_INTERVAL
+from qiita_common.models import TermsAcceptanceState
+from qiita_common.models.user import UiDensity, UiLanguage
+from qiita_common.page_paths import (
+    PAGE_HOME,
+    PAGE_LOGOUT,
+    PAGE_SETTINGS,
+    PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+    PAGE_STAY_SIGNED_IN,
+    PAGE_TERMS,
+    PAGE_TERMS_ACCEPT,
+)
+from starlette.routing import Mount
+
+from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
+from qiita_control_plane.pages.access import PageAccess
+from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.csrf import SAFE_METHODS, csrf_checked
+from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
+from qiita_control_plane.pages.names import (
+    CSRF_FORM_FIELD,
+    CSRF_HEADER,
+    FIELD_COLOR_SCHEME,
+    FIELD_DENSITY,
+    FIELD_LANGUAGE,
+    FIELD_RETURN_TO,
+    FIELD_SHOW_CLI_COMMANDS,
+    PREFERENCES_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+)
+from qiita_control_plane.pages.preferences import (
+    Preferences,
+    new_csrf_value,
+    preferences_cookie_value,
+)
+from qiita_control_plane.pages.rendering import (
+    IDLE_WARNING_LEAD,
+    SESSION_PAGE_CACHE_CONTROL,
+    STATIC_DIR,
+)
+from qiita_control_plane.pages.return_path import safe_return_path
+from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
+from qiita_control_plane.pages.terms import profile_fill
+
+from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
+
+_FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+_TERMS = {
+    "version": "2027-01-01",
+    "terms_url": "https://qiita.example/terms",
+    "terms": "First paragraph.\n\nSecond <b>paragraph</b>.",
+    "abs_statement": "The ABS statement.",
+    "data_user_notice": "The notice for data users.",
+}
+
+
+def _set_cookies(response) -> dict[str, str]:
+    """Each Set-Cookie header of the response, by cookie name."""
+    cookies = {}
+    for header in response.headers.get_list("set-cookie"):
+        cookies[header.split("=", 1)[0]] = header
+    return cookies
+
+
+# ---------------------------------------------------------------------------
+# Return-to
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "//evil.example/x",
+        "/\\evil.example",
+        "/%2F%2Fevil.example",
+        "/%2f%2fevil.example",
+        "/%5Cevil.example",
+        "/%252F%252Fevil.example",
+        "https://evil.example/",
+        "evil.example",
+        f"{API_PREFIX}/auth/whoami",
+        "",
+        None,
+    ],
+)
+def test_a_return_path_that_leaves_the_pages_is_refused(value):
+    assert safe_return_path(value) is None
+
+
+def test_a_page_path_with_a_query_is_a_return_path():
+    assert safe_return_path("/study?after=QS12") == "/study?after=QS12"
+
+
+def test_sign_in_and_terms_locations_carry_the_return_path():
+    assert sign_in_location("/study?after=QS12") == f"{URL_AUTH_LOGIN}?next=/study%3Fafter%3DQS12"
+    assert sign_in_location(None) == URL_AUTH_LOGIN
+    assert terms_prompt_location("/ticket") == f"{PAGE_TERMS_ACCEPT}?next=/ticket"
+
+
+# ---------------------------------------------------------------------------
+# Access and gating
+# ---------------------------------------------------------------------------
+
+
+def _page_routes(app) -> list[APIRoute]:
+    return [
+        r
+        for r in app.routes
+        if isinstance(r, APIRoute) and not r.path.startswith(API_PREFIX) and hasattr(r, "access")
+    ]
+
+
+def test_only_the_listed_pages_serve_viewers_without_an_accepted_session(main_app):
+    """A page route is SIGNED_IN unless its router says otherwise; this pins which
+    say otherwise, so widening one is a visible change."""
+    loose = {
+        (method, route.path): route.access
+        for route in _page_routes(main_app)
+        for method in route.methods - {"HEAD"}
+        if route.access is not PageAccess.SIGNED_IN
+    }
+    assert loose == {
+        ("GET", PAGE_HOME): PageAccess.PUBLIC,
+        ("GET", PAGE_SETTINGS): PageAccess.PUBLIC,
+        ("POST", PAGE_SETTINGS): PageAccess.PUBLIC,
+        ("GET", PAGE_TERMS): PageAccess.PUBLIC,
+        ("POST", PAGE_LOGOUT): PageAccess.PUBLIC,
+        ("POST", PAGE_STAY_SIGNED_IN): PageAccess.PUBLIC,
+        ("GET", PAGE_TERMS_ACCEPT): PageAccess.SESSION,
+        ("POST", PAGE_TERMS_ACCEPT): PageAccess.SESSION,
+    }
+
+
+async def test_a_signed_in_page_sends_a_visitor_without_a_session_to_sign_in(main_app):
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
+    assert response.status_code == 303
+    assert response.headers["location"] == sign_in_location(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
+
+
+async def test_a_signed_in_page_sends_a_user_who_has_not_accepted_to_the_prompt(
+    main_app, as_viewer
+):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
+    assert response.status_code == 303
+    assert response.headers["location"] == terms_prompt_location(
+        PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS
+    )
+
+
+async def test_the_prompt_sends_a_visitor_without_a_session_to_sign_in(main_app):
+    async with client_for(main_app) as client:
+        response = await client.get(f"{PAGE_TERMS_ACCEPT}?next=/study")
+    assert response.status_code == 303
+    assert response.headers["location"] == sign_in_location(f"{PAGE_TERMS_ACCEPT}?next=/study")
+
+
+# ---------------------------------------------------------------------------
+# The central CSRF check
+# ---------------------------------------------------------------------------
+
+
+def _filled(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "QS1", path)
+
+
+def test_every_unsafe_route_is_behind_a_csrf_rule(main_app):
+    """A non-GET route on a page path is checked by the pages' middleware; one under
+    the API takes the session cookie only with the CSRF header (the resolver). A
+    non-GET route anywhere else would be behind neither."""
+    unsafe = [
+        (method, route.path)
+        for route in main_app.routes
+        if not isinstance(route, Mount)
+        for method in route.methods - SAFE_METHODS
+    ]
+    assert unsafe
+    for method, path in unsafe:
+        assert csrf_checked(method, path) or path.startswith(f"{API_PREFIX}/"), (method, path)
+
+
+async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(main_app):
+    """Each non-GET page route, posted to without the value (no cookie, a cookie
+    without a value, a wrong value), answers the 403 page before its handler runs."""
+    routes = [
+        (method, route.path)
+        for route in _page_routes(main_app)
+        for method in route.methods - SAFE_METHODS
+    ]
+    assert routes
+    prefs = preferences_cookie_value(Preferences(csrf_value=new_csrf_value()))
+    async with client_for(main_app) as client:
+        for method, path in routes:
+            for cookie, field in ((None, None), (prefs, None), (prefs, "x" * 43)):
+                client.cookies.clear()
+                if cookie:
+                    client.cookies.set(PREFERENCES_COOKIE_NAME, cookie)
+                data = {CSRF_FORM_FIELD: field} if field else {"other": "1"}
+                response = await client.request(method, _filled(path), data=data, headers=_FORM)
+                assert response.status_code == 403, (method, path, cookie, field)
+                assert "<h1>This form cannot be accepted</h1>" in response.text
+
+
+async def test_a_session_form_must_carry_the_sessions_value_not_the_cookies(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(accepted=False))
+    prefs_csrf = new_csrf_value()
+    async with client_for(main_app) as client:
+        client.cookies.set(
+            PREFERENCES_COOKIE_NAME, preferences_cookie_value(Preferences(csrf_value=prefs_csrf))
+        )
+        refused = await client.post(
+            PAGE_SETTINGS, data={CSRF_FORM_FIELD: prefs_csrf, FIELD_DENSITY: "compact"}
+        )
+        by_field = await client.post(
+            PAGE_SETTINGS, data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_DENSITY: "compact"}
+        )
+        by_header = await client.post(
+            PAGE_SETTINGS, data={FIELD_DENSITY: "compact"}, headers={CSRF_HEADER: SESSION_CSRF}
+        )
+    assert refused.status_code == 403
+    assert by_field.status_code == 303
+    assert by_header.status_code == 303
+
+
+async def test_a_wrong_method_on_a_page_still_answers_405(main_app):
+    """No route answers the method, so no handler runs and there is nothing to check."""
+    async with client_for(main_app) as client:
+        response = await client.put(PAGE_SETTINGS, data={"x": "1"})
+    assert response.status_code == 405
+
+
+# ---------------------------------------------------------------------------
+# What a session's page carries
+# ---------------------------------------------------------------------------
+
+
+async def test_a_session_page_carries_the_sign_out_form_and_the_idle_limit(main_app, as_viewer):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS)
+    body = response.text
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == SESSION_PAGE_CACHE_CONTROL
+    assert response.headers["vary"] == "Cookie"
+    assert "set-cookie" not in response.headers
+    assert f'action="{PAGE_LOGOUT}"' in body
+    assert f'name="{CSRF_FORM_FIELD}" value="{SESSION_CSRF}"' in body
+    assert SESSION_TOKEN not in body
+    idle = int(BROWSER_SESSION_IDLE_LIMIT.total_seconds())
+    slack = int(LAST_USED_AT_COALESCE_INTERVAL.total_seconds())
+    lead = int(IDLE_WARNING_LEAD.total_seconds())
+    assert (
+        f'data-idle-limit-seconds="{idle}" data-idle-slack-seconds="{slack}"'
+        f' data-idle-warning-lead-seconds="{lead}" data-csrf-header="{CSRF_HEADER}"'
+    ) in body
+    assert 'id="idle-warning"' in body and f'action="{PAGE_STAY_SIGNED_IN}"' in body
+
+
+def test_the_idle_warning_comes_at_least_20_seconds_before_the_server_refuses():
+    """WCAG 2.2.1 Extend asks for at least 20 seconds. The script warns `lead` before
+    (render - slack + limit), the earliest the server can refuse."""
+    assert IDLE_WARNING_LEAD.total_seconds() >= 20
+    assert IDLE_WARNING_LEAD < BROWSER_SESSION_IDLE_LIMIT - LAST_USED_AT_COALESCE_INTERVAL
+
+
+def test_the_idle_script_takes_its_limits_from_the_page():
+    script = (STATIC_DIR / "pages" / "session.js").read_text()
+    for name in ("data-idle-limit-seconds", "data-idle-slack-seconds", "data-idle-warning-lead"):
+        assert name in script
+    assert "1800" not in script and "30 *" not in script
+
+
+async def test_a_signed_in_view_needs_javascript_and_an_anonymous_view_does_not(
+    main_app, as_viewer
+):
+    noscript = (STATIC_DIR / "pages" / "noscript.css").read_text()
+    assert "body[data-requires-js] main > :not(.noscript-message) { display: none; }" in noscript
+    as_viewer(stub_session(accepted=True))
+    async with client_for(main_app) as client:
+        signed_in = await client.get(PAGE_HOME)
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        before_acceptance = await client.get(PAGE_HOME)
+    assert "<body data-requires-js>" in signed_in.text
+    assert '<div class="noscript-message">' in signed_in.text
+    assert "<body>" in before_acceptance.text
+
+
+# ---------------------------------------------------------------------------
+# `/`: landing, Home, or landing with the prompt
+# ---------------------------------------------------------------------------
+
+
+async def test_home_for_a_signed_in_user(main_app, as_viewer):
+    as_viewer(stub_session(accepted=True))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_HOME)
+    assert "<h1>Home</h1>" in response.text
+    assert "service-status" not in response.text
+
+
+async def test_the_landing_with_a_link_to_the_prompt_before_acceptance(main_app, as_viewer):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_HOME)
+    assert "service-status" in response.text
+    assert f'href="{terms_prompt_location(PAGE_HOME)}"' in response.text
+    assert ">Sign in<" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# Sign-out, sign-out of all browsers, "Stay signed in"
+# ---------------------------------------------------------------------------
+
+
+def _assert_signed_out(response) -> None:
+    assert response.status_code == 303
+    assert response.headers["location"] == PAGE_HOME
+    assert response.headers["clear-site-data"] == CLEAR_SITE_DATA
+    cookies = _set_cookies(response)
+    for name, samesite in ((SESSION_COOKIE_NAME, "strict"), (PREFERENCES_COOKIE_NAME, "lax")):
+        parsed = SimpleCookie()
+        parsed.load(cookies[name])
+        morsel = parsed[name]
+        assert morsel.value == ""
+        assert morsel["max-age"] == "0"
+        assert morsel["secure"] is True
+        assert morsel["httponly"] is True
+        assert morsel["path"] == "/"
+        assert morsel["domain"] == ""
+        assert morsel["samesite"].lower() == samesite
+
+
+async def test_sign_out_revokes_the_sessions_token_and_clears_both_cookies(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(accepted=False))
+    api_stub.answers[("POST", URL_AUTH_TOKEN_REVOKE_CURRENT)] = ApiAnswer(204, None)
+    async with client_for(main_app) as client:
+        response = await client.post(PAGE_LOGOUT, data={CSRF_FORM_FIELD: SESSION_CSRF})
+    _assert_signed_out(response)
+    assert api_stub.calls == [
+        {
+            "method": "POST",
+            "url": URL_AUTH_TOKEN_REVOKE_CURRENT,
+            "token": SESSION_TOKEN,
+            "params": None,
+            "json": None,
+        }
+    ]
+
+
+async def test_sign_out_without_a_session_still_clears_the_cookies(main_app, api_stub):
+    csrf = new_csrf_value()
+    async with client_for(main_app) as client:
+        client.cookies.set(
+            PREFERENCES_COOKIE_NAME, preferences_cookie_value(Preferences(csrf_value=csrf))
+        )
+        response = await client.post(PAGE_LOGOUT, data={CSRF_FORM_FIELD: csrf})
+    _assert_signed_out(response)
+    assert api_stub.calls == []
+
+
+async def test_a_failed_revocation_keeps_the_cookies_and_answers_500(main_app, as_viewer, api_stub):
+    as_viewer(stub_session())
+    api_stub.answers[("POST", URL_AUTH_TOKEN_REVOKE_CURRENT)] = ApiAnswer(503, {"detail": "x"})
+    async with client_for(main_app) as client:
+        response = await client.post(PAGE_LOGOUT, data={CSRF_FORM_FIELD: SESSION_CSRF})
+    assert response.status_code == 500
+    assert SESSION_COOKIE_NAME not in _set_cookies(response)
+
+
+async def test_sign_out_of_all_browsers_confirms_then_revokes_every_browser_token(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session())
+    async with client_for(main_app) as client:
+        page = await client.get(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
+        response = await client.post(
+            PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS, data={CSRF_FORM_FIELD: SESSION_CSRF}
+        )
+    assert page.status_code == 200
+    assert f'action="{PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS}"' in page.text
+    _assert_signed_out(response)
+    revoke = [c for c in api_stub.calls if c["url"] == URL_AUTH_TOKEN_REVOKE_ALL]
+    assert revoke == [
+        {
+            "method": "POST",
+            "url": URL_AUTH_TOKEN_REVOKE_ALL,
+            "token": SESSION_TOKEN,
+            "params": {"origin": "browser"},
+            "json": None,
+        }
+    ]
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_stay_signed_in_calls_whoami_with_the_sessions_token(
+    main_app, as_viewer, api_stub, accepted
+):
+    as_viewer(stub_session(accepted=accepted))
+    api_stub.answers[("GET", URL_AUTH_WHOAMI)] = ApiAnswer(200, {"kind": "human"})
+    async with client_for(main_app) as client:
+        by_script = await client.post(
+            PAGE_STAY_SIGNED_IN, data={"x": "1"}, headers={CSRF_HEADER: SESSION_CSRF}
+        )
+        by_form = await client.post(
+            PAGE_STAY_SIGNED_IN,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_RETURN_TO: "/settings"},
+        )
+    assert by_script.status_code == 204
+    assert (by_form.status_code, by_form.headers["location"]) == (303, "/settings")
+    whoami = [c for c in api_stub.calls if c["url"] == URL_AUTH_WHOAMI]
+    assert [c["token"] for c in whoami] == [SESSION_TOKEN, SESSION_TOKEN]
+    assert all(c["method"] == "GET" for c in api_stub.calls)
+
+
+async def test_stay_signed_in_without_a_session_answers_401_to_the_script(main_app, api_stub):
+    csrf = new_csrf_value()
+    async with client_for(main_app) as client:
+        client.cookies.set(
+            PREFERENCES_COOKIE_NAME, preferences_cookie_value(Preferences(csrf_value=csrf))
+        )
+        response = await client.post(PAGE_STAY_SIGNED_IN, headers={CSRF_HEADER: csrf})
+    assert response.status_code == 401
+    assert api_stub.calls == []
+
+
+# ---------------------------------------------------------------------------
+# The terms page and prompt
+# ---------------------------------------------------------------------------
+
+
+async def test_the_terms_page_shows_the_terms_abs_statement_notice_and_version(main_app, api_stub):
+    api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(200, _TERMS)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_TERMS)
+    body = response.text
+    assert response.status_code == 200
+    assert "Version 2027-01-01" in body
+    assert "<p>First paragraph.</p>" in body
+    assert "Second &lt;b&gt;paragraph&lt;/b&gt;." in body
+    assert "The ABS statement." in body and "The notice for data users." in body
+    assert [c["token"] for c in api_stub.calls] == [None]
+
+
+async def test_the_terms_pages_say_when_the_terms_are_unavailable(main_app, as_viewer, api_stub):
+    reason = "the terms of use are unavailable on this deployment; write to help@example.org"
+    api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(503, {"detail": reason})
+    async with client_for(main_app) as client:
+        page = await client.get(PAGE_TERMS)
+    as_viewer(stub_session(accepted=False, terms=TermsAcceptanceState.TERMS_UNAVAILABLE))
+    async with client_for(main_app) as client:
+        prompt = await client.get(PAGE_TERMS_ACCEPT)
+    for response in (page, prompt):
+        assert response.status_code == 503
+        assert "The terms of use are unavailable" in response.text
+        assert reason in response.text
+
+
+async def test_the_prompt_shows_the_version_and_keeps_next(main_app, as_viewer, api_stub):
+    as_viewer(stub_session(accepted=False))
+    api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(200, _TERMS)
+    async with client_for(main_app) as client:
+        response = await client.get(f"{PAGE_TERMS_ACCEPT}?next=/study%3Fafter%3DQS3")
+        unsafe = await client.get(f"{PAGE_TERMS_ACCEPT}?next=//evil.example")
+    assert 'name="version" value="2027-01-01"' in response.text
+    assert 'name="next" value="/study?after=QS3"' in response.text
+    assert 'name="next" value=""' in unsafe.text
+
+
+async def test_the_prompt_sends_an_accepted_user_on(main_app, as_viewer):
+    as_viewer(stub_session(accepted=True))
+    async with client_for(main_app) as client:
+        response = await client.get(f"{PAGE_TERMS_ACCEPT}?next=/settings")
+    assert (response.status_code, response.headers["location"]) == (303, "/settings")
+
+
+async def test_accepting_records_the_shown_version_merges_preferences_and_goes_on(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(accepted=False))
+    api_stub.answers[("GET", URL_USER_ME)] = ApiAnswer(
+        200, {"ui_language": "", "ui_color_scheme": "light", "ui_density": ""}
+    )
+    cookie = "lang:es-MX|scheme:dark|density:bogus"
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, cookie)
+        response = await client.post(
+            PAGE_TERMS_ACCEPT,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                "version": "2027-01-01",
+                "next": "/settings",
+                "confirm_abs": "yes",
+            },
+        )
+    assert (response.status_code, response.headers["location"]) == (303, "/settings")
+    assert api_stub.calls[0] == {
+        "method": "POST",
+        "url": URL_TERMS_ACCEPTANCE,
+        "token": SESSION_TOKEN,
+        "params": None,
+        "json": {"version": "2027-01-01"},
+    }
+    # Only the empty language is filled: the scheme is set, the density's cookie
+    # value is outside the allowed set.
+    assert api_stub.calls[-1] == {
+        "method": "PATCH",
+        "url": URL_USER_ME,
+        "token": SESSION_TOKEN,
+        "params": None,
+        "json": {"ui_language": "es-MX"},
+    }
+
+
+@pytest.mark.parametrize("next_value", ["//evil.example", "https://evil.example/", ""])
+async def test_accepting_goes_home_when_next_is_not_a_page_path(
+    main_app, as_viewer, api_stub, next_value
+):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_TERMS_ACCEPT,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                "version": "v",
+                "next": next_value,
+                "confirm_abs": "yes",
+            },
+        )
+    assert (response.status_code, response.headers["location"]) == (303, PAGE_HOME)
+
+
+async def test_accepting_without_confirming_the_abs_statement_shows_the_prompt_again(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(accepted=False))
+    api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(200, _TERMS)
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_TERMS_ACCEPT, data={CSRF_FORM_FIELD: SESSION_CSRF, "version": "2027-01-01"}
+        )
+    assert response.status_code == 400
+    assert "Confirm the access and benefit-sharing statement to accept." in response.text
+    assert not [c for c in api_stub.calls if c["url"] == URL_TERMS_ACCEPTANCE]
+
+
+def test_profile_fill_takes_only_empty_fields_and_valid_cookie_values():
+    profile = {"ui_language": "en-US", "ui_color_scheme": "", "ui_density": ""}
+    cookie = Preferences(language=UiLanguage.ES_MX, density=UiDensity.COMPACT)
+    assert profile_fill(profile, cookie) == {"ui_density": "compact"}
+
+
+# ---------------------------------------------------------------------------
+# Signed-in Settings
+# ---------------------------------------------------------------------------
+
+
+async def test_signed_in_settings_show_the_profile_and_the_cli_toggle(main_app, as_viewer):
+    as_viewer(
+        stub_session(
+            profile={
+                "ui_language": "es-MX",
+                "ui_color_scheme": "dark",
+                "ui_density": "",
+                "ui_show_cli_commands": True,
+            }
+        )
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS)
+    body = response.text
+    assert '<html lang="es-MX" data-scheme="dark"' in body
+    assert f'name="{FIELD_SHOW_CLI_COMMANDS}" value="true" checked' in body
+    assert f'href="{PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS}"' in body
+
+
+async def test_anonymous_settings_offer_no_cli_toggle(main_app):
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS)
+    assert FIELD_SHOW_CLI_COMMANDS not in response.text
+
+
+async def test_signed_in_settings_save_to_the_profile_not_the_cookie(main_app, as_viewer, api_stub):
+    as_viewer(stub_session())
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_SETTINGS,
+            content=(
+                f"{CSRF_FORM_FIELD}={SESSION_CSRF}&{FIELD_LANGUAGE}=&{FIELD_COLOR_SCHEME}=dark"
+                f"&{FIELD_DENSITY}=&{FIELD_SHOW_CLI_COMMANDS}=false"
+                f"&{FIELD_SHOW_CLI_COMMANDS}=true"
+            ),
+            headers=_FORM,
+        )
+    assert (response.status_code, response.headers["location"]) == (303, "/settings?saved=true")
+    assert PREFERENCES_COOKIE_NAME not in _set_cookies(response)
+    assert api_stub.calls == [
+        {
+            "method": "PATCH",
+            "url": URL_USER_ME,
+            "token": SESSION_TOKEN,
+            "params": None,
+            "json": {
+                "ui_language": "",
+                "ui_color_scheme": "dark",
+                "ui_density": "",
+                "ui_show_cli_commands": True,
+            },
+        }
+    ]
+
+
+async def test_the_language_switch_writes_only_the_profile_language(main_app, as_viewer, api_stub):
+    as_viewer(stub_session())
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_LANGUAGE: "es-MX", FIELD_RETURN_TO: "/"},
+        )
+    assert (response.status_code, response.headers["location"]) == (303, "/")
+    assert [c["json"] for c in api_stub.calls] == [{"ui_language": "es-MX"}]
+
+
+async def test_a_failed_profile_save_shows_the_servers_reason(main_app, as_viewer, api_stub):
+    as_viewer(stub_session())
+    api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(422, {"detail": "bad value"})
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_SETTINGS, data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_DENSITY: "compact"}
+        )
+    assert response.status_code == 422
+    assert '<span lang="en">bad value</span>' in response.text
+
+
+async def test_before_acceptance_settings_save_to_the_cookie(main_app, as_viewer, api_stub):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.post(
+            PAGE_SETTINGS, data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_DENSITY: "compact"}
+        )
+    assert response.status_code == 303
+    assert "density:compact" in _set_cookies(response)[PREFERENCES_COOKIE_NAME]
+    assert api_stub.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Language order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("accepted", "profile_language", "cookie_language", "expected"),
+    [
+        (True, "es-MX", "en-US", "es-MX"),
+        (True, "", "es-MX", "es-MX"),
+        (True, "", "", "es-MX"),
+        (False, None, "", "es-MX"),
+        (False, None, "en-US", "en-US"),
+    ],
+)
+async def test_the_page_language_is_profile_then_cookie_then_browser(
+    main_app, as_viewer, accepted, profile_language, cookie_language, expected
+):
+    profile = (
+        {
+            "ui_language": profile_language,
+            "ui_color_scheme": "",
+            "ui_density": "",
+            "ui_show_cli_commands": False,
+        }
+        if accepted
+        else None
+    )
+    as_viewer(stub_session(accepted=accepted, profile=profile))
+    async with client_for(main_app) as client:
+        if cookie_language:
+            client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:{cookie_language}")
+        response = await client.get(PAGE_SETTINGS, headers={"accept-language": "es"})
+    assert f'<html lang="{expected}"' in response.text

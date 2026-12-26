@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: qiita-control-plane VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 07:16-0700\n"
+"POT-Creation-Date: 2026-12-26 09:08-0700\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en_US\n"
@@ -20,8 +20,14 @@ msgstr ""
 msgid "%(qiita)s command-line tool"
 msgstr ""
 
-msgid "<strong>Status:</strong> alpha · open sign-up · CLI-only"
+msgid "<strong>Status:</strong> alpha · open sign-up"
 msgstr ""
+
+#, python-format
+msgid "A browser session ends after %(num)s minute without activity."
+msgid_plural "A browser session ends after %(num)s minutes without activity."
+msgstr[0] ""
+msgstr[1] ""
 
 msgid "API reference"
 msgstr ""
@@ -29,12 +35,43 @@ msgstr ""
 msgid "About"
 msgstr ""
 
+msgid "Accept"
+msgstr ""
+
+msgid "Accept the terms of use"
+msgstr ""
+
+msgid "Access and benefit-sharing statement"
+msgstr ""
+
 #, python-format
 msgid ""
-"Anyone can create an account. There is no web UI today; all interactions go through "
-"the %(cli)s. Install it and run %(login)s: on the sign-in page it opens, create an "
-"account and verify your email. If %(login)s does not finish, run it again once your "
-"email is verified. Then fill in your profile."
+"After %(num)s minute without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgid_plural ""
+"After %(num)s minutes without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid ""
+"Anyone can create an account: choose %(sign_in)s, create an account on the page it "
+"opens, and verify your email. Then fill in your profile."
+msgstr ""
+
+msgid "Are you still there?"
+msgstr ""
+
+msgid ""
+"Before you use qiita-miint, read and accept its terms of use, and confirm the access "
+"and benefit-sharing statement in them."
+msgstr ""
+
+msgid "Browser sessions"
+msgstr ""
+
+msgid "Cancel"
 msgstr ""
 
 msgid "Classic"
@@ -46,7 +83,16 @@ msgstr ""
 msgid "Comfortable"
 msgstr ""
 
+msgid "Command-line equivalents"
+msgstr ""
+
 msgid "Compact"
+msgstr ""
+
+msgid "Confirm the access and benefit-sharing statement to accept."
+msgstr ""
+
+msgid "Confirmation"
 msgstr ""
 
 msgid "Control plane"
@@ -67,6 +113,12 @@ msgstr ""
 msgid "Documentation"
 msgstr ""
 
+#, python-format
+msgid ""
+"For your security, a sign-in must finish within %(seconds)s seconds of starting. Sign"
+" in again to continue."
+msgstr ""
+
 msgid "Get started (CLI)"
 msgstr ""
 
@@ -81,6 +133,15 @@ msgstr ""
 
 msgid "How it works"
 msgstr ""
+
+msgid "I have read the terms of use and confirm the access and benefit-sharing statement."
+msgstr ""
+
+#, python-format
+msgid "It lasts at most %(num)s hour."
+msgid_plural "It lasts at most %(num)s hours."
+msgstr[0] ""
+msgstr[1] ""
 
 msgid "Language"
 msgstr ""
@@ -98,6 +159,9 @@ msgid "Match my device"
 msgstr ""
 
 msgid "Need help?"
+msgstr ""
+
+msgid "Notice for data users"
 msgstr ""
 
 msgid "Orchestrator"
@@ -118,6 +182,9 @@ msgstr ""
 msgid "Saved in this browser. Colors and density are separate choices."
 msgstr ""
 
+msgid "Saved in your profile. Colors and density are separate choices."
+msgstr ""
+
 msgid "Service status"
 msgstr ""
 
@@ -127,6 +194,21 @@ msgstr ""
 msgid "Settings saved."
 msgstr ""
 
+msgid "Show the matching qiita command on each page"
+msgstr ""
+
+msgid "Sign in"
+msgstr ""
+
+msgid "Sign in again"
+msgstr ""
+
+msgid "Sign out"
+msgstr ""
+
+msgid "Sign out of all browsers"
+msgstr ""
+
 msgid "Skip to main content"
 msgstr ""
 
@@ -134,6 +216,9 @@ msgid "Something went wrong"
 msgstr ""
 
 msgid "Source"
+msgstr ""
+
+msgid "Stay signed in"
 msgstr ""
 
 msgid "Studies"
@@ -165,6 +250,15 @@ msgid ""
 " %(contact)s."
 msgstr ""
 
+msgid "The sign-in could not be completed"
+msgstr ""
+
+msgid "The sign-in took too long"
+msgstr ""
+
+msgid "The terms of use are unavailable"
+msgstr ""
+
 msgid ""
 "There is no page at this address. Check the address, or start again from the home "
 "page."
@@ -175,6 +269,11 @@ msgid "These pages need JavaScript. The %(qiita)s command-line tool does everyth
 msgstr ""
 
 msgid "This address is not valid"
+msgstr ""
+
+msgid ""
+"This ends your qiita-miint session in every browser where you are signed in, this one"
+" included. Your command-line tokens keep working."
 msgstr ""
 
 msgid "This form cannot be accepted"
@@ -189,13 +288,38 @@ msgstr ""
 msgid "This page cannot be used this way"
 msgstr ""
 
+msgid ""
+"This sign-in did not start from this browser, or its details were changed on the way."
+" Sign in again from the start."
+msgstr ""
+
+#, python-format
+msgid "Version %(version)s"
+msgstr ""
+
 msgid "What can I run"
 msgstr ""
 
 msgid "Work tickets"
 msgstr ""
 
+#, python-format
+msgid "You are signed in. Before you can use qiita-miint, %(accept)s."
+msgstr ""
+
+#, python-format
+msgid ""
+"You can work in these web pages or with the %(cli)s, which does everything the pages "
+"do. To sign in from the command line, install it and run %(login)s."
+msgstr ""
+
+msgid "You were signed out because you were inactive."
+msgstr ""
+
 msgid "Your account sees your own studies, public studies, and studies others share with you."
+msgstr ""
+
+msgid "accept the terms of use"
 msgstr ""
 
 msgid "checking…"
@@ -208,6 +332,11 @@ msgid "not configured"
 msgstr ""
 
 msgid "ok"
+msgstr ""
+
+msgid ""
+"qiita-miint cannot show its terms of use right now, so it cannot record that you "
+"accept them."
 msgstr ""
 
 msgid "unknown"

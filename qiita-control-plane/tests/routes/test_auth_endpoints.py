@@ -29,10 +29,10 @@ from qiita_common.auth_constants import (
     TokenOrigin,
     TokenRevokeReason,
 )
+from qiita_common.page_paths import PAGE_TERMS_ACCEPT
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
-from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
 pytestmark = pytest.mark.db
 
@@ -107,6 +107,8 @@ async def auth_client(postgres_pool, jwks_harness):
         qiita_endpoint_url="https://test-qiita.example",
         auth_handoff_freshness_seconds=60,
         cli_login_code_ttl_seconds=30,
+        # The browser branch's refusals are pages, which name the contact address.
+        contact_email="qiita-help@example.org",
     )
 
     created: list[int] = []
@@ -977,13 +979,16 @@ async def test_auth_login_cli_mode_redirects_with_cookie(auth_client):
     assert resp.status_code == 302
 
 
-async def test_handoff_browser_flow_mints_pat_and_renders_html(
+async def test_handoff_browser_flow_sets_a_session_cookie_and_redirects(
     auth_client, postgres_pool, jwks_harness
 ):
-    """Browser flow: cookie set by /auth/login, JWT delivered by AuthRocket,
-    handoff verifies, mints PAT, returns HTML page with the PAT plaintext."""
+    """Browser flow: cookie set by /auth/login, JWT delivered by AuthRocket; the
+    handoff mints a browser session token, sets it in the session cookie, clears
+    the login cookie and redirects. A first sign-in has not accepted the terms, so
+    the redirect is to the prompt. No token is shown."""
     from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
     from qiita_control_plane.main import app
+    from qiita_control_plane.pages.names import SESSION_COOKIE_NAME
 
     saved_verifier = app.state.oidc_verifier
     app.state.oidc_verifier = _lr_verifier(jwks_harness)
@@ -998,23 +1003,6 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
-        assert resp.status_code == 200, resp.text
-        assert resp.headers["content-type"].startswith("text/html")
-        body = resp.text
-        assert "handoff-browser@example.com" in body
-        # The PAT is rendered inside <pre>...</pre>; just check the prefix
-        # appears somewhere in the response.
-        assert "qk_" in body
-        # The pages' CSP covers this page; it styles itself from a static file.
-        assert "content-security-policy" in resp.headers
-        assert_no_inline_style_or_script(body)
-        assert '<link rel="stylesheet" href="/static/pages/handoff.css?v=' in body
-        # Cookie is scrubbed on success (max-age=0 in the Set-Cookie response).
-        scrubbed = resp.headers.get("set-cookie", "")
-        assert f"{LOGIN_COOKIE_NAME}=" in scrubbed
-        assert "Max-Age=0" in scrubbed or "max-age=0" in scrubbed.lower()
-
-        # Track the freshly-created principal for cleanup.
         pidx = await postgres_pool.fetchval(
             "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
             jwks_harness.issuer,
@@ -1022,9 +1010,18 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
         )
         assert pidx is not None
         _track(auth_client, pidx)
+        assert resp.status_code == 303, resp.text
+        assert resp.headers["location"] == PAGE_TERMS_ACCEPT
+        assert "qk_" not in resp.text
+        set_cookies = resp.headers.get_list("set-cookie")
+        session = [c for c in set_cookies if c.startswith(f"{SESSION_COOKIE_NAME}=")]
+        assert len(session) == 1
+        assert any(
+            c.startswith(f"{LOGIN_COOKIE_NAME}=") and "max-age=0" in c.lower() for c in set_cookies
+        )
         assert await _origins_and_mint_details(postgres_pool, pidx) == (
-            [TokenOrigin.CLI],
-            [{"origin": TokenOrigin.CLI, "kind": "pat", "via": "browser_login"}],
+            [TokenOrigin.BROWSER],
+            [{"origin": TokenOrigin.BROWSER, "kind": "browser_session", "via": "browser_login"}],
         )
     finally:
         app.state.oidc_verifier = saved_verifier
@@ -1761,7 +1758,7 @@ async def test_handoff_accepts_the_nonce_from_its_own_login(
             subject,
         )
         _track(auth_client, pidx)
-        assert resp.status_code == (302 if cli else 200), resp.text
+        assert resp.status_code == (302 if cli else 303), resp.text
         n_tokens = await postgres_pool.fetchval(
             "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
         )
@@ -1798,6 +1795,11 @@ _REFUSAL_CASES = {
 # The refusals whose cookie can never pass, which the 401 clears. The two `n`
 # refusals keep the cookie.
 _REFUSALS_THAT_CLEAR_THE_COOKIE = {"stale", "forged", "future_dated"}
+
+# The refusals whose cookie's payload the server trusts (its signature verified and
+# its date is not in the future), so its branch is known: the CLI branch answers
+# the static 401 for them. The others get the browser's page on both branches.
+_REFUSALS_WITH_A_TRUSTED_PAYLOAD = {"stale", "mismatched_n", "missing_n"}
 
 
 def _cookie_attributes(set_cookie: str) -> set[str]:
@@ -1845,9 +1847,10 @@ async def test_handoff_refusal_clears_the_cookie_only_when_it_can_never_pass(
 async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
     auth_client, postgres_pool, jwks_harness, caplog, case, cli
 ):
-    """Each refusal is the same static 401 on both branches, decided before the
-    JWT is read (the JWT's user is not provisioned), and its log line names the
-    check that refused."""
+    """Each refusal is decided before the JWT is read (the JWT's user is not
+    provisioned), and its log line names the check that refused. The CLI branch
+    answers the static 401 where the cookie's payload is trusted; the browser
+    branch, and a cookie with no trusted payload, a page."""
     from qiita_control_plane.main import app
 
     cookie_kwargs, change, nonce, refusal = _REFUSAL_CASES[case]
@@ -1868,7 +1871,10 @@ async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
                 follow_redirects=False,
             )
         assert resp.status_code == 401
-        assert resp.json() == {"detail": "login session invalid or expired"}
+        if cli and case in _REFUSALS_WITH_A_TRUSTED_PAYLOAD:
+            assert resp.json() == {"detail": "login session invalid or expired"}
+        else:
+            assert resp.headers["content-type"].startswith("text/html")
         provisioned = await postgres_pool.fetchval(
             "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
             jwks_harness.issuer,

@@ -6,7 +6,7 @@ DB-required tests live in qiita-control-plane/tests/auth/test_api_token_db.py.
 import hashlib
 
 import pytest
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 
 def test_token_constants_match_spec():
@@ -76,7 +76,13 @@ def test_valid_scopes_is_frozen():
 def test_verified_token_dataclass_is_frozen():
     from qiita_control_plane.auth.token import VerifiedToken
 
-    vt = VerifiedToken(principal_idx=42, token_idx=7, scopes=frozenset({"a"}))
+    vt = VerifiedToken(
+        principal_idx=42,
+        token_idx=7,
+        scopes=frozenset({"a"}),
+        origin=TokenOrigin.CLI,
+        csrf_value=None,
+    )
     with pytest.raises((AttributeError, Exception)):
         vt.principal_idx = 99  # type: ignore[misc]
 

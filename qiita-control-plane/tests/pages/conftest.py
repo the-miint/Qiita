@@ -12,10 +12,14 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import API_PREFIX
+from qiita_common.models import TermsAcceptanceState
 
 from qiita_control_plane.config import Settings
+from qiita_control_plane.pages.access import PageAccess
+from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.install import install_pages
 from qiita_control_plane.pages.routing import page_router
+from qiita_control_plane.pages.session import BrowserSession, PageViewer
 
 CONTACT_EMAIL = "qiita-help@example.org"
 # `__Host-` cookies are `Secure`; httpx sends them back only over https.
@@ -63,7 +67,7 @@ class PageApp:
     def __init__(self) -> None:
         self.app = FastAPI()
         self.app.state.settings = page_settings()
-        self.pages = page_router()
+        self.pages = page_router(PageAccess.PUBLIC)
         self.api = APIRouter(prefix=API_PREFIX)
 
     def build(self) -> FastAPI:
@@ -76,3 +80,76 @@ class PageApp:
 @pytest.fixture
 def page_app() -> PageApp:
     return PageApp()
+
+
+SESSION_TOKEN = "qk_" + "s" * 43
+SESSION_CSRF = "c" * 43
+
+
+def stub_session(
+    *,
+    accepted: bool = True,
+    profile: dict[str, object] | None = None,
+    terms: TermsAcceptanceState | None = None,
+) -> PageViewer:
+    """A viewer with a browser session, for page tests without a database."""
+    state = terms or (
+        TermsAcceptanceState.ACCEPTED if accepted else TermsAcceptanceState.NOT_ACCEPTED
+    )
+    session = BrowserSession(
+        token=SESSION_TOKEN,
+        token_idx=1,
+        principal_idx=2,
+        csrf_value=SESSION_CSRF,
+        terms=state,
+    )
+    if state is TermsAcceptanceState.ACCEPTED and profile is None:
+        profile = {
+            "ui_language": "",
+            "ui_color_scheme": "",
+            "ui_density": "",
+            "ui_show_cli_commands": False,
+        }
+    return PageViewer(
+        session=session, profile=profile if state is TermsAcceptanceState.ACCEPTED else None
+    )
+
+
+@pytest.fixture
+def as_viewer(monkeypatch):
+    """Make every request's viewer the one given, in place of reading the session
+    cookie from the database."""
+    from qiita_control_plane.pages import session as session_module
+
+    def use(viewer: PageViewer) -> None:
+        async def read(_request):
+            return viewer
+
+        monkeypatch.setattr(session_module, "_read_viewer", read)
+
+    return use
+
+
+class ApiStub:
+    """Records the pages' in-process API calls and answers each from `answers`,
+    keyed by (method, url); an unlisted call answers 200 with an empty object."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.answers: dict[tuple[str, str], ApiAnswer] = {}
+
+    async def __call__(self, request, method, url, *, token=None, params=None, json=None):
+        self.calls.append(
+            {"method": method, "url": url, "token": token, "params": params, "json": json}
+        )
+        return self.answers.get((method, url), ApiAnswer(status_code=200, body={}))
+
+
+@pytest.fixture
+def api_stub(monkeypatch) -> ApiStub:
+    from qiita_control_plane.pages import session, settings, sign_out, terms
+
+    stub = ApiStub()
+    for module in (session, settings, sign_out, terms):
+        monkeypatch.setattr(module, "call_api", stub)
+    return stub

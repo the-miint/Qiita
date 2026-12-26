@@ -40,8 +40,9 @@ In AuthRocket admin → your realm → **Settings**:
 - **JWT signing**: RS256. (Qiita rejects HS256 / `none` at the algorithm
   allowlist.)
 - **JWT TTL**: ≥ 5 minutes. Short TTLs are fine — the JWT is consumed
-  exactly once at `/auth/handoff`. Qiita then issues its own PAT for
-  long-lived auth, so there's no benefit to a long-lived AuthRocket JWT.
+  exactly once at `/auth/handoff`. Qiita then issues its own token (a PAT
+  for the CLI, a browser session for the web pages) for longer-lived auth,
+  so there's no benefit to a long-lived AuthRocket JWT.
 - **JWKS endpoint** must be public on `https://<realm>.loginrocket.com/connect/jwks`.
   Qiita's `PyJWKClient` fetches from this URL and caches in-memory; new
   keys auto-rotate when AuthRocket rotates.

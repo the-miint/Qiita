@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from qiita_common.api_paths import PATH_TERMS_ACCEPTANCE, PATH_TERMS_PREFIX, PATH_TERMS_ROOT
 from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND, AuthEventType
 from qiita_common.models import TermsAcceptanceRequest, TermsAcceptanceResponse, TermsResponse
+from qiita_common.page_paths import PAGE_TERMS
 
 from ..auth.audit import record_event
 from ..auth.guards import require_human
@@ -24,7 +25,6 @@ from ..auth.terms_gate import terms_unavailable_detail
 from ..config import Settings
 from ..deps import TxConnFactory, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses
-from ..root_paths import TERMS_PAGE_PATH
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
 router = APIRouter(prefix=PATH_TERMS_PREFIX, tags=["terms"])
@@ -48,7 +48,7 @@ async def get_terms(request: Request, settings: Settings = Depends(get_settings)
         raise HTTPException(status_code=503, detail="QIITA_ENDPOINT_URL not configured")
     return TermsResponse(
         version=terms.version,
-        terms_url=f"{settings.qiita_endpoint_url.rstrip('/')}{TERMS_PAGE_PATH}",
+        terms_url=f"{settings.qiita_endpoint_url.rstrip('/')}{PAGE_TERMS}",
         terms=terms.body,
         abs_statement=terms.abs_statement,
         data_user_notice=terms.data_user_notice,

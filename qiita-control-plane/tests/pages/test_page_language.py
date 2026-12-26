@@ -116,7 +116,9 @@ def test_the_en_us_catalog_lists_no_string_the_pages_do_not_use():
 def test_the_en_us_catalog_carries_no_translation():
     """en-US is the source language: its entries render their message ids."""
     translated = [
-        m.id for m in read_catalog(catalog_path(languages.LOCALE_DIR, EN)) if m.id and m.string
+        m.id
+        for m in read_catalog(catalog_path(languages.LOCALE_DIR, EN))
+        if m.id and (any(m.string) if isinstance(m.string, tuple) else m.string)
     ]
     assert not translated
 
