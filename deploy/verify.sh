@@ -31,7 +31,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=deploy/_common.sh
-source "$HERE/_common.sh"  # require_root, CP_ENV/CO_ENV, QIITA_API_USER/QIITA_ORCH_USER, pass/fail/skip
+source "$HERE/_common.sh"  # require_root, CP_ENV/CO_ENV, QIITA_API_USER/QIITA_ORCH_USER, QIITA_CP_LOCAL_URL, pass/fail/skip
 
 require_root "deploy/verify.sh must be run as root (sudo) — it sudo's per service account and reads the 0440 env files."
 
@@ -54,10 +54,10 @@ else
     # Fallback: the localhost component checks `make verify-health` does. Used
     # when QIITA_HOSTNAME is unset or TLS isn't up yet (first deploy).
     [ -n "${QIITA_HOSTNAME:-}" ] && note=" (https aggregate unreachable — localhost fallback)" || note=" (QIITA_HOSTNAME unset — localhost fallback)"
-    if curl -fsS -m 10 http://localhost:8080/health >/dev/null 2>&1; then
-        pass "health/control-plane" "localhost:8080/health → 200${note}"
+    if curl -fsS -m 10 "${QIITA_CP_LOCAL_URL}/health" >/dev/null 2>&1; then
+        pass "health/control-plane" "${QIITA_CP_LOCAL_URL}/health → 200${note}"
     else
-        fail "health/control-plane" "localhost:8080/health unreachable${note}"
+        fail "health/control-plane" "${QIITA_CP_LOCAL_URL}/health unreachable${note}"
     fi
     if curl -fsS -m 10 http://localhost:8081/health >/dev/null 2>&1; then
         pass "health/compute-orchestrator" "localhost:8081/health → 200"
@@ -362,8 +362,8 @@ fi
 # version (qiita_verify_terms_row in _common.sh judges the answer).
 if [ -n "${SKIP_TERMS:-}" ]; then
     skip "terms" "SKIP_TERMS=1"
-elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' http://localhost:8080/api/v1/terms 2>&1); then
-    fail "terms" "localhost:8080/api/v1/terms unreachable: ${resp%$'\n'*}"
+elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}/api/v1/terms" 2>&1); then
+    fail "terms" "${QIITA_CP_LOCAL_URL}/api/v1/terms unreachable: ${resp%$'\n'*}"
 else
     qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "$resp"
 fi
