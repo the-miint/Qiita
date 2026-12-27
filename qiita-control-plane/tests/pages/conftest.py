@@ -7,13 +7,14 @@ tests that need a route of their own (an in-process API call, a validated path
 parameter) without adding it to the real app.
 """
 
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_WORK_TICKET_SUMMARY
+from qiita_common.api_paths import URL_AUTH_LOGIN, URL_WORK_TICKET_SUMMARY
 from qiita_common.auth_constants import API_PREFIX
 from qiita_common.models import TermsAcceptanceState, WorkTicketState
 
@@ -21,6 +22,7 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.pages.access import PageAccess
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.install import install_pages
+from qiita_control_plane.pages.names import FIELD_RETURN_TO
 from qiita_control_plane.pages.reference_name import build_reference_lookup_semaphore
 from qiita_control_plane.pages.routing import page_router
 from qiita_control_plane.pages.session import MERGE_STAMP_FIELD, BrowserSession, PageViewer
@@ -39,6 +41,20 @@ def page_settings(**overrides: object) -> Settings:
     }
     fields.update(overrides)
     return Settings(**fields)  # type: ignore[arg-type]
+
+
+def return_fields(html: str) -> set[str]:
+    """The values of the page's `return_to` fields (the header's language switch and
+    the idle warning's form)."""
+    return set(re.findall(rf'name="{FIELD_RETURN_TO}" value="([^"]*)"', html))
+
+
+def sign_in_next(html: str) -> str:
+    """The return path of the error page's sign-in link."""
+    login = re.escape(URL_AUTH_LOGIN)
+    found = re.search(rf'<a class="btn btn-primary" href="{login}\?next=([^"]+)">Sign in</a>', html)
+    assert found is not None
+    return found.group(1)
 
 
 # The repo's one copy of the About page's references; page tests read it in place of

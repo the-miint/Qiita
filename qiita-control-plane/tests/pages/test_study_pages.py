@@ -20,6 +20,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import STUDY_LIST_MAX_LIMIT, StudyAccessVia, StudyRecordView, Tier
 from qiita_common.page_paths import (
+    PAGE_HOME,
     PAGE_STUDY,
     PAGE_STUDY_ACCESS,
     PAGE_STUDY_LIST,
@@ -29,7 +30,7 @@ from qiita_common.page_paths import (
 from qiita_control_plane.auth import study_access_policy as policy
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.locations import terms_prompt_location
-from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD
 from qiita_control_plane.pages.study import (
     FIELD_ACTION,
     FIELD_ANSWER,
@@ -47,7 +48,14 @@ from qiita_control_plane.pages.study_view import (
 from qiita_control_plane.pages.ticket_view import LIST_LIMIT
 from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
-from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
+from .conftest import (
+    SESSION_CSRF,
+    SESSION_TOKEN,
+    client_for,
+    return_fields,
+    sign_in_next,
+    stub_session,
+)
 from .ticket_fixtures import ticket_body
 
 _FORM = {"content-type": "application/x-www-form-urlencoded"}
@@ -568,12 +576,6 @@ def _post(client, path: str, fields: dict[str, str]):
     return client.post(path, data={CSRF_FORM_FIELD: SESSION_CSRF, **fields}, headers=_FORM)
 
 
-def _return_fields(html: str) -> set[str]:
-    """The values of the page's `return_to` fields (the header's language switch and
-    the idle warning's form)."""
-    return set(re.findall(rf'name="{FIELD_RETURN_TO}" value="([^"]*)"', html))
-
-
 @pytest.mark.parametrize(
     ("post_path", "fields"),
     [
@@ -590,7 +592,7 @@ async def test_a_401_after_a_study_post_returns_to_the_study_page(
 ):
     """The page answering a study post whose record read answers 401 links to
     sign-in, and its header forms return, to the study's page, which a GET reaches;
-    the post's own path does not answer a GET with that page."""
+    the post's own path answers a GET with 405."""
     _signed_in(as_viewer)
     _stub_study(api_stub, full_record())
     record_url = URL_STUDY_BY_HANDLE.format(handle=_HANDLE)
@@ -598,17 +600,30 @@ async def test_a_401_after_a_study_post_returns_to_the_study_page(
     async with client_for(main_app) as client:
         response = await _post(client, post_path.format(handle=_HANDLE), fields)
         assert response.status_code == 401
-        login = re.escape(URL_AUTH_LOGIN)
-        found = re.search(
-            rf'<a class="btn btn-primary" href="{login}\?next=([^"]+)">Sign in</a>', response.text
-        )
-        assert found is not None
-        back = found.group(1)
+        back = sign_in_next(response.text)
         assert back == PAGE_STUDY.format(handle=_HANDLE)
-        assert _return_fields(response.text) == {back}
+        assert return_fields(response.text) == {back}
         api_stub.answers[("GET", record_url)] = _ok(full_record())
         again = await client.get(back, follow_redirects=False)
+        direct = await client.get(post_path.format(handle=_HANDLE), follow_redirects=False)
     assert again.status_code == 200
+    assert direct.status_code == 405
+
+
+async def test_a_study_post_whose_handle_is_a_dot_segment_returns_home(
+    main_app, as_viewer, api_stub
+):
+    """A handle that decodes to `..` makes the study's page `/study/..`, which
+    `safe_return_path` refuses, so the header forms return to the home page."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle="%2e%2e"),
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "new@example.org", FIELD_TIER: "member"},
+        )
+    assert return_fields(response.text) == {PAGE_HOME}
 
 
 async def test_a_refused_grant_page_returns_its_header_forms_to_the_study(
@@ -628,7 +643,7 @@ async def test_a_refused_grant_page_returns_its_header_forms_to_the_study(
             {FIELD_ACTION: "grant", FIELD_EMAIL: "new@example.org", FIELD_TIER: "member"},
         )
     assert response.status_code == 409
-    assert _return_fields(response.text) == {PAGE_STUDY.format(handle=_HANDLE)}
+    assert return_fields(response.text) == {PAGE_STUDY.format(handle=_HANDLE)}
 
 
 async def test_a_grant_sends_the_email_and_tier_and_comes_back_to_the_study(

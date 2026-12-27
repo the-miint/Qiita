@@ -3,6 +3,7 @@ is stubbed (`as_viewer`) and the pages' in-process API calls are recorded
 (`api_stub`). The DB-tier tests in `tests/routes/test_browser_session.py` drive
 the same paths with real tokens."""
 
+import inspect
 import logging
 import re
 import time
@@ -29,12 +30,18 @@ from qiita_common.page_paths import (
     PAGE_LOGOUT,
     PAGE_REFERENCE,
     PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
     PAGE_STUDY,
+    PAGE_STUDY_ACCESS,
     PAGE_STUDY_LIST,
+    PAGE_STUDY_TRADITIONAL_KNOWLEDGE,
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
+    PAGE_TICKET,
+    PAGE_TICKET_DISMISS,
+    PAGE_TICKET_RERUN,
 )
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
@@ -85,7 +92,7 @@ from qiita_control_plane.pages.sign_in import SignInProblem, render_sign_in_prob
 from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
 from qiita_control_plane.testing.html_checks import shown_settings
 
-from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
+from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, return_fields, stub_session
 
 _FORM = {"content-type": "application/x-www-form-urlencoded"}
 
@@ -264,6 +271,49 @@ def test_only_the_listed_pages_serve_viewers_without_an_accepted_session(main_ap
         ("GET", PAGE_TERMS_ACCEPT): PageAccess.SESSION,
         ("POST", PAGE_TERMS_ACCEPT): PageAccess.SESSION,
     }
+
+
+# Each page route answering a method other than GET, with the page its form is sent
+# from: the route calls `rendering.set_form_page` with that page, so the pages it
+# renders return there (`rendering.page_return_path`).
+_FORM_PAGE_OF_POST = {
+    ("POST", PAGE_TICKET_RERUN): PAGE_TICKET,
+    ("POST", PAGE_TICKET_DISMISS): PAGE_TICKET,
+    ("POST", PAGE_STUDY_ACCESS): PAGE_STUDY,
+    ("POST", PAGE_STUDY_TRADITIONAL_KNOWLEDGE): PAGE_STUDY,
+    ("POST", PAGE_SETTINGS): PAGE_SETTINGS,
+    ("POST", PAGE_SETTINGS_PROFILE): PAGE_SETTINGS,
+    ("POST", PAGE_TERMS_ACCEPT): PAGE_TERMS_ACCEPT,
+}
+# Page routes answering a method other than GET that render no page of their own:
+# they answer a redirect, and on an error the page route's 500 page, whose forms go
+# to the home page.
+_REDIRECT_ONLY_POSTS = {
+    ("POST", PAGE_LOGOUT),
+    ("POST", PAGE_STAY_SIGNED_IN),
+    ("POST", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
+}
+
+
+def test_every_page_route_answering_a_post_names_its_form_page_or_renders_none(main_app):
+    """A page rendered in answer to a POST returns to the page `set_form_page` named,
+    else to the home page. A new non-GET page route goes in one of the two sets
+    above, so that choice is made for it."""
+    assert not _FORM_PAGE_OF_POST.keys() & _REDIRECT_ONLY_POSTS
+    routes = {
+        (method, route.path): route
+        for route in _page_routes(main_app)
+        for method in route.methods - {"GET", "HEAD"}
+    }
+    assert routes.keys() == _FORM_PAGE_OF_POST.keys() | _REDIRECT_ONLY_POSTS
+    gets = {route.path for route in _page_routes(main_app) if "GET" in route.methods}
+    for key, form_page in _FORM_PAGE_OF_POST.items():
+        assert form_page in gets, key
+        source = inspect.getsource(inspect.unwrap(routes[key].endpoint))
+        assert "set_form_page(request, " in source, key
+    for key in _REDIRECT_ONLY_POSTS:
+        source = inspect.getsource(inspect.unwrap(routes[key].endpoint))
+        assert "set_form_page(" not in source, key
 
 
 async def test_a_signed_in_page_sends_a_visitor_without_a_session_to_sign_in(main_app):
@@ -772,8 +822,7 @@ async def test_accepting_without_confirming_the_abs_statement_shows_the_prompt_a
     assert response.status_code == 400
     assert "Confirm the access and benefit-sharing statement to accept." in response.text
     # The header's forms return to the prompt, still carrying the page to go on to.
-    returns = set(re.findall(r'name="return_to" value="([^"]*)"', response.text))
-    assert returns == {terms_prompt_location("/study/QS1")}
+    assert return_fields(response.text) == {terms_prompt_location("/study/QS1")}
     assert not [c for c in api_stub.calls if c["url"] == URL_TERMS_ACCEPTANCE]
 
 

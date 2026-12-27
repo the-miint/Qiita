@@ -41,7 +41,14 @@ from qiita_control_plane.pages.session import MERGE_STAMP_FIELD
 from qiita_control_plane.pages.ticket_view import LIST_LIMIT, SLOW_REFRESH_INTERVAL
 from qiita_control_plane.reference_handle_walk import LOOKUP_FAILED_LABEL
 
-from .conftest import CONTACT_EMAIL, SESSION_CSRF, client_for, stub_session
+from .conftest import (
+    CONTACT_EMAIL,
+    SESSION_CSRF,
+    client_for,
+    return_fields,
+    sign_in_next,
+    stub_session,
+)
 from .ticket_fixtures import (
     ACTION,
     action_list,
@@ -1169,21 +1176,7 @@ async def test_a_rerun_post_without_the_csrf_value_is_refused(main_app, as_viewe
     assert not [c for c in api_stub.calls if c["method"] == "POST"]
     # Refused before the route runs, so no page names the form's page: the header's
     # forms go on to the home page, not to the path the post was sent to.
-    assert _return_fields(response.text) == {PAGE_HOME}
-
-
-def _return_fields(html: str) -> set[str]:
-    """The values of the page's `return_to` fields (the header's language switch and
-    the idle warning's form)."""
-    return set(re.findall(rf'name="{FIELD_RETURN_TO}" value="([^"]*)"', html))
-
-
-def _sign_in_next(html: str) -> str:
-    """The return path of the error page's sign-in link."""
-    login = re.escape(URL_AUTH_LOGIN)
-    found = re.search(rf'<a class="btn btn-primary" href="{login}\?next=([^"]+)">Sign in</a>', html)
-    assert found is not None
-    return found.group(1)
+    assert return_fields(response.text) == {PAGE_HOME}
 
 
 @pytest.mark.parametrize("post_path", [PAGE_TICKET_RERUN, PAGE_TICKET_DISMISS])
@@ -1192,7 +1185,8 @@ async def test_a_401_after_a_ticket_post_returns_to_the_ticket_page(
 ):
     """The page answering a refused rerun or dismiss whose ticket read answers 401
     links to sign-in, and its header forms return, to the ticket page, which a GET
-    reaches; the post's own path does not answer a GET with that page."""
+    reaches. The post's own path does not answer a GET with that page: dismiss's
+    answers 405, rerun's answers the rerun confirmation page."""
     _signed_in(as_viewer)
     ticket_url = URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX)
     api_stub.answers[("GET", ticket_url)] = ApiAnswer(status_code=401, body={"detail": "x"})
@@ -1202,12 +1196,19 @@ async def test_a_401_after_a_ticket_post_returns_to_the_ticket_page(
         )
     response = await _post(main_app, post_path.format(n=_IDX))
     assert response.status_code == 401
-    back = _sign_in_next(response.text)
+    back = sign_in_next(response.text)
     assert back == PAGE_TICKET.format(n=_IDX)
-    assert _return_fields(response.text) == {back}
+    assert return_fields(response.text) == {back}
     _stub_ticket(api_stub, ticket_body(_IDX))
     again = await _get(main_app, back, follow_redirects=False)
     assert again.status_code == 200
+    post_url = post_path.format(n=_IDX)
+    direct = await _get(main_app, post_url, follow_redirects=False)
+    if post_path == PAGE_TICKET_DISMISS:
+        assert direct.status_code == 405
+    else:
+        assert direct.status_code == 200
+        assert f"<h1>Rerun ticket {_IDX}</h1>" in direct.text
 
 
 async def test_a_refused_dismiss_page_returns_its_header_forms_to_the_ticket(
@@ -1222,4 +1223,4 @@ async def test_a_refused_dismiss_page_returns_its_header_forms_to_the_ticket(
     )
     response = await _post(main_app, PAGE_TICKET_DISMISS.format(n=_IDX))
     assert response.status_code == 409
-    assert _return_fields(response.text) == {PAGE_TICKET.format(n=_IDX)}
+    assert return_fields(response.text) == {PAGE_TICKET.format(n=_IDX)}

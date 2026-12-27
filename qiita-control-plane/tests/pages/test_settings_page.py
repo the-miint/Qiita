@@ -17,7 +17,7 @@ from qiita_control_plane.pages.preferences import (
     preferences_cookie_value,
 )
 
-from .conftest import client_for
+from .conftest import client_for, return_fields
 
 _FORM = {"content-type": "application/x-www-form-urlencoded"}
 
@@ -133,7 +133,7 @@ async def test_post_without_the_matching_value_is_refused_and_shows_the_form_aga
     assert "set-cookie" not in response.headers
     # The header's sign-in link and language switch return to Settings.
     assert f'<a class="btn" href="{sign_in_location(PAGE_SETTINGS)}">Sign in</a>' in response.text
-    assert set(re.findall(r'name="return_to" value="([^"]*)"', response.text)) == {PAGE_SETTINGS}
+    assert return_fields(response.text) == {PAGE_SETTINGS}
 
 
 async def test_two_pages_loaded_before_the_cookie_existed_recover_with_one_more_submit(main_app):

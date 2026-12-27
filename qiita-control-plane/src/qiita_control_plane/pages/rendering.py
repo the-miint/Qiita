@@ -242,8 +242,7 @@ def page_return_path(request: Request) -> str | None:
     copied into the page."""
     if request.method in ("GET", "HEAD"):
         return safe_return_path(request_page_path(request))
-    form_page = getattr(request.state, _STATE_FORM_PAGE, None)
-    return safe_return_path(form_page) if isinstance(form_page, str) else None
+    return safe_return_path(getattr(request.state, _STATE_FORM_PAGE, None))
 
 
 def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, object]:

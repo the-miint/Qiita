@@ -22,7 +22,7 @@ from qiita_control_plane.pages.settings import (
     profile_update,
 )
 
-from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
+from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, return_fields, stub_session
 
 _FORM = {"content-type": "application/x-www-form-urlencoded"}
 
@@ -191,7 +191,7 @@ async def test_a_refused_save_shows_the_reason_and_keeps_what_was_typed(
     assert 'name="shown_orcid" value="0000-0002-1825-0097"' in response.text
     # The header's forms return to Settings, which a GET reaches; the profile path
     # answers only a post.
-    assert set(re.findall(r'name="return_to" value="([^"]*)"', response.text)) == {PAGE_SETTINGS}
+    assert return_fields(response.text) == {PAGE_SETTINGS}
 
 
 async def test_nothing_is_saved_while_the_profile_could_not_be_read(main_app, as_viewer, api_stub):

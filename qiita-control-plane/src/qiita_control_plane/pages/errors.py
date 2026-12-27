@@ -125,9 +125,9 @@ async def render_api_error_page(
     """The page for an in-process API read the page cannot be shown without: the
     API's status (502 for a success whose body the page cannot read), a heading for
     it, and the server's reason when it gave one. On a 401 it links to sign-in,
-    returning to the page `rendering.page_return_path` names (the header's link,
-    `rendering._session_context`): the header shows the session that the page route
-    read, which may have ended since, so the header shows no sign-in link.
+    returning to the page `rendering.page_return_path` names. The header shows the
+    session that the page route read, which may have ended since, so the header
+    shows no sign-in link.
     `refusal` is as in `render_error_page`. Called inside a page route, so the
     page language is set."""
     status_code = failed_read_status(answer)
