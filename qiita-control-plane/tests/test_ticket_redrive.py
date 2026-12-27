@@ -1,7 +1,5 @@
-"""`ticket_redrive.redrive_keeps_completed_steps`. What `drop_dead_step_rows` does
-with it on a real ticket is covered by the `/run` tests: a download ticket's
-completed ingest is deleted (`routes/test_sequenced_sample.py`), another action's
-completed rows are kept (`routes/test_work_ticket.py`)."""
+"""`ticket_redrive.redrive_keeps_completed_steps`: which actions' redrives keep their
+completed steps."""
 
 import pytest
 from qiita_common.actions import (
