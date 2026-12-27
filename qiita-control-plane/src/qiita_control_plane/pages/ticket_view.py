@@ -15,10 +15,8 @@ from enum import StrEnum
 from typing import Any, assert_never
 
 from markupsafe import Markup
-from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.backend_failure import FailureKind
 from qiita_common.models import FailureType, WorkTicketState
-from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.work_ticket import (
     RUN_APPLICABLE_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
@@ -27,8 +25,9 @@ from qiita_common.models.work_ticket import (
     WorkTicket,
 )
 
-from ..reference_handle_walk import LOOKUP_FAILED_LABEL, names_a_reference
+from ..reference_handle_walk import LOOKUP_FAILED_LABEL, handle_label, names_a_reference
 from ..ticket_dismissal import is_dismissable
+from ..ticket_redrive import redrive_keeps_completed_steps
 from .api_client import ApiAnswer
 from .i18n import page_text
 
@@ -282,16 +281,10 @@ def rerun_block_text(block: RerunBlock) -> Markup:
     assert_never(block)
 
 
-def _rerun_keeps_completed_steps(action_id: str) -> bool:
-    """Whether a rerun keeps the steps that completed. `/run` keeps their progress
-    rows (`ticket_redrive.drop_dead_step_rows`), so the runner skips them, except
-    for a download-ena-study ticket, whose completed rows it deletes
-    (`routes/work_ticket.py`, `run_work_ticket`)."""
-    return action_id != DOWNLOAD_ENA_STUDY_ACTION_ID
-
-
 def rerun_confirmation_text(ticket: WorkTicket) -> list[Markup]:
-    """What a rerun does to `ticket`, said before it runs."""
+    """What a rerun does to `ticket`, said before it runs. Whether the steps that
+    completed run again is `ticket_redrive.redrive_keeps_completed_steps`, which
+    `/run` follows."""
     state = ticket.state
     match state:
         case WorkTicketState.FAILED:
@@ -300,7 +293,7 @@ def rerun_confirmation_text(ticket: WorkTicket) -> list[Markup]:
                     "Rerunning starts this ticket again. Steps that already completed are"
                     " not run again."
                 )
-                if _rerun_keeps_completed_steps(ticket.action_id)
+                if redrive_keeps_completed_steps(ticket.action_id)
                 else page_text(
                     "Rerunning starts this ticket again. Every step runs again, including"
                     " the steps that already completed."
@@ -323,9 +316,9 @@ def rerun_confirmation_text(ticket: WorkTicket) -> list[Markup]:
             # hold it until the data plane is ready and a dispatch slot is free.
             return [
                 page_text(
-                    "This ticket is waiting to start. Rerunning it hands it to the server"
-                    " without waiting for its turn among the tickets submitted with it. It"
-                    " may still wait until the server has room to run it."
+                    "This ticket is waiting to start. Rerunning it lets it start without"
+                    " waiting for its turn among the tickets submitted with it. It may still"
+                    " wait until the server has room to run it."
                 ),
             ]
         case (
@@ -400,9 +393,7 @@ def _reference_part(key: str, handle: Any) -> TargetPart:
         return TargetPart(key=key, value=missing_reference_label(), label=True)
     if handle == LOOKUP_FAILED_LABEL:
         return TargetPart(key=key, value=lookup_failed_label(), label=True)
-    return TargetPart(
-        key=key, value=ReferenceHandle(name=handle["name"], version=handle["version"]).label()
-    )
+    return TargetPart(key=key, value=handle_label(handle))
 
 
 def target_parts(scope_target: dict[str, Any]) -> tuple[str, list[TargetPart]]:

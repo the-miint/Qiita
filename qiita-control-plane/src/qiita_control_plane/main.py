@@ -42,6 +42,7 @@ from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
 from .notify import build_transport, load_email_templates, run_sweeper
 from .pages.install import install_pages
+from .pages.reference_name import build_reference_lookup_semaphore
 from .root_paths import (
     DOCS_OAUTH2_REDIRECT_PATH,
     DOCS_PATH,
@@ -154,6 +155,8 @@ async def lifespan(app: FastAPI):
     # above; register_ena_study is idempotent so this is always safe.
     app.state.running_ena_import_batches = set()
     app.state.ena_import_study_semaphore = build_ena_import_study_semaphore()
+    # The pages' process-wide bound on reference lookups (`pages.reference_name`).
+    app.state.reference_lookup_semaphore = build_reference_lookup_semaphore()
     await reconcile_inflight_batches(app)
 
     # Email-notification wiring. Build the transport (SMTP relay

@@ -31,6 +31,7 @@ from qiita_control_plane.dispatch import (
 )
 from qiita_control_plane.ena_import.batch import _STUDY_CONCURRENCY
 from qiita_control_plane.fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT, shard_cohort
+from qiita_control_plane.pages.reference_name import REFERENCE_LOOKUP_CONCURRENCY
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 
@@ -99,14 +100,14 @@ def test_schedule_dispatch_reads_the_semaphore_before_creating_a_task():
 @pytest.mark.parametrize("cap", DISPATCH_MAX_INFLIGHT_CHOICES)
 def test_every_allowed_cap_stays_well_below_the_pool_it_sizes(cap):
     """Well below means at most half of the pool main.py builds for that boot cap.
-    Dispatch and the ENA study gate also draw on that one pool with no joint
-    accounting anywhere else, so their sum is pinned here too. Spelled out rather
-    than through `dispatch_cap_fits_pool`, so a change to that predicate cannot
-    loosen the check it is checked by."""
+    Dispatch, the ENA study gate and the pages' reference lookups also draw on that
+    one pool with no joint accounting anywhere else, so their sum is pinned here too.
+    Spelled out rather than through `dispatch_cap_fits_pool`, so a change to that
+    predicate cannot loosen the check it is checked by."""
     pool_max_size = production_pool_max_size(cap)
     assert pool_max_size >= PRODUCTION_POOL_FLOOR
     assert cap * 2 <= pool_max_size
-    assert cap + _STUDY_CONCURRENCY <= pool_max_size
+    assert cap + _STUDY_CONCURRENCY + REFERENCE_LOOKUP_CONCURRENCY <= pool_max_size
     assert dispatch_cap_fits_pool(cap, pool_max_size)
 
 
@@ -119,6 +120,14 @@ def test_pool_sizes_for_the_allowed_caps():
         16: 32,
         24: 48,
     }
+
+
+def test_dispatch_cap_fits_pool_leaves_room_for_both_other_bounds():
+    """A cap of 1 is under half of any pool here, so only the room for the ENA study
+    gate and the pages' reference lookups decides."""
+    room = 1 + _STUDY_CONCURRENCY + REFERENCE_LOOKUP_CONCURRENCY
+    assert dispatch_cap_fits_pool(1, room)
+    assert not dispatch_cap_fits_pool(1, room - 1)
 
 
 def test_dispatch_cap_fits_pool_rejects_a_cap_over_half_the_pool():

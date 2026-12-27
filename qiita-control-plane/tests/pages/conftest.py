@@ -1,7 +1,8 @@
 """Fixtures for the page tests: pure unit, no database.
 
 `main.app` is a module-level singleton, so `main_app` saves and restores the
-Settings it stashes. `page_app` builds a fresh app with the pages installed, for
+Settings and the reference-lookup bound it stashes (the lifespan, which builds the
+bound, does not run here). `page_app` builds a fresh app with the pages installed, for
 tests that need a route of their own (an in-process API call, a validated path
 parameter) without adding it to the real app.
 """
@@ -19,6 +20,7 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.pages.access import PageAccess
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.install import install_pages
+from qiita_control_plane.pages.reference_name import build_reference_lookup_semaphore
 from qiita_control_plane.pages.routing import page_router
 from qiita_control_plane.pages.session import MERGE_STAMP_FIELD, BrowserSession, PageViewer
 
@@ -42,16 +44,18 @@ def page_settings(**overrides: object) -> Settings:
 def main_app() -> Iterator[FastAPI]:
     from qiita_control_plane.main import app
 
-    had_prior = hasattr(app.state, "settings")
-    prior = getattr(app.state, "settings", None)
+    names = ("settings", "reference_lookup_semaphore")
+    prior = {name: getattr(app.state, name) for name in names if hasattr(app.state, name)}
     app.state.settings = page_settings()
+    app.state.reference_lookup_semaphore = build_reference_lookup_semaphore()
     try:
         yield app
     finally:
-        if had_prior:
-            app.state.settings = prior
-        else:
-            del app.state.settings
+        for name in names:
+            if name in prior:
+                setattr(app.state, name, prior[name])
+            else:
+                delattr(app.state, name)
 
 
 def client_for(app: FastAPI, *, raise_app_exceptions: bool = True) -> AsyncClient:

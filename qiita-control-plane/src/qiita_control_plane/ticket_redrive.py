@@ -7,6 +7,7 @@ dispatches: the caller dispatches after commit.
 from __future__ import annotations
 
 import asyncpg
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import StepProgressState, WorkTicketState
 
@@ -133,12 +134,21 @@ async def reset_ticket_to_pending(
     return False
 
 
+def redrive_keeps_completed_steps(action_id: str) -> bool:
+    """Whether a redrive of a ticket running `action_id` keeps its `completed` progress
+    rows, so the runner skips the steps that finished. Every action does except
+    download-ena-study: its roster is read again on dispatch, so a kept completed
+    ingest would be stale, and `/run` deletes those rows too."""
+    return action_id != DOWNLOAD_ENA_STUDY_ACTION_ID
+
+
 async def drop_dead_step_rows(
     conn: asyncpg.Connection, *, work_ticket_idx: int, after_cancel: bool
 ) -> int:
     """Delete the progress rows a redrive must not keep, and return how many went.
 
-    `completed` survives, so the runner still fast-forwards finished entries. Of
+    `completed` survives, so the runner still fast-forwards finished entries (the
+    caller deletes those too where `redrive_keeps_completed_steps` says so). Of
     the rest, the question is whether the row still names a job worth adopting —
     `_adopt_or_submit` re-attaches by the persisted `slurm_job_id`, and the runner
     may only adopt a LIVE attempt.

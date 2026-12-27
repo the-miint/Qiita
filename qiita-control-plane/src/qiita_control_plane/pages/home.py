@@ -12,7 +12,7 @@ from enum import StrEnum
 
 from markupsafe import Markup
 from qiita_common.api_paths import URL_WORK_TICKET_SUMMARY
-from qiita_common.models import FailureType, WorkTicketState
+from qiita_common.models import WorkTicketState
 from qiita_common.models.work_ticket import (
     WorkTicketGroup,
     WorkTicketSummary,
@@ -22,6 +22,7 @@ from qiita_common.page_paths import PAGE_HOME, PAGE_TICKET_DISMISS, PAGE_TICKET_
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
+from ..work_ticket_summary import SummaryGroup, summary_group
 from .api_client import call_api
 from .i18n import page_text
 from .names import FIELD_RETURN_TO
@@ -53,16 +54,24 @@ class AttentionReason(StrEnum):
 
 
 def attention_reason(ticket: WorkTicketSummary) -> AttentionReason:
-    """The reason of a ticket the summary lists in "needs your attention", one of
-    the two kinds `ticket_dismissal` names. Raises ValueError for any other ticket."""
-    if ticket.state is WorkTicketState.FAILED and ticket.failure_type is FailureType.RETRIABLE:
-        return AttentionReason.RETRIABLE_FAILURE
-    if ticket.state is WorkTicketState.COMPLETED and ticket.follow_on_error is not None:
-        return AttentionReason.FOLLOW_ON_ERROR
-    raise ValueError(
-        f"work_ticket {ticket.work_ticket_idx} ({ticket.state.value},"
-        f" failure_type {ticket.failure_type}) is not one 'needs your attention' holds"
+    """The reason of a ticket the summary lists in "needs your attention". Whether a
+    ticket belongs there is the server's grouping, `work_ticket_summary.summary_group`
+    (the summary lists only tickets not dismissed); this picks which of its two kinds
+    the ticket is. Raises ValueError for any other ticket."""
+    group = summary_group(
+        ticket.state.value,
+        ticket.failure_type.value if ticket.failure_type is not None else None,
+        has_follow_on_error=ticket.follow_on_error is not None,
+        dismissed=False,
     )
+    if group is not SummaryGroup.NEEDS_ATTENTION:
+        raise ValueError(
+            f"work_ticket {ticket.work_ticket_idx} ({ticket.state.value},"
+            f" failure_type {ticket.failure_type}) is not one 'needs your attention' holds"
+        )
+    if ticket.state is WorkTicketState.COMPLETED:
+        return AttentionReason.FOLLOW_ON_ERROR
+    return AttentionReason.RETRIABLE_FAILURE
 
 
 @dataclass(frozen=True)

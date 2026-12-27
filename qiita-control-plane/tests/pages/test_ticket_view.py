@@ -45,6 +45,7 @@ from qiita_control_plane.runner._dispatch import (
     _retries_exhausted_failure,
     _terminal_attempts_exhausted_failure,
 )
+from qiita_control_plane.ticket_redrive import redrive_keeps_completed_steps
 
 from .ticket_fixtures import ACTION, ORIGINATOR, ticket_body
 
@@ -237,10 +238,24 @@ def test_the_failed_confirmation_says_whether_completed_steps_run_again(action_i
     assert phrase in text
 
 
+@pytest.mark.parametrize("action_id", [ACTION[0], DOWNLOAD_ENA_STUDY_ACTION_ID])
+def test_the_failed_confirmation_follows_the_predicate_run_deletes_by(action_id):
+    """The page says what `/run` does to the completed steps: its text follows
+    `ticket_redrive.redrive_keeps_completed_steps`, by which the route deletes them."""
+    text = _confirmation(
+        state="failed", failure_type="permanent", failure_reason="x", action_id=action_id
+    )
+    keeps = redrive_keeps_completed_steps(action_id)
+    assert keeps is (action_id != DOWNLOAD_ENA_STUDY_ACTION_ID)
+    assert ("Steps that already completed are not run again." in text) is keeps
+    assert ("Every step runs again" in text) is not keeps
+
+
 def test_the_pending_confirmation_does_not_promise_an_immediate_start():
     text = _confirmation(state="pending")
     assert "without waiting for its turn" in text and "may still wait" in text
     assert "starts it now" not in text
+    assert "lets it start" in text and "hands it to the server" not in text
 
 
 def test_the_not_applicable_text_names_the_states_run_accepts():
@@ -313,6 +328,8 @@ def test_the_refresh_stops_at_a_terminal_state(state):
         ({"name": "silva", "version": "138"}, "silva 138", False),
         (None, MISSING_REFERENCE_LABEL, True),
         (LOOKUP_FAILED_LABEL, LOOKUP_FAILED_LABEL, True),
+        # Any other text is shown as it is, as the CLI's `handle_label` shows it.
+        ("held by the walk", "held by the walk", False),
     ],
 )
 def test_a_reference_target_is_named_with_the_clis_three_answers(value, shown, label):

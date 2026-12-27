@@ -10,23 +10,32 @@
   // The block is made of `data-part` elements, the same set on every read. A part
   // whose HTML is the same as at the last read is left alone, so an open
   // <details>, the focus and a text selection inside it stay. A changed part is
-  // replaced, keeping which of its <details> were open and which of its controls
-  // had the focus; a changed part that holds a text selection waits for a later
-  // read. A fragment whose parts differ from the page's replaces the whole block.
+  // replaced, keeping which of its <details> were open; the focus goes back to the
+  // control that matches the focused one (same tag, href, name and text), or to
+  // the part itself when none does. A changed part that holds a text selection
+  // waits for a later read, except at a terminal state, where no later read comes
+  // and every part is replaced. The block's signature is copied only once every
+  // part has been applied, so a held part is announced when it is applied. A
+  // fragment whose parts differ from the page's replaces the whole block.
+  //
+  // One read is in flight at a time, and an answer older than one already applied
+  // is dropped.
   //
   // A failed read is tried again after at least the slow delay
   // (`data-refresh-slow-seconds`). A 4xx answer (the ticket can no longer be read)
-  // stops the refresh and says so. A read answered with a redirect (the session
-  // ended or must accept the terms) opens the ticket page's own address, which
-  // then follows it; the fetch itself does not follow it, and the page is not
-  // reloaded, which could send a form again.
+  // stops the refresh and shows the stop notice, which links to the ticket page. A
+  // read answered with a redirect (the session ended or must accept the terms)
+  // opens the ticket page's own address, which then follows it; the fetch itself
+  // does not follow it, and the page is not reloaded, which could send a form
+  // again.
   var script = document.currentScript;
   var refreshHeader = script.getAttribute("data-refresh-header");
   var block = document.getElementById("ticket-status");
   var pause = document.getElementById("refresh-pause");
   var problem = document.getElementById("refresh-problem");
+  var stoppedNotice = document.getElementById("refresh-stopped");
   var live = document.getElementById("live");
-  if (!block || !pause || !problem) return;
+  if (!block || !pause || !problem || !stoppedNotice) return;
 
   var FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
   var BLOCK_ATTRIBUTES = [
@@ -34,13 +43,17 @@
     "data-page-url",
     "data-refresh-seconds",
     "data-refresh-slow-seconds",
-    "data-signature",
     "data-announce",
   ];
+  var SIGNATURE = "data-signature";
 
   var timer = null;
   var paused = false;
   var stopped = false;
+  var inFlight = false;
+  // Each read's number, and the number of the last answer applied.
+  var sent = 0;
+  var applied = 0;
   var lastHtml = {};
 
   function partsOf(element) {
@@ -94,62 +107,91 @@
     return element.contains(range.startContainer) || element.contains(range.endContainer);
   }
 
-  function indexIn(list, element) {
-    for (var i = 0; i < list.length; i++) if (list[i] === element) return i;
-    return -1;
+  // What makes two controls the same one across a replacement.
+  function identity(element) {
+    return [
+      element.tagName,
+      element.getAttribute("href") || "",
+      element.getAttribute("name") || "",
+      element.textContent.trim(),
+    ].join("\u0000");
   }
 
   function replacePart(current, fresh) {
     var opened = [];
     var details = current.querySelectorAll("details");
     for (var i = 0; i < details.length; i++) if (details[i].open) opened.push(i);
-    var focusIndex = -1;
-    if (current.contains(document.activeElement)) {
-      focusIndex = indexIn(current.querySelectorAll(FOCUSABLE), document.activeElement);
+    var focused = null;
+    if (current.contains(document.activeElement) && current !== document.activeElement) {
+      focused = identity(document.activeElement);
     }
     current.replaceChildren.apply(current, Array.prototype.slice.call(fresh.childNodes));
     var freshDetails = current.querySelectorAll("details");
     opened.forEach(function (index) {
       if (freshDetails[index]) freshDetails[index].open = true;
     });
-    if (focusIndex >= 0) {
-      var target = current.querySelectorAll(FOCUSABLE)[focusIndex];
-      if (target) target.focus();
+    if (focused === null) return;
+    var controls = current.querySelectorAll(FOCUSABLE);
+    for (var j = 0; j < controls.length; j++) {
+      if (identity(controls[j]) === focused) {
+        controls[j].focus();
+        return;
+      }
     }
+    current.setAttribute("tabindex", "-1");
+    current.focus();
   }
 
+  // Puts `fresh` in place and returns whether its signature differs from the one
+  // the page showed.
   function apply(fresh) {
+    var changed = fresh.getAttribute(SIGNATURE) !== block.getAttribute(SIGNATURE);
     var now = partsOf(block);
     var next = partsOf(fresh);
     if (now.names.join("|") !== next.names.join("|")) {
       block.replaceWith(fresh);
       block = fresh;
       remember(block);
-      return;
+      return changed;
     }
     BLOCK_ATTRIBUTES.forEach(function (name) {
       if (fresh.hasAttribute(name)) block.setAttribute(name, fresh.getAttribute(name));
       else block.removeAttribute(name);
     });
+    var terminal = !fresh.hasAttribute("data-refresh-seconds");
+    var held = false;
     next.names.forEach(function (name) {
       var html = next.byName[name].innerHTML;
       if (html === lastHtml[name]) return;
-      if (holdsSelection(now.byName[name])) return;
+      if (!terminal && holdsSelection(now.byName[name])) {
+        held = true;
+        return;
+      }
       replacePart(now.byName[name], next.byName[name]);
       lastHtml[name] = html;
     });
+    if (held) return false;
+    block.setAttribute(SIGNATURE, fresh.getAttribute(SIGNATURE));
+    return changed;
   }
 
   function read() {
-    if (stopped) return;
+    if (stopped || inFlight) return;
+    inFlight = true;
+    var number = ++sent;
     var headers = {};
     headers[refreshHeader] = "1";
+    // Whether this read's answer may still be applied: false once a later one was.
+    function current() {
+      return !stopped && number > applied;
+    }
     fetch(block.getAttribute("data-status-url"), {
       headers: headers,
       credentials: "same-origin",
       redirect: "manual",
     })
       .then(function (response) {
+        if (!current()) return;
         if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
           stop();
           window.location.assign(block.getAttribute("data-page-url"));
@@ -157,23 +199,30 @@
         }
         if (response.status >= 400 && response.status < 500) {
           stop();
-          problem.textContent = problem.getAttribute("data-text-stopped");
+          problem.textContent = "";
+          stoppedNotice.hidden = false;
           return;
         }
         if (!response.ok) return failed();
         return response.text().then(function (html) {
+          if (!current()) return;
           var holder = document.createElement("template");
           holder.innerHTML = html;
           var fresh = holder.content.getElementById("ticket-status");
           if (!fresh) return failed();
-          var changed = fresh.getAttribute("data-signature") !== block.getAttribute("data-signature");
-          apply(fresh);
+          applied = number;
+          var changed = apply(fresh);
           problem.textContent = "";
           if (changed && live) live.textContent = block.getAttribute("data-announce");
           schedule(false);
         });
       })
-      .catch(failed);
+      .catch(function () {
+        if (current()) failed();
+      })
+      .then(function () {
+        inFlight = false;
+      });
   }
 
   pause.addEventListener("click", function () {

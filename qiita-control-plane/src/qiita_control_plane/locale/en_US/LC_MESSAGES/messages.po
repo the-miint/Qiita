@@ -315,6 +315,9 @@ msgstr ""
 msgid "Only the person who submitted this ticket can dismiss it."
 msgstr ""
 
+msgid "Open the ticket page"
+msgstr ""
+
 msgid "Orchestrator"
 msgstr ""
 
@@ -574,9 +577,8 @@ msgid ""
 " Sign in again from the start."
 msgstr ""
 
-msgid ""
-"This ticket can no longer be read, so the updates stopped. Reload the page to try "
-"again."
+#, python-format
+msgid "This ticket can no longer be read, so the updates stopped. %(link)s to try again."
 msgstr ""
 
 msgid "This ticket cannot be dismissed in its current state. Its page shows that state."
@@ -600,9 +602,9 @@ msgid ""
 msgstr ""
 
 msgid ""
-"This ticket is waiting to start. Rerunning it hands it to the server without waiting "
-"for its turn among the tickets submitted with it. It may still wait until the server "
-"has room to run it."
+"This ticket is waiting to start. Rerunning it lets it start without waiting for its "
+"turn among the tickets submitted with it. It may still wait until the server has room"
+" to run it."
 msgstr ""
 
 msgid "This ticket was dismissed from \"Needs your attention\"."

@@ -8,7 +8,8 @@ reference holds the idx), or to `LOOKUP_FAILED_LABEL` when the lookup failed or
 answered something other than a reference row: the three answers the CLI gives.
 
 A page resolves every reference it shows in one call, so each distinct id is
-looked up once per page.
+looked up once per page. The lookups of every page request share one bound,
+`app.state.reference_lookup_semaphore`.
 """
 
 import asyncio
@@ -30,12 +31,18 @@ from .api_client import call_api
 
 _log = logging.getLogger(__name__)
 
-# How many of one page's reference lookups run at once. Each is a whole in-process
-# API request whose reference read takes a connection from the request pool, which
-# is as small as `db.PRODUCTION_POOL_FLOOR`; a ticket list can name hundreds of
-# references, so a page's lookups queue here instead of taking the pool from every
-# other request.
+# Process-wide bound on reference lookups running at once, shared by every page
+# request. Each lookup is a whole in-process API request whose reference read holds
+# one connection from the request pool, and a ticket list can name hundreds of
+# references, so lookups queue here instead of taking the pool from every other
+# request. The pool is sized with room for it: see `dispatch.dispatch_cap_fits_pool`.
 REFERENCE_LOOKUP_CONCURRENCY = 4
+
+
+def build_reference_lookup_semaphore() -> asyncio.Semaphore:
+    """The process-wide permit pool every page's reference lookups share; the lifespan
+    puts it on `app.state.reference_lookup_semaphore`."""
+    return asyncio.Semaphore(REFERENCE_LOOKUP_CONCURRENCY)
 
 
 async def _resolve_one(request: Request, token: str | None, idx: int) -> ReferenceHandleValue:
@@ -62,9 +69,9 @@ async def _resolve_one(request: Request, token: str | None, idx: int) -> Referen
 async def resolve_reference_handles(
     request: Request, token: str | None, ids: set[int]
 ) -> dict[int, ReferenceHandleValue]:
-    """Each id's handle, one lookup per id, at most `REFERENCE_LOOKUP_CONCURRENCY`
-    at once."""
-    permits = asyncio.Semaphore(REFERENCE_LOOKUP_CONCURRENCY)
+    """Each id's handle, one lookup per id, under the process-wide bound
+    (`REFERENCE_LOOKUP_CONCURRENCY`)."""
+    permits: asyncio.Semaphore = request.app.state.reference_lookup_semaphore
 
     async def bounded(idx: int) -> ReferenceHandleValue:
         async with permits:

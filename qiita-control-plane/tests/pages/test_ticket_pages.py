@@ -9,10 +9,12 @@ import pytest
 from qiita_common.api_paths import (
     URL_ACTION_LIST,
     URL_REFERENCE_BY_IDX,
+    URL_REFERENCE_PREFIX,
     URL_USER_ME,
     URL_WORK_TICKET_BY_IDX,
     URL_WORK_TICKET_DISMISS,
     URL_WORK_TICKET_LIST,
+    URL_WORK_TICKET_PREFIX,
     URL_WORK_TICKET_RUN,
     URL_WORK_TICKET_STEP,
     URL_WORK_TICKET_STEP_LOGS,
@@ -114,7 +116,7 @@ async def test_home_lists_attention_running_and_counts_from_one_summary(
     response = await _get(main_app, PAGE_HOME)
     main = _main(response.text)
     assert response.status_code == 200
-    assert [c["url"] for c in api_stub.calls if c["url"].startswith("/api/v1/work-ticket")] == [
+    assert [c["url"] for c in api_stub.calls if c["url"].startswith(URL_WORK_TICKET_PREFIX)] == [
         URL_WORK_TICKET_SUMMARY
     ]
     attention = main.split('id="h-attention"')[1].split('id="h-running"')[0]
@@ -242,7 +244,7 @@ async def test_home_looks_up_a_reference_once_for_both_groups(main_app, as_viewe
     )
     main = _main((await _get(main_app, PAGE_HOME)).text)
     assert main.count('<code translate="no">silva 138.1</code>') == 2
-    lookups = [c for c in api_stub.calls if c["url"].startswith("/api/v1/reference/")]
+    lookups = [c for c in api_stub.calls if c["url"].startswith(f"{URL_REFERENCE_PREFIX}/")]
     assert len(lookups) == 1
 
 
@@ -277,8 +279,46 @@ async def test_reference_lookups_run_at_most_the_bound_at_once(
     monkeypatch.setattr(reference_name, "call_api", counting)
     response = await _get(main_app, PAGE_TICKET_LIST)
     assert response.status_code == 200
-    lookups = [c for c in api_stub.calls if c["url"].startswith("/api/v1/reference/")]
+    lookups = [c for c in api_stub.calls if c["url"].startswith(f"{URL_REFERENCE_PREFIX}/")]
     assert len(lookups) == count
+    assert in_flight["most"] == reference_name.REFERENCE_LOOKUP_CONCURRENCY
+
+
+async def test_two_pages_at_once_share_the_reference_lookup_bound(
+    main_app, as_viewer, api_stub, monkeypatch
+):
+    """The bound is process-wide: two ticket lists rendered at once run at most
+    `REFERENCE_LOOKUP_CONCURRENCY` lookups between them, not that many each."""
+    _signed_in(as_viewer)
+    count = 3 * reference_name.REFERENCE_LOOKUP_CONCURRENCY + 1
+    rows = [
+        ticket_body(i, scope_target={"kind": "reference", "reference_idx": i})
+        for i in range(1, count + 1)
+    ]
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(counts={"processing": count})
+    )
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": rows, "count": count, "truncated": False}
+    )
+    in_flight = {"now": 0, "most": 0}
+
+    async def counting(*args, **kwargs):
+        in_flight["now"] += 1
+        in_flight["most"] = max(in_flight["most"], in_flight["now"])
+        try:
+            await asyncio.sleep(0.001)
+            return await api_stub(*args, **kwargs)
+        finally:
+            in_flight["now"] -= 1
+
+    monkeypatch.setattr(reference_name, "call_api", counting)
+    first, second = await asyncio.gather(
+        _get(main_app, PAGE_TICKET_LIST), _get(main_app, PAGE_TICKET_LIST)
+    )
+    assert (first.status_code, second.status_code) == (200, 200)
+    lookups = [c for c in api_stub.calls if c["url"].startswith(f"{URL_REFERENCE_PREFIX}/")]
+    assert len(lookups) == 2 * count
     assert in_flight["most"] == reference_name.REFERENCE_LOOKUP_CONCURRENCY
 
 
@@ -681,6 +721,18 @@ async def test_the_page_carries_the_refresh_delay_and_drops_it_at_a_terminal_sta
         assert attribute in response.text
         assert f'data-refresh-header="{REFRESH_HEADER}"' in response.text
         assert 'id="refresh-pause"' in response.text
+
+
+async def test_the_stop_notice_links_to_the_ticket_page(main_app, as_viewer, api_stub):
+    """The notice the refresh shows when the ticket can no longer be read opens the
+    ticket's own address; a reload could send the form that rendered the page."""
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="processing"))
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    notice = re.search(r'<span id="refresh-stopped"[^>]*>(.*?)</span>', main, re.S)
+    assert notice is not None and " hidden>" in notice.group(0)
+    assert f'<a href="{PAGE_TICKET.format(n=_IDX)}">Open the ticket page</a>' in notice.group(1)
+    assert "reload" not in notice.group(1).lower()
 
 
 async def test_the_fragment_sends_no_profile_fill_and_the_page_does(main_app, as_viewer, api_stub):

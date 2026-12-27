@@ -162,6 +162,7 @@ from ..ticket_dismissal import dismiss_work_ticket, dismissed_sql
 from ..ticket_redrive import (
     ReapPending,
     drop_dead_step_rows,
+    redrive_keeps_completed_steps,
     reset_ticket_to_pending,
     sees_reap_note,
 )
@@ -1531,14 +1532,14 @@ async def run_work_ticket(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=_RUN_STATE_CHANGED,
                 )
-            # Which prior progress rows survive: `drop_dead_step_rows` says why.
+            # Which prior progress rows survive: `drop_dead_step_rows` and
+            # `redrive_keeps_completed_steps` say why.
             await drop_dead_step_rows(
                 conn,
                 work_ticket_idx=work_ticket_idx,
                 after_cancel=current_state == WorkTicketState.CANCELLED.value,
             )
-            if is_download:
-                # The roster is re-read on dispatch, so a kept completed ingest would be stale.
+            if not redrive_keeps_completed_steps(row["action_id"]):
                 await conn.execute(
                     "DELETE FROM qiita.work_ticket_step WHERE work_ticket_idx = $1 AND state = $2",
                     work_ticket_idx,
