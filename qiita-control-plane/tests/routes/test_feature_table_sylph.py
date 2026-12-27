@@ -223,10 +223,14 @@ async def test_runs_against_different_references_are_refused_until_one_is_named(
     detail = resp.json()["detail"]
     # Each reference by its name and version, never by its reference_idx.
     assert "runs disagree on sylph_reference" in detail, detail
+    labels = [f"{r['handle']['name']} {r['handle']['version']}" for r in (run["reference"], second)]
+    without_labels = detail
+    for label in labels:
+        assert label in detail, detail
+        # A small idx can occur inside a name or a version ("1.0").
+        without_labels = without_labels.replace(label, "")
     for reference in (run["reference"], second):
-        handle = reference["handle"]
-        assert f"{handle['name']} {handle['version']}" in detail, detail
-        assert not re.search(rf"\b{reference['reference_idx']}\b", detail), detail
+        assert not re.search(rf"\b{reference['reference_idx']}\b", without_labels), detail
     assert "sylph_reference_idx" not in detail, detail
     assert run["fetched"] == []
 
