@@ -83,6 +83,9 @@ class PageViewer:
     session: BrowserSession | None = None
     # `GET /user/me`'s answer, for a session whose user has accepted the terms.
     profile: dict[str, Any] | None = None
+    # True when the fill answered 409 and the profile could not be read again: the
+    # stamp is set, though `profile`, read before the 409, shows it unset.
+    stamped_unread: bool = False
 
     @property
     def signed_in(self) -> bool:
@@ -96,18 +99,19 @@ class PageViewer:
         profile alone: a setting it leaves `''` follows the browser (language, color
         scheme) or the default (density), and the preferences cookie is not read.
         True once `MERGE_STAMP_FIELD` is set (the once-only fill ran, whether or not
-        it filled anything, or the user set a UI setting themselves): after that the
-        cookie is a copy from before sign-in that a signed-in save never updates.
-        Before it (no profile read, or the stamp not yet set) the cookie still
-        applies after the profile."""
-        return self.profile is not None and self.profile[MERGE_STAMP_FIELD] is not None
+        it filled anything, or the user set a UI setting themselves), or once the
+        fill answered 409 (`stamped_unread`): after that the cookie is a copy from
+        before sign-in that a signed-in save never updates. Before it (no profile
+        read, or the stamp not yet set) the cookie still applies after the
+        profile."""
+        return self.profile is not None and (
+            self.stamped_unread or self.profile[MERGE_STAMP_FIELD] is not None
+        )
 
     def chosen_language(self, cookie: Preferences) -> UiLanguage:
-        """The language the viewer chose: the profile's where set, else the
-        preferences cookie's unless the profile alone applies (`profile_only`).
-        `UiLanguage.UNSET` when neither sets one: the page then follows the
-        browser's `Accept-Language` (`i18n.resolve_page_language`), and the Settings
-        form preselects "Match my browser"."""
+        """The profile's language where it sets one; else, while the cookie still
+        applies (not `profile_only`), the preferences cookie's; else
+        `UiLanguage.UNSET`."""
         if self.profile is not None:
             stored = parse_language(self.profile.get("ui_language"))
             if stored is not UiLanguage.UNSET:
@@ -174,22 +178,35 @@ async def _read_viewer(request: Request) -> PageViewer:
     return PageViewer(session=session, profile=answer.body)
 
 
+@dataclass(frozen=True)
+class ProfileFillResult:
+    # The profile as stored after the fill; None when no call answered it.
+    profile: dict[str, Any] | None
+    # Whether the stamp is known to be set: the fill succeeded or answered 409.
+    stamped: bool
+
+
 async def merge_preferences_once(request: Request, viewer: PageViewer) -> PageViewer:
     """Have the API fill the signed-in user's empty profile settings from the
     preferences cookie (`merge_preferences_into_profile`), and answer the viewer with
-    the profile as stored after it (also kept on the request). A viewer without a
-    profile (anonymous, terms not accepted, or the profile read failed) or whose
-    profile has `MERGE_STAMP_FIELD` set is answered as given, with no call. The API
-    runs the fill once per user, and not after the user has set a UI setting
-    themselves (`routes.user.patch_me`)."""
+    the profile as stored after it (also kept on the request). After a 409 whose
+    re-read failed, the answer is the profile read before it, with `stamped_unread`
+    set. After any other failure, the viewer as given. A viewer without a profile
+    (anonymous, terms not accepted, or the profile read failed) or whose profile has
+    `MERGE_STAMP_FIELD` set is answered as given, with no call. The API runs the
+    fill once per user, and not after the user has set a UI setting themselves
+    (`routes.user.patch_me`)."""
     if viewer.session is None or viewer.profile is None or viewer.profile_only:
         return viewer
-    merged = await merge_preferences_into_profile(
+    fill = await merge_preferences_into_profile(
         request, viewer.session.token, read_preferences(request)
     )
-    if merged is None:
+    if fill.profile is not None:
+        viewer = PageViewer(session=viewer.session, profile=fill.profile)
+    elif fill.stamped:
+        viewer = PageViewer(session=viewer.session, profile=viewer.profile, stamped_unread=True)
+    else:
         return viewer
-    viewer = PageViewer(session=viewer.session, profile=merged)
     setattr(request.state, _STATE_VIEWER, viewer)
     return viewer
 
@@ -210,15 +227,16 @@ def profile_fill(cookie: Preferences) -> dict[str, str]:
 
 async def merge_preferences_into_profile(
     request: Request, token: str, cookie: Preferences
-) -> dict[str, Any] | None:
+) -> ProfileFillResult:
     """Send the cookie's settings to `PATCH /user/me` with `fill_empty`, with the
     session's `token`, and answer the profile as stored after it. Sent with no
     settings when the cookie has none, so the stamp is set. A 409 (the stamp was set
     after the profile was read: another request filled, or the user set a UI
-    setting) is not a failure: the answer is the profile read again. None when
-    a call raised or did not succeed (logged, naming the re-read when that was the
-    call; the page renders with the profile it read)."""
+    setting) answers the profile read again, and `stamped` whether or not that read
+    succeeds. A call that raised or did not succeed is logged, naming the re-read
+    when that was the call, and answers no profile."""
     step = "preferences merge into the profile"
+    stamped = False
     try:
         answer = await call_api(
             request,
@@ -233,15 +251,16 @@ async def merge_preferences_into_profile(
                 " or the user set a UI setting); reading the profile again",
                 step,
             )
+            stamped = True
             step = "profile re-read after the preferences merge's 409"
             answer = await call_api(request, "GET", URL_USER_ME, token=token)
     except Exception:
         _log.exception("%s raised", step)
-        return None
+        return ProfileFillResult(profile=None, stamped=stamped)
     if answer.ok and isinstance(answer.body, dict):
-        return answer.body
+        return ProfileFillResult(profile=answer.body, stamped=True)
     _log.warning("%s failed: %s %s", step, answer.status_code, answer.server_detail)
-    return None
+    return ProfileFillResult(profile=None, stamped=stamped)
 
 
 def set_session_cookie(response: Response, token: BrowserToken) -> None:

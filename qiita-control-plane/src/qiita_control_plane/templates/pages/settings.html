@@ -2,12 +2,12 @@
 {% block title %}{{ _attr("Settings") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Settings") }}</h1>
+{% if not profile_unread %}
 {% if signed_in %}
 <p class="muted">{{ _("Saved in your profile. Colors and density are separate choices.") }}</p>
 {% else %}
 <p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
 {% endif %}
-{% if not profile_unread %}
 <form method="post" action="{{ paths.PAGE_SETTINGS }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
   <fieldset>

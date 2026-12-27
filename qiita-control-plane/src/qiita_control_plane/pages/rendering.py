@@ -196,12 +196,11 @@ def request_page_path(request: Request) -> str:
 
 
 def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
-    """The settings a page renders with: a signed-in user's profile setting where it
-    has one, else the preferences cookie's, unless the profile alone applies
-    (`session.PageViewer.profile_only`): then an unset setting stays unset (the
-    browser's language, the device's color scheme, the default density). The
-    language is `PageViewer.chosen_language`; the page's text is in the language
-    `i18n.resolve_page_language` set, which adds the browser's when it is unset."""
+    """The language, color scheme and density: `stored` (the preferences cookie's)
+    when the viewer has no profile. With a profile, each setting the profile sets;
+    for one it leaves unset, `stored`'s, or unset when the profile alone applies
+    (`session.PageViewer.profile_only`). The language is
+    `PageViewer.chosen_language`; the CSRF value is `stored`'s."""
     profile = viewer.profile
     if profile is None:
         return stored

@@ -781,7 +781,8 @@ async def test_the_merge_sends_fill_empty_and_answers_the_profile(monkeypatch):
     merged = await merge_preferences_into_profile(
         None, SESSION_TOKEN, Preferences(language=UiLanguage.ES_MX, density=UiDensity.UNSET)
     )
-    assert merged == {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    assert merged.profile == {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    assert merged.stamped
     assert calls == [
         ("PATCH", URL_USER_ME, SESSION_TOKEN, {"fill_empty": True, "ui_language": "es-MX"})
     ]
@@ -800,28 +801,43 @@ async def test_the_merge_without_a_cookie_still_sends_fill_empty(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("outcome", "logged"),
+    ("outcome", "logged", "stamped"),
     [
-        ("raises", "preferences merge into the profile raised"),
-        ("500", "preferences merge into the profile failed: 500"),
-        ("409 then the re-read fails", "profile re-read after the preferences merge's 409 failed"),
+        ("raises", "preferences merge into the profile raised", False),
+        ("500", "preferences merge into the profile failed: 500", False),
+        (
+            "409 then the re-read fails",
+            "profile re-read after the preferences merge's 409 failed",
+            True,
+        ),
+        (
+            "409 then the re-read raises",
+            "profile re-read after the preferences merge's 409 raised",
+            True,
+        ),
     ],
 )
-async def test_a_failed_merge_is_logged_and_answers_none(monkeypatch, caplog, outcome, logged):
+async def test_a_failed_merge_is_logged_and_answers_no_profile(
+    monkeypatch, caplog, outcome, logged, stamped
+):
     """Each failure is logged once at warning or above, naming the call that failed:
-    after a 409, the profile re-read, not the merge."""
+    after a 409, the profile re-read, not the merge. The answer carries no profile,
+    and says the stamp is set when the fill answered 409."""
 
     async def call(_request, method, *_a, **_k):
         if outcome == "raises":
             raise RuntimeError("boom")
         if method == "PATCH" and outcome.startswith("409"):
             return ApiAnswer(409, {"detail": "already filled"})
+        if outcome.endswith("raises"):
+            raise RuntimeError("boom")
         return ApiAnswer(500, {"detail": "no"})
 
     monkeypatch.setattr(session_module, "call_api", call)
     with caplog.at_level(logging.WARNING, logger=session_module.__name__):
         merged = await merge_preferences_into_profile(None, SESSION_TOKEN, Preferences())
-    assert merged is None
+    assert merged.profile is None
+    assert merged.stamped is stamped
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1, warnings
     assert warnings[0].startswith(logged), warnings
@@ -1094,6 +1110,7 @@ async def test_settings_without_a_profile_says_so_instead_of_showing_the_form(
         page = await client.get(PAGE_SETTINGS)
     assert page.status_code == 200, page.text
     assert _PROFILE_READ_FAILED in page.text
+    assert "Saved in your profile" not in page.text
     assert shown_settings(page.text) == {}
     assert f'<form method="post" action="{PAGE_SETTINGS}">' not in page.text
     assert PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS in page.text
@@ -1177,6 +1194,76 @@ async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_othe
             200,
         ),
     ]
+
+
+class _StampedBeforeTheFillApi(_ProfileApi):
+    """Between the page's profile read (unstamped, nothing set) and its fill, the
+    user sets the color scheme with `qiita profile set`, which stamps the profile:
+    the fill answers 409, and the profile re-read after it answers 503."""
+
+    def __init__(self):
+        super().__init__()
+        self._reread_fails = False
+
+    async def __call__(self, request, method, url, *, token=None, params=None, json=None):
+        if method == "PATCH" and (json or {}).get("fill_empty"):
+            self.stored.update({"ui_color_scheme": "light", MERGE_STAMP_FIELD: _STAMPED})
+            self._reread_fails = True
+            return self._answer(method, json, 409, {"detail": "stamped"})
+        if method == "GET" and self._reread_fails:
+            self._reread_fails = False
+            return self._answer(method, None, 503, {"detail": "unavailable"})
+        return await super().__call__(request, method, url, token=token, params=params, json=json)
+
+
+async def test_a_save_after_a_409_whose_re_read_fails_writes_only_the_forms_fields(
+    main_app, live_session
+):
+    """The 409 says the stamp is set, so the profile the page read before it may be
+    stale: the header's language switch writes only the language, and the color
+    scheme the user set stays."""
+    api = live_session(_StampedBeforeTheFillApi())
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                FIELD_LANGUAGE: "en-US",
+                FIELD_RETURN_TO: PAGE_HOME,
+            },
+            follow_redirects=False,
+        )
+    assert saved.status_code == 303, saved.text
+    assert [(method, status) for method, _json, status in api.calls] == [
+        ("GET", 200),
+        ("PATCH", 409),
+        ("GET", 503),
+        ("PATCH", 200),
+    ]
+    assert api.patches()[-1] == ({"ui_language": "en-US"}, 200)
+    assert api.stored["ui_color_scheme"] == "light"
+    assert api.stored["ui_density"] == ""
+
+
+async def test_a_page_after_a_409_whose_re_read_fails_reads_the_profile_alone(
+    main_app, live_session
+):
+    """After the 409 the page renders from the profile it read, with the cookie
+    no longer applying: a profile language '' follows the browser."""
+    live_session(_StampedBeforeTheFillApi())
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        page = await client.get(PAGE_SETTINGS, headers={"accept-language": "en"})
+    assert page.status_code == 200, page.text
+    assert '<html lang="en-US"' in page.text
+    assert shown_settings(page.text) == {
+        FIELD_LANGUAGE: "",
+        FIELD_COLOR_SCHEME: "",
+        FIELD_DENSITY: "",
+    }
 
 
 @pytest.mark.parametrize(
@@ -1360,7 +1447,8 @@ async def test_a_merge_another_request_did_first_answers_the_profile_read_again(
         merged = await merge_preferences_into_profile(
             None, SESSION_TOKEN, Preferences(language=UiLanguage.ES_MX)
         )
-    assert merged == stored
+    assert merged.profile == stored
+    assert merged.stamped
     assert calls == [
         ("PATCH", URL_USER_ME, SESSION_TOKEN),
         ("GET", URL_USER_ME, SESSION_TOKEN),
@@ -1450,6 +1538,23 @@ async def test_a_failed_profile_save_shows_the_servers_reason(main_app, as_viewe
     assert '<span lang="en">bad value</span>' in response.text
 
 
+async def test_before_acceptance_settings_show_the_form_with_the_cookies_values(
+    main_app, as_viewer
+):
+    """A session whose user has not accepted the terms has no profile read: the
+    Settings form shows, preselecting the preferences cookie's settings."""
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        page = await client.get(PAGE_SETTINGS)
+    assert page.status_code == 200, page.text
+    assert shown_settings(page.text) == {
+        FIELD_LANGUAGE: "es-MX",
+        FIELD_COLOR_SCHEME: "dark",
+        FIELD_DENSITY: "compact",
+    }
+
+
 async def test_before_acceptance_settings_save_to_the_cookie(main_app, as_viewer, api_stub):
     as_viewer(stub_session(accepted=False))
     async with client_for(main_app) as client:
@@ -1479,6 +1584,7 @@ _STAMPED = "2026-12-01T00:00:00+00:00"
         (True, _STAMPED, "", "", "en-US"),
         # Before the fill (it failed, or has not run), the cookie comes after the
         # profile.
+        (True, None, "es-MX", "en-US", "es-MX"),
         (True, None, "", "es-MX", "es-MX"),
         (True, None, "", "", "en-US"),
         # Before acceptance (the anonymous view): cookie, then browser.

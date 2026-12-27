@@ -1262,6 +1262,60 @@ async def test_a_language_switch_while_the_fill_fails_stores_the_cookies_other_s
     assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 
+async def test_a_save_after_a_409_whose_re_read_fails_keeps_the_users_setting(
+    client, postgres_pool, monkeypatch
+):
+    """Between the POST's profile read (unstamped, nothing set) and its fill, the
+    user sets the color scheme (written here as `PATCH /user/me` would, stamp
+    included): the real route answers the fill 409, and the profile re-read after
+    it answers 503. The header's language switch then writes only the language."""
+    from qiita_control_plane.pages import session as session_module
+    from qiita_control_plane.pages.api_client import ApiAnswer
+
+    session = await _session(client, postgres_pool)
+    real = session_module.call_api
+    fills: list[int] = []
+    pending = {"reread_fails": False}
+
+    async def call(request, method, url, **kwargs):
+        body = kwargs.get("json")
+        if method == "PATCH" and body and body.get("fill_empty"):
+            await postgres_pool.execute(
+                "UPDATE qiita.user SET ui_color_scheme = 'light',"
+                " ui_preferences_merged_at = now() WHERE principal_idx = $1",
+                session.principal_idx,
+            )
+            answer = await real(request, method, url, **kwargs)
+            fills.append(answer.status_code)
+            pending["reread_fails"] = True
+            return answer
+        if method == "GET" and pending["reread_fails"]:
+            pending["reread_fails"] = False
+            return ApiAnswer(503, {"detail": "unavailable"})
+        return await real(request, method, url, **kwargs)
+
+    monkeypatch.setattr(session_module, "call_api", call)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={
+            CSRF_FORM_FIELD: session.csrf_value,
+            FIELD_LANGUAGE: "en-US",
+            FIELD_RETURN_TO: PAGE_HOME,
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    assert fills == [409]
+    assert not pending["reread_fails"]
+    assert await _profile(postgres_pool, session.principal_idx) == {
+        **_EMPTY_PROFILE,
+        "ui_language": "en-US",
+        "ui_color_scheme": "light",
+    }
+
+
 async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_others(
     client, postgres_pool, monkeypatch
 ):

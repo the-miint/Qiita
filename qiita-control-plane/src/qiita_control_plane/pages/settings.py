@@ -152,15 +152,22 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     profile could not be read.
 
     A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
-    gets it first; a failed fill is logged there and the save goes ahead. While the
-    profile's `session.MERGE_STAMP_FIELD` is still unset after it (the fill failed),
-    the save writes every UI setting: the ones the form left out with the values
-    the page renders with (`_form_preferences`), so the stamp the save's write sets
-    (`routes.user.patch_me`) does not end the fill with the cookie's settings never
-    copied. The fill runs first, rather than the save alone writing those values,
-    because when it succeeds (or answers 409 after another request stamped the
-    profile) the save writes only what the form sent over the profile as stored
-    then, and not values from a profile read before another write stamped it."""
+    gets it first; a failed fill is logged there and the save goes ahead.
+
+    When the fill succeeded or answered 409 (`PageViewer.profile_only`), the save
+    writes only the fields the form sent. A 409 means another request set the stamp
+    after this one read the profile, so the values this request read may be stale;
+    the save writes none of them, whether or not the profile could be read again.
+
+    When the fill failed without a 409, the stamp is still unset, and the save
+    writes every UI setting: the fields the form sent, and the others with the
+    values the page renders with (`_form_preferences`), which include the cookie's.
+    The save's write sets the stamp (`routes.user.patch_me`), which ends the fill,
+    so this write is the one that copies the cookie's settings into the profile.
+
+    The fill runs before the save, instead of the save writing the cookie's values
+    itself, so that a profile another request stamped is not overwritten with
+    values read before that write."""
     viewer = cached_viewer(request)
     if viewer.signed_in:
         if viewer.profile is None:
