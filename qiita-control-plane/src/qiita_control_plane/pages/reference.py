@@ -7,9 +7,8 @@ rewrites it to the name and version, `cli/_reference_handle.py`), and
 `created_by_idx`, since people are not shown by their idx. The CLI's built index
 types come from a route that needs `reference:read`, so an anonymous page has none.
 
-The page asks for the largest list the route gives (`REFERENCE_LIST_MAX_LIMIT`). The
-route has no cursor and no sign that rows were left out, so an answer of exactly
-that many rows shows a notice that the list may be cut short.
+The page sends no `limit`, as `qiita reference list` does not, so it lists what the
+route returns by default (`routes/reference.py`).
 """
 
 from dataclasses import dataclass
@@ -18,7 +17,7 @@ from typing import assert_never
 
 from pydantic import TypeAdapter
 from qiita_common.api_paths import URL_REFERENCE_PREFIX
-from qiita_common.models import REFERENCE_LIST_MAX_LIMIT, ReferenceStatus
+from qiita_common.models import ReferenceStatus
 from qiita_common.models.reference import ReferenceResponse
 from qiita_common.page_paths import PAGE_REFERENCE
 from starlette.requests import Request
@@ -84,13 +83,7 @@ def _row(reference: ReferenceResponse) -> ReferenceRow:
 @router.get(PAGE_REFERENCE, response_class=HTMLResponse)
 async def reference_list(request: Request) -> HTMLResponse:
     viewer = cached_viewer(request)
-    answer = await call_api(
-        request,
-        "GET",
-        URL_REFERENCE_PREFIX,
-        token=viewer.api_token,
-        params={"limit": REFERENCE_LIST_MAX_LIMIT},
-    )
+    answer = await call_api(request, "GET", URL_REFERENCE_PREFIX, token=viewer.api_token)
     context: dict[str, object] = {
         **template_helpers(),
         "nav_current": PAGE_REFERENCE,
@@ -112,9 +105,5 @@ async def reference_list(request: Request) -> HTMLResponse:
             **context,
             "read_error": None,
             "rows": rows,
-            # The route gave as many rows as it can: there may be more.
-            "list_limit": (
-                REFERENCE_LIST_MAX_LIMIT if len(rows) >= REFERENCE_LIST_MAX_LIMIT else None
-            ),
         },
     )

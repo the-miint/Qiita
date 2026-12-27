@@ -252,8 +252,9 @@ summary { cursor: pointer; min-height: 24px; }
   dl.kv dd { margin-bottom: var(--space-2); }
 }
 
-/* Below this width the label column leaves a cell's value too little room for a form
-   control (the access list's tier select at 320 px), so the label goes above it. */
+/* Below this width a form control in a cell can be wider than the value column left
+   after the 9em label, so the label goes above the value. Measured case: at 320 px, a
+   select whose options include the es-MX "Administrador" overflows its cell. */
 @media (max-width: 360px) {
   td { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }

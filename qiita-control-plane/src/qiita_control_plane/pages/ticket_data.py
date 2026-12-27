@@ -32,27 +32,25 @@ def ticket_href(work_ticket_idx: int) -> str:
 
 
 async def ticket_row_groups(
-    request: Request, groups: list[list[dict[str, Any]]]
+    request: Request, groups: list[list[WorkTicketSummary]]
 ) -> list[list[TicketRow]]:
-    """The table rows of each group of the API's ticket summaries
-    (`WorkTicketSummary` bodies), each target's reference named by name and version,
-    with one lookup set for every group."""
+    """The table rows of each group of ticket summaries, each target's reference
+    named by name and version, with one lookup set for every group."""
     named_targets = await with_reference_names(
         request,
         cached_viewer(request).api_token,
-        [[body["scope_target"] for body in bodies] for bodies in groups],
+        [[ticket.scope_target.model_dump(mode="json") for ticket in tickets] for tickets in groups],
     )
-    return [_rows(bodies, targets) for bodies, targets in zip(groups, named_targets, strict=True)]
+    return [_rows(tickets, targets) for tickets, targets in zip(groups, named_targets, strict=True)]
 
 
-async def ticket_rows(request: Request, bodies: list[dict[str, Any]]) -> list[TicketRow]:
+async def ticket_rows(request: Request, tickets: list[WorkTicketSummary]) -> list[TicketRow]:
     """`ticket_row_groups` of one group."""
-    (rows,) = await ticket_row_groups(request, [bodies])
+    (rows,) = await ticket_row_groups(request, [tickets])
     return rows
 
 
-def _rows(bodies: list[dict[str, Any]], named_targets: list[dict[str, Any]]) -> list[TicketRow]:
-    tickets = [WorkTicketSummary.model_validate(body) for body in bodies]
+def _rows(tickets: list[WorkTicketSummary], named_targets: list[dict[str, Any]]) -> list[TicketRow]:
     rows = []
     for ticket, target in zip(tickets, named_targets, strict=True):
         kind, parts = target_parts(target)

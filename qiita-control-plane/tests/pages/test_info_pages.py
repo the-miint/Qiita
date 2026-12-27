@@ -11,7 +11,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_PREFIX,
     URL_TERMS,
 )
-from qiita_common.models import REFERENCE_LIST_MAX_LIMIT, ReferenceStatus, UiLanguage
+from qiita_common.models import ReferenceStatus, UiLanguage
 from qiita_common.page_paths import (
     PAGE_ABOUT,
     PAGE_ADMIN_TRANSLATION,
@@ -93,28 +93,14 @@ async def test_the_reference_page_names_references_by_name_and_version(
     assert response.status_code == 200, response.text
     (call,) = api_stub.calls_to("GET", URL_REFERENCE_PREFIX)
     assert call["token"] == (SESSION_TOKEN if signed_in else None)
-    assert call["params"] == {"limit": REFERENCE_LIST_MAX_LIMIT}
+    assert call["params"] is None
     main = _main(response.text)
     assert "hg38" in main and "gtdb" in main and "Indexing" in main
     for idx in ("9876501", "9876502", "4321"):
         assert idx not in response.text
     assert "data-requires-js" not in response.text
     assert ("qiita reference list" in main) is signed_in
-    assert "the most the server returns at once" not in main
     assert_no_inline_style_or_script(response.text)
-
-
-async def test_a_reference_list_as_long_as_the_limit_says_it_may_be_cut_short(main_app, api_stub):
-    api_stub.answers[("GET", URL_REFERENCE_PREFIX)] = _ok(
-        [_reference(n, f"ref{n}") for n in range(2, REFERENCE_LIST_MAX_LIMIT + 2)]
-    )
-    async with client_for(main_app) as client:
-        response = await client.get(PAGE_REFERENCE)
-    assert response.status_code == 200, response.text
-    assert (
-        "This list shows the first 5,000 references, the most the server returns at once."
-        in _main(response.text)
-    )
 
 
 @pytest.mark.parametrize("body", [None, {"unexpected": 1}, [{"unexpected": 1}]])
@@ -299,6 +285,15 @@ def test_the_enforced_limits_are_whole_units_as_the_statement_prints_them():
         assert about_module.whole_units(limit, minute) * minute == limit
     with pytest.raises(ValueError, match="not a whole number"):
         about_module.whole_units(timedelta(minutes=90), hour)
+
+
+def test_the_session_limits_stay_within_the_nist_ones_the_bibliography_cites():
+    """`docs/web-ui-bibliography.md` says both limits are within NIST SP 800-63B-4's
+    reauthentication limits at AAL2; raising either past them fails here."""
+    from datetime import timedelta
+
+    assert timedelta(hours=24) >= BROWSER_SESSION_LIFETIME
+    assert timedelta(hours=1) >= BROWSER_SESSION_IDLE_LIMIT
 
 
 async def test_about_without_the_bibliography_still_shows_the_statement(main_app, tmp_path, caplog):

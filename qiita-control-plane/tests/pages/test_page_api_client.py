@@ -1,5 +1,7 @@
 """Page handlers calling `/api/v1` in process."""
 
+import logging
+
 from fastapi import Header
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, TypeAdapter
@@ -190,6 +192,30 @@ async def test_an_answer_that_does_not_fit_its_model_is_the_502_page(page_app, c
     assert response.status_code == 502
     assert "<h1>Something went wrong</h1>" in response.text
     assert "TypeAdapter(_Probe)" in caplog.text and "wanted" in caplog.text
+
+
+async def test_the_log_of_an_unreadable_answer_holds_no_value_from_its_body(page_app, caplog):
+    """The logged record names where and how the body failed, never what it held: a
+    page reads emails and profile text."""
+    leaked = "reader.leak@example.org"
+
+    @page_app.api.get("/probe-leak")
+    async def api_probe() -> dict[str, str]:
+        return {"wanted": leaked, "other": leaked}
+
+    @page_app.pages.get("/probe-leak-page")
+    async def probe(request: Request) -> HTMLResponse:
+        read_body(await call_api(request, "GET", f"{API_PREFIX}/probe-leak"), TypeAdapter(_Probe))
+        raise AssertionError("not reached")
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-leak-page")
+    assert response.status_code == 502
+    (record,) = [r for r in caplog.records if r.exc_info is not None]
+    logged = logging.Formatter().format(record)
+    assert "wanted: int_parsing" in logged
+    assert leaked not in logged and "reader.leak" not in logged
+    assert "ValidationError" not in logged
 
 
 def test_server_detail_reads_text_or_a_reason():

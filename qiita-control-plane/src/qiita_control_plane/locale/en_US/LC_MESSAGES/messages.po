@@ -1014,12 +1014,6 @@ msgstr ""
 msgid "This is not a failure."
 msgstr ""
 
-#, python-format
-msgid ""
-"This list shows the first %(count)s references, the most the server returns at once. "
-"There may be more."
-msgstr ""
-
 msgid "This page cannot be shown"
 msgstr ""
 

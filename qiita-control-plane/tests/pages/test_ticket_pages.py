@@ -474,6 +474,47 @@ async def test_an_unknown_state_filter_is_the_422_page(main_app, as_viewer, api_
     assert response.status_code == 422
 
 
+_UNREADABLE = "The server answered, but not in a form this page can read."
+
+
+def _unusable_summaries() -> list[object]:
+    """Success bodies Home and the ticket list cannot read as a ticket summary."""
+    broken = summary_body(running=[ticket_body(13)])
+    del broken["running_now"]["tickets"][0]["state"]
+    return [None, {"unexpected": 1}, broken]
+
+
+@pytest.mark.parametrize("body", _unusable_summaries())
+async def test_home_shows_a_summary_body_it_cannot_use_as_a_failed_read(
+    main_app, as_viewer, api_stub, caplog, body
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(body)
+    response = await _get(main_app, PAGE_HOME)
+    assert response.status_code == 502
+    main = _main(response.text)
+    assert "Your tickets could not be read." in main and _UNREADABLE in main
+    if body is not None:
+        assert "WorkTicketSummaryResponse" in caplog.text
+
+
+@pytest.mark.parametrize("which", ["summary", "list"])
+async def test_the_ticket_list_shows_a_body_it_cannot_use_as_a_failed_read(
+    main_app, as_viewer, api_stub, which
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(summary_body())
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": [ticket_body(13)], "count": 1, "truncated": False}
+    )
+    url = URL_WORK_TICKET_SUMMARY if which == "summary" else URL_WORK_TICKET_LIST
+    api_stub.answers[("GET", url)] = _ok({"tickets": [{"unexpected": 1}]})
+    response = await _get(main_app, PAGE_TICKET_LIST)
+    assert response.status_code == 502
+    main = _main(response.text)
+    assert "Your tickets could not be read." in main and _UNREADABLE in main
+
+
 # ---------------------------------------------------------------------------
 # One ticket
 # ---------------------------------------------------------------------------
@@ -774,6 +815,58 @@ def test_the_refresh_script_sends_the_refresh_header_and_follows_no_redirect():
     # The delays come from the server, on the block; none is written in the script.
     assert '"data-refresh-seconds"' in script and '"data-refresh-slow-seconds"' in script
     assert not re.search(r"\b(5000|60000)\b", script)
+
+
+@pytest.mark.parametrize("path", [PAGE_TICKET, PAGE_TICKET_STATUS, PAGE_TICKET_RERUN])
+async def test_a_ticket_body_the_page_cannot_use_is_the_502_page(
+    main_app, as_viewer, api_stub, path
+):
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="failed"))
+    broken = ticket_body(_IDX)
+    del broken["scope_target"]
+    api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = _ok(broken)
+    response = await _get(main_app, path.format(n=_IDX))
+    assert response.status_code == 502
+    assert "<h1>Something went wrong</h1>" in response.text
+
+
+@pytest.mark.parametrize("path", [PAGE_TICKET, PAGE_TICKET_STATUS])
+async def test_a_steps_or_log_body_the_page_cannot_use_fails_only_its_section(
+    main_app, as_viewer, api_stub, path
+):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(_IDX, state="processing"),
+        steps=[step_row(0, "align", state="running")],
+        logs=logs_body(_IDX, 0, "align"),
+    )
+    logs_url = URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=_IDX, step_index=0)
+    api_stub.answers[("GET", logs_url)] = _ok({"stdout": "secret"})
+    response = await _get(main_app, path.format(n=_IDX))
+    assert response.status_code == 200, response.text
+    assert "The log could not be read." in response.text and _UNREADABLE in response.text
+    assert "The steps could not be read." not in response.text
+
+    api_stub.answers[("GET", URL_WORK_TICKET_STEP.format(work_ticket_idx=_IDX))] = _ok(
+        {"work_ticket_idx": _IDX, "steps": [{"unexpected": 1}]}
+    )
+    response = await _get(main_app, path.format(n=_IDX))
+    assert response.status_code == 200, response.text
+    assert "The steps could not be read." in response.text and _UNREADABLE in response.text
+
+
+async def test_an_action_list_body_the_page_cannot_use_leaves_rerun_shown(
+    main_app, as_viewer, api_stub
+):
+    """As a failed read does: `/run` answers exactly."""
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="cancelled"))
+    api_stub.answers[("GET", URL_ACTION_LIST)] = _ok({"actions": [{"unexpected": 1}]})
+    response = await _get(main_app, PAGE_TICKET.format(n=_IDX))
+    assert response.status_code == 200, response.text
+    assert f'href="{PAGE_TICKET_RERUN.format(n=_IDX)}"' in _main(response.text)
 
 
 # ---------------------------------------------------------------------------

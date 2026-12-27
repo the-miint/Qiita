@@ -37,10 +37,6 @@ class ReferenceStatus(StrEnum):
 # status may hold partial or stale rows.
 SERVABLE_REFERENCE_STATUSES = (ReferenceStatus.ACTIVE, ReferenceStatus.INDEXING)
 
-# The largest `limit` GET /api/v1/reference accepts. The list has no cursor, so a
-# caller that gets this many rows back cannot tell whether more exist.
-REFERENCE_LIST_MAX_LIMIT = 5000
-
 
 class ReferenceHandle(BaseModel):
     """A reference by its public `(name, version)` handle, as `GET /reference` lists it

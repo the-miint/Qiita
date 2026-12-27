@@ -6,9 +6,6 @@
 {% if read_error %}
 <div class="callout bad" role="alert"><p>{{ _("The references could not be read.") }} {{ read_error }}</p></div>
 {% elif rows %}
-{% if list_limit %}
-<div class="callout gap" role="note"><p>{{ _("This list shows the first %(count)s references, the most the server returns at once. There may be more.", count=format_number(list_limit)) }}</p></div>
-{% endif %}
 <div class="table-wrap">
 <table>
 <caption>{{ ngettext("%(num)s reference", "%(num)s references", rows | length) }}</caption>

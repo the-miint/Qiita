@@ -378,13 +378,18 @@ _WHOAMI: TypeAdapter[WhoAmIResponse] = TypeAdapter(WhoAmIResponse)
 
 
 async def _whoami(request: Request) -> WhoAmIHumanResponse | None:
-    """The signed-in reader's `GET /auth/whoami`, or None when the read failed (the
-    page then shows what needs no scope or role: the public view, no access forms)."""
+    """The signed-in reader's `GET /auth/whoami`, or None when the read failed or
+    its body could not be read (the page then shows what needs no scope or role: the
+    public view, no access forms)."""
     answer = await call_api(request, "GET", URL_AUTH_WHOAMI, token=_token(request))
     if not answer.ok:
         _log.warning("whoami for a study page answered %s", answer.status_code)
         return None
-    who = read_body(answer, _WHOAMI)
+    try:
+        who = read_body(answer, _WHOAMI)
+    except UnreadableAnswer:
+        _log.exception("whoami for a study page")
+        return None
     if not isinstance(who, WhoAmIHumanResponse):
         raise RuntimeError(f"whoami for a browser session answered a {who.kind} principal")
     return who
@@ -427,12 +432,11 @@ async def _read_tickets(request: Request, handle: str) -> tuple[list[TicketRow],
     if not answer.ok:
         return [], answer.error_message()
     try:
-        read_body(answer, _TICKET_LIST)
+        listing = read_body(answer, _TICKET_LIST)
     except UnreadableAnswer:
         _log.exception("the ticket list of study %s", handle)
         return [], answer.error_message()
-    # Validated above; `ticket_rows` reads the summaries' bodies.
-    return await ticket_rows(request, answer.body["tickets"]), None
+    return await ticket_rows(request, listing.tickets), None
 
 
 async def _read_notice(request: Request) -> tuple[Markup | None, Markup | None]:
@@ -485,7 +489,10 @@ def _access_row(row: StudyAccessResponse, standing: policy.Standing) -> AccessRo
 
 
 async def _study_page(request: Request, handle: str) -> StudyPage | Response:
-    """The study page's context, or the error page `_read_record` answers."""
+    """The study page's context, or the error page `_read_record` answers. Each other
+    read that fails, or answers a body the page cannot read, costs only its section:
+    tickets, notice and access show their message, and an unread whoami leaves the
+    reader no standing (`_standing`)."""
     viewer = cached_viewer(request)
     record = await _read_record(request, handle)
     if isinstance(record, Response):
@@ -515,7 +522,11 @@ async def _study_page(request: Request, handle: str) -> StudyPage | Response:
             access_answer: ApiAnswer = results[2]
             who = results[3]
             if access_answer.ok:
-                access_rows = read_body(access_answer, _ACCESS_LIST)
+                try:
+                    access_rows = read_body(access_answer, _ACCESS_LIST)
+                except UnreadableAnswer:
+                    _log.exception("the access list of study %s", public_handle)
+                    access_error = access_answer.error_message()
             elif access_answer.status_code != 403:
                 # 403: the reader's standing does not list access; the section is
                 # left out, as are its forms.
@@ -680,7 +691,17 @@ async def change_access(request: Request, handle: str) -> Response:
             return await _refused_access(
                 request, handle, listed, change, study_idx, public_handle, rows
             )
-        rows = read_body(listed, _ACCESS_LIST)
+        try:
+            rows = read_body(listed, _ACCESS_LIST)
+        except UnreadableAnswer:
+            # Nothing was changed: the change needs the row's principal, from this list.
+            _log.exception("the access list of study %s, before a change", public_handle)
+            return await _render_study(
+                request,
+                handle,
+                refusal=Refusal(message=listed.error_message(), server_text=None),
+                status_code=failed_read_status(listed),
+            )
         matching = [row for row in rows if row.email is not None and row.email == email]
         if not matching:
             return await _render_study(

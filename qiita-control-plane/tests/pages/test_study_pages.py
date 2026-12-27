@@ -1056,34 +1056,93 @@ async def test_a_study_list_body_the_page_cannot_use_is_the_502_page(
     assert "<h1>Something went wrong</h1>" in response.text
 
 
-@pytest.mark.parametrize("body", [None, [{"unexpected": 1}]])
-@pytest.mark.parametrize("method", ["GET", "POST"])
-async def test_an_access_list_body_the_page_cannot_use_is_the_502_page(
-    main_app, as_viewer, api_stub, body, method
+# An access row whose email is the one value the log must not carry.
+_UNREADABLE_ACCESS = [{"unexpected": 1}, {"email": "leaky@example.org", "access_tier": 7}]
+
+
+@pytest.mark.parametrize("body", [None, _UNREADABLE_ACCESS])
+async def test_an_access_list_body_the_page_cannot_use_fails_only_its_section(
+    main_app, as_viewer, api_stub, caplog, body
 ):
     _signed_in(as_viewer)
-    _stub_study(api_stub, full_record(), access=_ok(body))
-    async with client_for(main_app) as client:
-        if method == "GET":
-            response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
-        else:
-            response = await _post(
-                client,
-                PAGE_STUDY_ACCESS.format(handle=_HANDLE),
-                {FIELD_ACTION: "revoke", FIELD_EMAIL: "grantee@example.org"},
-            )
-    assert response.status_code == 502
-    assert "<h1>Something went wrong</h1>" in response.text
-    assert not [call for call in api_stub.calls if call["method"] != "GET"]
-
-
-async def test_a_whoami_body_the_page_cannot_use_is_the_502_page(main_app, as_viewer, api_stub):
-    _signed_in(as_viewer)
-    _stub_study(api_stub, public_record(), whoami={"kind": "human"})
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = _ok(body)
     async with client_for(main_app) as client:
         response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    access = main.split('id="h-access"')[1].split("</section>")[0]
+    assert "The access list could not be read." in access and _UNREADABLE in access
+    assert "<form" not in access
+    assert "Users of these data should share benefits" in main
+    assert 'id="h-tickets"' in main
+    assert "StudyAccessResponse" in caplog.text
+    assert "leaky@example.org" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("record", "view_marker"),
+    [(full_record, 'id="h-access"'), (public_record, None)],
+)
+async def test_a_whoami_body_the_page_cannot_use_leaves_the_reader_no_standing(
+    main_app, as_viewer, api_stub, caplog, record, view_marker
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, record(), whoami={"kind": "human", "email": "leaky@example.org"})
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    # No standing: no form to grant, change or revoke access.
+    assert f'action="{PAGE_STUDY_ACCESS.format(handle=_HANDLE)}"' not in main
+    if view_marker is None:
+        # A public record with whoami unread: the public view, as for a failed whoami.
+        assert 'id="h-notice"' not in main and 'id="h-tickets"' not in main
+    else:
+        assert view_marker in main and "grantee@example.org" in main
+    assert "whoami for a study page" in caplog.text
+    assert "leaky@example.org" not in caplog.text
+
+
+async def test_a_refused_grant_keeps_its_refusal_when_the_access_list_is_unreadable(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record(), access=_ok(_UNREADABLE_ACCESS))
+    api_stub.answers[("POST", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": "the access list changed while the grant ran"}
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "x@example.org", FIELD_TIER: "member"},
+        )
+    assert response.status_code == 409
+    main = _main(response.text)
+    assert "That person already has access to this study." in main
+    assert "the access list changed while the grant ran" in main
+    access = main.split('id="h-access"')[1].split("</section>")[0]
+    assert "The access list could not be read." in access and _UNREADABLE in access
+
+
+@pytest.mark.parametrize("action", ["change", "revoke"])
+async def test_a_change_whose_access_list_is_unreadable_is_refused_without_a_call(
+    main_app, as_viewer, api_stub, action
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record(), access=_ok(_UNREADABLE_ACCESS))
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: action, FIELD_EMAIL: "grantee@example.org", FIELD_TIER: "member"},
+        )
     assert response.status_code == 502
-    assert "<h1>Something went wrong</h1>" in response.text
+    main = _main(response.text)
+    assert "<h1>Something went wrong</h1>" not in main
+    assert main.count(_UNREADABLE) == 2  # the refusal and the access section
+    assert not [call for call in api_stub.calls if call["method"] != "GET"]
 
 
 async def test_a_failed_whoami_on_a_public_study_gives_the_public_view(

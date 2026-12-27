@@ -1122,14 +1122,6 @@ msgstr "No se puede leer este formulario"
 msgid "This is not a failure."
 msgstr "No es un fallo."
 
-#, python-format
-msgid ""
-"This list shows the first %(count)s references, the most the server returns at once. "
-"There may be more."
-msgstr ""
-"Esta lista muestra las primeras %(count)s referencias, el máximo que el servidor "
-"devuelve de una vez. Puede haber más."
-
 msgid "This page cannot be shown"
 msgstr "No se puede mostrar esta página"
 

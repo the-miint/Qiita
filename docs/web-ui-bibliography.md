@@ -10,10 +10,8 @@ control plane's host, which renders it at startup with raw HTML shown as text.
   <https://www.w3.org/TR/WCAG22/>. The pages are built to level AA. The About
   page's accessibility statement says which pages the claim covers.
 - **W3C ARIA Authoring Practices Guide (APG)**, at <https://www.w3.org/WAI/ARIA/apg/>.
-  The pages use the ARIA roles it describes where plain HTML says too little: the
-  warning before an idle sign-out is marked as an alert dialog, and keyboard focus
-  moves to its "Stay signed in" button when it opens. None of its example code is
-  used.
+  The pages use the ARIA roles it describes where plain HTML says too little. None
+  of its example code is used.
 
 ## Design systems
 
@@ -31,8 +29,8 @@ control plane's host, which renders it at startup with raw HTML shown as text.
   <https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html>.
   The pages follow them: a sign-in is kept in a `__Host-` cookie that is `Secure`,
   `HttpOnly` and `SameSite=Strict`, it ends after a fixed time and after a time
-  without activity, and every form carries a value tied to the browser, which the
-  server checks before it acts on the form.
+  without activity, and every form that sends a change carries a value tied to the
+  browser, which the server checks before it acts on the form.
 - **NIST SP 800-63B-4**, at <https://csrc.nist.gov/pubs/sp/800/63/b/4/final>. The
   two sign-in limits are within the ones it recommends for reauthentication at
   AAL2: at most 24 hours, and at most 1 hour without activity. The About page's

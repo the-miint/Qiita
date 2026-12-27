@@ -27,6 +27,7 @@ separate reads, so on a refresh they can lag the state by one refresh, and the p
 derives nothing from their agreement.
 """
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -34,6 +35,7 @@ from typing import Any, assert_never
 
 from fastapi import Query
 from markupsafe import Markup
+from pydantic import TypeAdapter
 from qiita_common.api_paths import (
     URL_ACTION_LIST,
     URL_WORK_TICKET_BY_IDX,
@@ -67,7 +69,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .access import PageAccess
-from .api_client import ApiAnswer, call_api
+from .api_client import ApiAnswer, UnreadableAnswer, call_api, read_body
 from .badge import Badge
 from .errors import render_error_page
 from .formatting import template_helpers
@@ -114,6 +116,15 @@ router = page_router(PageAccess.SIGNED_IN)
 
 # The dismiss form sends its CSRF value and, from Home, the page to return to.
 _MAX_DISMISS_FIELDS = 2
+
+_TICKET = TypeAdapter(WorkTicket)
+_TICKET_LIST = TypeAdapter(WorkTicketListResponse)
+_SUMMARY = TypeAdapter(WorkTicketSummaryResponse)
+_STEP_LIST = TypeAdapter(WorkTicketStepListResponse)
+_STEP_LOGS = TypeAdapter(WorkTicketStepLogs)
+_ACTION_LIST = TypeAdapter(ActionListResponse)
+
+_log = logging.getLogger(__name__)
 
 
 class TicketNotice(StrEnum):
@@ -163,10 +174,15 @@ async def ticket_list(
         "list_limit": LIST_LIMIT,
     }
     for answer in (summary_answer, list_answer):
-        if not answer.ok or not isinstance(answer.body, dict):
+        if not answer.ok:
             return await render_read_error(request, "ticket_list.html", context, answer)
-    summary = WorkTicketSummaryResponse.model_validate(summary_answer.body)
-    listing = WorkTicketListResponse.model_validate(list_answer.body)
+    try:
+        summary = read_body(summary_answer, _SUMMARY)
+        listing = read_body(list_answer, _TICKET_LIST)
+    except UnreadableAnswer:
+        _log.exception("the ticket list page's reads")
+        # Both answers are successes here, so either gives the unreadable-body message.
+        return await render_read_error(request, "ticket_list.html", context, summary_answer)
     counts = summary.counts_by_state
     total = sum(counts.values())
     shown_total = counts.get(state, 0) if state is not None else total
@@ -176,7 +192,7 @@ async def ticket_list(
         {
             **context,
             "read_error": None,
-            "rows": await ticket_rows(request, list_answer.body["tickets"]),
+            "rows": await ticket_rows(request, listing.tickets),
             "truncated": listing.truncated,
             "shown_total": shown_total,
             "all_count": total,
@@ -308,17 +324,19 @@ async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
     if viewer.session is None:
         raise RuntimeError("the ticket pages need a signed-in session (pages.access)")
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
-    if not ticket_answer.ok or not isinstance(ticket_answer.body, dict):
+    if not ticket_answer.ok:
         return await render_error_page(request, failed_read_status(ticket_answer))
-    body = ticket_answer.body
-    ticket = WorkTicket.model_validate(body)
+    # A body that is not a ticket raises `UnreadableAnswer`: the 502 page.
+    ticket = read_body(ticket_answer, _TICKET)
     named = await with_reference_names(
         request,
         viewer.api_token,
         {
-            "scope_target": body["scope_target"],
-            "action_context": body["action_context"],
-            "on_success": body.get("on_success"),
+            "scope_target": ticket.scope_target.model_dump(mode="json"),
+            "action_context": ticket.action_context,
+            "on_success": (
+                ticket.on_success.model_dump(mode="json") if ticket.on_success is not None else None
+            ),
         },
     )
     target_kind, target = target_parts(named["scope_target"])
@@ -326,8 +344,12 @@ async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
     steps_answer = await _get(request, URL_WORK_TICKET_STEP.format(work_ticket_idx=n))
     steps: list[StepView] = []
     steps_error = None
-    if steps_answer.ok and isinstance(steps_answer.body, dict):
-        steps = _steps(WorkTicketStepListResponse.model_validate(steps_answer.body).steps)
+    if steps_answer.ok:
+        try:
+            steps = _steps(read_body(steps_answer, _STEP_LIST).steps)
+        except UnreadableAnswer:
+            _log.exception("the steps of ticket %s", n)
+            steps_error = steps_answer.error_message()
     else:
         steps_error = steps_answer.error_message()
 
@@ -337,14 +359,17 @@ async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
         logs_answer = await _get(
             request, URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=n, step_index=log_step.index)
         )
-        if logs_answer.ok and isinstance(logs_answer.body, dict):
-            log_tail = LogTail(
-                step=log_step,
-                logs=WorkTicketStepLogs.model_validate(logs_answer.body),
-                error=None,
-            )
-        else:
-            log_tail = LogTail(step=log_step, logs=None, error=logs_answer.error_message())
+        logs = None
+        if logs_answer.ok:
+            try:
+                logs = read_body(logs_answer, _STEP_LOGS)
+            except UnreadableAnswer:
+                _log.exception("the logs of ticket %s step %s", n, log_step.index)
+        log_tail = LogTail(
+            step=log_step,
+            logs=logs,
+            error=logs_answer.error_message() if logs is None else None,
+        )
 
     offer = await _rerun_offer(request, ticket)
     case = failure_case(ticket)
@@ -417,9 +442,13 @@ async def _rerun_offer(request: Request, ticket: WorkTicket) -> RerunOffer:
     if not rerun_applicable(ticket) or ticket.reap_pending_since is not None:
         return rerun_offer(ticket, None)
     answer = await _get(request, URL_ACTION_LIST)
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return rerun_offer(ticket, None)
-    actions = ActionListResponse.model_validate(answer.body).actions
+    try:
+        actions = read_body(answer, _ACTION_LIST).actions
+    except UnreadableAnswer:
+        _log.exception("the action list for ticket %s's rerun offer", ticket.work_ticket_idx)
+        return rerun_offer(ticket, None)
     return rerun_offer(
         ticket, frozenset((action.action_id, action.action_version) for action in actions)
     )
@@ -461,9 +490,9 @@ async def _refused(request: Request, n: int, refusal: Refusal, status_code: int)
 @router.get(PAGE_TICKET_RERUN, response_class=HTMLResponse)
 async def rerun_confirmation(request: Request, n: int) -> Response:
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
-    if not ticket_answer.ok or not isinstance(ticket_answer.body, dict):
+    if not ticket_answer.ok:
         return await render_error_page(request, failed_read_status(ticket_answer))
-    ticket = WorkTicket.model_validate(ticket_answer.body)
+    ticket = read_body(ticket_answer, _TICKET)
     offer = await _rerun_offer(request, ticket)
     return await render_page(
         request,

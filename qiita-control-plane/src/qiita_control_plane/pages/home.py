@@ -7,10 +7,12 @@ originator: the summary lists their own tickets), which posts to the ticket's
 dismiss route and comes back here.
 """
 
+import logging
 from dataclasses import dataclass
 from enum import StrEnum
 
 from markupsafe import Markup
+from pydantic import TypeAdapter
 from qiita_common.api_paths import URL_WORK_TICKET_SUMMARY
 from qiita_common.models import WorkTicketState
 from qiita_common.models.work_ticket import (
@@ -23,7 +25,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from ..work_ticket_summary import SummaryGroup, summary_group
-from .api_client import call_api
+from .api_client import UnreadableAnswer, call_api, read_body
 from .badge import Badge
 from .formatting import template_helpers
 from .i18n import page_text
@@ -45,6 +47,10 @@ from .ticket_view import (
 # summary Home reads, so the page cannot check the number against the user's
 # tickets.
 DISMISSED_QUERY = "dismissed"
+
+_SUMMARY = TypeAdapter(WorkTicketSummaryResponse)
+
+_log = logging.getLogger(__name__)
 
 
 class AttentionReason(StrEnum):
@@ -143,14 +149,18 @@ async def render_home(request: Request) -> HTMLResponse:
         "home_path": PAGE_HOME,
         "live_message": _dismissed_notice(request),
     }
-    if not answer.ok or not isinstance(answer.body, dict):
+    summary = None
+    if answer.ok:
+        try:
+            summary = read_body(answer, _SUMMARY)
+        except UnreadableAnswer:
+            _log.exception("the ticket summary for Home")
+    if summary is None:
         return await render_read_error(
             request, "home.html", context, answer, error_key="summary_error"
         )
-    summary = WorkTicketSummaryResponse.model_validate(answer.body)
     attention_rows, running_rows = await ticket_row_groups(
-        request,
-        [answer.body["needs_attention"]["tickets"], answer.body["running_now"]["tickets"]],
+        request, [summary.needs_attention.tickets, summary.running_now.tickets]
     )
     attention = _group(
         summary.needs_attention,

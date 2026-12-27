@@ -73,11 +73,20 @@ class UnreadableAnswer(Exception):
 
 def read_body[T](answer: ApiAnswer, adapter: TypeAdapter[T]) -> T:
     """The body of a successful `answer`, validated as `adapter`'s type, or
-    `UnreadableAnswer` (from the `ValidationError`, which the log shows)."""
+    `UnreadableAnswer` naming where and how each value failed. The exception carries
+    no value from the body and leaves the `ValidationError` out of its chain: a
+    `ValidationError`'s text quotes the input, and a page reads emails and profile
+    text, so a log of either would hold them."""
     try:
         return adapter.validate_python(answer.body)
     except ValidationError as exc:
-        raise UnreadableAnswer(f"a {answer.status_code} answer does not fit {adapter!r}") from exc
+        failures = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc']) or '(body)'}: {error['type']}"
+            for error in exc.errors(include_url=False, include_context=False, include_input=False)
+        )
+        raise UnreadableAnswer(
+            f"a {answer.status_code} answer does not fit {adapter!r}: {failures}"
+        ) from None
 
 
 async def call_api(
