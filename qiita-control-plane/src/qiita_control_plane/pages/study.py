@@ -491,8 +491,9 @@ def _access_row(row: StudyAccessResponse, standing: policy.Standing) -> AccessRo
 async def _study_page(request: Request, handle: str) -> StudyPage | Response:
     """The study page's context, or the error page `_read_record` answers. Each other
     read that fails, or answers a body the page cannot read, costs only its section:
-    tickets, notice and access show their message, and an unread whoami leaves the
-    reader no standing (`_standing`)."""
+    tickets, notice and access show their message. An unread whoami (None from
+    `_whoami`) gives a public record the public view, without tickets or the notice,
+    and otherwise leaves the reader no standing (`_standing`)."""
     viewer = cached_viewer(request)
     record = await _read_record(request, handle)
     if isinstance(record, Response):
@@ -699,7 +700,12 @@ async def change_access(request: Request, handle: str) -> Response:
             return await _render_study(
                 request,
                 handle,
-                refusal=Refusal(message=listed.error_message(), server_text=None),
+                refusal=Refusal(
+                    message=page_text(
+                        "The access list could not be read, so the access was not changed."
+                    ),
+                    server_text=None,
+                ),
                 status_code=failed_read_status(listed),
             )
         matching = [row for row in rows if row.email is not None and row.email == email]

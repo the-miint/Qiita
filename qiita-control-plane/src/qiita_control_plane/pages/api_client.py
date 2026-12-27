@@ -71,22 +71,74 @@ class UnreadableAnswer(Exception):
     page that shows without its read catches it and shows its own message."""
 
 
+# What stands for a `loc` part taken from the body (a dict key, a key the model
+# forbids) in `read_body`'s message.
+_BODY_KEY = "*"
+# The part pydantic appends to `loc` when a dict key, not its value, fails.
+_KEY_MARKER = "[key]"
+
+
+def _declared_names(schema: Any) -> frozenset[str]:
+    """The names a pydantic core schema declares, which a `loc` may hold without
+    taking them from the input: field names, validation aliases, and the tags of a
+    tagged union."""
+    names: set[str] = set()
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list | tuple):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("type")
+        if kind in ("model-fields", "typed-dict"):
+            names.update(node["fields"])
+        elif kind == "dataclass-args":
+            names.update(field["name"] for field in node["fields"])
+        elif kind == "tagged-union":
+            names.update(str(tag) for tag in node["choices"])
+        alias = node.get("validation_alias")
+        aliases = [alias] if isinstance(alias, str) else list(alias or ())
+        while aliases:
+            part = aliases.pop()
+            if isinstance(part, str):
+                names.add(part)
+            elif isinstance(part, list | tuple):
+                aliases.extend(part)
+        stack.extend(node.values())
+    return frozenset(names)
+
+
+def _loc_text(loc: tuple[int | str, ...], declared: frozenset[str]) -> str:
+    """`loc` with each part taken from the body replaced by `_BODY_KEY`. A JSON
+    body's keys are text, so an int part is a list or tuple index. A text part
+    is kept when the schema declares it or it is `_KEY_MARKER`; any other is a dict
+    key or a key the model forbids, both taken from the body. A union member's
+    label is not a declared name either, so it is replaced too."""
+    parts = (
+        str(part) if isinstance(part, int) or part in declared or part == _KEY_MARKER else _BODY_KEY
+        for part in loc
+    )
+    return ".".join(parts) or "(body)"
+
+
 def read_body[T](answer: ApiAnswer, adapter: TypeAdapter[T]) -> T:
     """The body of a successful `answer`, validated as `adapter`'s type, or
-    `UnreadableAnswer` naming where and how each value failed. The exception carries
-    no value from the body and leaves the `ValidationError` out of its chain: a
-    `ValidationError`'s text quotes the input, and a page reads emails and profile
-    text, so a log of either would hold them."""
+    `UnreadableAnswer` naming where (`_loc_text`) and how (the error type) each
+    value failed. The exception carries no value or key from the body, and is raised
+    outside the `except` block so that neither its `__cause__` nor its `__context__`
+    holds the `ValidationError`: that error's text quotes the input, and a page reads
+    emails and profile text, so a log of either would hold them."""
     try:
         return adapter.validate_python(answer.body)
     except ValidationError as exc:
-        failures = "; ".join(
-            f"{'.'.join(str(part) for part in error['loc']) or '(body)'}: {error['type']}"
-            for error in exc.errors(include_url=False, include_context=False, include_input=False)
-        )
-        raise UnreadableAnswer(
-            f"a {answer.status_code} answer does not fit {adapter!r}: {failures}"
-        ) from None
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+    declared = _declared_names(adapter.core_schema)
+    failures = "; ".join(
+        f"{_loc_text(error['loc'], declared)}: {error['type']}" for error in errors
+    )
+    raise UnreadableAnswer(f"a {answer.status_code} answer does not fit {adapter!r}: {failures}")
 
 
 async def call_api(

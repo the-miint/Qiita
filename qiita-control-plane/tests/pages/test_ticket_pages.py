@@ -988,6 +988,46 @@ async def test_a_refusal_is_outside_the_block_the_refresh_replaces(main_app, as_
     assert "SERVER-REASON-XYZ" in main and "SERVER-REASON-XYZ" not in block
 
 
+@pytest.mark.parametrize(
+    ("post_path", "post_url", "message"),
+    [
+        (PAGE_TICKET_RERUN, URL_WORK_TICKET_RUN, "The server refused to rerun this ticket."),
+        (
+            PAGE_TICKET_DISMISS,
+            URL_WORK_TICKET_DISMISS,
+            "cannot be dismissed in its current state",
+        ),
+    ],
+    ids=["rerun", "dismiss"],
+)
+@pytest.mark.parametrize("read", ["unreadable", "failed"])
+async def test_a_refusal_whose_ticket_cannot_be_read_again_stays_on_the_error_page(
+    main_app, as_viewer, api_stub, post_path, post_url, message, read
+):
+    """The refused POST is answered once; the ticket read after it fails, and the
+    error page shows the refusal above its explanation."""
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="failed"))
+    ticket_url = URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX)
+    if read == "unreadable":
+        broken = ticket_body(_IDX)
+        del broken["scope_target"]
+        api_stub.answers[("GET", ticket_url)] = _ok(broken)
+    else:
+        api_stub.answers[("GET", ticket_url)] = ApiAnswer(status_code=500, body=None)
+    api_stub.answers[("POST", post_url.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": "SERVER-REASON-XYZ"}
+    )
+    response = await _post(main_app, post_path.format(n=_IDX))
+    assert response.status_code == (502 if read == "unreadable" else 500)
+    main = _main(response.text)
+    assert "<h1>Something went wrong</h1>" in main
+    refusal = main.split('id="h-refusal"')[1].split("</section>")[0]
+    assert message in refusal and "SERVER-REASON-XYZ" in refusal
+    assert main.index('id="h-refusal"') < main.index("Go to the home page")
+    assert [c["method"] for c in api_stub.calls if c["method"] != "GET"] == ["POST"]
+
+
 async def test_a_dismissal_from_home_goes_back_to_home(main_app, as_viewer, api_stub):
     _signed_in(as_viewer)
     api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = _ok(

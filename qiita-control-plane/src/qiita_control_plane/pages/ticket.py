@@ -317,17 +317,26 @@ class TicketPage:
     context: dict[str, object]
 
 
-async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
+async def _ticket_page(
+    request: Request, n: int, *, refusal: Refusal | None = None
+) -> TicketPage | Response:
     """The ticket page's context, or the error page for a ticket the API does not
-    show the user."""
+    show the user. `refusal` is the refused rerun or dismiss this page follows: an
+    error page shows it above its explanation, so it is not lost with the ticket."""
     viewer = cached_viewer(request)
     if viewer.session is None:
         raise RuntimeError("the ticket pages need a signed-in session (pages.access)")
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
     if not ticket_answer.ok:
-        return await render_error_page(request, failed_read_status(ticket_answer))
-    # A body that is not a ticket raises `UnreadableAnswer`: the 502 page.
-    ticket = read_body(ticket_answer, _TICKET)
+        return await render_error_page(request, failed_read_status(ticket_answer), refusal=refusal)
+    try:
+        ticket = read_body(ticket_answer, _TICKET)
+    except UnreadableAnswer:
+        if refusal is None:
+            # The 502 page (`routing.PageRoute`).
+            raise
+        _log.exception("ticket %s, read after a refused change", n)
+        return await render_error_page(request, failed_read_status(ticket_answer), refusal=refusal)
     named = await with_reference_names(
         request,
         viewer.api_token,
@@ -476,7 +485,7 @@ async def ticket_status(request: Request, n: int) -> Response:
 
 
 async def _refused(request: Request, n: int, refusal: Refusal, status_code: int) -> Response:
-    page = await _ticket_page(request, n)
+    page = await _ticket_page(request, n, refusal=refusal)
     if isinstance(page, Response):
         return page
     return await render_page(

@@ -253,7 +253,7 @@ summary { cursor: pointer; min-height: 24px; }
 }
 
 /* Below this width a form control in a cell can be wider than the value column left
-   after the 9em label, so the label goes above the value. Measured case: at 320 px, a
+   after the label column, so the label goes above the value. Measured case: at 320 px, a
    select whose options include the es-MX "Administrador" overflows its cell. */
 @media (max-width: 360px) {
   td { grid-template-columns: minmax(0, 1fr); gap: 0; }

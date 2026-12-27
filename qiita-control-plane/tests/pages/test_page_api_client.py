@@ -1,7 +1,9 @@
 """Page handlers calling `/api/v1` in process."""
 
 import logging
+from typing import Literal
 
+import pytest
 from fastapi import Header
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, TypeAdapter
@@ -10,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.auth.browser_session import REFRESH_HEADER
-from qiita_control_plane.pages.api_client import ApiAnswer, call_api, read_body
+from qiita_control_plane.pages.api_client import ApiAnswer, UnreadableAnswer, call_api, read_body
 from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, render_page
 
 from .conftest import client_for
@@ -216,6 +218,41 @@ async def test_the_log_of_an_unreadable_answer_holds_no_value_from_its_body(page
     assert "wanted: int_parsing" in logged
     assert leaked not in logged and "reader.leak" not in logged
     assert "ValidationError" not in logged
+
+
+class _Keyed(BaseModel):
+    counts: dict[str, int]
+
+
+_KEY = "reader.key@example.org"
+
+
+@pytest.mark.parametrize(
+    ("adapter", "body", "where"),
+    [
+        (TypeAdapter(dict[Literal["a"], int]), {_KEY: 1}, "*.[key]: literal_error"),
+        (TypeAdapter(_Keyed), {"counts": {_KEY: "z"}}, "counts.*: int_parsing"),
+        (TypeAdapter(list[_Keyed]), [{"counts": {_KEY: "z"}}], "0.counts.*: int_parsing"),
+    ],
+    ids=["failing-key", "failing-value-under-a-text-key", "under-a-list-index"],
+)
+def test_the_log_of_an_unreadable_answer_holds_no_key_from_its_body(adapter, body, where, caplog):
+    """Pydantic puts a failing dict key, or the key above a failing value, into
+    `loc`; the message keeps the declared field names and list indexes and puts `*`
+    for the key."""
+    with pytest.raises(UnreadableAnswer) as raised:
+        read_body(ApiAnswer(200, body), adapter)
+    logging.getLogger("probe").error("unreadable", exc_info=raised.value)
+    logged = logging.Formatter().format(caplog.records[-1])
+    assert where in logged
+    assert _KEY not in logged and "reader.key" not in logged
+
+
+def test_an_unreadable_answer_holds_no_validation_error_in_its_chain():
+    with pytest.raises(UnreadableAnswer) as raised:
+        read_body(ApiAnswer(200, {"other": 1}), TypeAdapter(_Probe))
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
 
 
 def test_server_detail_reads_text_or_a_reason():

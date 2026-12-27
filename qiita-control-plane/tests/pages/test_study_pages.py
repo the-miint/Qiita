@@ -1141,7 +1141,8 @@ async def test_a_change_whose_access_list_is_unreadable_is_refused_without_a_cal
     assert response.status_code == 502
     main = _main(response.text)
     assert "<h1>Something went wrong</h1>" not in main
-    assert main.count(_UNREADABLE) == 2  # the refusal and the access section
+    assert "The access list could not be read, so the access was not changed." in main
+    assert main.count(_UNREADABLE) == 1  # the access section
     assert not [call for call in api_stub.calls if call["method"] != "GET"]
 
 

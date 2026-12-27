@@ -938,6 +938,9 @@ msgstr ""
 msgid "That person has no access to this study, or the study is gone."
 msgstr "Esa persona no tiene acceso a este estudio, o el estudio ya no existe."
 
+msgid "The access list could not be read, so the access was not changed."
+msgstr "No se pudo leer la lista de acceso, así que no se cambió el acceso."
+
 msgid "The access list could not be read."
 msgstr "No se pudo leer la lista de acceso."
 

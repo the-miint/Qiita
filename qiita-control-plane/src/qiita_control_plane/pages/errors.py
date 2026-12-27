@@ -21,6 +21,7 @@ from ..deps import get_settings
 from .api_client import ApiAnswer
 from .i18n import page_text
 from .paths import is_page_path
+from .refusal import Refusal
 from .rendering import failed_read_status, render_page, render_without_page_handler
 
 ERROR_TEMPLATE = "error.html"
@@ -79,16 +80,22 @@ def _error_text(status_code: int, contact_email: str) -> tuple[Markup, Markup]:
 
 
 async def render_error_page(
-    request: Request, status_code: int, *, headers: Mapping[str, str] | None = None
+    request: Request,
+    status_code: int,
+    *,
+    headers: Mapping[str, str] | None = None,
+    refusal: Refusal | None = None,
 ) -> HTMLResponse:
     """An error page in the request's page language, with the pages' layout and,
-    for a browser session, its header (`rendering.render_without_page_handler`)."""
+    for a browser session, its header (`rendering.render_without_page_handler`).
+    `refusal` is a change the request asked for and the API refused, shown above
+    the error's explanation."""
 
     def context() -> dict[str, object]:
         heading, explanation = _error_text(
             status_code, get_settings(request).require_contact_email()
         )
-        return {"heading": heading, "explanation": explanation}
+        return {"heading": heading, "explanation": explanation, "refusal": refusal}
 
     return await render_without_page_handler(
         request, ERROR_TEMPLATE, context, status_code=status_code, headers=headers
