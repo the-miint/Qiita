@@ -14,10 +14,3 @@ async def test_insert_sequenced_pool_explicit_idx_outside_reserved_band_raises(p
     async with postgres_pool.acquire() as conn:
         with pytest.raises(ValueError, match="explicit sequenced_pool idx"):
             await insert_sequenced_pool(conn, sequencing_run_idx=1, created_by_idx=1, idx=idx)
-
-
-async def test_insert_sequenced_pool_explicit_idx_without_preflight_raises(postgres_pool):
-    """An explicit idx with no preflight is refused before any SQL."""
-    async with postgres_pool.acquire() as conn:
-        with pytest.raises(ValueError, match="requires a run preflight"):
-            await insert_sequenced_pool(conn, sequencing_run_idx=1, created_by_idx=1, idx=1)

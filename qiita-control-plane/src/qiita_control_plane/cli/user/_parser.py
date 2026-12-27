@@ -262,7 +262,8 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
 
 
 def _add_sequenced_pool_idx_flag(subparser: argparse.ArgumentParser) -> None:
-    """Declare a submit gesture's --sequenced-pool-idx (`_pool_create_body`)."""
+    """Declare --sequenced-pool-idx on a command that creates a pool (the submit
+    gestures send it through `_pool_create_body`)."""
     subparser.add_argument(
         "--sequenced-pool-idx",
         type=int,
@@ -1244,6 +1245,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--extra-metadata",
         help="Free-form JSON object stored as JSONB",
     )
+    _add_sequenced_pool_idx_flag(p_seqpool_create)
     p_seqpool_create.set_defaults(handler=_handle_sequenced_pool_create)
 
     p_run_preflight = sub.add_parser("run-preflight", help="Run-preflight maintenance operations")

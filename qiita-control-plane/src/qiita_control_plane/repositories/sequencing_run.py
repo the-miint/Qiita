@@ -345,11 +345,11 @@ async def insert_sequenced_pool(
     JSON-canonical extra_metadata comparison succeeded.
 
     The no-preflight case (both blob and filename NULL) is outside the
-    partial index's predicate, so the insert always succeeds and returns
-    ``(new_idx, True)``. That case refuses an explicit ``idx``: without a
-    preflight, a retry has nothing to match the row that it wrote. The schema CHECK
-    ``sequenced_pool_run_preflight_pair_consistent`` enforces that blob
-    and filename are co-populated.
+    partial index's predicate, so with a minted idx the insert always succeeds and
+    returns ``(new_idx, True)``. With an explicit ``idx`` and no preflight the idx
+    itself is the key a retry matches on (`_find_or_create_preflightless_pool_at_idx`).
+    The schema CHECK ``sequenced_pool_run_preflight_pair_consistent`` enforces that
+    blob and filename are co-populated.
 
     The ``sequenced_pool_one_per_run_and_filename`` index is retained as an
     independent, permanent uniqueness rule: an INSERT of a *different* preflight
@@ -373,11 +373,12 @@ async def insert_sequenced_pool(
     answers a different idx than the one asked for.
 
     Raises:
-      ValueError: an explicit ``idx`` outside the reserved band, or with no
-        preflight.
+      ValueError: an explicit ``idx`` outside the reserved band.
       PayloadMismatch: a same-content row exists but extra_metadata disagrees, or
         it sits at a different idx than the explicit one, or the filename collides
-        with a different-content pool.
+        with a different-content pool; for an explicit ``idx`` with no preflight,
+        the row at that idx is on another run, carries a preflight, or disagrees on
+        extra_metadata.
       asyncpg.UniqueViolationError: an explicit ``idx`` already in use
         (``sequenced_pool_pkey``).
       asyncpg.ForeignKeyViolationError: bad sequencing_run_idx.
@@ -385,8 +386,6 @@ async def insert_sequenced_pool(
       asyncpg.PostgresError: other constraint failures.
     """
     check_legacy_idx("sequenced_pool", idx)
-    if idx is not None and run_preflight_blob is None:
-        raise ValueError("an explicit sequenced_pool idx requires a run preflight")
     columns = (
         "sequencing_run_idx, run_preflight_blob, run_preflight_filename,"
         " extra_metadata, created_by_idx"
@@ -402,6 +401,15 @@ async def insert_sequenced_pool(
             f" VALUES ($6, {values})"
         )
         idx_args = (idx,)
+    if idx is not None and run_preflight_blob is None:
+        return await _find_or_create_preflightless_pool_at_idx(
+            conn,
+            insert,
+            (sequencing_run_idx, None, None, _encode_jsonb(extra_metadata), created_by_idx, idx),
+            sequencing_run_idx=sequencing_run_idx,
+            extra_metadata=extra_metadata,
+            idx=idx,
+        )
     try:
         inserted_idx = await conn.fetchval(
             insert + " ON CONFLICT (sequencing_run_idx, run_preflight_sha256)"
@@ -459,6 +467,44 @@ async def insert_sequenced_pool(
     if idx is not None and existing["idx"] != idx:
         raise PayloadMismatch("sequenced_pool_idx", existing["idx"], idx)
     return (existing["idx"], False)
+
+
+async def _find_or_create_preflightless_pool_at_idx(
+    conn: asyncpg.Connection,
+    insert: str,
+    args: tuple[Any, ...],
+    *,
+    sequencing_run_idx: int,
+    extra_metadata: dict[str, Any] | None,
+    idx: int,
+) -> tuple[int, bool]:
+    """Find-or-create a pool with no preflight at an explicit legacy idx, keyed on the
+    idx. A retry of the same create reuses the row: same run, no preflight, and
+    extra_metadata that matches when the retry sends one. A row at the idx that is
+    on another run or carries a preflight is a different pool, a PayloadMismatch."""
+    inserted_idx = await conn.fetchval(
+        insert + " ON CONFLICT (idx) DO NOTHING RETURNING idx", *args
+    )
+    if inserted_idx is not None:
+        return (inserted_idx, True)
+    existing = await conn.fetchrow(
+        "SELECT sequencing_run_idx, run_preflight_sha256 IS NOT NULL AS has_preflight,"
+        " extra_metadata FROM qiita.sequenced_pool WHERE idx = $1",
+        idx,
+    )
+    if existing is None:
+        raise asyncpg.PostgresError(
+            f"find-or-create on sequenced_pool idx {idx!r} collided on insert"
+            " but the existing row is not visible"
+        )
+    if existing["sequencing_run_idx"] != sequencing_run_idx:
+        raise PayloadMismatch(
+            "sequencing_run_idx", existing["sequencing_run_idx"], sequencing_run_idx
+        )
+    if existing["has_preflight"]:
+        raise PayloadMismatch("run_preflight_blob", "<a pre-flight>", None)
+    _assert_jsonb_matches("extra_metadata", existing["extra_metadata"], extra_metadata)
+    return (idx, False)
 
 
 async def fetch_sequenced_pool(
