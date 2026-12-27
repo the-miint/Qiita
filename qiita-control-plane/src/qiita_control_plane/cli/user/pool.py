@@ -232,10 +232,10 @@ def _provision_run_pool_roster(
 
     Raises SystemExit(1) (after printing one combined block to stderr) if any
     row does not resolve — before the run/pool are created, so a fixable
-    preflight leaves nothing behind. Exits 1 too, also before the run is created,
-    when `pool_body` names an explicit `sequenced_pool_idx` and the caller is not
-    a system_admin. Also exits 1, saying the preflight is larger than the server
-    accepts, when the pool POST answers 413; the run is created by then."""
+    preflight leaves nothing behind. It exits 1 before the run is created when
+    `pool_body` names an explicit `sequenced_pool_idx` and the caller is not a
+    system_admin. When the pool POST answers 413 it exits 1, saying the preflight
+    is larger than the server accepts; the run is created by then."""
     # Resolve the caller's principal_idx once for the per-sample owner_idx — the
     # composer requires it and the route does not auto-fill it server-side.
     me = _common.whoami(base_url, token)
