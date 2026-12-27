@@ -1247,23 +1247,57 @@ async def test_a_save_after_a_409_whose_re_read_fails_writes_only_the_forms_fiel
     assert api.stored["ui_density"] == ""
 
 
+class _StampedThenTheSaveFailsApi(_StampedBeforeTheFillApi):
+    """As `_StampedBeforeTheFillApi`, and the save's own `PATCH /user/me` answers 422."""
+
+    async def __call__(self, request, method, url, *, token=None, params=None, json=None):
+        if method == "PATCH" and not (json or {}).get("fill_empty"):
+            return self._answer(method, json, 422, {"detail": "save refused"})
+        return await super().__call__(request, method, url, token=token, params=params, json=json)
+
+
+async def test_a_failed_save_after_a_409_whose_re_read_fails_shows_its_reason_and_no_form(
+    main_app, live_session
+):
+    """The save after the 409 answers 422: the Settings page shows the API's reason
+    and the profile-unread notice, and no form preselected from the stale read."""
+    api = live_session(_StampedThenTheSaveFailsApi())
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:en-US|scheme:dark|density:compact")
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_LANGUAGE: "en-US"},
+            follow_redirects=False,
+        )
+    assert saved.status_code == 422, saved.text
+    assert api.patches()[-1] == ({"ui_language": "en-US"}, 422)
+    assert "save refused" in saved.text
+    assert _PROFILE_READ_FAILED in saved.text
+    assert shown_settings(saved.text) == {}
+
+
 async def test_a_page_after_a_409_whose_re_read_fails_reads_the_profile_alone(
     main_app, live_session
 ):
     """After the 409 the page renders from the profile it read, with the cookie
-    no longer applying: a profile language '' follows the browser."""
-    live_session(_StampedBeforeTheFillApi())
+    no longer applying: a profile language '' follows the browser. The Settings
+    page shows no form, since the profile it read may be stale (the stored color
+    scheme is `light` while the read shows ''), and says the profile could not be
+    read."""
+    api = live_session(_StampedBeforeTheFillApi())
     async with client_for(main_app) as client:
         client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
         page = await client.get(PAGE_SETTINGS, headers={"accept-language": "en"})
     assert page.status_code == 200, page.text
     assert '<html lang="en-US"' in page.text
-    assert shown_settings(page.text) == {
-        FIELD_LANGUAGE: "",
-        FIELD_COLOR_SCHEME: "",
-        FIELD_DENSITY: "",
-    }
+    assert api.stored["ui_color_scheme"] == "light"
+    assert _PROFILE_READ_FAILED in page.text
+    assert "Saved in your profile" not in page.text
+    assert shown_settings(page.text) == {}
+    assert f'<form method="post" action="{PAGE_SETTINGS}">' not in page.text
+    assert PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS in page.text
 
 
 @pytest.mark.parametrize(

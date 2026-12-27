@@ -159,7 +159,7 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     after this one read the profile, so the values this request read may be stale;
     the save writes none of them, whether or not the profile could be read again.
 
-    When the fill failed without a 409, the stamp is still unset, and the save
+    When the fill failed without a 409, the stamp is taken as unset, and the save
     writes every UI setting: the fields the form sent, and the others with the
     values the page renders with (`_form_preferences`), which include the cookie's.
     The save's write sets the stamp (`routes.user.patch_me`), which ends the fill,
@@ -206,14 +206,20 @@ async def _render(
     status_code: int = 200,
 ) -> HTMLResponse:
     """The Settings page. For a signed-in user whose profile could not be read, the
-    page says so instead of showing the form."""
+    page says so instead of showing the form. So it does after a fill whose 409 was
+    followed by a failed re-read (`PageViewer.stamped_unread`): the form would
+    preselect values from the profile read before the 409, which the request that
+    set the stamp may have changed, and the form posts every field it shows. A
+    failed save's reason (`status_code` 400 or above) is shown before that notice."""
     shown = _form_preferences(request, viewer)
-    profile_unread = viewer.signed_in and viewer.profile is None
+    profile_unread = viewer.signed_in and (viewer.profile is None or viewer.stamped_unread)
     if profile_unread:
-        message = page_text(
+        unread = page_text(
             "Your profile could not be read, so your settings cannot be shown or saved"
             " right now. Try again in a moment."
         )
+        failure = message if message is not None and status_code >= 400 else None
+        message = unread if failure is None else Markup("{} {}").format(failure, unread)
     return await render_page(
         request,
         "settings.html",

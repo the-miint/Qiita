@@ -180,7 +180,8 @@ async def _read_viewer(request: Request) -> PageViewer:
 
 @dataclass(frozen=True)
 class ProfileFillResult:
-    # The profile as stored after the fill; None when no call answered it.
+    # The profile as stored after the fill; None when the fill, or the re-read
+    # after a 409, raised or did not succeed.
     profile: dict[str, Any] | None
     # Whether the stamp is known to be set: the fill succeeded or answered 409.
     stamped: bool
