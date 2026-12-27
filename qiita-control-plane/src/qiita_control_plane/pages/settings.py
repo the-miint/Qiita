@@ -26,8 +26,10 @@ notice:
   saves nothing, since the values it would preselect or write are not the stored
   ones;
 - the once-only fill answered 409 and the profile could not be read again
-  (`session.PageViewer.stamped_unread`): a POST (the header's language switch)
-  writes only the fields it sends (`_render` and `_save` say why).
+  (`session.PageViewer.stamped_unread`). This state belongs to one request: a
+  POST whose own fill answered 409 and whose own re-read failed writes only the
+  fields it sends (`_save` says why). A POST sent from this page is a new request
+  and reads the profile again (`_render` says why the page shows no form).
 """
 
 from typing import assert_never
@@ -216,12 +218,12 @@ async def _render(
 ) -> HTMLResponse:
     """The Settings page. For a signed-in user whose profile could not be read, the
     page says so instead of showing the form. After a fill whose 409 was followed by
-    a failed re-read (`PageViewer.stamped_unread`) it shows no form either, with a
-    notice that does not say a save is refused: the form would preselect values from
-    the profile read before the 409, which the request that set the stamp may have
-    changed, and the form posts every field it shows, while the header's language
-    switch, which sends only the language, still saves. A failed save's reason
-    (`status_code` 400 or above) is shown before either notice."""
+    a failed re-read (`PageViewer.stamped_unread`) it shows no form either, because
+    the form would preselect, and post, values from the profile read before the 409,
+    which the request that set the stamp may have changed. Its notice says only that
+    the settings cannot be shown, because a later save is a new request, and whether
+    it goes through depends on that request's own profile read. A failed save's
+    reason (`status_code` 400 or above) is shown before either notice."""
     shown = _form_preferences(request, viewer)
     profile_unread = viewer.signed_in and (viewer.profile is None or viewer.stamped_unread)
     if profile_unread:
@@ -231,10 +233,7 @@ async def _render(
                 " right now. Try again in a moment."
             )
         else:
-            unread = page_text(
-                "Your settings cannot be shown right now. A language you choose in the"
-                " header is still saved. Try again in a moment."
-            )
+            unread = page_text("Your settings cannot be shown right now. Try again in a moment.")
         failure = message if message is not None and status_code >= 400 else None
         message = unread if failure is None else Markup("{} {}").format(failure, unread)
     return await render_page(

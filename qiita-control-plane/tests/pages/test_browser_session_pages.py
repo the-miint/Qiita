@@ -1067,7 +1067,7 @@ async def test_a_failed_fill_before_a_save_then_a_stamped_profile_sends_no_fill(
 
 _PROFILE_READ_FAILED = "Your profile could not be read"
 # The notice after a 409 whose re-read failed, which does not say a save is refused.
-_STALE_COPY = "Your settings cannot be shown right now. A language you choose in the header"
+_STALE_COPY = "Your settings cannot be shown right now. Try again in a moment."
 
 
 @pytest.mark.parametrize(
