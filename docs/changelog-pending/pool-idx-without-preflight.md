@@ -1,6 +1,6 @@
 ### Changed
 
-- **A system_admin can create a pool with no pre-flight at a legacy prep's id (#TBD).**
+- **A system_admin can create a pool with no pre-flight at a legacy prep's id (#1130).**
   `POST /sequencing-run/{R}/sequenced-pool` took `sequenced_pool_idx` only together with
   a pre-flight (422 otherwise), so an already-demultiplexed legacy Qiita prep, which has
   none, could not keep its prep id. Without a pre-flight the idx is now the key a resent
