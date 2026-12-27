@@ -19,9 +19,12 @@ header's language switch, to the page it was sent from.
 Each setting offers an unset choice, preselected when nothing is stored, and saved
 as `''`: the language then follows the browser's `Accept-Language`, and the density
 is Comfortable.
+
+A signed-in user whose profile could not be read (`session.PageViewer.profile` is
+None) gets the page without the form, saying so, and a POST saves nothing: the
+values it would preselect or write are not the stored ones.
 """
 
-from dataclasses import replace
 from typing import assert_never
 
 from fastapi import Query
@@ -122,9 +125,15 @@ def _submitted_preferences(form: FormData, stored: Preferences) -> Preferences:
     )
 
 
-def _profile_update(form: FormData) -> dict[str, object]:
-    """The `PATCH /user/me` body a form saves: each field it carries."""
+def _profile_update(form: FormData, shown: Preferences | None) -> dict[str, object]:
+    """The `PATCH /user/me` body a form saves: each field it carries, and, when
+    `shown` is given, each of language, color scheme and density it leaves out (the
+    header's language switch sends only the language) with the value from `shown`."""
     update: dict[str, object] = {}
+    if shown is not None:
+        update["ui_language"] = shown.language.value
+        update["ui_color_scheme"] = shown.color_scheme.value
+        update["ui_density"] = shown.density.value
     if FIELD_LANGUAGE in form:
         update["ui_language"] = parse_language(form.get(FIELD_LANGUAGE)).value
     if FIELD_COLOR_SCHEME in form:
@@ -139,20 +148,31 @@ def _profile_update(form: FormData) -> dict[str, object]:
 async def _save(request: Request, response: Response, form: FormData) -> Response:
     """Keep the form's choices: in the profile for a signed-in user, else in the
     preferences cookie. Answers `response`, or the Settings page with the API's
-    reason when the profile write fails.
+    reason when the profile write fails, or, saving nothing, when the user's
+    profile could not be read.
 
     A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
-    gets it first, so the cookie fills the settings the header's language switch
-    leaves out (it sends only the language); a failed fill is logged there and the
-    save goes ahead. The Settings form sends every setting, preselected with the
-    values the page renders with (`_form_preferences`), so its save keeps the
-    cookie's settings the user did not change even when the fill failed. The save's
-    write sets the profile's stamp (`routes.user.patch_me`)."""
+    gets it first; a failed fill is logged there and the save goes ahead. While the
+    profile's `session.MERGE_STAMP_FIELD` is still unset after it (the fill failed),
+    the save writes every UI setting: the ones the form left out with the values
+    the page renders with (`_form_preferences`), so the stamp the save's write sets
+    (`routes.user.patch_me`) does not end the fill with the cookie's settings never
+    copied. The fill runs first, rather than the save alone writing those values,
+    because when it succeeds (or answers 409 after another request stamped the
+    profile) the save writes only what the form sent over the profile as stored
+    then, and not values from a profile read before another write stamped it."""
     viewer = cached_viewer(request)
     if viewer.signed_in:
+        if viewer.profile is None:
+            return await _render(request, viewer, status_code=503)
         viewer = await merge_preferences_once(request, viewer)
+        shown = None if viewer.profile_only else _form_preferences(request, viewer)
         answer = await call_api(
-            request, "PATCH", URL_USER_ME, token=viewer.api_token, json=_profile_update(form)
+            request,
+            "PATCH",
+            URL_USER_ME,
+            token=viewer.api_token,
+            json=_profile_update(form, shown),
         )
         if not answer.ok:
             return await _render(
@@ -164,19 +184,11 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
 
 
 def _form_preferences(request: Request, viewer: PageViewer) -> Preferences:
-    """The choices the form preselects: the color scheme and density the page renders
-    with (`rendering.page_preferences`), and the language the same way: the
-    profile's where set, else, while the profile's `session.MERGE_STAMP_FIELD` is
-    unset or no profile was read, the preferences cookie's. The form posts every
-    setting, so a save that changes one keeps the cookie's others instead of writing
-    '' over them."""
-    stored = read_preferences(request)
-    shown = page_preferences(stored, viewer)
-    if viewer.profile is not None:
-        language = parse_language(viewer.profile.get("ui_language"))
-        if language is not UiLanguage.UNSET:
-            shown = replace(shown, language=language)
-    return shown
+    """The choices the form preselects, which are the settings the page renders with
+    (`rendering.page_preferences`), with an unset language as "Match my browser".
+    The form posts every setting, so a save that changes one keeps the cookie's
+    others instead of writing '' over them."""
+    return page_preferences(read_preferences(request), viewer)
 
 
 async def _render(
@@ -186,13 +198,22 @@ async def _render(
     message: Markup | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
+    """The Settings page. For a signed-in user whose profile could not be read, the
+    page says so instead of showing the form."""
     shown = _form_preferences(request, viewer)
+    profile_unread = viewer.signed_in and viewer.profile is None
+    if profile_unread:
+        message = page_text(
+            "Your profile could not be read, so your settings cannot be shown or saved"
+            " right now. Try again in a moment."
+        )
     return await render_page(
         request,
         "settings.html",
         {
             "nav_current": PAGE_SETTINGS,
             "live_message": message,
+            "profile_unread": profile_unread,
             "field_color_scheme": FIELD_COLOR_SCHEME,
             "field_density": FIELD_DENSITY,
             "field_show_cli_commands": FIELD_SHOW_CLI_COMMANDS,

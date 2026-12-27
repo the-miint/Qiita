@@ -8,7 +8,6 @@ mints them; the handoff tests sign JWTs with the repo's JWKS harness.
 
 import asyncio
 import json
-import re
 import time
 from datetime import timedelta
 
@@ -61,12 +60,14 @@ from qiita_control_plane.pages.names import (
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
     FIELD_LANGUAGE,
+    FIELD_RETURN_TO,
     FIELD_SHOW_CLI_COMMANDS,
     PREFERENCES_COOKIE_NAME,
 )
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
 from qiita_control_plane.testing.db_seeds import current_terms_version
 from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.html_checks import shown_settings
 from qiita_control_plane.testing.sessions import mint_browser_session
 
 pytestmark = pytest.mark.db
@@ -1175,27 +1176,90 @@ async def test_a_failed_fill_before_a_save_does_not_fill_over_it_on_the_redirect
     assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 
-async def test_a_failed_profile_read_on_a_save_then_a_working_page_sends_no_fill(
-    client, postgres_pool, monkeypatch
+async def _cli_toggle(pool, pidx: int) -> bool:
+    return await pool.fetchval(
+        "SELECT ui_show_cli_commands FROM qiita.user WHERE principal_idx = $1", pidx
+    )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {**_MATCH_MY_BROWSER_FORM, FIELD_SHOW_CLI_COMMANDS: ["false", "false"]},
+        {FIELD_LANGUAGE: "es-MX", FIELD_RETURN_TO: PAGE_HOME},
+    ],
+    ids=["settings-form", "language-switch"],
+)
+async def test_a_save_whose_profile_read_fails_leaves_the_profile_as_stored(
+    client, postgres_pool, monkeypatch, form
 ):
-    """The save's profile read raises, so it sends no fill and writes ''; the page
-    the redirect opens reads the profile, finds the stamp the save set, and sends
-    no fill."""
+    """A user set en-US and the CLI toggle (stamped). The POST's profile read
+    raises: the Settings form and the header's language switch answer 503 with the
+    Settings page saying so, and the stored profile, toggle and stamp are
+    unchanged."""
     patches = _page_profile_calls(monkeypatch, raise_first_read=True)
     session = await _session(client, postgres_pool)
-    await _save_match_my_browser_then_follow(client, session)
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_language = 'en-US', ui_show_cli_commands = true,"
+        " ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        session.principal_idx,
+    )
+    stamp = await _stamp(postgres_pool, session.principal_idx)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, **form},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 503, saved.text
+    assert "No se pudo leer tu perfil" in saved.text
     assert patches == []
-    assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
-    assert await _stamp(postgres_pool, session.principal_idx) is not None
-
-
-def _shown_settings(html: str) -> dict[str, str]:
-    """The Settings form's preselected language, color scheme and density."""
-    return {
-        field: value
-        for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
-        for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
+    assert await _profile(postgres_pool, session.principal_idx) == {
+        **_EMPTY_PROFILE,
+        "ui_language": "en-US",
     }
+    assert await _cli_toggle(postgres_pool, session.principal_idx)
+    assert await _stamp(postgres_pool, session.principal_idx) == stamp
+
+
+async def test_settings_whose_profile_read_fails_shows_no_form(client, postgres_pool, monkeypatch):
+    _page_profile_calls(monkeypatch, raise_first_read=True)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    page = await client.get(PAGE_SETTINGS)
+    assert page.status_code == 200, page.text
+    assert "No se pudo leer tu perfil" in page.text
+    assert shown_settings(page.text) == {}
+
+
+async def test_a_language_switch_while_the_fill_fails_stores_the_cookies_other_settings(
+    client, postgres_pool, monkeypatch
+):
+    """The fill before the header's language switch answers 503: the profile
+    stores the switched language with the cookie's color scheme and density, and
+    the save sets the stamp."""
+    patches = _page_profile_calls(monkeypatch, failed_fills=1)
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
+    saved = await client.post(
+        PAGE_SETTINGS,
+        data={
+            CSRF_FORM_FIELD: session.csrf_value,
+            FIELD_LANGUAGE: "en-US",
+            FIELD_RETURN_TO: PAGE_HOME,
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303, saved.text
+    assert patches == [({"fill_empty": True, **_MERGED_PROFILE}, 503)]
+    assert await _profile(postgres_pool, session.principal_idx) == {
+        **_MERGED_PROFILE,
+        "ui_language": "en-US",
+    }
+    assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 
 async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_others(
@@ -1211,7 +1275,7 @@ async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_othe
     client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
     page = await client.get(PAGE_SETTINGS)
     assert page.status_code == 200, page.text
-    shown = _shown_settings(page.text)
+    shown = shown_settings(page.text)
     assert shown == {
         FIELD_LANGUAGE: "es-MX",
         FIELD_COLOR_SCHEME: "dark",
@@ -1230,10 +1294,7 @@ async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_othe
     fill = {"fill_empty": True, **_MERGED_PROFILE}
     assert patches == [(fill, 503), (fill, 503)]
     assert await _profile(postgres_pool, session.principal_idx) == _MERGED_PROFILE
-    assert await postgres_pool.fetchval(
-        "SELECT ui_show_cli_commands FROM qiita.user WHERE principal_idx = $1",
-        session.principal_idx,
-    )
+    assert await _cli_toggle(postgres_pool, session.principal_idx)
     assert await _stamp(postgres_pool, session.principal_idx) is not None
 
 

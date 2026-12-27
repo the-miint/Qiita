@@ -196,10 +196,12 @@ def request_page_path(request: Request) -> str:
 
 
 def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
-    """The look a page renders with: a signed-in user's profile setting where it has
-    one, else the preferences cookie's, unless the profile alone applies
+    """The settings a page renders with: a signed-in user's profile setting where it
+    has one, else the preferences cookie's, unless the profile alone applies
     (`session.PageViewer.profile_only`): then an unset setting stays unset (the
-    device's color scheme, the default density)."""
+    browser's language, the device's color scheme, the default density). The
+    language is `PageViewer.chosen_language`; the page's text is in the language
+    `i18n.resolve_page_language` set, which adds the browser's when it is unset."""
     profile = viewer.profile
     if profile is None:
         return stored
@@ -207,7 +209,7 @@ def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
     color_scheme = parse_color_scheme(profile.get("ui_color_scheme"))
     density = parse_density(profile.get("ui_density"))
     return Preferences(
-        language=fallback.language,
+        language=viewer.chosen_language(stored),
         color_scheme=(
             color_scheme if color_scheme is not UiColorScheme.UNSET else fallback.color_scheme
         ),

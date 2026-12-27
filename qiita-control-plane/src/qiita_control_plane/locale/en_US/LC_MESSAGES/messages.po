@@ -322,6 +322,9 @@ msgstr ""
 msgid "Your account sees your own studies, public studies, and studies others share with you."
 msgstr ""
 
+msgid "Your profile could not be read, so your settings cannot be shown or saved right now. Try again in a moment."
+msgstr ""
+
 msgid "accept the terms of use"
 msgstr ""
 

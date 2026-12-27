@@ -29,7 +29,7 @@ from qiita_common.models.user import UiLanguage
 from starlette.requests import Request
 
 from ..languages import LANGUAGE_BY_PRIMARY_SUBTAG, SOURCE_LANGUAGE, catalog_file
-from .preferences import parse_language, read_preferences
+from .preferences import read_preferences
 
 if TYPE_CHECKING:
     from .session import PageViewer
@@ -119,19 +119,14 @@ _source_only: ContextVar[bool] = ContextVar("page_translation_source_only", defa
 
 
 def resolve_page_language(request: Request, viewer: PageViewer | None = None) -> UiLanguage:
-    """The language a page renders in: the signed-in user's profile setting (the
-    viewer's profile, read only once they have accepted the terms), then the
-    preferences cookie's unless the profile alone applies
-    (`session.PageViewer.profile_only`), then the browser's `Accept-Language`."""
-    profile = viewer.profile if viewer is not None else None
-    if profile is not None:
-        stored = parse_language(profile.get("ui_language"))
-        if stored is not UiLanguage.UNSET:
-            return stored
-    if viewer is None or not viewer.profile_only:
-        chosen = read_preferences(request).language
-        if chosen is not UiLanguage.UNSET:
-            return chosen
+    """The language a page renders in: the one the viewer chose
+    (`session.PageViewer.chosen_language`: the profile's, read only once the user has
+    accepted the terms, then the preferences cookie's), else the browser's
+    `Accept-Language`."""
+    cookie = read_preferences(request)
+    chosen = viewer.chosen_language(cookie) if viewer is not None else cookie.language
+    if chosen is not UiLanguage.UNSET:
+        return chosen
     return language_from_accept_language(request.headers.get("accept-language"))
 
 

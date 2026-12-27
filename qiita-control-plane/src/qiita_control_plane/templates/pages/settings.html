@@ -7,6 +7,7 @@
 {% else %}
 <p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
 {% endif %}
+{% if not profile_unread %}
 <form method="post" action="{{ paths.PAGE_SETTINGS }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
   <fieldset>
@@ -42,6 +43,7 @@
   {% endif %}
   <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
 </form>
+{% endif %}
 {% if signed_in %}
 <h2>{{ _("Browser sessions") }}</h2>
 <p><a href="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">{{ _("Sign out of all browsers") }}</a></p>

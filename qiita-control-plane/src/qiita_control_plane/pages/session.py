@@ -36,7 +36,12 @@ from ..auth.token import BROWSER_SESSION_LIFETIME, BrowserToken
 from ..deps import get_db_pool
 from ..terms import load_app_terms
 from .api_client import call_api
-from .preferences import Preferences, clear_preferences_cookie, read_preferences
+from .preferences import (
+    Preferences,
+    clear_preferences_cookie,
+    parse_language,
+    read_preferences,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -96,6 +101,18 @@ class PageViewer:
         Before it (no profile read, or the stamp not yet set) the cookie still
         applies after the profile."""
         return self.profile is not None and self.profile[MERGE_STAMP_FIELD] is not None
+
+    def chosen_language(self, cookie: Preferences) -> UiLanguage:
+        """The language the viewer chose: the profile's where set, else the
+        preferences cookie's unless the profile alone applies (`profile_only`).
+        `UiLanguage.UNSET` when neither sets one: the page then follows the
+        browser's `Accept-Language` (`i18n.resolve_page_language`), and the Settings
+        form preselects "Match my browser"."""
+        if self.profile is not None:
+            stored = parse_language(self.profile.get("ui_language"))
+            if stored is not UiLanguage.UNSET:
+                return stored
+        return UiLanguage.UNSET if self.profile_only else cookie.language
 
     @property
     def api_token(self) -> str | None:

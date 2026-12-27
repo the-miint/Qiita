@@ -78,6 +78,7 @@ from qiita_control_plane.pages.session import (
 )
 from qiita_control_plane.pages.sign_in import SignInProblem, render_sign_in_problem
 from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
+from qiita_control_plane.testing.html_checks import shown_settings
 
 from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
 
@@ -941,9 +942,10 @@ async def test_a_failed_fill_before_a_save_is_logged_and_the_save_goes_ahead(
 
 class _ProfileApi:
     """`GET` and `PATCH /user/me` against one stored profile, for the pages' call
-    order only: these tests pin which calls the pages send and when, and the DB
-    twins in `tests/routes/test_browser_session.py` (with the stamp tests in
-    `tests/routes/test_user.py`) pin what the route does with them. A `GET` answers
+    order only: these tests pin which calls the pages send and when. What the API
+    does with those calls (which fields a `fill_empty` call fills, when the stamp is
+    set, what a 409 means) is pinned by the database-backed tests of the browser
+    session pages and of `PATCH /user/me`, which run the real route. A `GET` answers
     the stored profile; the first `GET` raises when `raise_first_read`. A
     `fill_empty` call answers 503 for each of the first `failed_fills`, else 409
     without changing anything (this fake does not fill). Any other `PATCH` writes its
@@ -1046,24 +1048,88 @@ async def test_a_failed_fill_before_a_save_then_a_stamped_profile_sends_no_fill(
     ]
 
 
-async def test_a_failed_profile_read_on_a_save_then_a_stamped_profile_sends_no_fill(
-    main_app, live_session, caplog
-):
-    """The POST's profile read raises, so the save sends no fill and writes; the
-    page the redirect opens reads a stamped profile and sends none."""
+_PROFILE_READ_FAILED = "Your profile could not be read"
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {**_SETTINGS_FORM, FIELD_SHOW_CLI_COMMANDS: ["false", "true"]},
+        _LANGUAGE_SWITCH,
+    ],
+    ids=["settings-form", "language-switch"],
+)
+async def test_a_save_whose_profile_read_fails_writes_nothing(main_app, live_session, caplog, form):
+    """The POST's profile read raises: the Settings form and the header's language
+    switch send no fill and no write, the stored profile is unchanged, and the
+    answer is the Settings page, 503, saying the profile could not be read."""
     api = live_session(_ProfileApi(raise_first_read=True))
-    assert await _save_then_follow(main_app, api) == (303, 200)
+    api.stored.update({"ui_language": "en-US", "ui_show_cli_commands": True})
+    before = dict(api.stored)
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:en-US|scheme:dark|density:compact")
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, **form},
+            follow_redirects=False,
+        )
+    assert saved.status_code == 503, saved.text
+    assert _PROFILE_READ_FAILED in saved.text
     assert "profile read for a page raised" in caplog.text
-    assert api.patches() == [(_SETTINGS_FORM_PATCH, 200)]
+    assert api.patches() == []
+    assert api.stored == before
 
 
-def _shown_settings(html: str) -> dict[str, str]:
-    """The Settings form's preselected language, color scheme and density."""
-    return {
-        field: value
-        for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
-        for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
-    }
+async def test_settings_without_a_profile_says_so_instead_of_showing_the_form(
+    main_app, live_session
+):
+    """`GET /settings` whose profile read raises shows no form (so nothing of the
+    cookie's is preselected) and says the profile could not be read; the sign-out
+    of all browsers stays."""
+    api = live_session(_ProfileApi(raise_first_read=True))
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:en-US|scheme:dark|density:compact")
+        page = await client.get(PAGE_SETTINGS)
+    assert page.status_code == 200, page.text
+    assert _PROFILE_READ_FAILED in page.text
+    assert shown_settings(page.text) == {}
+    assert f'<form method="post" action="{PAGE_SETTINGS}">' not in page.text
+    assert PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS in page.text
+    assert api.patches() == []
+
+
+async def test_a_language_switch_while_the_fill_fails_writes_the_cookies_other_settings(
+    main_app, live_session
+):
+    """The fill before the header's language switch answers 503: the save writes
+    the switched language with the cookie's color scheme and density, which the
+    switch does not send, so the stamp the save sets does not leave them uncopied."""
+    api = live_session(_ProfileApi(failed_fills=1))
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
+        saved = await client.post(
+            PAGE_SETTINGS,
+            data={
+                CSRF_FORM_FIELD: SESSION_CSRF,
+                FIELD_LANGUAGE: "en-US",
+                FIELD_RETURN_TO: PAGE_HOME,
+            },
+            follow_redirects=False,
+        )
+    assert saved.status_code == 303, saved.text
+    assert saved.headers["location"] == PAGE_HOME
+    assert [(method, status) for method, _json, status in api.calls] == [
+        ("GET", 200),
+        ("PATCH", 503),
+        ("PATCH", 200),
+    ]
+    assert api.patches()[-1] == (
+        {"ui_language": "en-US", "ui_color_scheme": "dark", "ui_density": "compact"},
+        200,
+    )
 
 
 _COOKIE_SETTINGS = {FIELD_LANGUAGE: "es-MX", FIELD_COLOR_SCHEME: "dark", FIELD_DENSITY: "compact"}
@@ -1087,12 +1153,12 @@ async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_othe
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
         page = await client.get(PAGE_SETTINGS)
         assert page.status_code == 200, page.text
-        assert _shown_settings(page.text) == _COOKIE_SETTINGS
+        assert shown_settings(page.text) == _COOKIE_SETTINGS
         saved = await client.post(
             PAGE_SETTINGS,
             data={
                 CSRF_FORM_FIELD: SESSION_CSRF,
-                **_shown_settings(page.text),
+                **shown_settings(page.text),
                 FIELD_SHOW_CLI_COMMANDS: ["false", "true"],
             },
             follow_redirects=False,
@@ -1124,19 +1190,23 @@ async def test_a_save_of_one_setting_while_the_fill_fails_keeps_the_cookies_othe
     ],
     ids=["unstamped", "stamped"],
 )
+@pytest.mark.parametrize("language", ["en-US", ""], ids=["language-set", "language-unset"])
 async def test_the_settings_form_preselects_what_the_page_renders_with(
-    main_app, as_viewer, api_stub, stamp, shown
+    main_app, as_viewer, api_stub, stamp, shown, language
 ):
-    """A profile setting where set (here the language); the cookie's for the others
-    while the stamp is unset, and the profile's '' once it is set."""
-    profile = {**_unfilled_profile(), "ui_language": "en-US", MERGE_STAMP_FIELD: stamp}
+    """A profile setting where set; the cookie's where the profile's is '' while
+    the stamp is unset, and the profile's '' ("Match my browser", "Match my device",
+    "Default") once it is set."""
+    if not language:
+        shown = {**shown, FIELD_LANGUAGE: "es-MX" if stamp is None else ""}
+    profile = {**_unfilled_profile(), "ui_language": language, MERGE_STAMP_FIELD: stamp}
     as_viewer(stub_session(profile=profile))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(503, {"detail": "unavailable"})
     async with client_for(main_app) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
         page = await client.get(PAGE_SETTINGS)
     assert page.status_code == 200, page.text
-    assert _shown_settings(page.text) == shown
+    assert shown_settings(page.text) == shown
 
 
 async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(

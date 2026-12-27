@@ -357,6 +357,11 @@ msgstr ""
 "Tu cuenta tiene acceso a tus propios estudios, a los estudios públicos y a los que "
 "otras personas comparten contigo."
 
+msgid "Your profile could not be read, so your settings cannot be shown or saved right now. Try again in a moment."
+msgstr ""
+"No se pudo leer tu perfil, así que por ahora no se puede mostrar ni guardar tu "
+"configuración. Inténtalo de nuevo en un momento."
+
 msgid "accept the terms of use"
 msgstr "acepta las condiciones de uso"
 
