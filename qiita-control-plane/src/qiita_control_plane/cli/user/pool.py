@@ -1,7 +1,6 @@
 """qiita user CLI — bcl-convert and pool-masking operator gestures."""
 
 import argparse
-import base64
 import json
 import sqlite3
 import sys
@@ -50,7 +49,6 @@ from qiita_common.models import (
     RosterResolveResponse,
     RosterResolveRow,
     ScopeTargetKind,
-    SequencedPoolCreateRequest,
     SequencedSampleCreateRequest,
     SequencingRunCreateRequest,
     WorkTicketCreateRequest,
@@ -59,7 +57,13 @@ from qiita_common.models import (
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
 from .._reference_handle import ReferenceHandles, argument_label, reference_label
-from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
+from ._helpers import (
+    _inspect_run_folder,
+    _load_preflight_conn,
+    _pool_create_body,
+    _read_preflight_blob,
+    _refuse_explicit_pool_idx_below_system_admin,
+)
 
 # The bcl-convert version the bundled submission flow submits, pinned so it does
 # not drift from the workflow YAML the operator's deploy syncs into qiita.action;
@@ -228,12 +232,17 @@ def _provision_run_pool_roster(
 
     Raises SystemExit(1) (after printing one combined block to stderr) if any
     row does not resolve — before the run/pool are created, so a fixable
-    preflight leaves nothing behind. Also exits 1, saying the preflight is larger
-    than the server accepts, when the pool POST answers 413; the run is created
-    by then."""
+    preflight leaves nothing behind. It exits 1 before the run is created when
+    `pool_body` names an explicit `sequenced_pool_idx` and the caller is not a
+    system_admin. When the pool POST answers 413 it exits 1, saying the preflight
+    is larger than the server accepts; the run is created by then."""
     # Resolve the caller's principal_idx once for the per-sample owner_idx — the
     # composer requires it and the route does not auto-fill it server-side.
-    owner_idx = _common.whoami(base_url, token)["principal_idx"]
+    me = _common.whoami(base_url, token)
+    owner_idx = me["principal_idx"]
+    # Before the run POST, so a refused submission leaves no run row behind.
+    if pool_body.get("sequenced_pool_idx") is not None:
+        _refuse_explicit_pool_idx_below_system_admin(me.get("system_role"))
 
     # Resolve every row before any side effect, so a fixable preflight leaves
     # nothing behind.
@@ -408,10 +417,7 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     # metadata at submit-host-filter-pool, so intake carries no host-filter intent
     # to echo.
 
-    pool_body = SequencedPoolCreateRequest(
-        run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),
-        run_preflight_filename=args.preflight_blob.name,
-    ).model_dump(exclude_unset=True, mode="json")
+    pool_body = _pool_create_body(blob_bytes, args.preflight_blob, args.sequenced_pool_idx, parser)
 
     def _run(token: str) -> dict:
         # Step 0: read RunInfo.xml on the control plane. This is what lets the

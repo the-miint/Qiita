@@ -37,6 +37,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
+    URL_RUN_FOLDER_INSPECT,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
     URL_SEQUENCED_SAMPLE_BY_IDX,
     URL_SEQUENCED_SAMPLE_FROM_RUN,
@@ -3102,12 +3103,12 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
     # so this is the first call and the instrument identity comes back in its
     # body — which is what lets the gesture run off the cluster.
     assert requests[0]["method"] == "POST"
-    assert requests[0]["url"].endswith("/run-folder/inspect")
+    assert requests[0]["url"].endswith(URL_RUN_FOLDER_INSPECT)
     assert requests[0]["json"] == {"path": str(folder), "platform": "illumina"}
 
     # Leg 2: whoami.
     assert requests[1]["method"] == "GET"
-    assert requests[1]["url"].endswith("/auth/whoami")
+    assert requests[1]["url"].endswith(URL_AUTH_WHOAMI)
 
     # Leg 3: resolve-roster, one row per preflight row keyed by illumina_sample_idx.
     assert requests[2]["method"] == "POST"
@@ -3565,6 +3566,120 @@ def test_submit_bcl_convert_reports_reused_when_run_post_returns_200(
     summary = _json.loads(capsys.readouterr().out)
     assert summary["sequencing_run"]["status"] == "reused"
     assert summary["sequenced_pool"]["status"] == "reused"
+
+
+def _bcl_argv(folder: Path, blob: Path, *extra: str) -> list[str]:
+    return [
+        "submit-bcl-convert",
+        "--bcl-input-dir",
+        str(folder),
+        "--preflight-blob",
+        str(blob),
+        "--prep-protocol-idx",
+        "7",
+        *extra,
+    ]
+
+
+def test_submit_bcl_convert_sends_the_explicit_pool_idx(monkeypatch, tmp_path, preflight_stub):
+    """--sequenced-pool-idx rides on the pool create body, and the one whoami call
+    confirms a system_admin."""
+    folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
+    blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
+    captured: dict = {}
+    admin = {"kind": "human", "principal_idx": 99, "system_role": SystemRole.SYSTEM_ADMIN}
+    _stub_multi_response(
+        monkeypatch,
+        captured,
+        responses=[
+            _inspect_response(folder),
+            (200, admin),
+            _roster_response(("1", 41, 7, [])),
+            (201, {"sequencing_run_idx": 12}),
+            (201, {"sequenced_pool_idx": 8735}),
+            (200, {"samples": []}),
+            (201, {"sequenced_sample_idx": 71, "prep_sample_idx": 81}),
+            (202, {"work_ticket_idx": 56, "state": "pending"}),
+        ],
+    )
+    assert main(_bcl_argv(folder, blob, "--sequenced-pool-idx", "8735")) == 0
+    (pool_body,) = _bodies_for(captured, "/sequenced-pool")
+    assert pool_body["sequenced_pool_idx"] == 8735
+    (ticket_body,) = _bodies_for(captured, URL_WORK_TICKET_PREFIX)
+    assert ticket_body["scope_target"]["sequenced_pool_idx"] == 8735
+
+
+def test_submit_bcl_convert_omits_the_pool_idx_by_default(monkeypatch, tmp_path, preflight_stub):
+    """Without --sequenced-pool-idx the pool body carries no idx (the server mints
+    one)."""
+    folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
+    blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
+    captured: dict = {}
+    _stub_multi_response(
+        monkeypatch,
+        captured,
+        responses=[
+            _inspect_response(folder),
+            (200, {"kind": "human", "principal_idx": 99}),
+            _roster_response(("1", 41, 7, [])),
+            (201, {"sequencing_run_idx": 12}),
+            (201, {"sequenced_pool_idx": 34}),
+            (200, {"samples": []}),
+            (201, {"sequenced_sample_idx": 71, "prep_sample_idx": 81}),
+            (202, {"work_ticket_idx": 56, "state": "pending"}),
+        ],
+    )
+    assert main(_bcl_argv(folder, blob)) == 0
+    (pool_body,) = _bodies_for(captured, "/sequenced-pool")
+    assert "sequenced_pool_idx" not in pool_body
+
+
+@pytest.mark.parametrize("system_role", [SystemRole.WET_LAB_ADMIN, "future_role", None], ids=str)
+def test_submit_bcl_convert_refuses_the_explicit_pool_idx_below_system_admin(
+    monkeypatch, tmp_path, capsys, preflight_stub, system_role
+):
+    """--sequenced-pool-idx from anyone but a system_admin (a wet_lab_admin, a role
+    this CLI does not know, or none) is refused after the read-only run-folder inspect
+    and whoami, so nothing is created."""
+    folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
+    blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
+    captured: dict = {}
+    _stub_multi_response(
+        monkeypatch,
+        captured,
+        responses=[
+            _inspect_response(folder),
+            (200, {"kind": "human", "principal_idx": 99, "system_role": system_role}),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(_bcl_argv(folder, blob, "--sequenced-pool-idx", "8735"))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "--sequenced-pool-idx requires system_admin" in err
+    assert (
+        "you have no system role" if system_role is None else f"your role: {system_role}"
+    ) in err
+    urls = [r["url"] for r in captured["requests"]]
+    assert len(urls) == 2
+    assert urls[0].endswith(URL_RUN_FOLDER_INSPECT)
+    assert urls[1].endswith(URL_AUTH_WHOAMI)
+
+
+def test_submit_bcl_convert_refuses_a_pool_idx_outside_the_band(
+    monkeypatch, tmp_path, capsys, preflight_stub
+):
+    """An out-of-band --sequenced-pool-idx is a parser error (exit 2) before any
+    network call."""
+    folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
+    blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
+    captured: dict = {}
+    _stub_multi_response(monkeypatch, captured, responses=[])
+    with pytest.raises(SystemExit) as exc:
+        main(_bcl_argv(folder, blob, "--sequenced-pool-idx", "0"))
+    assert exc.value.code == 2
+    assert "invalid --sequenced-pool-idx" in capsys.readouterr().err
+    assert captured["requests"] == []
 
 
 def test_submit_bcl_convert_reuses_existing_roster_samples(
