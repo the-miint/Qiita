@@ -3,7 +3,13 @@
 import pytest
 from pydantic import ValidationError
 
-from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, StudyCreate, check_legacy_idx
+from qiita_common.models import (
+    LEGACY_IDX_RESERVED_CEILING,
+    STUDY_HANDLE_MAX_LENGTH,
+    StudyCreate,
+    check_legacy_idx,
+    names_a_study_form,
+)
 
 
 @pytest.mark.parametrize("study_idx", [1, LEGACY_IDX_RESERVED_CEILING - 1])
@@ -35,3 +41,26 @@ def test_check_legacy_idx_passes_none_and_the_band(idx):
 def test_check_legacy_idx_refuses_outside_the_band(idx):
     with pytest.raises(ValueError, match="explicit study idx must be in"):
         check_legacy_idx("study", idx)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("QS1", True),
+        ("QS" + "9" * 19, True),
+        ("41", True),
+        ("9" * STUDY_HANDLE_MAX_LENGTH, True),
+        ("QS" + "9" * 20, False),
+        ("9" * (STUDY_HANDLE_MAX_LENGTH + 1), False),
+        ("QS", False),
+        ("QS4a", False),
+        ("qs1", False),
+        ("QB1", False),
+        ("..", False),
+        ("", False),
+        ("-1", False),
+        ("٤١", False),
+    ],
+)
+def test_names_a_study_form(value, expected):
+    assert names_a_study_form(value) is expected

@@ -70,18 +70,18 @@ including maintaining and developing the Qiita system.
 
 a. You agree not to transfer Data that constitutes any of the following:
 
-    i. protected health information within the meaning of 45 Code of
-    Federal Regulations part 160 and part 164, subparts A and E;
+i. protected health information within the meaning of 45 Code of
+Federal Regulations part 160 and part 164, subparts A and E;
 
-    ii. whole genome sequencing data for any human subject;
+ii. whole genome sequencing data for any human subject;
 
-    iii. any Data that is copyrighted, protected by trade secret, or
-    otherwise subject to third party proprietary rights, including
-    privacy and publicity rights, unless you are the owner of such
-    rights or have permission from the rightful owner(s) to transfer
-    the Data and grant Qiita, on behalf of the Regents of the
-    University of California, all of the license rights granted in
-    these Terms.
+iii. any Data that is copyrighted, protected by trade secret, or
+otherwise subject to third party proprietary rights, including
+privacy and publicity rights, unless you are the owner of such
+rights or have permission from the rightful owner(s) to transfer
+the Data and grant Qiita, on behalf of the Regents of the
+University of California, all of the license rights granted in
+these Terms.
 
 ## 6. Restrictions on Use; No Clinical Use.
 

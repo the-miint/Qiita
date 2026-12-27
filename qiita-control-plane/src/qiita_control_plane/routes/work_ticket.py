@@ -94,6 +94,7 @@ from qiita_common.models import (
     REDRIVABLE_WORK_TICKET_STATES,
     RUN_APPLICABLE_WORK_TICKET_STATES,
     STUDY_EXPORT_PREFIX,
+    STUDY_HANDLE_MAX_LENGTH,
     DispatchCapOverrideRequest,
     DispatchCapStatus,
     FailureType,
@@ -174,7 +175,7 @@ from ..work_ticket_submit import (
 from ..work_ticket_summary import SummaryGroup, summary_group
 from ..workspace import read_step_log_tail, step_attempt_dir, step_logs_dir, ticket_workspace
 from ._helpers import cap_rows
-from ._study_handle import STUDY_HANDLE_MAX_LENGTH, require_readable_study_by_handle
+from ._study_handle import require_readable_study_by_handle
 
 _log = logging.getLogger(__name__)
 

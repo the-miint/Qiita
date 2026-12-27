@@ -7,8 +7,9 @@ from the preferences cookie if that has not run yet (`session.merge_preferences_
 (`access.access_redirect`: sign-in or the terms prompt for a viewer the route does
 not serve), and sets the page language for the request (page routes are the only
 place it is set, with the error handlers). It turns an exception the handler does
-not handle into the 500 page. An exception raised inside an in-process `/api/v1`
-call reaches the handler (`api_client`) and ends here too.
+not handle into the 500 page, except `api_client.UnreadableAnswer`, a success
+whose body the page cannot read, which gets the 502 page. An exception raised inside
+an in-process `/api/v1` call reaches the handler (`api_client`) and ends here too.
 HTTP and validation errors pass through to the app's handlers, which answer a page
 path with an error page.
 """
@@ -24,7 +25,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .access import PageAccess, access_redirect
-from .errors import render_error_page
+from .api_client import ApiAnswer, UnreadableAnswer
+from .errors import render_api_error_page, render_error_page
 from .i18n import page_language, resolve_page_language
 from .session import load_page_viewer, merge_preferences_once
 
@@ -81,6 +83,11 @@ class PageRoute(APIRoute):
                     return await handler(request)
                 except StarletteHTTPException, RequestValidationError:
                     raise
+                except UnreadableAnswer:
+                    _log.exception(
+                        "page %s %s: an API answer it cannot read", request.method, request.url.path
+                    )
+                    return await render_api_error_page(request, ApiAnswer(200, body=None))
                 except Exception:
                     _log.exception("page %s %s failed", request.method, request.url.path)
             return await render_error_page(request, 500)

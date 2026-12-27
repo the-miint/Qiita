@@ -7,6 +7,7 @@ Starting a workflow from the page is not offered; the command panel shows
 `qiita action list`, which prints the same list.
 """
 
+from pydantic import TypeAdapter
 from qiita_common.api_paths import URL_ACTION_LIST
 from qiita_common.models.action import ActionListResponse
 from qiita_common.page_paths import PAGE_WORKFLOW
@@ -14,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .access import PageAccess
-from .api_client import call_api
+from .api_client import call_api, read_body
 from .rendering import render_page, render_read_error
 from .routing import page_router
 from .session import cached_viewer
@@ -22,6 +23,8 @@ from .session import cached_viewer
 router = page_router(PageAccess.SIGNED_IN)
 
 ACTION_LIST_COMMAND = "qiita action list"
+
+_ACTION_LIST = TypeAdapter(ActionListResponse)
 
 
 @router.get(PAGE_WORKFLOW, response_class=HTMLResponse)
@@ -33,11 +36,11 @@ async def workflow_list(request: Request) -> HTMLResponse:
         "show_cli": viewer.shows_cli_commands,
         "commands": [ACTION_LIST_COMMAND],
     }
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return await render_read_error(
             request, "workflow_list.html", {**context, "actions": []}, answer
         )
-    actions = ActionListResponse.model_validate(answer.body).actions
+    actions = read_body(answer, _ACTION_LIST).actions
     return await render_page(
         request, "workflow_list.html", {**context, "read_error": None, "actions": actions}
     )

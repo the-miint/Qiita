@@ -133,6 +133,24 @@ def handle_pattern(prefix: str) -> str:
     return rf"{prefix}[0-9]+"
 
 
+_STUDY_HANDLE_RE = re.compile(handle_pattern(STUDY_EXPORT_PREFIX))
+_CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
+# The longest value either form of a study reference can take. A study handle is the
+# prefix and the `qiita.exported_entity.idx` BIGINT identity, at most 19 digits; a
+# classic id is below `LEGACY_IDX_RESERVED_CEILING` and shorter.
+STUDY_HANDLE_MAX_LENGTH = len(STUDY_EXPORT_PREFIX) + len(str(2**63 - 1))
+
+
+def names_a_study_form(handle: str) -> bool:
+    """Whether `handle` has the form of a study handle (`QS<digits>`) or a classic
+    study id (digits), the two forms a caller may name a study by. Only the form:
+    whether a study answers to it, and whether a classic id is below the ceiling, is
+    the lookup's to say."""
+    return len(handle) <= STUDY_HANDLE_MAX_LENGTH and bool(
+        _STUDY_HANDLE_RE.fullmatch(handle) or _CLASSIC_STUDY_ID_RE.fullmatch(handle)
+    )
+
+
 def _handle(prefix: str) -> StringConstraints:
     return StringConstraints(pattern=rf"^{handle_pattern(prefix)}$")
 

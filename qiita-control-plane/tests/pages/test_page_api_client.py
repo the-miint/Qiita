@@ -2,12 +2,13 @@
 
 from fastapi import Header
 from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel, TypeAdapter
 from qiita_common.auth_constants import API_PREFIX
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.auth.browser_session import REFRESH_HEADER
-from qiita_control_plane.pages.api_client import ApiAnswer, call_api
+from qiita_control_plane.pages.api_client import ApiAnswer, call_api, read_body
 from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, render_page
 
 from .conftest import client_for
@@ -145,6 +146,50 @@ async def test_a_json_detail_is_shown_as_the_server_wrote_it(page_app):
     async with client_for(page_app.build()) as client:
         response = await client.get("/probe-refused-page", headers={"accept-language": "es"})
     assert '<p id="msg"><span lang="en">reap_pending &lt;now&gt;</span></p>' in response.text
+
+
+async def test_a_success_the_page_cannot_use_says_so_and_not_its_status(page_app):
+    """A 2xx explains nothing, even when its body carries a `detail`."""
+
+    @page_app.api.get("/probe-odd")
+    async def api_probe() -> dict[str, str]:
+        return {"detail": "fine"}
+
+    @page_app.pages.get("/probe-odd-page")
+    async def probe(request: Request) -> HTMLResponse:
+        answer = await call_api(request, "GET", f"{API_PREFIX}/probe-odd")
+        return await render_page(request, _SHOW, {"message": answer.error_message()})
+
+    async with client_for(page_app.build()) as client:
+        en = await client.get("/probe-odd-page")
+        es = await client.get("/probe-odd-page", headers={"accept-language": "es"})
+    assert '<p id="msg">The server answered, but not in a form this page can read.</p>' in en.text
+    assert "status 200" not in en.text and "fine" not in en.text
+    assert (
+        '<p id="msg">El servidor respondió, pero no en una forma que esta página pueda leer.</p>'
+        in es.text
+    )
+
+
+class _Probe(BaseModel):
+    wanted: int
+
+
+async def test_an_answer_that_does_not_fit_its_model_is_the_502_page(page_app, caplog):
+    @page_app.api.get("/probe-shape")
+    async def api_probe() -> dict[str, int]:
+        return {"other": 1}
+
+    @page_app.pages.get("/probe-shape-page")
+    async def probe(request: Request) -> HTMLResponse:
+        read_body(await call_api(request, "GET", f"{API_PREFIX}/probe-shape"), TypeAdapter(_Probe))
+        raise AssertionError("not reached")
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get("/probe-shape-page")
+    assert response.status_code == 502
+    assert "<h1>Something went wrong</h1>" in response.text
+    assert "TypeAdapter(_Probe)" in caplog.text and "wanted" in caplog.text
 
 
 def test_server_detail_reads_text_or_a_reason():

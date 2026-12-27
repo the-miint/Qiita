@@ -54,7 +54,7 @@ def min_tier_option(tier: Tier) -> str:
         case Tier.MEMBER:
             return attribute_text("Member or higher")
         case Tier.ADMIN:
-            return attribute_text("Admin")
+            return attribute_text(TIER_WORDS[Tier.ADMIN])
     assert_never(tier)
 
 
@@ -174,20 +174,24 @@ class AccessChange(StrEnum):
     REVOKE = "revoke"
 
 
+_UNNAMED_PERSON = "a person"
+
+
 def public_server_text(
     answer: ApiAnswer, *, study_idx: int, handle: str, emails: dict[int, str]
 ) -> str | None:
     """The server's reason (`refusal.server_text`), with `study <study_idx>`
     written as `study <handle>`, and `principal <idx>` as the person's email where the
-    page has it (`emails`, from the access list) and as the catalog's "a person"
-    where it does not, so no idx reaches the page."""
+    page has it (`emails`, from the access list) and as "a person" where it does
+    not, so no idx reaches the page. "a person" is English, not catalog text: it is
+    part of the server's sentence, which the page shows untranslated."""
     text = server_text(answer)
     if text is None:
         return None
     text = re.sub(rf"\bstudy {study_idx}\b", f"study {handle}", text)
     return re.sub(
         r"\bprincipal (\d+)\b",
-        lambda m: emails.get(int(m.group(1))) or attribute_text("a person"),
+        lambda m: emails.get(int(m.group(1))) or _UNNAMED_PERSON,
         text,
     )
 

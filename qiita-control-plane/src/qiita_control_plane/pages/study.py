@@ -36,7 +36,7 @@ from urllib.parse import quote
 
 from fastapi import Query
 from markupsafe import Markup
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter
 from qiita_common.api_paths import (
     URL_AUTH_WHOAMI,
     URL_STUDY_ACCESS,
@@ -62,11 +62,14 @@ from qiita_common.models import (
     StudyResponse,
     StudySummary,
     StudySummaryListResponse,
+    TermsResponse,
     Tier,
     TraditionalKnowledgeAnswer,
     WhoAmIHumanResponse,
     WhoAmIResponse,
+    names_a_study_form,
 )
+from qiita_common.models.work_ticket import WorkTicketListResponse
 from qiita_common.page_paths import (
     PAGE_STUDY,
     PAGE_STUDY_ACCESS,
@@ -77,9 +80,8 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..auth import study_access_policy as policy
-from ..routes._study_handle import names_a_study_form
 from .access import PageAccess
-from .api_client import ApiAnswer, call_api
+from .api_client import ApiAnswer, UnreadableAnswer, call_api, read_body
 from .errors import render_api_error_page, render_error_page
 from .formatting import template_helpers
 from .forms import read_page_form
@@ -141,6 +143,10 @@ _MAX_ACCESS_FIELDS = 5
 _MAX_ANSWER_FIELDS = 3
 
 _ACCESS_LIST = TypeAdapter(list[StudyAccessResponse])
+_STUDY_LIST = TypeAdapter(StudySummaryListResponse)
+_PUBLIC_STUDY_LIST = TypeAdapter(StudyPublicListResponse)
+_TICKET_LIST = TypeAdapter(WorkTicketListResponse)
+_TERMS = TypeAdapter(TermsResponse)
 
 
 class StudyNotice(StrEnum):
@@ -234,9 +240,9 @@ async def _scan_studies(
             token=_token(request),
             params={**params, "after_study_idx": cursor} if cursor is not None else params,
         )
-        if not answer.ok or not isinstance(answer.body, dict):
+        if not answer.ok:
             return answer
-        page = StudySummaryListResponse.model_validate(answer.body)
+        page = read_body(answer, _STUDY_LIST)
         for study in page.studies:
             if study.export_entity_id in seen:
                 raise RuntimeError(
@@ -307,11 +313,11 @@ async def _public_list(request: Request, after: str | None) -> HTMLResponse:
         "commands": [],
         "first_page_href": PAGE_STUDY_LIST if after is not None else None,
     }
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return await render_read_error(
             request, "study_list.html", {**context, "public_rows": []}, answer
         )
-    page = StudyPublicListResponse.model_validate(answer.body)
+    page = read_body(answer, _PUBLIC_STUDY_LIST)
     return await render_page(
         request,
         "study_list.html",
@@ -375,10 +381,10 @@ async def _whoami(request: Request) -> WhoAmIHumanResponse | None:
     """The signed-in reader's `GET /auth/whoami`, or None when the read failed (the
     page then shows what needs no scope or role: the public view, no access forms)."""
     answer = await call_api(request, "GET", URL_AUTH_WHOAMI, token=_token(request))
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         _log.warning("whoami for a study page answered %s", answer.status_code)
         return None
-    who = _WHOAMI.validate_python(answer.body)
+    who = read_body(answer, _WHOAMI)
     if not isinstance(who, WhoAmIHumanResponse):
         raise RuntimeError(f"whoami for a browser session answered a {who.kind} principal")
     return who
@@ -388,8 +394,8 @@ async def _read_record(request: Request, handle: str) -> StudyRecord | Response:
     """The study `handle` names, in the view the API gives the reader; or the error
     page: 404 for a value that is neither a study handle nor a classic study id
     (before any API call, so a path segment such as `..` never reaches a URL), the
-    API's status for a study it does not show the reader, 502 for a body that is not
-    a study record."""
+    API's status for a study it does not show the reader. A body that is not a study
+    record raises `UnreadableAnswer`."""
     if not names_a_study_form(handle):
         return await render_error_page(request, 404)
     answer = await call_api(
@@ -398,13 +404,9 @@ async def _read_record(request: Request, handle: str) -> StudyRecord | Response:
         URL_STUDY_BY_HANDLE.format(handle=quote(handle, safe="")),
         token=_token(request),
     )
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return await render_api_error_page(request, answer)
-    try:
-        return _STUDY_RECORD.validate_python(answer.body)
-    except ValidationError:
-        _log.exception("the study record of %r is not one the page can read", handle)
-        return await render_api_error_page(request, ApiAnswer(status_code=200, body=None))
+    return read_body(answer, _STUDY_RECORD)
 
 
 async def _read_access(request: Request, study_idx: int) -> ApiAnswer:
@@ -414,6 +416,7 @@ async def _read_access(request: Request, study_idx: int) -> ApiAnswer:
 
 
 async def _read_tickets(request: Request, handle: str) -> tuple[list[TicketRow], Markup | None]:
+    """The study's tickets, or the section's message when they could not be read."""
     answer = await call_api(
         request,
         "GET",
@@ -421,8 +424,14 @@ async def _read_tickets(request: Request, handle: str) -> tuple[list[TicketRow],
         token=_token(request),
         params={"study": handle, "limit": LIST_LIMIT},
     )
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return [], answer.error_message()
+    try:
+        read_body(answer, _TICKET_LIST)
+    except UnreadableAnswer:
+        _log.exception("the ticket list of study %s", handle)
+        return [], answer.error_message()
+    # Validated above; `ticket_rows` reads the summaries' bodies.
     return await ticket_rows(request, answer.body["tickets"]), None
 
 
@@ -430,9 +439,14 @@ async def _read_notice(request: Request) -> tuple[Markup | None, Markup | None]:
     """The notice for data users from the terms route (the terms file's notice
     section, its only home), rendered, or the reason it could not be read."""
     answer = await call_api(request, "GET", URL_TERMS)
-    if not answer.ok or not isinstance(answer.body, dict):
+    if not answer.ok:
         return None, answer.error_message()
-    return render_markdown(answer.body["data_user_notice"]), None
+    try:
+        terms = read_body(answer, _TERMS)
+    except UnreadableAnswer:
+        _log.exception("the terms for the notice on a study page")
+        return None, answer.error_message()
+    return render_markdown(terms.data_user_notice), None
 
 
 def _emails(rows: list[StudyAccessResponse]) -> dict[int, str]:
@@ -500,8 +514,8 @@ async def _study_page(request: Request, handle: str) -> StudyPage | Response:
         if study_idx is not None:
             access_answer: ApiAnswer = results[2]
             who = results[3]
-            if access_answer.ok and isinstance(access_answer.body, list):
-                access_rows = _ACCESS_LIST.validate_python(access_answer.body)
+            if access_answer.ok:
+                access_rows = read_body(access_answer, _ACCESS_LIST)
             elif access_answer.status_code != 403:
                 # 403: the reader's standing does not list access; the section is
                 # left out, as are its forms.
@@ -662,11 +676,11 @@ async def change_access(request: Request, handle: str) -> Response:
         )
     else:
         listed = await _read_access(request, study_idx)
-        if not listed.ok or not isinstance(listed.body, list):
+        if not listed.ok:
             return await _refused_access(
                 request, handle, listed, change, study_idx, public_handle, rows
             )
-        rows = _ACCESS_LIST.validate_python(listed.body)
+        rows = read_body(listed, _ACCESS_LIST)
         matching = [row for row in rows if row.email is not None and row.email == email]
         if not matching:
             return await _render_study(

@@ -241,7 +241,7 @@ summary { cursor: pointer; min-height: 24px; }
   table, tbody, tr, td { display: block; width: 100%; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   tr { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: var(--space-2); }
-  td { display: grid; grid-template-columns: 9em 1fr; gap: var(--space-2); border-bottom: 1px dashed var(--border); }
+  td { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: var(--space-2); border-bottom: 1px dashed var(--border); overflow-wrap: anywhere; }
   td::before { content: attr(data-label); color: var(--text-muted); font-weight: 600; }
   td:last-child { border-bottom: 0; }
   td .badge { justify-self: start; }
@@ -250,4 +250,10 @@ summary { cursor: pointer; min-height: 24px; }
   .cli pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   dl.kv { grid-template-columns: 1fr; }
   dl.kv dd { margin-bottom: var(--space-2); }
+}
+
+/* Below this width the label column leaves a cell's value too little room for a form
+   control (the access list's tier select at 320 px), so the label goes above it. */
+@media (max-width: 360px) {
+  td { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }

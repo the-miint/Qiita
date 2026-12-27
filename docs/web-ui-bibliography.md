@@ -10,18 +10,18 @@ control plane's host, which renders it at startup with raw HTML shown as text.
   <https://www.w3.org/TR/WCAG22/>. The pages are built to level AA. The About
   page's accessibility statement says which pages the claim covers.
 - **W3C ARIA Authoring Practices Guide (APG)**, at <https://www.w3.org/WAI/ARIA/apg/>.
-  The interface's visual design decided that complex components are written from
-  its descriptions, without its example code, and that each one gets keyboard tests
-  in a browser test tier. That tier is not built yet.
+  The pages use the ARIA roles it describes where plain HTML says too little: the
+  warning before an idle sign-out is marked as an alert dialog, and keyboard focus
+  moves to its "Stay signed in" button when it opens. None of its example code is
+  used.
 
 ## Design systems
 
 - **U.S. Web Design System (USWDS)**, at <https://designsystem.digital.gov/>, and
   the **GOV.UK Design System**, at <https://design-system.service.gov.uk/>, with
-  the **GOV.UK Service Manual**, at <https://www.gov.uk/service-manual>. The
-  interface's visual design decided that their guidance is followed as ideas. No
-  code, styles or assets are copied from them; the pages use their own design
-  tokens.
+  the **GOV.UK Service Manual**, at <https://www.gov.uk/service-manual>. The pages
+  take ideas from their guidance; no code, styles or assets are copied from them,
+  and the pages' colors, type and spacing are their own.
 
 ## Browser sessions and forms
 
@@ -29,12 +29,14 @@ control plane's host, which renders it at startup with raw HTML shown as text.
   <https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html>,
   and **OWASP Cross-Site Request Forgery Prevention Cheat Sheet**, at
   <https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html>.
-  The browser-session design follows them for the session cookie's attributes, the
-  session limits and the check on every form.
+  The pages follow them: a sign-in is kept in a `__Host-` cookie that is `Secure`,
+  `HttpOnly` and `SameSite=Strict`, it ends after a fixed time and after a time
+  without activity, and every form carries a value tied to the browser, which the
+  server checks before it acts on the form.
 - **NIST SP 800-63B-4**, at <https://csrc.nist.gov/pubs/sp/800/63/b/4/final>. The
-  browser-session design read its reauthentication guidance for AAL2 when it chose
-  the session limits. The About page's accessibility statement gives the limits in
-  force.
+  two sign-in limits are within the ones it recommends for reauthentication at
+  AAL2: at most 24 hours, and at most 1 hour without activity. The About page's
+  accessibility statement gives the limits in force.
 
 ## Logo
 

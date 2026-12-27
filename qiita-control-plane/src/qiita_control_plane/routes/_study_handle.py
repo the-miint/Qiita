@@ -5,8 +5,6 @@ its `study_idx` (`CLAUDE.md`, the legacy carve-out). An integer at or above the
 ceiling is an internal idx and names no study here.
 """
 
-import re
-
 import asyncpg
 from fastapi import HTTPException, status
 from qiita_common.auth_constants import Scope
@@ -14,27 +12,12 @@ from qiita_common.models import (
     LEGACY_IDX_RESERVED_CEILING,
     STUDY_EXPORT_PREFIX,
     StudyRecordView,
-    handle_pattern,
+    names_a_study_form,
 )
 
 from ..auth.guards import check_scope, require_readable_study, resource_not_found_detail
 from ..auth.principal import Principal
 from ..repositories.exported_entity import fetch_study_idx_by_export_entity_id
-
-_STUDY_HANDLE_RE = re.compile(handle_pattern(STUDY_EXPORT_PREFIX))
-_CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
-# The longest value either form can take. A study handle is the prefix and the
-# `qiita.exported_entity.idx` BIGINT identity, at most 19 digits; a classic id is
-# below LEGACY_IDX_RESERVED_CEILING and shorter.
-STUDY_HANDLE_MAX_LENGTH = len(STUDY_EXPORT_PREFIX) + len(str(2**63 - 1))
-
-
-def names_a_study_form(handle: str) -> bool:
-    """Whether `handle` has the form of a study handle or a classic study id, the two
-    forms `resolve_study_handle` looks up (no lookup here)."""
-    return len(handle) <= STUDY_HANDLE_MAX_LENGTH and bool(
-        _STUDY_HANDLE_RE.fullmatch(handle) or _CLASSIC_STUDY_ID_RE.fullmatch(handle)
-    )
 
 
 async def resolve_study_handle(
@@ -44,18 +27,18 @@ async def resolve_study_handle(
     with the form a refusal names it by (the classic id as an integer, a handle as
     sent). 422 for a value that is neither form. A classic id is not looked up here:
     the caller's read of the study answers one that names no study."""
-    if _STUDY_HANDLE_RE.fullmatch(handle):
+    if not names_a_study_form(handle):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"study must be a study handle ({STUDY_EXPORT_PREFIX}<digits>) or a classic"
+                f" study id below {LEGACY_IDX_RESERVED_CEILING}, got {handle!r}"
+            ),
+        )
+    if handle.startswith(STUDY_EXPORT_PREFIX):
         return await fetch_study_idx_by_export_entity_id(conn, handle), handle
-    if _CLASSIC_STUDY_ID_RE.fullmatch(handle):
-        classic_id = int(handle)
-        return (classic_id if 0 < classic_id < LEGACY_IDX_RESERVED_CEILING else None), classic_id
-    raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail=(
-            f"study must be a study handle ({STUDY_EXPORT_PREFIX}<digits>) or a classic"
-            f" study id below {LEGACY_IDX_RESERVED_CEILING}, got {handle!r}"
-        ),
-    )
+    classic_id = int(handle)
+    return (classic_id if 0 < classic_id < LEGACY_IDX_RESERVED_CEILING else None), classic_id
 
 
 async def require_readable_study_by_handle(

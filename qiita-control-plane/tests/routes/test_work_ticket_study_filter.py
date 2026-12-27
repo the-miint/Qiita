@@ -14,13 +14,13 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import (
     LEGACY_IDX_RESERVED_CEILING,
     STUDY_EXPORT_PREFIX,
+    STUDY_HANDLE_MAX_LENGTH,
     ScopeTargetKind,
     Tier,
 )
 
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import work_ticket as work_ticket_routes
-from qiita_control_plane.routes._study_handle import STUDY_HANDLE_MAX_LENGTH
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
     retire_prep_sample_to_study_link,

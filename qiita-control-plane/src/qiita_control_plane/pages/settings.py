@@ -56,7 +56,7 @@ from .access import PageAccess
 from .api_client import call_api
 from .csrf import refused_form_answer
 from .forms import read_page_form
-from .i18n import page_language, page_text, resolve_page_language
+from .i18n import gettext_noop, page_language, page_text, resolve_page_language
 from .names import (
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
@@ -109,6 +109,16 @@ PROFILE_QUERY = "profile"
 # and shown value. A post with more fields than that, plus two, is refused.
 _PROFILE_FORM_FIELDS = 1 + 2 * (len(PROFILE_TEXT_FIELDS) + 1) + 3
 _MAX_PROFILE_FIELDS = _PROFILE_FORM_FIELDS + 2
+
+# Each profile text field's label (a message id), rows, and `autocomplete` token
+# (one HTML defines, so a browser can fill the field: WCAG 1.3.5). Every text field
+# is a `<textarea>`, since each may hold line breaks, which a one-line input drops
+# on submit.
+PROFILE_TEXT_FIELD_FORMS: dict[str, tuple[str, int, str]] = {
+    "affiliation": (gettext_noop("Affiliation"), 2, "organization"),
+    "address": (gettext_noop("Address"), 3, "street-address"),
+    "phone": (gettext_noop("Phone"), 1, "tel"),
+}
 
 
 class ProfileNotice(StrEnum):
@@ -276,7 +286,8 @@ def profile_refusal(status_code: int, text: str | None) -> Refusal:
     if status_code == 422:
         message = page_text(
             "The server did not accept one of the values. An ORCID iD is four groups of"
-            " four digits joined by hyphens, such as 0000-0002-1825-0097."
+            " four characters joined by hyphens, digits except that the last may be an X,"
+            " such as 0000-0002-1825-0097."
         )
     elif status_code == 409:
         message = page_text("Your profile changed while this form was open. Try again.")
@@ -421,12 +432,11 @@ async def _render(
             ),
             "profile_refusal": profile_refusal,
             "profile_path": PAGE_SETTINGS_PROFILE,
-            # (name, label, rows): every text field is a `<textarea>`, since each
-            # may hold line breaks, which a one-line input drops on submit.
+            # (name, label, rows, autocomplete), from `PROFILE_TEXT_FIELD_FORMS`.
             "profile_text_fields": [
-                ("affiliation", page_text("Affiliation"), 2),
-                ("address", page_text("Address"), 3),
-                ("phone", page_text("Phone"), 1),
+                (name, page_text(label), rows, autocomplete)
+                for name in PROFILE_TEXT_FIELDS
+                for label, rows, autocomplete in [PROFILE_TEXT_FIELD_FORMS[name]]
             ],
             "field_orcid": FIELD_ORCID,
             "field_receive_processing_emails": FIELD_RECEIVE_PROCESSING_EMAILS,

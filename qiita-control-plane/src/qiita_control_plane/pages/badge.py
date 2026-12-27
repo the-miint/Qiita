@@ -1,5 +1,4 @@
-"""A status shown as icon, word and color: ticket states, step states and reference
-statuses."""
+"""A status shown as icon, word and color."""
 
 from dataclasses import dataclass
 

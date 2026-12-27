@@ -62,17 +62,19 @@
 </dl>
 <form method="post" action="{{ profile_path }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
-  {% for name, label, rows in profile_text_fields %}
+  {% for name, label, rows, autocomplete in profile_text_fields %}
   {# The line break after the start tag keeps a value's own leading line break: HTML
      drops the first one that follows `<textarea>`. #}
   <label class="field">{{ label }}
-    <textarea name="{{ name }}" rows="{{ rows }}">
+    <textarea name="{{ name }}" rows="{{ rows }}" autocomplete="{{ autocomplete }}" aria-describedby="profile-required-help">
 {{ profile_form.values[name] }}</textarea></label>
   <input type="hidden" name="{{ shown_prefix }}{{ name }}" value="{{ profile_form.shown[name] }}">
   {% endfor %}
+  {# The routes that take work need all three: `auth.guards.require_complete_profile`. #}
+  <p id="profile-required-help" class="muted">{{ _("Affiliation, address and phone are required to submit work. Leaving one blank stops submissions until it is filled in.") }}</p>
   <label class="field">{{ _("ORCID iD") }}
     <input type="text" name="{{ field_orcid }}" value="{{ profile_form.values[field_orcid] }}" aria-describedby="orcid-help" autocomplete="off"></label>
-  <p id="orcid-help" class="muted">{{ _("Four groups of four digits joined by hyphens, such as 0000-0002-1825-0097. Leave it empty to remove it.") }}</p>
+  <p id="orcid-help" class="muted">{{ _("Four groups of four characters joined by hyphens, digits except that the last may be an X, such as 0000-0002-1825-0097. Leave it empty to remove it.") }}</p>
   <input type="hidden" name="{{ shown_prefix }}{{ field_orcid }}" value="{{ profile_form.shown[field_orcid] }}">
   <fieldset>
     <legend>{{ _("Email") }}</legend>

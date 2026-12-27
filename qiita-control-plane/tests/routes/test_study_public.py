@@ -33,6 +33,7 @@ from qiita_common.http_headers import ETAG_HEADER
 from qiita_common.models import (
     LEGACY_IDX_RESERVED_CEILING,
     STUDY_EXPORT_PREFIX,
+    STUDY_HANDLE_MAX_LENGTH,
     StudyRecordView,
     Tier,
 )
@@ -43,7 +44,6 @@ from qiita_control_plane.main import app
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.study import create_study, fetch_study_list_candidates
 from qiita_control_plane.routes import study as study_routes
-from qiita_control_plane.routes._study_handle import STUDY_HANDLE_MAX_LENGTH
 from qiita_control_plane.testing.db_seeds import fetch_export_entity_id, seed_user_principal
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 

@@ -16,7 +16,7 @@ from qiita_common.api_paths import (
     URL_TERMS,
     URL_WORK_TICKET_LIST,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import STUDY_LIST_MAX_LIMIT, StudyAccessVia, StudyRecordView, Tier
 from qiita_common.page_paths import (
     PAGE_STUDY,
@@ -211,7 +211,9 @@ def _stub_study(
     api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = _ok(record)
     api_stub.answers[("GET", URL_AUTH_WHOAMI)] = _ok(whoami or whoami_body())
     api_stub.answers[("GET", URL_TERMS)] = _terms()
-    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok({"tickets": [], "truncated": False})
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": [], "count": 0, "truncated": False}
+    )
     api_stub.answers[("GET", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = (
         access if access is not None else _ok(access_rows())
     )
@@ -437,7 +439,7 @@ async def test_a_signed_in_reader_of_a_public_study_gets_the_notice_and_their_ti
     _signed_in(as_viewer, cli=True)
     _stub_study(api_stub, public_record(), whoami=whoami_body(scopes=(Scope.STUDY_READ.value,)))
     api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
-        {"tickets": [ticket_body(81234)], "truncated": False}
+        {"tickets": [ticket_body(81234)], "count": 1, "truncated": False}
     )
     async with client_for(main_app) as client:
         response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
@@ -930,7 +932,7 @@ def test_the_page_derives_standings_as_the_policy_does():
     from qiita_control_plane.auth.principal import HumanUser
     from qiita_control_plane.repositories.study_access import CallerStudyAccessRow
 
-    for role in ("user", "wet_lab_admin", "system_admin"):
+    for role in SystemRole:
         for owner in (True, False):
             for tier in (None, *policy.STORABLE_ACCESS_TIERS):
                 caller = HumanUser(
@@ -996,6 +998,94 @@ async def test_a_ticket_list_failure_shows_the_reason(main_app, as_viewer, api_s
     assert "The tickets could not be read." in tickets and "tickets are resting" in tickets
 
 
+_UNREADABLE = "The server answered, but not in a form this page can read."
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, {"unexpected": 1}, {"tickets": [{"unexpected": 1}], "count": 1, "truncated": False}],
+)
+async def test_a_ticket_list_body_the_page_cannot_use_fails_only_its_section(
+    main_app, as_viewer, api_stub, caplog, body
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(body)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    tickets = main.split('id="h-tickets"')[1].split("</section>")[0]
+    assert "The tickets could not be read." in tickets and _UNREADABLE in tickets
+    assert "grantee@example.org" in main.split('id="h-access"')[1]
+    assert "Users of these data should share benefits" in main
+    if body is not None:
+        assert "WorkTicketListResponse" in caplog.text
+
+
+@pytest.mark.parametrize("body", [None, {"version": "v1", "terms_url": "https://x/terms"}])
+async def test_a_terms_body_the_page_cannot_use_fails_only_the_notice(
+    main_app, as_viewer, api_stub, caplog, body
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_TERMS)] = _ok(body)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    notice = main.split('id="h-notice"')[1].split("</section>")[0]
+    assert "The notice for data users cannot be shown right now." in notice
+    assert _UNREADABLE in notice
+    assert 'id="h-tickets"' in main and "grantee@example.org" in main
+    if body is not None:
+        assert "TermsResponse" in caplog.text
+
+
+@pytest.mark.parametrize("body", [None, {"studies": [{"unexpected": 1}]}])
+@pytest.mark.parametrize("signed_in", [True, False])
+async def test_a_study_list_body_the_page_cannot_use_is_the_502_page(
+    main_app, as_viewer, api_stub, body, signed_in
+):
+    if signed_in:
+        _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_PREFIX if signed_in else URL_STUDY_PUBLIC)] = _ok(body)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    assert response.status_code == 502
+    assert "<h1>Something went wrong</h1>" in response.text
+
+
+@pytest.mark.parametrize("body", [None, [{"unexpected": 1}]])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_an_access_list_body_the_page_cannot_use_is_the_502_page(
+    main_app, as_viewer, api_stub, body, method
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record(), access=_ok(body))
+    async with client_for(main_app) as client:
+        if method == "GET":
+            response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+        else:
+            response = await _post(
+                client,
+                PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+                {FIELD_ACTION: "revoke", FIELD_EMAIL: "grantee@example.org"},
+            )
+    assert response.status_code == 502
+    assert "<h1>Something went wrong</h1>" in response.text
+    assert not [call for call in api_stub.calls if call["method"] != "GET"]
+
+
+async def test_a_whoami_body_the_page_cannot_use_is_the_502_page(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, public_record(), whoami={"kind": "human"})
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 502
+    assert "<h1>Something went wrong</h1>" in response.text
+
+
 async def test_a_failed_whoami_on_a_public_study_gives_the_public_view(
     main_app, as_viewer, api_stub
 ):
@@ -1054,12 +1144,14 @@ async def test_an_unknown_action_is_the_422_page_without_a_call(main_app, as_vie
     assert not api_stub.calls
 
 
+@pytest.mark.parametrize("language", ["en-US", "es-MX"])
 async def test_a_person_the_page_cannot_name_is_a_person_in_the_servers_text(
-    main_app, as_viewer, api_stub
+    main_app, as_viewer, api_stub, language
 ):
-    """A `principal <idx>` the access list does not name becomes catalog text, so no
-    idx reaches the page."""
-    _signed_in(as_viewer)
+    """A `principal <idx>` the access list does not name becomes the English words
+    "a person" inside the server's untranslated sentence, in every page language, so
+    no idx reaches the page."""
+    as_viewer(stub_session(profile={**_cli_profile(), "ui_language": language}))
     _stub_study(api_stub, full_record())
     target = URL_STUDY_ACCESS_BY_PRINCIPAL.format(study_idx=_STUDY_IDX, principal_idx=_GRANTEE_IDX)
     unknown = 66_601
@@ -1073,7 +1165,10 @@ async def test_a_person_the_page_cannot_name_is_a_person_in_the_servers_text(
             {FIELD_ACTION: "revoke", FIELD_EMAIL: "grantee@example.org"},
         )
     assert response.status_code == 409
-    assert "a person changed the row first" in response.text
+    assert f'<html lang="{language}"' in response.text
+    assert (
+        '<pre class="server-text" lang="en">a person changed the row first</pre>' in response.text
+    )
     assert str(unknown) not in response.text
 
 

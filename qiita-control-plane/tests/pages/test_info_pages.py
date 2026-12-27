@@ -33,6 +33,7 @@ from qiita_control_plane.pages import about as about_module
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.i18n import page_language
 from qiita_control_plane.pages.reference import reference_status_badge
+from qiita_control_plane.terms import Terms, load_terms, packaged_terms_file
 from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
 from .conftest import CONTACT_EMAIL, SESSION_TOKEN, client_for, page_settings, stub_session
@@ -116,18 +117,25 @@ async def test_a_reference_list_as_long_as_the_limit_says_it_may_be_cut_short(ma
     )
 
 
+@pytest.mark.parametrize("body", [None, {"unexpected": 1}, [{"unexpected": 1}]])
 @pytest.mark.parametrize(
-    ("page", "url"), [(PAGE_REFERENCE, URL_REFERENCE_PREFIX), (PAGE_WORKFLOW, URL_ACTION_LIST)]
+    ("page", "url"),
+    [
+        (PAGE_REFERENCE, URL_REFERENCE_PREFIX),
+        (PAGE_WORKFLOW, URL_ACTION_LIST),
+        (PAGE_ADMIN_TRANSLATION, URL_ADMIN_TRANSLATION),
+    ],
 )
-async def test_a_read_whose_body_the_page_cannot_use_is_502(
-    main_app, as_viewer, api_stub, page, url
+async def test_a_read_whose_body_the_page_cannot_use_is_the_502_page(
+    main_app, as_viewer, api_stub, page, url, body
 ):
     as_viewer(stub_session())
-    api_stub.answers[("GET", url)] = ApiAnswer(200, None)
+    api_stub.answers[("GET", url)] = ApiAnswer(200, body)
     async with client_for(main_app) as client:
         response = await client.get(page)
     assert response.status_code == 502
-    assert "The server answered with status 200 and no explanation." in response.text
+    assert "<h1>Something went wrong</h1>" in response.text
+    assert "status 200" not in response.text
 
 
 async def test_a_failed_reference_read_shows_the_reason(main_app, api_stub):
@@ -371,6 +379,28 @@ async def test_the_terms_render_their_markdown(main_app, api_stub):
     assert '<a href="https://example.org">https://example.org</a>' in main
     assert "<em>statement</em>" in main
     assert "&lt;script&gt;x&lt;/script&gt;" in main
+
+
+async def test_the_packaged_terms_render_as_prose_with_no_code_block(main_app, api_stub):
+    """A line indented four spaces after a blank line is a Markdown code block, which
+    shows legal text as code in a box that does not wrap."""
+    terms = load_terms(packaged_terms_file())
+    assert isinstance(terms, Terms), terms
+    api_stub.answers[("GET", URL_TERMS)] = _ok(
+        {
+            "version": terms.version,
+            "terms_url": "https://x/terms",
+            "terms": terms.body,
+            "abs_statement": terms.abs_statement,
+            "data_user_notice": terms.data_user_notice,
+        }
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_TERMS)
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    assert "<pre" not in main and "<code" not in main
+    assert "<p>i. protected health information" in main
 
 
 def test_the_deployed_path_and_the_verify_marker_match_the_deploy_scripts():

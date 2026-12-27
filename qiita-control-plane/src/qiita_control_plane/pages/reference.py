@@ -25,7 +25,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from .access import PageAccess
-from .api_client import call_api
+from .api_client import call_api, read_body
 from .badge import Badge
 from .formatting import template_helpers
 from .i18n import page_text
@@ -100,11 +100,11 @@ async def reference_list(request: Request) -> HTMLResponse:
         # signed-in user too.
         "requires_js": False,
     }
-    if not answer.ok or not isinstance(answer.body, list):
+    if not answer.ok:
         return await render_read_error(
             request, "reference_list.html", {**context, "rows": []}, answer
         )
-    rows = [_row(reference) for reference in _REFERENCES.validate_python(answer.body)]
+    rows = [_row(reference) for reference in read_body(answer, _REFERENCES)]
     return await render_page(
         request,
         "reference_list.html",

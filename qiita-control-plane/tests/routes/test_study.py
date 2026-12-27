@@ -1699,6 +1699,30 @@ async def test_list_studies_search_matches_title_words(ctx):
     assert [r["study_idx"] for r in body["studies"]] == [idxs["shared"]]
 
 
+async def test_list_studies_search_matches_stemmed_whole_english_words(ctx):
+    """The study list page's search help says the search finds whole English words,
+    so soil also finds soils: `q` is stemmed both ways, and a word's prefix is not
+    a match."""
+    token = f"stm{secrets.token_hex(4)}"
+    idxs: dict[str, int] = {}
+    for name, title in (
+        ("soils", f"{token} Soils of a dry valley"),
+        ("soil", f"{token} Soil crusts"),
+        ("microbiome", f"{token} microbiome survey"),
+    ):
+        resp = await _post_study(ctx["user"], ctx, title=title)
+        assert resp.status_code == 201, resp.text
+        idxs[name] = resp.json()["study_idx"]
+
+    async def found(word: str) -> set[int]:
+        return {r["study_idx"] for r in (await _list(ctx["user"], q=f"{token} {word}"))["studies"]}
+
+    assert await found("soil") == {idxs["soils"], idxs["soil"]}
+    assert await found("soils") == {idxs["soils"], idxs["soil"]}
+    assert await found("micro") == set()
+    assert await found("microbiome") == {idxs["microbiome"]}
+
+
 async def test_list_studies_cursor_pages_through_without_gaps_or_repeats(ctx):
     """limit=1 forces one candidate study per page; following the cursor
     yields exactly the readable set, newest first, each study once."""

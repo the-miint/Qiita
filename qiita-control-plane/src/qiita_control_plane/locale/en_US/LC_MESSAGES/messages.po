@@ -169,6 +169,11 @@ msgstr ""
 msgid "Affiliation"
 msgstr ""
 
+msgid ""
+"Affiliation, address and phone are required to submit work. Leaving one blank stops "
+"submissions until it is filled in."
+msgstr ""
+
 #, python-format
 msgid "After %(num)s minute without activity you are signed out."
 msgid_plural "After %(num)s minutes without activity you are signed out."
@@ -376,8 +381,8 @@ msgid ""
 msgstr ""
 
 msgid ""
-"Four groups of four digits joined by hyphens, such as 0000-0002-1825-0097. Leave it "
-"empty to remove it."
+"Four groups of four characters joined by hyphens, digits except that the last may be "
+"an X, such as 0000-0002-1825-0097. Leave it empty to remove it."
 msgstr ""
 
 msgid "Funding"
@@ -924,6 +929,9 @@ msgstr ""
 msgid "The server answered with status %(status)s."
 msgstr ""
 
+msgid "The server answered, but not in a form this page can read."
+msgstr ""
+
 #, python-format
 msgid ""
 "The server could not show this page. Try again later. If it keeps happening, write to"
@@ -932,7 +940,8 @@ msgstr ""
 
 msgid ""
 "The server did not accept one of the values. An ORCID iD is four groups of four "
-"digits joined by hyphens, such as 0000-0002-1825-0097."
+"characters joined by hyphens, digits except that the last may be an X, such as "
+"0000-0002-1825-0097."
 msgstr ""
 
 msgid "The server refused to rerun this ticket."
@@ -1220,9 +1229,6 @@ msgid "Your work tickets"
 msgstr ""
 
 msgid "a link in its language menu has no name a screen reader can announce;"
-msgstr ""
-
-msgid "a person"
 msgstr ""
 
 msgid "accept the terms of use"

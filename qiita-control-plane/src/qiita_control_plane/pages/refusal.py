@@ -1,6 +1,5 @@
 """What a page shows for an API call that refused a form: our message, and the
-server's own reason beside it, shown untranslated. Every page that posts a form to
-the API builds its refusal from these (the ticket, study and Settings pages)."""
+server's own reason beside it, shown untranslated."""
 
 import json
 from dataclasses import dataclass

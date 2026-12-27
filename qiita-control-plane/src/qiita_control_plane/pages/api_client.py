@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 from markupsafe import Markup
+from pydantic import TypeAdapter, ValidationError
 from qiita_common.auth_constants import BEARER_PREFIX
 from starlette.requests import Request
 
@@ -49,8 +50,12 @@ class ApiAnswer:
         return None
 
     def error_message(self) -> Markup:
-        """What a page shows for a failed call: the server's reason, untranslated
-        and marked `lang="en"`, or a catalog message when it gave none."""
+        """What a page shows for a call it could not use: the server's reason,
+        untranslated and marked `lang="en"`, or a catalog message when it gave none.
+        A success the page could not use has its own catalog message, since its
+        status explains nothing."""
+        if self.ok:
+            return page_text("The server answered, but not in a form this page can read.")
         detail = self.server_detail
         if detail is not None:
             return Markup('<span lang="en">{}</span>').format(detail)
@@ -58,6 +63,21 @@ class ApiAnswer:
             "The server answered with status %(status)s and no explanation.",
             status=self.status_code,
         )
+
+
+class UnreadableAnswer(Exception):
+    """A successful in-process answer whose body is not what the page reads it as.
+    A page route answers it with the 502 page (`routing.PageRoute`); a section of a
+    page that shows without its read catches it and shows its own message."""
+
+
+def read_body[T](answer: ApiAnswer, adapter: TypeAdapter[T]) -> T:
+    """The body of a successful `answer`, validated as `adapter`'s type, or
+    `UnreadableAnswer` (from the `ValidationError`, which the log shows)."""
+    try:
+        return adapter.validate_python(answer.body)
+    except ValidationError as exc:
+        raise UnreadableAnswer(f"a {answer.status_code} answer does not fit {adapter!r}") from exc
 
 
 async def call_api(

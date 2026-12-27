@@ -35,6 +35,7 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     STUDY_EXPORT_PREFIX,
+    STUDY_HANDLE_MAX_LENGTH,
     STUDY_LIST_MAX_LIMIT,
     NaturalKeyLookupResponse,
     StudyCreate,
@@ -108,11 +109,7 @@ from ._helpers import (
     require_if_match,
     resolve_natural_keys,
 )
-from ._study_handle import (
-    STUDY_HANDLE_MAX_LENGTH,
-    require_readable_study_by_handle,
-    resolve_study_handle,
-)
+from ._study_handle import require_readable_study_by_handle, resolve_study_handle
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"])
 

@@ -18,6 +18,7 @@ from qiita_control_plane.pages.session import PageViewer
 from qiita_control_plane.pages.settings import (
     _MAX_PROFILE_FIELDS,
     _PROFILE_FORM_FIELDS,
+    PROFILE_TEXT_FIELD_FORMS,
     profile_update,
 )
 
@@ -180,7 +181,10 @@ async def test_a_refused_save_shows_the_reason_and_keeps_what_was_typed(
             headers=_FORM,
         )
     assert response.status_code == 422
-    assert "An ORCID iD is four groups of four digits" in response.text
+    assert (
+        "An ORCID iD is four groups of four characters joined by hyphens, digits except that"
+        " the last may be an X, such as 0000-0002-1825-0097." in response.text
+    )
     assert "orcid: String should match pattern" in response.text
     assert 'name="orcid" value="not-an-orcid"' in response.text
     # The shown value stays the one the user's form showed.
@@ -260,8 +264,33 @@ async def test_every_text_field_is_a_textarea_that_keeps_a_leading_line_break(
     # HTML drops one line break after `<textarea>`; the template writes one, so the
     # stored leading line break survives.
     assert (
-        '<textarea name="affiliation" rows="2">\n\nLab of &lt;Soil&gt; &amp; Water</textarea>'
+        '<textarea name="affiliation" rows="2" autocomplete="organization"'
+        ' aria-describedby="profile-required-help">\n\nLab of &lt;Soil&gt; &amp; Water</textarea>'
         in form
+    )
+
+
+def test_every_profile_text_field_has_a_label_rows_and_autocomplete_token():
+    assert list(PROFILE_TEXT_FIELD_FORMS) == list(PROFILE_TEXT_FIELDS)
+
+
+async def test_the_text_fields_carry_their_autocomplete_tokens_and_the_required_help(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(profile=_MULTILINE_PROFILE))
+    async with client_for(main_app) as client:
+        page = await client.get(PAGE_SETTINGS)
+    form = page.text.split(f'action="{PAGE_SETTINGS_PROFILE}"', 1)[1].split("</form>", 1)[0]
+    tokens = dict(re.findall(r'<textarea name="(\w+)"[^>]* autocomplete="([\w-]+)"', form))
+    assert tokens == {"affiliation": "organization", "address": "street-address", "phone": "tel"}
+    assert form.count('aria-describedby="profile-required-help"') == len(PROFILE_TEXT_FIELDS)
+    assert (
+        '<p id="profile-required-help" class="muted">Affiliation, address and phone are required'
+        " to submit work. Leaving one blank stops submissions until it is filled in.</p>" in form
+    )
+    assert (
+        "Four groups of four characters joined by hyphens, digits except that the last may be"
+        " an X, such as 0000-0002-1825-0097." in form
     )
 
 

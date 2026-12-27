@@ -1,5 +1,4 @@
-"""Markdown files rendered into pages: the About page's bibliography
-(`qiita_control_plane.bibliography`) and the sections of the terms of use.
+"""Markdown text rendered into a page's HTML.
 
 One configuration: markdown-it-py's CommonMark preset with raw HTML off, so a
 `<script>` or any other tag in the source is shown as text, never passed through
