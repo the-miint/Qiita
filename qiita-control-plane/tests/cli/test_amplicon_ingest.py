@@ -478,6 +478,22 @@ def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
     assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
 
 
+def test_submit_golay_demux_skips_the_role_check_without_a_pool_idx(
+    monkeypatch, build_amplicon_preflight
+):
+    """Without --sequenced-pool-idx a wet_lab_admin submits: the system_admin check
+    applies only to an explicit idx, and the pool body carries none."""
+    captured: dict = {"system_role": SystemRole.WET_LAB_ADMIN}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight())) == 0
+    (pool_post,) = [
+        r
+        for r in captured["requests"]
+        if r["method"] == "POST" and r["url"].endswith("/sequenced-pool")
+    ]
+    assert "sequenced_pool_idx" not in pool_post["json"]
+
+
 def test_submit_golay_demux_refuses_a_pool_idx_outside_the_band(
     monkeypatch, build_amplicon_preflight, capsys
 ):

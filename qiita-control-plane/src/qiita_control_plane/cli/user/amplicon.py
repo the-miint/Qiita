@@ -19,8 +19,7 @@ has no BCL folder, such as one carried over from legacy Qiita: there is no run
 folder to resolve, so the run identity is the submitted `--instrument-run-id` and
 `--instrument-model`, and the ticket is `golay-demux-fastq`, which demuxes the
 named files directly. `--sequenced-pool-idx` places the pool at an explicit idx in
-the reserved legacy band; it is system_admin only, which the CLI checks before its
-first write and the pool route enforces.
+the reserved legacy band; system_admin only (`_provision_run_pool_roster`).
 """
 
 from __future__ import annotations
@@ -51,7 +50,6 @@ from ._helpers import (
     _load_preflight_conn,
     _pool_create_body,
     _read_preflight_blob,
-    _refuse_explicit_pool_idx_below_system_admin,
     _resolve_run_folder,
 )
 from .pool import _provision_run_pool_roster
@@ -188,8 +186,6 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     pool_body = _pool_create_body(blob_bytes, args.preflight_blob, args.sequenced_pool_idx, parser)
 
     def _run(token: str) -> dict[str, Any]:
-        if args.sequenced_pool_idx is not None:
-            _refuse_explicit_pool_idx_below_system_admin(args.base_url, token)
         if fastq_paths is None:
             # Resolve the run folder from its run id on the control plane, and read
             # the instrument identity from its RunInfo.xml — the same server-side

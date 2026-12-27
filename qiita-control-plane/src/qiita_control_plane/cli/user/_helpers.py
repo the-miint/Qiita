@@ -138,13 +138,9 @@ def _pool_create_body(
         parser.error(f"invalid --sequenced-pool-idx: {_common.validation_messages(exc)}")
 
 
-def _refuse_explicit_pool_idx_below_system_admin(base_url: str, token: str) -> None:
-    """Exit 1 unless the caller is a system_admin.
-
-    The pool route answers an explicit idx from anyone else with a 403, by the same
-    role_at_least. A submit gesture calls this before its first write, so a refused
-    submission leaves no run row behind."""
-    role = _common.whoami(base_url, token).get("system_role")
+def _refuse_explicit_pool_idx_below_system_admin(role: str | None) -> None:
+    """Exit 1 unless `role` (whoami's system_role) is system_admin: the pool route
+    answers an explicit idx from anyone else with a 403, by the same role_at_least."""
     if role not in SystemRole or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
         yours = f"your role: {role}" if role is not None else "you have no system role"
         print(

@@ -37,6 +37,7 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
+    URL_RUN_FOLDER_INSPECT,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
     URL_SEQUENCED_SAMPLE_BY_IDX,
     URL_SEQUENCED_SAMPLE_FROM_RUN,
@@ -3581,8 +3582,8 @@ def _bcl_argv(folder: Path, blob: Path, *extra: str) -> list[str]:
 
 
 def test_submit_bcl_convert_sends_the_explicit_pool_idx(monkeypatch, tmp_path, preflight_stub):
-    """--sequenced-pool-idx: whoami confirms a system_admin before any other call,
-    and the idx rides on the pool create body."""
+    """--sequenced-pool-idx rides on the pool create body, and the one whoami call
+    confirms a system_admin."""
     folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
     blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
     captured: dict = {}
@@ -3591,7 +3592,6 @@ def test_submit_bcl_convert_sends_the_explicit_pool_idx(monkeypatch, tmp_path, p
         monkeypatch,
         captured,
         responses=[
-            (200, admin),
             _inspect_response(folder),
             (200, admin),
             _roster_response(("1", 41, 7, [])),
@@ -3603,7 +3603,6 @@ def test_submit_bcl_convert_sends_the_explicit_pool_idx(monkeypatch, tmp_path, p
         ],
     )
     assert main(_bcl_argv(folder, blob, "--sequenced-pool-idx", "8735")) == 0
-    assert captured["requests"][0]["url"].endswith("/auth/whoami")
     (pool_body,) = _bodies_for(captured, "/sequenced-pool")
     assert pool_body["sequenced_pool_idx"] == 8735
     (ticket_body,) = _bodies_for(captured, URL_WORK_TICKET_PREFIX)
@@ -3612,7 +3611,7 @@ def test_submit_bcl_convert_sends_the_explicit_pool_idx(monkeypatch, tmp_path, p
 
 def test_submit_bcl_convert_omits_the_pool_idx_by_default(monkeypatch, tmp_path, preflight_stub):
     """Without --sequenced-pool-idx the pool body carries no idx (the server mints
-    one) and no role check precedes the run-folder inspect."""
+    one)."""
     folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
     blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
     captured: dict = {}
@@ -3631,7 +3630,6 @@ def test_submit_bcl_convert_omits_the_pool_idx_by_default(monkeypatch, tmp_path,
         ],
     )
     assert main(_bcl_argv(folder, blob)) == 0
-    assert captured["requests"][0]["url"].endswith("/run-folder/inspect")
     (pool_body,) = _bodies_for(captured, "/sequenced-pool")
     assert "sequenced_pool_idx" not in pool_body
 
@@ -3641,15 +3639,18 @@ def test_submit_bcl_convert_refuses_the_explicit_pool_idx_below_system_admin(
     monkeypatch, tmp_path, capsys, preflight_stub, system_role
 ):
     """--sequenced-pool-idx from anyone but a system_admin (a wet_lab_admin, a role
-    this CLI does not know, or none) is refused after whoami, before any other call,
-    so nothing is created."""
+    this CLI does not know, or none) is refused after the read-only run-folder inspect
+    and whoami, so nothing is created."""
     folder = _seed_bcl_folder(tmp_path, "230101_A00123_0001_BHXYZ")
     blob = preflight_stub(rows=[(1, "SAMN001", "PRJ001", [])])
     captured: dict = {}
     _stub_multi_response(
         monkeypatch,
         captured,
-        responses=[(200, {"kind": "human", "principal_idx": 99, "system_role": system_role})],
+        responses=[
+            _inspect_response(folder),
+            (200, {"kind": "human", "principal_idx": 99, "system_role": system_role}),
+        ],
     )
     with pytest.raises(SystemExit) as exc:
         main(_bcl_argv(folder, blob, "--sequenced-pool-idx", "8735"))
@@ -3659,7 +3660,10 @@ def test_submit_bcl_convert_refuses_the_explicit_pool_idx_below_system_admin(
     assert (
         "you have no system role" if system_role is None else f"your role: {system_role}"
     ) in err
-    assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
+    urls = [r["url"] for r in captured["requests"]]
+    assert len(urls) == 2
+    assert urls[0].endswith(URL_RUN_FOLDER_INSPECT)
+    assert urls[1].endswith(URL_AUTH_WHOAMI)
 
 
 def test_submit_bcl_convert_refuses_a_pool_idx_outside_the_band(

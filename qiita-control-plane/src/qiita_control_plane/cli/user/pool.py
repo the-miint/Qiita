@@ -232,12 +232,17 @@ def _provision_run_pool_roster(
 
     Raises SystemExit(1) (after printing one combined block to stderr) if any
     row does not resolve — before the run/pool are created, so a fixable
-    preflight leaves nothing behind. Also exits 1, saying the preflight is larger
-    than the server accepts, when the pool POST answers 413; the run is created
-    by then."""
+    preflight leaves nothing behind. Exits 1 too, also before the run is created,
+    when `pool_body` names an explicit `sequenced_pool_idx` and the caller is not
+    a system_admin. Also exits 1, saying the preflight is larger than the server
+    accepts, when the pool POST answers 413; the run is created by then."""
     # Resolve the caller's principal_idx once for the per-sample owner_idx — the
     # composer requires it and the route does not auto-fill it server-side.
-    owner_idx = _common.whoami(base_url, token)["principal_idx"]
+    me = _common.whoami(base_url, token)
+    owner_idx = me["principal_idx"]
+    # Before the run POST, so a refused submission leaves no run row behind.
+    if pool_body.get("sequenced_pool_idx") is not None:
+        _refuse_explicit_pool_idx_below_system_admin(me.get("system_role"))
 
     # Resolve every row before any side effect, so a fixable preflight leaves
     # nothing behind.
@@ -415,8 +420,6 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     pool_body = _pool_create_body(blob_bytes, args.preflight_blob, args.sequenced_pool_idx, parser)
 
     def _run(token: str) -> dict:
-        if args.sequenced_pool_idx is not None:
-            _refuse_explicit_pool_idx_below_system_admin(args.base_url, token)
         # Step 0: read RunInfo.xml on the control plane. This is what lets the
         # gesture run from a machine that does not mount the cluster — the run
         # folder is opened where it exists, and only the parsed instrument
