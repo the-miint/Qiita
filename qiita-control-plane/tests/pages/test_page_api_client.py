@@ -298,8 +298,10 @@ class _ExtraDeclaresTheKey(BaseModel):
     )
 
 
-class _ExtraWithAnIntAlias(BaseModel):
-    a: int = Field(json_schema_extra={"validation_alias": 5})
+class _ExtraLooksLikeAnAliasedField(BaseModel):
+    counts: dict[str, int] = Field(
+        json_schema_extra={"type": "model-field", "validation_alias": _KEY}
+    )
 
 
 class _DefaultLooksLikeATypedDict(BaseModel):
@@ -321,14 +323,18 @@ class _CyclicDefault(BaseModel):
     [
         (TypeAdapter(_ExtraLooksLikeFields), {"a": _KEY}, "a: int_parsing"),
         (TypeAdapter(_ExtraDeclaresTheKey), {"counts": {_KEY: _KEY}}, "counts.*: int_parsing"),
-        (TypeAdapter(_ExtraWithAnIntAlias), {"a": _KEY}, "a: int_parsing"),
+        (
+            TypeAdapter(_ExtraLooksLikeAnAliasedField),
+            {"counts": {_KEY: _KEY}},
+            "counts.*: int_parsing",
+        ),
         (TypeAdapter(_DefaultLooksLikeATypedDict), {"b": _KEY}, "b: int_parsing"),
         (TypeAdapter(_CyclicDefault), {"b": _KEY}, "b: int_parsing"),
     ],
     ids=[
         "extra-typed-model-fields",
         "extra-declaring-a-body-key",
-        "extra-with-an-int-alias",
+        "extra-aliasing-a-body-key",
         "default-typed-typed-dict",
         "cyclic-default",
     ],
@@ -347,6 +353,26 @@ def test_a_cycle_in_the_schema_ends_the_walk():
     node: dict[str, Any] = {"type": "model-fields", "fields": {"counts": {"type": "model-field"}}}
     node["fields"]["counts"]["schema"] = node
     adapter.core_schema = node  # type: ignore[assignment] - the names only; validation is unchanged
+    message = _unreadable_within(adapter, {"counts": {_KEY: _KEY}})
+    assert message.endswith("counts.*: int_parsing")
+    assert _KEY not in message
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [5, [{"x": 1}], [_KEY, {"x": 1}], [[_KEY, {"x": 1}]]],
+    ids=["int", "choice-of-a-dict", "a-text-choice-beside-a-dict", "a-path-holding-a-dict"],
+)
+def test_an_alias_of_no_known_shape_declares_none_of_its_parts(alias):
+    """Pydantic refuses such an alias on a model, so only a hand-built schema has
+    one; none of its parts is declared, a text part beside the odd one included."""
+    adapter = TypeAdapter(_Keyed)
+    node = {
+        "type": "model-fields",
+        "fields": {"counts": {"type": "model-field", "validation_alias": alias}},
+    }
+    adapter.core_schema = node  # type: ignore[assignment] - the names only; validation is unchanged
+    assert api_client._walk_declared(node) == {"counts"}
     message = _unreadable_within(adapter, {"counts": {_KEY: _KEY}})
     assert message.endswith("counts.*: int_parsing")
     assert _KEY not in message
@@ -409,8 +435,19 @@ class _Dataclass:
             "a.counts.*: int_parsing",
         ),
         (TypeAdapter(_Dataclass), {"x": "z", "counts": {_KEY: "z"}}, "x: int_parsing; counts.*"),
+        (
+            TypeAdapter(_Keyed | _Probe),
+            {"counts": {_KEY: "z"}},
+            "*.counts.*: int_parsing; *.wanted: missing",
+        ),
     ],
-    ids=["validation-alias", "alias-choices-and-path", "tagged-union", "pydantic-dataclass"],
+    ids=[
+        "validation-alias",
+        "alias-choices-and-path",
+        "tagged-union",
+        "pydantic-dataclass",
+        "field-in-a-plain-union-member",
+    ],
 )
 def test_declared_aliases_tags_and_dataclass_fields_are_kept(adapter, body, where):
     with pytest.raises(UnreadableAnswer) as raised:

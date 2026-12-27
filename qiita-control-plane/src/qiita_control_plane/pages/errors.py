@@ -124,7 +124,10 @@ async def render_api_error_page(
 ) -> HTMLResponse:
     """The page for an in-process API read the page cannot be shown without: the
     API's status (502 for a success whose body the page cannot read), a heading for
-    it, and the server's reason when it gave one. `refusal` is as in
+    it, and the server's reason when it gave one. On a 401 it links to sign-in with
+    this page as the return (the header's link, `rendering._session_context`): the
+    header shows the session the page route read, which may have ended since, so it
+    offers none. `refusal` is as in
     `render_error_page`. Called inside a page route, so the page language is set."""
     status_code = failed_read_status(answer)
     heading, explanation = _refusal_text(status_code, get_settings(request).require_contact_email())
@@ -136,6 +139,7 @@ async def render_api_error_page(
             "explanation": explanation,
             "detail": answer.error_message() if not answer.ok else None,
             "refusal": refusal,
+            "offer_sign_in": status_code == 401,
         },
         status_code=status_code,
     )

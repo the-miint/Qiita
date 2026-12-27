@@ -8,6 +8,7 @@ import re
 import pytest
 from qiita_common.api_paths import (
     URL_ACTION_LIST,
+    URL_AUTH_LOGIN,
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_PREFIX,
     URL_USER_ME,
@@ -550,22 +551,26 @@ async def test_a_failed_ticket_read_answers_the_apis_status_and_reason(
     """A ticket read the page cannot show answers as the study pages' reads do
     (`errors.render_api_error_page`): the API's status, or 502 for a body the page
     cannot read, its heading, and the server's reason; after a refused rerun the
-    refusal stays above it."""
+    refusal stays above it. A 401 links to sign-in, back to the page asked for."""
     _signed_in(as_viewer)
     answer, status = _TICKET_READS[read]
     api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = answer
+    path = (PAGE_TICKET if page == "ticket" else PAGE_TICKET_RERUN).format(n=_IDX)
     if page == "refused-rerun":
         api_stub.answers[("POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=_IDX))] = ApiAnswer(
             status_code=409, body={"detail": "SERVER-REASON-XYZ"}
         )
-        response = await _post(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+        response = await _post(main_app, path)
     else:
-        path = PAGE_TICKET if page == "ticket" else PAGE_TICKET_RERUN
-        response = await _get(main_app, path.format(n=_IDX))
+        response = await _get(main_app, path)
     assert response.status_code == status
     main = _main(response.text)
     heading, detail = _TICKET_READ_PAGE[read]
     assert heading in main
+    if read == "401":
+        assert f'<a class="btn btn-primary" href="{URL_AUTH_LOGIN}?next={path}">Sign in</a>' in main
+    else:
+        assert URL_AUTH_LOGIN not in main
     if detail is None:
         assert "SERVER-" not in main.replace("SERVER-REASON-XYZ", "")
     else:

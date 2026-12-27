@@ -6,6 +6,7 @@ import re
 
 import pytest
 from qiita_common.api_paths import (
+    URL_AUTH_LOGIN,
     URL_AUTH_WHOAMI,
     URL_STUDY_ACCESS,
     URL_STUDY_ACCESS_BY_PRINCIPAL,
@@ -416,6 +417,30 @@ async def test_an_anonymous_visitor_gets_the_public_view_and_nothing_else(main_a
     called = {(call["method"], call["url"]) for call in api_stub.calls}
     assert called == {("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))}
     assert "data-requires-js" not in response.text
+
+
+@pytest.mark.parametrize("status", [401, 404])
+async def test_a_refused_study_read_links_to_sign_in_only_on_a_401(
+    main_app, as_viewer, api_stub, status
+):
+    """A 401 on the record read links to sign-in, back to this study's page; the
+    header still shows the session the page route read."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = ApiAnswer(
+        status_code=status, body={"detail": "SERVER-TEXT"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == status
+    main = _main(response.text)
+    assert '<span lang="en">SERVER-TEXT</span>' in main
+    link = f'<a class="btn btn-primary" href="{URL_AUTH_LOGIN}?next=/study/{_HANDLE}">Sign in</a>'
+    if status == 401:
+        assert "<h1>Sign in to see this page</h1>" in main and link in main
+        assert "Sign out" in response.text
+    else:
+        assert URL_AUTH_LOGIN not in main
 
 
 async def test_a_signed_in_reader_without_study_read_gets_the_public_view(
