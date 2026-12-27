@@ -1,0 +1,70 @@
+{# Pieces the Home and ticket pages share. Import with context: they call the
+   formatting helpers the page context carries (`ticket_data.template_helpers`). #}
+
+{% macro badge(b) -%}
+<span class="badge {{ b.css }}"><span class="icon" aria-hidden="true">{{ b.icon }}</span>{{ b.label }}</span>
+{%- endmacro %}
+
+{% macro time(value) -%}
+<time datetime="{{ iso_time(value) }}">{{ format_time(value) }}</time>
+{%- endmacro %}
+
+{% macro target(kind, parts) -%}
+<code translate="no">{{ kind }}</code>{% for part in parts %} <span class="target-part"><code translate="no">{{ part.key }}</code> <code translate="no">{{ part.value }}</code></span>{% endfor %}
+{%- endmacro %}
+
+{% macro step_label(row) -%}
+{% if row.step_number is not none %}{{ _("Step %(n)s:", n=row.step_number) }} <code translate="no">{{ row.ticket.current_step_name }}</code>{% else %}—{% endif %}
+{%- endmacro %}
+
+{% macro ticket_table(rows, caption) -%}
+<div class="table-wrap">
+<table>
+<caption>{{ caption }}</caption>
+<thead><tr>
+  <th scope="col">{{ _("Ticket") }}</th>
+  <th scope="col">{{ _("Workflow") }}</th>
+  <th scope="col">{{ _("State") }}</th>
+  <th scope="col">{{ _("Current step") }}</th>
+  <th scope="col">{{ _("Target") }}</th>
+  <th scope="col">{{ _("Last change") }}</th>
+</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+  <td data-label="{{ _attr('Ticket') }}"><div><a href="{{ row.href }}"><code translate="no">{{ row.ticket.work_ticket_idx }}</code></a></div></td>
+  <td data-label="{{ _attr('Workflow') }}"><div><code translate="no">{{ row.ticket.action_id }}</code></div></td>
+  <td data-label="{{ _attr('State') }}"><div>{{ badge(row.badge) }}</div></td>
+  <td data-label="{{ _attr('Current step') }}"><div>{{ step_label(row) }}</div></td>
+  <td data-label="{{ _attr('Target') }}"><div>{{ target(row.target_kind, row.target) }}</div></td>
+  <td data-label="{{ _attr('Last change') }}"><div>{{ time(row.ticket.updated_at) }}</div></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{%- endmacro %}
+
+{% macro truncated_note(shown, total) -%}
+{% set filters %}<code translate="no">--state</code>, <code translate="no">--action-id</code>, <code translate="no">--study</code>{% endset %}
+{% set command %}<code translate="no">qiita ticket list</code>{% endset %}
+<p class="muted">{{ _("Only the newest %(shown)s of these %(total)s tickets are listed. The %(command)s command narrows them with its filters, such as %(filters)s.", shown=format_number(shown), total=format_number(total), command=command, filters=filters) }}</p>
+{%- endmacro %}
+
+{% macro server_text(text) -%}
+<p class="muted">{{ _("Message from the server (not translated):") }}</p>
+<pre class="server-text" lang="en">{{ text }}</pre>
+{%- endmacro %}
+
+{% macro cli_panel(commands) -%}
+{% if show_cli and commands %}
+<div class="cli">
+  <div class="cli-head"><span>{{ _("Command line") }}</span><button type="button" class="btn btn-small" data-copy data-copied-text="{{ _attr('Copied') }}">{{ _("Copy") }}</button></div>
+  <pre translate="no"><code>{{ commands | join("\n") }}</code></pre>
+</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro cli_script() -%}
+{% if show_cli %}<script src="{{ asset_url('pages/cli.js') }}"></script>{% endif %}
+{%- endmacro %}

@@ -41,6 +41,11 @@ from qiita_common.page_paths import (
     PAGE_STAY_SIGNED_IN,
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
+    PAGE_TICKET,
+    PAGE_TICKET_DISMISS,
+    PAGE_TICKET_LIST,
+    PAGE_TICKET_RERUN,
+    PAGE_TICKET_STATUS,
 )
 
 from ..config import Settings
@@ -115,6 +120,12 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("POST", PAGE_TERMS_ACCEPT),
         ("POST", PAGE_LOGOUT),
         ("POST", PAGE_STAY_SIGNED_IN),
+        ("GET", PAGE_TICKET_LIST),
+        ("GET", PAGE_TICKET),
+        ("GET", PAGE_TICKET_STATUS),
+        ("GET", PAGE_TICKET_RERUN),
+        ("POST", PAGE_TICKET_RERUN),
+        ("POST", PAGE_TICKET_DISMISS),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),
         ("GET", REDOC_PATH),

@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: qiita-control-plane VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 09:08-0700\n"
+"POT-Creation-Date: 2026-12-26 21:00-0700\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en_US\n"
@@ -17,7 +17,17 @@ msgstr ""
 "Generated-By: Babel 2.19.0\n"
 
 #, python-format
+msgid "%(num)s ticket"
+msgid_plural "%(num)s tickets"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
 msgid "%(qiita)s command-line tool"
+msgstr ""
+
+#, python-format
+msgid "%(used)s of %(allowed)s used"
 msgstr ""
 
 msgid "<strong>Status:</strong> alpha · open sign-up"
@@ -28,6 +38,17 @@ msgid "A browser session ends after %(num)s minute without activity."
 msgid_plural "A browser session ends after %(num)s minutes without activity."
 msgstr[0] ""
 msgstr[1] ""
+
+msgid ""
+"A step ran out of memory or time at the most this workflow allows. Rerunning as is "
+"will repeat this failure. An operator can raise the limit, or the work can be "
+"submitted again with a smaller input."
+msgstr ""
+
+msgid ""
+"A transient error stopped this ticket, and it was not retried automatically after "
+"this failure. It is held for a rerun, which may clear it."
+msgstr ""
 
 msgid "API reference"
 msgstr ""
@@ -54,6 +75,14 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
+msgid "All"
+msgstr ""
+
+msgid ""
+"An operator canceled this ticket. Rerunning it undoes that cancel and starts the "
+"ticket again."
+msgstr ""
+
 #, python-format
 msgid ""
 "Anyone can create an account: choose %(sign_in)s, create an account on the page it "
@@ -61,6 +90,17 @@ msgid ""
 msgstr ""
 
 msgid "Are you still there?"
+msgstr ""
+
+#, python-format
+msgid "Attempt %(n)s"
+msgstr ""
+
+#, python-format
+msgid "Attempt %(n)s, as the step wrote it (not translated)."
+msgstr ""
+
+msgid "Automatic retries"
 msgstr ""
 
 msgid ""
@@ -74,6 +114,9 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
+msgid "Canceled"
+msgstr ""
+
 msgid "Classic"
 msgstr ""
 
@@ -83,10 +126,16 @@ msgstr ""
 msgid "Comfortable"
 msgstr ""
 
+msgid "Command line"
+msgstr ""
+
 msgid "Command-line equivalents"
 msgstr ""
 
 msgid "Compact"
+msgstr ""
+
+msgid "Completed"
 msgstr ""
 
 msgid "Confirm the access and benefit-sharing statement to accept."
@@ -96,6 +145,18 @@ msgid "Confirmation"
 msgstr ""
 
 msgid "Control plane"
+msgstr ""
+
+msgid "Copied"
+msgstr ""
+
+msgid "Copy"
+msgstr ""
+
+msgid "Created"
+msgstr ""
+
+msgid "Current step"
 msgstr ""
 
 msgid "Dark"
@@ -110,7 +171,33 @@ msgstr ""
 msgid "Density"
 msgstr ""
 
+msgid "Dismiss"
+msgstr ""
+
+msgid ""
+"Dismissing takes this ticket off \"Needs your attention\" on Home. This page still "
+"shows its error."
+msgstr ""
+
 msgid "Documentation"
+msgstr ""
+
+msgid "Empty."
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Failure type"
+msgstr ""
+
+msgid "Filter by state"
+msgstr ""
+
+msgid "Follow-on ticket"
+msgstr ""
+
+msgid "Follow-on to submit on success:"
 msgstr ""
 
 #, python-format
@@ -123,6 +210,9 @@ msgid "Get started (CLI)"
 msgstr ""
 
 msgid "Go to the home page"
+msgstr ""
+
+msgid "Held for a rerun after a transient error."
 msgstr ""
 
 msgid "High contrast"
@@ -138,6 +228,10 @@ msgid "I have read the terms of use and confirm the access and benefit-sharing s
 msgstr ""
 
 #, python-format
+msgid "If you cannot fix the cause yourself, write to %(contact)s and give the ticket number."
+msgstr ""
+
+#, python-format
 msgid "It lasts at most %(num)s hour."
 msgid_plural "It lasts at most %(num)s hours."
 msgstr[0] ""
@@ -146,7 +240,14 @@ msgstr[1] ""
 msgid "Language"
 msgstr ""
 
+msgid "Last change"
+msgstr ""
+
 msgid "Light"
+msgstr ""
+
+#, python-format
+msgid "Log of step %(n)s"
 msgstr ""
 
 msgid "Main"
@@ -158,13 +259,54 @@ msgstr ""
 msgid "Match my device"
 msgstr ""
 
+msgid "Message from the server (not translated):"
+msgstr ""
+
 msgid "Need help?"
 msgstr ""
 
-msgid "Nothing was saved, because the form was out of date. Choose your settings again and save."
+msgid "Needs your attention"
+msgstr ""
+
+msgid "No data"
+msgstr ""
+
+msgid "No step has started yet."
+msgstr ""
+
+msgid "No tickets match this filter."
+msgstr ""
+
+msgid "Not done"
+msgstr ""
+
+msgid "Nothing is running."
+msgstr ""
+
+msgid "Nothing needs your attention."
+msgstr ""
+
+msgid ""
+"Nothing was saved, because the form was out of date. Choose your settings again and "
+"save."
 msgstr ""
 
 msgid "Notice for data users"
+msgstr ""
+
+msgid "Only failed, canceled and pending tickets can be rerun."
+msgstr ""
+
+msgid "Only the last lines are shown."
+msgstr ""
+
+#, python-format
+msgid ""
+"Only the newest %(shown)s of these %(total)s tickets are listed. The %(command)s "
+"command narrows them with its filters, such as %(filters)s."
+msgstr ""
+
+msgid "Only the person who submitted this ticket can dismiss it."
 msgstr ""
 
 msgid "Orchestrator"
@@ -176,7 +318,59 @@ msgstr ""
 msgid "Part of the address or of the form is not in the form this page expects."
 msgstr ""
 
+msgid "Pause updates"
+msgstr ""
+
+msgid "Pending"
+msgstr ""
+
+msgid "Permanent"
+msgstr ""
+
+msgid "Processing"
+msgstr ""
+
+msgid "Queued"
+msgstr ""
+
+#, python-format
+msgid "Read at %(time)s."
+msgstr ""
+
 msgid "References"
+msgstr ""
+
+msgid "Rerun"
+msgstr ""
+
+msgid "Rerun this ticket…"
+msgstr ""
+
+#, python-format
+msgid "Rerun ticket %(n)s"
+msgstr ""
+
+msgid ""
+"Rerunning as is will repeat this failure. Fixing the cause may need a change to the "
+"input or an operator."
+msgstr ""
+
+msgid "Rerunning is not available right now. Try again later."
+msgstr ""
+
+msgid "Rerunning starts this ticket again. Steps that already completed are not run again."
+msgstr ""
+
+msgid "Resume updates"
+msgstr ""
+
+msgid "Retriable"
+msgstr ""
+
+msgid "Running"
+msgstr ""
+
+msgid "Running now"
 msgstr ""
 
 msgid "Save"
@@ -221,13 +415,49 @@ msgstr ""
 msgid "Source"
 msgstr ""
 
+msgid "Started running"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "State:"
+msgstr ""
+
 msgid "Stay signed in"
+msgstr ""
+
+#, python-format
+msgid "Step %(n)s:"
+msgstr ""
+
+msgid "Steps"
 msgstr ""
 
 msgid "Studies"
 msgstr ""
 
+msgid "Submitted"
+msgstr ""
+
+msgid "Submitted context"
+msgstr ""
+
+msgid "Submitting"
+msgstr ""
+
+msgid "Target"
+msgstr ""
+
 msgid "Terms of use"
+msgstr ""
+
+msgid ""
+"The failure reason and the logs of every failed attempt will no longer be shown, "
+"including failed attempts of steps that later completed."
+msgstr ""
+
+msgid "The follow-on ticket was not created"
 msgstr ""
 
 msgid "The form expired or was sent from another site. Open the page again and resubmit it."
@@ -236,7 +466,27 @@ msgstr ""
 msgid "The form sent more than this page accepts. Open the page again and resubmit it."
 msgstr ""
 
+msgid "The latest update failed. Trying again."
+msgstr ""
+
+msgid "The log could not be read."
+msgstr ""
+
+msgid "The logs of the canceled attempt will no longer be shown."
+msgstr ""
+
 msgid "The page exists, but it does not accept this kind of request."
+msgstr ""
+
+msgid "The rerun was started."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not dismiss this ticket."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not rerun this ticket."
 msgstr ""
 
 #, python-format
@@ -253,13 +503,24 @@ msgid ""
 " %(contact)s."
 msgstr ""
 
+msgid "The server refused to rerun this ticket."
+msgstr ""
+
 msgid "The sign-in could not be completed"
 msgstr ""
 
 msgid "The sign-in took too long"
 msgstr ""
 
+msgid "The steps could not be read."
+msgstr ""
+
 msgid "The terms of use are unavailable"
+msgstr ""
+
+msgid ""
+"The ticket's stored request no longer passes the checks a new submission must pass, "
+"so it cannot be rerun as it is."
 msgstr ""
 
 msgid ""
@@ -285,6 +546,9 @@ msgstr ""
 msgid "This form cannot be read"
 msgstr ""
 
+msgid "This is not a failure."
+msgstr ""
+
 msgid "This page cannot be shown"
 msgstr ""
 
@@ -296,14 +560,83 @@ msgid ""
 " Sign in again from the start."
 msgstr ""
 
+msgid "This ticket cannot be dismissed in its current state. Its page shows that state."
+msgstr ""
+
+msgid "This ticket cannot be rerun from here: its workflow version is not available to you."
+msgstr ""
+
+msgid "This ticket cannot be rerun in its current state. Its page shows that state."
+msgstr ""
+
+msgid "This ticket cannot be rerun until an operator finishes canceling it."
+msgstr ""
+
+msgid "This ticket does not exist, or you cannot see it."
+msgstr ""
+
+msgid ""
+"This ticket failed on transient errors until its automatic retries ran out. Rerun it "
+"once the cause is fixed."
+msgstr ""
+
+msgid ""
+"This ticket is waiting to start. Rerunning it starts it now, instead of waiting for "
+"its turn among the tickets submitted with it."
+msgstr ""
+
+msgid "This ticket was dismissed from \"Needs your attention\"."
+msgstr ""
+
+msgid "This workflow version is no longer available."
+msgstr ""
+
+msgid "Ticket"
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s"
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s was dismissed from \"Needs your attention\"."
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s: %(state)s."
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s: %(state)s. Step %(step)s: %(step_state)s."
+msgstr ""
+
 #, python-format
 msgid "Version %(version)s"
+msgstr ""
+
+msgid "Waiting"
+msgstr ""
+
+#, python-format
+msgid "Waiting since %(since)s. This is not a failure."
 msgstr ""
 
 msgid "What can I run"
 msgstr ""
 
+msgid "Where it failed"
+msgstr ""
+
+msgid "Why it failed"
+msgstr ""
+
 msgid "Work tickets"
+msgstr ""
+
+msgid "Workflow"
+msgstr ""
+
+msgid "You are not allowed to rerun this ticket."
 msgstr ""
 
 #, python-format
@@ -316,16 +649,36 @@ msgid ""
 "do. To sign in from the command line, install it and run %(login)s."
 msgstr ""
 
+msgid "You have no work tickets yet."
+msgstr ""
+
 msgid "You were signed out because you were inactive."
 msgstr ""
 
 msgid "Your account sees your own studies, public studies, and studies others share with you."
 msgstr ""
 
-msgid "Your profile could not be read, so your settings cannot be shown or saved right now. Try again in a moment."
+msgid ""
+"Your profile could not be read, so your settings cannot be shown or saved right now. "
+"Try again in a moment."
 msgstr ""
 
 msgid "Your settings cannot be shown right now. Try again in a moment."
+msgstr ""
+
+msgid "Your sign-in does not carry every permission this workflow needs."
+msgstr ""
+
+msgid "Your tickets by state"
+msgstr ""
+
+msgid "Your tickets could not be read."
+msgstr ""
+
+msgid "Your work at a glance"
+msgstr ""
+
+msgid "Your work tickets"
 msgstr ""
 
 msgid "accept the terms of use"
@@ -346,6 +699,10 @@ msgstr ""
 msgid ""
 "qiita-miint cannot show its terms of use right now, so it cannot record that you "
 "accept them."
+msgstr ""
+
+#, python-format
+msgid "ticket %(n)s"
 msgstr ""
 
 msgid "unknown"

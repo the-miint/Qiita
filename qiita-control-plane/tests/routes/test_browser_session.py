@@ -345,7 +345,7 @@ async def test_terms_unavailable_at_sign_in_then_available_merges_at_the_first_a
     finally:
         app.state.terms = prior
     page = await client.get(PAGE_HOME)
-    assert "<h1>Inicio</h1>" in page.text
+    assert "<h1>Tu trabajo de un vistazo</h1>" in page.text
     assert await _profile(postgres_pool, pidx) == _MERGED_PROFILE
     assert await _stamp(postgres_pool, pidx) is not None
 
@@ -533,7 +533,7 @@ async def test_a_failed_merge_is_logged_and_the_page_renders(
         page = await client.get(PAGE_HOME)
     # The page follows the cookie's language while the profile has none.
     assert page.status_code == 200
-    assert "<h1>Inicio</h1>" in page.text
+    assert "<h1>Tu trabajo de un vistazo</h1>" in page.text
     assert "preferences merge into the profile" in caplog.text
     assert await _stamp(postgres_pool, session.principal_idx) is None
     assert await _profile(postgres_pool, session.principal_idx) == _EMPTY_PROFILE
@@ -831,8 +831,8 @@ async def test_refreshing_past_the_idle_limit_ends_the_session(client, postgres_
     await _drain_use_writes()
     await asyncio.sleep(3)
     after = await client.get(PAGE_HOME, headers={REFRESH_HEADER: "1"})
-    assert "<h1>Home</h1>" in before.text
-    assert "<h1>Home</h1>" not in after.text
+    assert "<h1>Your work at a glance</h1>" in before.text
+    assert "<h1>Your work at a glance</h1>" not in after.text
     assert f'action="{PAGE_LOGOUT}"' not in after.text
 
 
@@ -941,7 +941,7 @@ async def test_before_acceptance_signed_in_pages_send_the_user_to_the_prompt(cli
     landing = await client.get(PAGE_HOME)
     assert gated.headers["location"] == terms_prompt_location(PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS)
     assert f'href="{terms_prompt_location(PAGE_HOME)}"' in landing.text
-    assert "<h1>Home</h1>" not in landing.text
+    assert "<h1>Your work at a glance</h1>" not in landing.text
 
 
 def _accept_form(session) -> dict[str, str]:
@@ -986,7 +986,7 @@ async def test_accepting_through_the_prompt_records_it_and_the_next_page_merges(
         "ui_density": "",
     }
     assert '<html lang="es-MX"' in home.text
-    assert "<h1>Inicio</h1>" in home.text
+    assert "<h1>Tu trabajo de un vistazo</h1>" in home.text
 
 
 async def test_re_accepting_after_a_terms_change_does_not_merge(client, postgres_pool):
@@ -1373,6 +1373,6 @@ async def test_a_role_change_ends_the_browser_session(client, postgres_pool, hum
         client, cookie=session.token, headers={CSRF_HEADER: session.csrf_value}
     )
     assert changed.status_code == 204, changed.text
-    assert "<h1>Home</h1>" in before.text
-    assert "<h1>Home</h1>" not in after.text
+    assert "<h1>Your work at a glance</h1>" in before.text
+    assert "<h1>Your work at a glance</h1>" not in after.text
     assert api == (200, "anonymous")

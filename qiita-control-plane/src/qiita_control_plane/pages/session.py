@@ -119,6 +119,12 @@ class PageViewer:
         return UiLanguage.UNSET if self.profile_only else cookie.language
 
     @property
+    def shows_cli_commands(self) -> bool:
+        """Whether pages show the matching `qiita` command under each view: the
+        profile's toggle (off by default); off without a profile."""
+        return self.profile is not None and self.profile.get("ui_show_cli_commands") is True
+
+    @property
     def api_token(self) -> str | None:
         """The token a page's in-process API calls carry: the session's once its user
         has accepted the terms; None (anonymous calls) before."""

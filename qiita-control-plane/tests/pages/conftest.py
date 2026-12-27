@@ -11,8 +11,9 @@ from collections.abc import Iterator
 import pytest
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import URL_WORK_TICKET_SUMMARY
 from qiita_common.auth_constants import API_PREFIX
-from qiita_common.models import TermsAcceptanceState
+from qiita_common.models import TermsAcceptanceState, WorkTicketState
 
 from qiita_control_plane.config import Settings
 from qiita_control_plane.pages.access import PageAccess
@@ -134,13 +135,27 @@ def as_viewer(monkeypatch):
     return use
 
 
+def empty_summary() -> dict[str, object]:
+    """`GET /work-ticket/summary`'s answer for a user with no tickets."""
+    empty_group = {"tickets": [], "total": 0, "truncated": False}
+    return {
+        "counts_by_state": {state.value: 0 for state in WorkTicketState},
+        "running_now": dict(empty_group),
+        "needs_attention": dict(empty_group),
+    }
+
+
 class ApiStub:
     """Records the pages' in-process API calls and answers each from `answers`,
-    keyed by (method, url); an unlisted call answers 200 with an empty object."""
+    keyed by (method, url); an unlisted call answers 200 with an empty object.
+    `GET /work-ticket/summary`, which Home reads, answers a user with no tickets
+    unless the test sets it."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
-        self.answers: dict[tuple[str, str], ApiAnswer] = {}
+        self.answers: dict[tuple[str, str], ApiAnswer] = {
+            ("GET", URL_WORK_TICKET_SUMMARY): ApiAnswer(status_code=200, body=empty_summary())
+        }
 
     async def __call__(self, request, method, url, *, token=None, params=None, json=None):
         self.calls.append(
@@ -151,9 +166,17 @@ class ApiStub:
 
 @pytest.fixture
 def api_stub(monkeypatch) -> ApiStub:
-    from qiita_control_plane.pages import session, settings, sign_out, terms
+    from qiita_control_plane.pages import (
+        home,
+        reference_name,
+        session,
+        settings,
+        sign_out,
+        terms,
+        ticket,
+    )
 
     stub = ApiStub()
-    for module in (session, settings, sign_out, terms):
+    for module in (session, settings, sign_out, terms, home, ticket, reference_name):
         monkeypatch.setattr(module, "call_api", stub)
     return stub

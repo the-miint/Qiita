@@ -1,0 +1,684 @@
+"""Home and the ticket pages against stubbed in-process API answers: what each
+shows for each state and failure case, the rerun and dismiss rules, the refresh
+fragment, and the page messages for refused actions."""
+
+import re
+
+import pytest
+from qiita_common.api_paths import (
+    URL_ACTION_LIST,
+    URL_REFERENCE_BY_IDX,
+    URL_USER_ME,
+    URL_WORK_TICKET_BY_IDX,
+    URL_WORK_TICKET_DISMISS,
+    URL_WORK_TICKET_LIST,
+    URL_WORK_TICKET_RUN,
+    URL_WORK_TICKET_STEP,
+    URL_WORK_TICKET_STEP_LOGS,
+    URL_WORK_TICKET_SUMMARY,
+)
+from qiita_common.page_paths import (
+    PAGE_HOME,
+    PAGE_TICKET,
+    PAGE_TICKET_DISMISS,
+    PAGE_TICKET_LIST,
+    PAGE_TICKET_RERUN,
+    PAGE_TICKET_STATUS,
+)
+
+from qiita_control_plane.auth.browser_session import REFRESH_HEADER
+from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
+from qiita_control_plane.pages.rendering import STATIC_DIR
+from qiita_control_plane.pages.session import MERGE_STAMP_FIELD
+from qiita_control_plane.pages.ticket_view import LIST_LIMIT
+from qiita_control_plane.reference_handle_walk import LOOKUP_FAILED_LABEL
+
+from .conftest import CONTACT_EMAIL, SESSION_CSRF, client_for, stub_session
+from .ticket_fixtures import (
+    ACTION,
+    action_list,
+    logs_body,
+    step_row,
+    steps_body,
+    summary_body,
+    ticket_body,
+)
+
+_IDX = 81234
+_FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+def _ok(body: object) -> ApiAnswer:
+    return ApiAnswer(status_code=200, body=body)
+
+
+def _cli_on() -> dict[str, object]:
+    return {
+        "ui_language": "",
+        "ui_color_scheme": "",
+        "ui_density": "",
+        "ui_show_cli_commands": True,
+    }
+
+
+def _signed_in(as_viewer, *, cli: bool = False) -> None:
+    as_viewer(stub_session(profile=_cli_on() if cli else None))
+
+
+def _stub_ticket(api_stub, body: dict, *, steps=None, logs=None, actions=(ACTION,)) -> None:
+    idx = body["work_ticket_idx"]
+    api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=idx))] = _ok(body)
+    api_stub.answers[("GET", URL_WORK_TICKET_STEP.format(work_ticket_idx=idx))] = _ok(
+        steps_body(idx, steps or [])
+    )
+    if logs is not None:
+        url = URL_WORK_TICKET_STEP_LOGS.format(work_ticket_idx=idx, step_index=logs["step_index"])
+        api_stub.answers[("GET", url)] = _ok(logs)
+    api_stub.answers[("GET", URL_ACTION_LIST)] = _ok(action_list(*actions))
+
+
+async def _get(app, path: str, **kwargs):
+    async with client_for(app) as client:
+        return await client.get(path, **kwargs)
+
+
+def _main(html: str) -> str:
+    return html.split('<main id="main"', 1)[1].split("</main>", 1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Home
+# ---------------------------------------------------------------------------
+
+
+async def test_home_lists_attention_running_and_counts_from_one_summary(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            counts={"failed": 2, "completed": 5, "processing": 1, "cancelled": 1},
+            attention=[
+                ticket_body(
+                    11, state="failed", failure_type="retriable", failure_reason="nfs blip"
+                ),
+                ticket_body(12, state="completed", follow_on_error="refused: no reference"),
+            ],
+            running=[ticket_body(13, current_step_index=2, current_step_name="align")],
+        )
+    )
+    response = await _get(main_app, PAGE_HOME)
+    main = _main(response.text)
+    assert response.status_code == 200
+    assert [c["url"] for c in api_stub.calls if c["url"].startswith("/api/v1/work-ticket")] == [
+        URL_WORK_TICKET_SUMMARY
+    ]
+    attention = main.split('id="h-attention"')[1].split('id="h-running"')[0]
+    assert f'href="{PAGE_TICKET.format(n=11)}"' in attention
+    assert '<pre class="server-text" lang="en">nfs blip</pre>' in attention
+    assert '<pre class="server-text" lang="en">refused: no reference</pre>' in attention
+    # Each item is the user's own; the dismiss form comes back to Home.
+    assert attention.count(f'name="{FIELD_RETURN_TO}" value="{PAGE_HOME}"') == 2
+    running = main.split('id="h-running"')[1].split('id="h-counts"')[0]
+    assert "Step 3:" in running and ">align<" in running
+    counts = main.split('id="h-counts"')[1]
+    assert f'href="{PAGE_TICKET_LIST}?state=cancelled"' in counts
+    assert "Canceled" in counts and ">cancelled<" not in counts
+    assert "state=no_data" not in counts  # a state with no tickets is left out
+
+
+async def test_home_shows_the_cli_panel_only_with_the_toggle_on(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    off = await _get(main_app, PAGE_HOME)
+    _signed_in(as_viewer, cli=True)
+    on = await _get(main_app, PAGE_HOME)
+    assert 'class="cli"' not in off.text
+    panel = on.text.split('class="cli"')[1]
+    for command in (
+        "qiita ticket summary",
+        "qiita ticket list --state failed --failure-type retriable --dismissed no"
+        f" --limit {LIST_LIMIT}",
+        f"qiita ticket list --follow-on-error --limit {LIST_LIMIT}",
+        f"qiita ticket list --active --limit {LIST_LIMIT}",
+    ):
+        assert command in panel
+
+
+async def test_home_says_when_a_group_holds_fewer_than_its_total(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(running=[ticket_body(13)], running_total=812, counts={"processing": 812})
+    )
+    main = _main((await _get(main_app, PAGE_HOME)).text)
+    assert "Only the newest 1 of these 812 tickets are listed." in main
+    assert '<code translate="no">--action-id</code>' in main
+
+
+async def test_home_shows_a_failed_summary_read_with_its_status(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = ApiAnswer(
+        status_code=503, body={"detail": "database unavailable"}
+    )
+    response = await _get(main_app, PAGE_HOME)
+    assert response.status_code == 503
+    assert '<span lang="en">database unavailable</span>' in response.text
+
+
+async def test_home_names_a_reference_target_by_name_and_version(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            running=[
+                ticket_body(21, scope_target={"kind": "reference", "reference_idx": 7}),
+                ticket_body(22, scope_target={"kind": "reference", "reference_idx": 8}),
+                ticket_body(23, scope_target={"kind": "reference", "reference_idx": 9}),
+            ]
+        )
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=7))] = _ok(
+        {"reference_idx": 7, "name": "silva", "version": "138.1"}
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=8))] = ApiAnswer(
+        status_code=404, body={"detail": "not found"}
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=9))] = ApiAnswer(
+        status_code=500, body=None
+    )
+    main = _main((await _get(main_app, PAGE_HOME)).text)
+    assert '<code translate="no">silva 138.1</code>' in main
+    assert '<code translate="no">(no such reference)</code>' in main
+    assert f'<code translate="no">{LOOKUP_FAILED_LABEL}</code>'.replace("'", "&#39;") in main
+    assert "reference_idx" not in main
+
+
+# ---------------------------------------------------------------------------
+# The ticket list
+# ---------------------------------------------------------------------------
+
+
+async def test_the_list_reads_500_and_filters_by_state_with_counts(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer, cli=True)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(counts={"cancelled": 3, "completed": 4})
+    )
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": [ticket_body(31, state="cancelled")], "count": 1, "truncated": False}
+    )
+    response = await _get(main_app, f"{PAGE_TICKET_LIST}?state=cancelled")
+    main = _main(response.text)
+    listed = [c for c in api_stub.calls if c["url"] == URL_WORK_TICKET_LIST]
+    assert listed[0]["params"] == {"limit": LIST_LIMIT, "state": "cancelled"}
+    assert f'href="{PAGE_TICKET_LIST}?state=cancelled" aria-current="true"' in main
+    assert re.search(r"All <span class=\"mono\">7</span>", main)
+    canceled_badge = (
+        '<span class="badge s-cancelled"><span class="icon" aria-hidden="true">⊘</span>'
+        "Canceled</span>"
+    )
+    assert canceled_badge in main
+    assert f"qiita ticket list --state cancelled --limit {LIST_LIMIT}" in main
+
+
+async def test_the_list_says_when_it_was_cut_at_500(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer, cli=True)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(counts={"completed": 900, "failed": 3})
+    )
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": [ticket_body(31, state="completed")], "count": 1, "truncated": True}
+    )
+    main = _main((await _get(main_app, PAGE_TICKET_LIST)).text)
+    assert "of these 903 tickets are listed" in main
+    assert f"qiita ticket list --state completed --limit {LIST_LIMIT}" in main
+    assert f"qiita ticket list --state failed --limit {LIST_LIMIT}" in main
+
+
+async def test_an_unknown_state_filter_is_the_422_page(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    response = await _get(main_app, f"{PAGE_TICKET_LIST}?state=canceled")
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# One ticket
+# ---------------------------------------------------------------------------
+
+
+async def test_an_unreadable_ticket_answers_the_apis_status(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=404, body={"detail": "work_ticket not found"}
+    )
+    response = await _get(main_app, PAGE_TICKET.format(n=_IDX))
+    assert response.status_code == 404
+    assert "<h1>Page not found</h1>" in response.text
+
+
+async def test_steps_are_labeled_from_one_and_commands_keep_the_api_index(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer, cli=True)
+    _stub_ticket(
+        api_stub,
+        ticket_body(_IDX, state="processing"),
+        steps=[
+            step_row(0, "hash"),
+            step_row(1, "align", state="failed", failure_kind="oom_killed", failure_reason="OOM"),
+            step_row(1, "align", attempt=1, state="running"),
+        ],
+        logs=logs_body(_IDX, 1, "align", attempt=1),
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert "Step 1:" in main and "Step 2:" in main and "Step 0:" not in main
+    assert "Attempt 1" in main and "Attempt 2" in main
+    assert f"qiita ticket logs {_IDX} --step-index 1" in main
+    assert "Log of step 2" in main
+    assert '<pre class="log" lang="en" translate="no">warning: &lt;careful&gt;</pre>' in main
+    assert "Only the last lines are shown." in main
+
+
+async def test_a_retriable_failure_is_held_for_a_rerun_without_the_help_address(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer, cli=True)
+    _stub_ticket(
+        api_stub,
+        ticket_body(
+            _IDX,
+            state="failed",
+            failure_type="retriable",
+            failure_stage="submission",
+            failure_reason="data plane refused: busy",
+        ),
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert "It is held for a rerun, which may clear it." in main
+    assert CONTACT_EMAIL not in main.split('id="h-failure"')[1].split("</section>")[0]
+    assert '<pre class="server-text" lang="en">data plane refused: busy</pre>' in main
+    # A submission-stage failure names no failed step and shows no log tail.
+    assert "Log of step" not in main
+    assert f'href="{PAGE_TICKET_RERUN.format(n=_IDX)}"' in main
+    assert f"qiita ticket run {_IDX}" in main
+    assert f"qiita ticket dismiss {_IDX}" in main
+    assert f'action="{PAGE_TICKET_DISMISS.format(n=_IDX)}"' in main
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind", "wording", "help_address"),
+    [
+        (
+            "retries_exhausted (3/3); last failure [node_fail]: x",
+            "node_fail",
+            "Rerun it once the cause is fixed.",
+            True,
+        ),
+        (
+            "step OOM-killed at the action memory ceiling (32 GB); memory escalation exhausted,"
+            " not retrying. Raise the action memory ceiling or shrink the input. Original: oom",
+            "oom_killed",
+            "at the most this workflow allows",
+            True,
+        ),
+        ("exit code 2", "exit_nonzero", "Rerunning as is will repeat this failure.", True),
+        ("no reads in input", "bad_input", "Rerunning as is will repeat this failure.", False),
+    ],
+)
+async def test_a_permanent_failure_is_worded_by_its_case(
+    main_app, as_viewer, api_stub, reason, kind, wording, help_address
+):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(
+            _IDX,
+            state="failed",
+            failure_type="permanent",
+            failure_stage="step_run",
+            failure_step_name="align",
+            failure_reason=reason,
+        ),
+        steps=[step_row(0, "align", state="failed", failure_kind=kind, failure_reason=reason)],
+        logs=logs_body(_IDX, 0, "align"),
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    failure = main.split('id="h-failure"')[1].split("</section>")[0]
+    assert wording in failure
+    assert (f"mailto:{CONTACT_EMAIL}" in failure) is help_address
+
+
+async def test_waiting_and_follow_on_fields_show_the_servers_text(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(
+            _IDX,
+            state="completed",
+            transient_reason="orchestrator unreachable",
+            transient_since="2026-12-26T09:00:00+00:00",
+            follow_on_error="follow-on refused: reference missing",
+            follow_on_work_ticket_idx=None,
+        ),
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    waiting = main.split('id="h-waiting"')[1].split("</section>")[0]
+    assert ">Waiting<" in main
+    assert 'datetime="2026-12-26T09:00:00+00:00"' in waiting
+    assert "This is not a failure." in waiting
+    assert '<pre class="server-text" lang="en">orchestrator unreachable</pre>' in waiting
+    assert "follow-on refused: reference missing" in main.split('id="h-follow-on"')[1]
+
+
+async def test_references_in_the_target_and_context_are_named(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(
+            _IDX,
+            state="completed",
+            scope_target={"kind": "reference", "reference_idx": 7},
+            action_context={"host_reference_idx": 7, "threads": 4},
+        ),
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=7))] = _ok(
+        {"reference_idx": 7, "name": "hg38", "version": "p14"}
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert '<code translate="no">hg38 p14</code>' in main
+    assert "&#34;host_reference&#34;: {" in main and "&#34;name&#34;: &#34;hg38&#34;" in main
+    assert "reference_idx" not in main
+    # One lookup for the id the target and the context share.
+    lookups = [
+        c for c in api_stub.calls if c["url"] == URL_REFERENCE_BY_IDX.format(reference_idx=7)
+    ]
+    assert len(lookups) == 1
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled", "pending"])
+async def test_rerun_shows_on_failed_canceled_and_pending(main_app, as_viewer, api_stub, state):
+    _signed_in(as_viewer)
+    extra = {"failure_type": "permanent", "failure_reason": "x"} if state == "failed" else {}
+    _stub_ticket(api_stub, ticket_body(_IDX, state=state, **extra))
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert f'href="{PAGE_TICKET_RERUN.format(n=_IDX)}"' in main
+
+
+@pytest.mark.parametrize("state", ["processing", "queued", "completed", "no_data"])
+async def test_rerun_is_absent_on_other_states(main_app, as_viewer, api_stub, state):
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state=state))
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert PAGE_TICKET_RERUN.format(n=_IDX) not in main
+    assert not [c for c in api_stub.calls if c["url"] == URL_ACTION_LIST]
+
+
+async def test_rerun_is_hidden_with_the_reason_while_a_reap_is_pending(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer, cli=True)
+    _stub_ticket(
+        api_stub, ticket_body(_IDX, state="cancelled", reap_pending_since="2026-12-26T09:00:00Z")
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert PAGE_TICKET_RERUN.format(n=_IDX) not in main
+    assert "until an operator finishes canceling it" in main
+    assert f"qiita ticket run {_IDX}" not in main
+
+
+async def test_rerun_is_hidden_when_the_action_version_is_not_available(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="pending"), actions=[(ACTION[0], "older")])
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert PAGE_TICKET_RERUN.format(n=_IDX) not in main
+    assert "its workflow version is not available to you" in main
+
+
+async def test_dismiss_is_not_offered_on_someone_elses_ticket(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(
+            _IDX,
+            state="failed",
+            failure_type="retriable",
+            failure_reason="x",
+            originator_principal_idx=999,
+        ),
+    )
+    main = _main((await _get(main_app, PAGE_TICKET.format(n=_IDX))).text)
+    assert PAGE_TICKET_DISMISS.format(n=_IDX) not in main
+    # A wet_lab_admin+ who reads the ticket may rerun it, as `/run` allows.
+    assert f'href="{PAGE_TICKET_RERUN.format(n=_IDX)}"' in main
+
+
+# ---------------------------------------------------------------------------
+# The refresh fragment
+# ---------------------------------------------------------------------------
+
+
+async def test_the_fragment_is_the_status_block_alone(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="pending"))
+    response = await _get(main_app, PAGE_TICKET_STATUS.format(n=_IDX))
+    assert response.status_code == 200
+    assert response.text.lstrip().startswith('<div id="ticket-status"')
+    assert "<html" not in response.text
+    assert 'data-refresh-seconds="60"' in response.text
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize(
+    ("state", "started_at", "attribute"),
+    [
+        ("processing", "now", 'data-refresh-seconds="5"'),
+        ("processing", None, 'data-refresh-seconds="60"'),
+        ("completed", "now", None),
+    ],
+)
+async def test_the_page_carries_the_refresh_delay_and_drops_it_at_a_terminal_state(
+    main_app, as_viewer, api_stub, state, started_at, attribute
+):
+    from datetime import UTC, datetime
+
+    _signed_in(as_viewer)
+    started = datetime.now(UTC).isoformat() if started_at == "now" else None
+    _stub_ticket(api_stub, ticket_body(_IDX, state=state, started_at=started))
+    response = await _get(main_app, PAGE_TICKET.format(n=_IDX))
+    if attribute is None:
+        assert "data-refresh-seconds" not in response.text
+        assert "ticket_refresh.js" not in response.text
+        assert 'id="refresh-pause"' not in response.text
+    else:
+        assert attribute in response.text
+        assert f'data-refresh-header="{REFRESH_HEADER}"' in response.text
+        assert 'id="refresh-pause"' in response.text
+
+
+async def test_the_fragment_sends_no_profile_fill_and_the_page_does(main_app, as_viewer, api_stub):
+    viewer = stub_session(profile={MERGE_STAMP_FIELD: None, "ui_language": ""})
+    as_viewer(viewer)
+    api_stub.answers[("PATCH", URL_USER_ME)] = _ok(
+        {**viewer.profile, MERGE_STAMP_FIELD: "2026-12-26T10:00:00+00:00"}
+    )
+    _stub_ticket(api_stub, ticket_body(_IDX, state="processing"))
+    await _get(main_app, PAGE_TICKET_STATUS.format(n=_IDX))
+    fragment_patches = [c for c in api_stub.calls if c["method"] == "PATCH"]
+    await _get(main_app, PAGE_TICKET.format(n=_IDX))
+    page_patches = [c for c in api_stub.calls if c["method"] == "PATCH"]
+    assert fragment_patches == []
+    assert [c["url"] for c in page_patches] == [URL_USER_ME]
+
+
+def test_the_refresh_script_sends_the_refresh_header_and_follows_no_redirect():
+    script = (STATIC_DIR / "pages" / "ticket_refresh.js").read_text()
+    assert 'script.getAttribute("data-refresh-header")' in script
+    assert 'headers[refreshHeader] = "1";' in script
+    assert "headers: headers," in script
+    assert 'redirect: "manual"' in script
+    assert "window.location.reload()" in script
+    # The delays come from the server, on the block; none is written in the script.
+    assert 'getAttribute("data-refresh-seconds")' in script
+    assert not re.search(r"\b(5000|60000)\b", script)
+
+
+# ---------------------------------------------------------------------------
+# Rerun and dismiss
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "phrase"),
+    [
+        ("failed", "logs of every failed attempt will no longer be shown"),
+        ("cancelled", "undoes that cancel"),
+        ("pending", "starts it now"),
+    ],
+)
+async def test_the_confirmation_says_what_a_rerun_does_for_the_state(
+    main_app, as_viewer, api_stub, state, phrase
+):
+    _signed_in(as_viewer)
+    extra = {"failure_type": "retriable", "failure_reason": "x"} if state == "failed" else {}
+    _stub_ticket(api_stub, ticket_body(_IDX, state=state, **extra))
+    main = _main((await _get(main_app, PAGE_TICKET_RERUN.format(n=_IDX))).text)
+    assert phrase in main
+    assert f'<form method="post" action="{PAGE_TICKET_RERUN.format(n=_IDX)}">' in main
+    assert f'name="{CSRF_FORM_FIELD}" value="{SESSION_CSRF}"' in main
+
+
+async def test_the_confirmation_shows_no_form_while_a_reap_is_pending(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub, ticket_body(_IDX, state="cancelled", reap_pending_since="2026-12-26T09:00:00Z")
+    )
+    main = _main((await _get(main_app, PAGE_TICKET_RERUN.format(n=_IDX))).text)
+    assert "<form" not in main
+    assert "until an operator finishes canceling it" in main
+
+
+async def _post(app, path: str, data: dict[str, str] | None = None):
+    async with client_for(app) as client:
+        return await client.post(
+            path, data={CSRF_FORM_FIELD: SESSION_CSRF, **(data or {})}, headers=_FORM
+        )
+
+
+async def test_a_rerun_goes_back_to_the_ticket(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=202, body={"work_ticket_idx": _IDX, "state": "pending"}
+    )
+    response = await _post(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{PAGE_TICKET.format(n=_IDX)}?notice=rerun"
+    _stub_ticket(api_stub, ticket_body(_IDX, state="pending"))
+    page = await _get(main_app, response.headers["location"])
+    assert "The rerun was started." in page.text
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "message", "server_parts"),
+    [
+        (
+            409,
+            {"reason": "reap_pending", "detail": "reap of job 77 failed: timeout"},
+            "until an operator finishes canceling it",
+            ["reap_pending", "reap of job 77 failed: timeout"],
+        ),
+        (
+            409,
+            "action 'read-mask'/'2026.1' no longer enabled — cannot redrive",
+            "The server refused to rerun this ticket.",
+            ["no longer enabled"],
+        ),
+        (
+            403,
+            {"reason": "missing required action scopes", "missing_scopes": ["mask:write"]},
+            "does not carry every permission",
+            ["mask:write"],
+        ),
+        (
+            422,
+            {"reason": "submit gate refused", "refused": {"pool": "retired"}},
+            "stored request no longer passes",
+            ["submit gate refused", "&#34;pool&#34;: &#34;retired&#34;"],
+        ),
+    ],
+)
+async def test_a_refused_rerun_shows_the_catalog_message_and_the_servers_reason(
+    main_app, as_viewer, api_stub, status, detail, message, server_parts
+):
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="cancelled"))
+    api_stub.answers[("POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=status, body={"detail": detail}
+    )
+    response = await _post(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+    assert response.status_code == status
+    refusal = _main(response.text).split('id="h-refusal"')[1].split("</section>")[0]
+    assert message in refusal
+    server = refusal.split('<pre class="server-text" lang="en">')[1].split("</pre>")[0]
+    for part in server_parts:
+        assert part in server
+
+
+async def test_a_dismissal_from_home_goes_back_to_home(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = _ok(
+        {
+            "work_ticket_idx": _IDX,
+            "dismissed_state": "failed",
+            "dismissed_at": "2026-12-26T10:00:00Z",
+        }
+    )
+    response = await _post(
+        main_app, PAGE_TICKET_DISMISS.format(n=_IDX), {FIELD_RETURN_TO: PAGE_HOME}
+    )
+    assert (response.status_code, response.headers["location"]) == (
+        303,
+        f"{PAGE_HOME}?dismissed={_IDX}",
+    )
+    home = await _get(main_app, response.headers["location"])
+    assert f"Ticket {_IDX} was dismissed from" in home.text
+
+
+async def test_a_dismissal_from_the_ticket_goes_back_to_it(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = _ok(
+        {
+            "work_ticket_idx": _IDX,
+            "dismissed_state": "failed",
+            "dismissed_at": "2026-12-26T10:00:00Z",
+        }
+    )
+    response = await _post(main_app, PAGE_TICKET_DISMISS.format(n=_IDX))
+    assert response.headers["location"] == f"{PAGE_TICKET.format(n=_IDX)}?notice=dismissed"
+
+
+async def test_a_refused_dismissal_shows_why_and_the_ticket_keeps_its_error(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_ticket(
+        api_stub,
+        ticket_body(_IDX, state="failed", failure_type="permanent", failure_reason="exit code 2"),
+    )
+    api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": {"reason": "not dismissable", "current_state": "failed"}}
+    )
+    response = await _post(main_app, PAGE_TICKET_DISMISS.format(n=_IDX))
+    assert response.status_code == 409
+    main = _main(response.text)
+    assert "cannot be dismissed in its current state" in main
+    assert "exit code 2" in main
+
+
+async def test_a_rerun_post_without_the_csrf_value_is_refused(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    async with client_for(main_app) as client:
+        response = await client.post(PAGE_TICKET_RERUN.format(n=_IDX), data={}, headers=_FORM)
+    assert response.status_code == 403
+    assert not [c for c in api_stub.calls if c["method"] == "POST"]

@@ -11,9 +11,28 @@ handles in.
 from collections.abc import Mapping
 from typing import Any
 
+from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle
+
 # What a reference_idx becomes: `{name, version}`, None when no reference holds the
-# idx, or a label the caller writes in place of a handle it could not look up.
+# idx, or `LOOKUP_FAILED_LABEL` when the caller could not look it up.
 ReferenceHandleValue = dict[str, str] | str | None
+
+# What a caller writes for a reference whose name it could not look up. A failed
+# lookup does not turn the answer that carried the idx into an error (a POST that
+# answered it has already taken effect), and does not show the idx instead.
+LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
+
+
+def handle_label(handle: Any) -> str:
+    """`name version` of a reference, for a message: `handle` is a mapping with
+    `name` and `version` (a reference row, or a handle `substitute_reference_handles`
+    wrote), None when no reference holds the idx, or `LOOKUP_FAILED_LABEL`."""
+    if handle is None:
+        return MISSING_REFERENCE_LABEL
+    if isinstance(handle, str):
+        return handle
+    return ReferenceHandle(name=handle["name"], version=handle["version"]).label()
+
 
 _IDX_SUFFIX = "_idx"
 _REFERENCE_KEY = "reference"

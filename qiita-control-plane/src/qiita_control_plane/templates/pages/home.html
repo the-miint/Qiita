@@ -1,5 +1,66 @@
 {% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
 {% block title %}{{ _attr("Home") }}{% endblock %}
 {% block content %}
-<h1>{{ _("Home") }}</h1>
+<h1>{{ _("Your work at a glance") }}</h1>
+{% if summary_error %}
+<div class="callout bad" role="alert"><p>{{ _("Your tickets could not be read.") }} {{ summary_error }}</p></div>
+{% else %}
+<section aria-labelledby="h-attention">
+  <h2 id="h-attention">{{ _("Needs your attention") }}</h2>
+  {% if attention.rows %}
+  <ul class="attention">
+    {% for row in attention.rows %}
+    <li class="callout bad">
+      <p>{{ tk.badge(row.badge) }} <a href="{{ row.href }}">{{ _("Ticket %(n)s", n=row.ticket.work_ticket_idx) }}</a> <code translate="no">{{ row.ticket.action_id }}</code> · {{ tk.target(row.target_kind, row.target) }}</p>
+      {% if row.ticket.state.value == "failed" %}
+      <p>{{ _("Held for a rerun after a transient error.") }}</p>
+      <pre class="server-text" lang="en">{{ row.ticket.failure_reason }}</pre>
+      {% else %}
+      <p>{{ _("The follow-on ticket was not created") }}</p>
+      <pre class="server-text" lang="en">{{ row.ticket.follow_on_error }}</pre>
+      {% endif %}
+      {% if row.ticket.work_ticket_idx in attention_dismissable %}
+      <form method="post" action="{{ dismiss_path.format(n=row.ticket.work_ticket_idx) }}" class="inline-form">
+        <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+        <input type="hidden" name="{{ field_return_to }}" value="{{ home_path }}">
+        <button type="submit" class="btn btn-small">{{ _("Dismiss") }}<span class="sr-only"> {{ _("ticket %(n)s", n=row.ticket.work_ticket_idx) }}</span></button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if attention.truncated %}
+  {{ tk.truncated_note(attention.rows | length, attention.total) }}
+  {% endif %}
+  {% else %}
+  <p class="muted">{{ _("Nothing needs your attention.") }}</p>
+  {% endif %}
+</section>
+<section aria-labelledby="h-running">
+  <h2 id="h-running">{{ _("Running now") }}</h2>
+  {% if running.rows %}
+  {{ tk.ticket_table(running.rows, ngettext("%(num)s ticket", "%(num)s tickets", running.total)) }}
+  {% if running.truncated %}
+  {{ tk.truncated_note(running.rows | length, running.total) }}
+  {% endif %}
+  {% else %}
+  <p class="muted">{{ _("Nothing is running.") }}</p>
+  {% endif %}
+</section>
+<section aria-labelledby="h-counts">
+  <h2 id="h-counts">{{ _("Your tickets by state") }}</h2>
+  {% if state_counts %}
+  <ul class="facets">
+    {% for item in state_counts %}
+    <li><a class="btn btn-small" href="{{ item.href }}"><span aria-hidden="true">{{ item.badge.icon }}</span> {{ item.badge.label }} <span class="mono">{{ format_number(item.count) }}</span></a></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">{{ _("You have no work tickets yet.") }}</p>
+  {% endif %}
+</section>
+{{ tk.cli_panel([summary_command] + needs_attention_commands | list + [running_now_command]) }}
+{% endif %}
 {% endblock %}
+{% block scripts %}{{ tk.cli_script() }}{% endblock %}

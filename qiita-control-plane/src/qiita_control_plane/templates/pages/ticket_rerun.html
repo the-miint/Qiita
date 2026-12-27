@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% block title %}{{ _attr("Rerun ticket %(n)s", n=ticket.work_ticket_idx) }}{% endblock %}
+{% block content %}
+<p><a href="{{ ticket_href }}">← {{ _("Ticket %(n)s", n=ticket.work_ticket_idx) }}</a></p>
+<h1>{{ _("Rerun ticket %(n)s", n=ticket.work_ticket_idx) }}</h1>
+<p>{{ _("State:") }} {{ tk.badge(badge) }} · <code translate="no">{{ ticket.action_id }}</code> <code translate="no">{{ ticket.action_version }}</code></p>
+{% if offer.shown %}
+{% for paragraph in confirmation %}<p>{{ paragraph }}</p>{% endfor %}
+<form method="post" action="{{ rerun_path }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <button type="submit" class="btn btn-primary">{{ _("Rerun") }}</button>
+  <a class="btn" href="{{ ticket_href }}">{{ _("Cancel") }}</a>
+</form>
+{{ tk.cli_panel([command]) }}
+{% elif offer.applicable %}
+<p class="callout gap">{{ rerun_block }}</p>
+{% else %}
+<p class="callout gap">{{ _("Only failed, canceled and pending tickets can be rerun.") }}</p>
+{% endif %}
+{% endblock %}
+{% block scripts %}{{ tk.cli_script() }}{% endblock %}

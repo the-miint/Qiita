@@ -447,7 +447,7 @@ def test_the_idle_script_takes_its_limits_from_the_page():
 
 
 async def test_a_signed_in_view_needs_javascript_and_an_anonymous_view_does_not(
-    main_app, as_viewer
+    main_app, as_viewer, api_stub
 ):
     noscript = (STATIC_DIR / "pages" / "noscript.css").read_text()
     assert "body[data-requires-js] main > :not(.noscript-message) { display: none; }" in noscript
@@ -467,11 +467,11 @@ async def test_a_signed_in_view_needs_javascript_and_an_anonymous_view_does_not(
 # ---------------------------------------------------------------------------
 
 
-async def test_home_for_a_signed_in_user(main_app, as_viewer):
+async def test_home_for_a_signed_in_user(main_app, as_viewer, api_stub):
     as_viewer(stub_session(accepted=True))
     async with client_for(main_app) as client:
         response = await client.get(PAGE_HOME)
-    assert "<h1>Home</h1>" in response.text
+    assert "<h1>Your work at a glance</h1>" in response.text
     assert "service-status" not in response.text
 
 

@@ -1,0 +1,124 @@
+{# The ticket page's status-and-steps block: rendered inside the ticket page and,
+   alone, as the fragment `GET /ticket/{n}/status` that ticket_refresh.js reads.
+   `data-refresh-seconds` is absent at a terminal state, where the refresh stops. #}
+<div id="ticket-status" class="ticket-status" data-status-url="{{ status_url }}"{% if refresh_seconds is not none %} data-refresh-seconds="{{ refresh_seconds }}"{% endif %} data-signature="{{ signature }}" data-announce="{{ announce | striptags }}">
+<dl class="kv">
+  <dt>{{ _("State") }}</dt><dd>{{ tk.badge(badge) }}</dd>
+  <dt>{{ _("Workflow") }}</dt><dd><code translate="no">{{ ticket.action_id }}</code> <code translate="no">{{ ticket.action_version }}</code></dd>
+  <dt>{{ _("Target") }}</dt><dd>{{ tk.target(target_kind, target) }}</dd>
+  <dt>{{ _("Created") }}</dt><dd>{{ tk.time(ticket.created_at) }}</dd>
+  <dt>{{ _("Started running") }}</dt><dd>{% if ticket.started_at %}{{ tk.time(ticket.started_at) }}{% else %}—{% endif %}</dd>
+  <dt>{{ _("Last change") }}</dt><dd>{{ tk.time(ticket.updated_at) }}</dd>
+  <dt>{{ _("Automatic retries") }}</dt><dd>{{ _("%(used)s of %(allowed)s used", used=format_number(ticket.retry_count), allowed=format_number(ticket.max_retries)) }}</dd>
+  {% if follow_on_href %}
+  <dt>{{ _("Follow-on ticket") }}</dt><dd><a href="{{ follow_on_href }}"><code translate="no">{{ ticket.follow_on_work_ticket_idx }}</code></a></dd>
+  {% endif %}
+</dl>
+
+{% if refusal %}
+<section class="callout bad" role="alert" aria-labelledby="h-refusal">
+  <h2 id="h-refusal">{{ _("Not done") }}</h2>
+  <p>{{ refusal.message }}</p>
+  {% if refusal.server_text %}{{ tk.server_text(refusal.server_text) }}{% endif %}
+</section>
+{% endif %}
+
+{% if failure %}
+<section class="callout bad" aria-labelledby="h-failure">
+  <h2 id="h-failure">{{ _("Why it failed") }}</h2>
+  <p><strong>{{ failure.guidance.text }}</strong></p>
+  {% if failure.guidance.help_address %}
+  <p>{% set contact %}<a href="mailto:{{ contact_email }}" translate="no">{{ contact_email }}</a>{% endset %}{{ _("If you cannot fix the cause yourself, write to %(contact)s and give the ticket number.", contact=contact) }}</p>
+  {% endif %}
+  <dl class="kv">
+    <dt>{{ _("Failure type") }}</dt><dd>{{ failure.type_label }}</dd>
+    {% if failure.stage %}<dt>{{ _("Where it failed") }}</dt><dd><code translate="no">{{ failure.stage }}</code>{% if failure.step_name %} · <code translate="no">{{ failure.step_name }}</code>{% endif %}</dd>{% endif %}
+  </dl>
+  {% if failure.reason %}{{ tk.server_text(failure.reason) }}{% endif %}
+</section>
+{% endif %}
+
+{% if ticket.transient_reason %}
+<section class="callout gap" aria-labelledby="h-waiting">
+  <h2 id="h-waiting">{{ _("Waiting") }}</h2>
+  <p>{% if ticket.transient_since %}{{ _("Waiting since %(since)s. This is not a failure.", since=tk.time(ticket.transient_since)) }}{% else %}{{ _("This is not a failure.") }}{% endif %}</p>
+  {{ tk.server_text(ticket.transient_reason) }}
+</section>
+{% endif %}
+
+{% if ticket.follow_on_error %}
+<section class="callout bad" aria-labelledby="h-follow-on">
+  <h2 id="h-follow-on">{{ _("The follow-on ticket was not created") }}</h2>
+  {{ tk.server_text(ticket.follow_on_error) }}
+</section>
+{% endif %}
+
+{% if offer.applicable %}
+<section aria-labelledby="h-rerun">
+  <h2 id="h-rerun">{{ _("Rerun") }}</h2>
+  {% if offer.shown %}
+  <p><a class="btn btn-primary" href="{{ rerun_href }}">{{ _("Rerun this ticket…") }}</a></p>
+  {% else %}
+  <p>{{ rerun_block }}</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if dismiss %}
+<form method="post" action="{{ dismiss_path }}" class="inline-form">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <p class="muted">{{ _('Dismissing takes this ticket off "Needs your attention" on Home. This page still shows its error.') }}</p>
+  <button type="submit" class="btn">{{ _("Dismiss") }}</button>
+</form>
+{% endif %}
+
+<h2>{{ _("Steps") }}</h2>
+{% if steps_error %}
+<p class="callout bad">{{ _("The steps could not be read.") }} {{ steps_error }}</p>
+{% elif steps %}
+<ol class="steps">
+  {% for step in steps %}
+  <li>
+    <div class="step-head">{{ tk.badge(step.badge) }} <span>{{ _("Step %(n)s:", n=step.number) }} <code translate="no">{{ step.name }}</code></span></div>
+    {% if step.attempts | length > 1 or step.attempts[0].step.failure_reason %}
+    <ul class="attempts">
+      {% for attempt in step.attempts %}
+      <li>{{ _("Attempt %(n)s", n=attempt.step.attempt + 1) }} {{ tk.badge(attempt.badge) }}{% if attempt.step.failure_kind %} <code translate="no">{{ attempt.step.failure_kind }}</code>{% endif %}
+        {% if attempt.step.failure_reason %}<pre class="server-text" lang="en">{{ attempt.step.failure_reason }}</pre>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p class="muted">{{ _("No step has started yet.") }}</p>
+{% endif %}
+
+{% if log_tail %}
+<section aria-labelledby="h-log">
+  <h2 id="h-log">{{ _("Log of step %(n)s", n=log_tail.step.number) }}</h2>
+  {% if log_tail.error %}
+  <p class="callout bad">{{ _("The log could not be read.") }} {{ log_tail.error }}</p>
+  {% else %}
+  <p class="muted">{{ _("Attempt %(n)s, as the step wrote it (not translated).", n=log_tail.logs.attempt + 1) }}</p>
+  {% for stream, text, truncated in [("stderr", log_tail.logs.stderr, log_tail.logs.stderr_truncated), ("stdout", log_tail.logs.stdout, log_tail.logs.stdout_truncated)] %}
+  <h3><code translate="no">{{ stream }}</code></h3>
+  {% if truncated %}<p class="muted">{{ _("Only the last lines are shown.") }}</p>{% endif %}
+  {% if text %}<pre class="log" lang="en" translate="no">{{ text }}</pre>{% else %}<p class="muted">{{ _("Empty.") }}</p>{% endif %}
+  {% endfor %}
+  {% endif %}
+</section>
+{% endif %}
+
+{% if action_context != "{}" or on_success %}
+<details>
+  <summary>{{ _("Submitted context") }}</summary>
+  <pre translate="no">{{ action_context }}</pre>
+  {% if on_success %}<p>{{ _("Follow-on to submit on success:") }}</p><pre translate="no">{{ on_success }}</pre>{% endif %}
+</details>
+{% endif %}
+
+{{ tk.cli_panel(commands) }}
+<p class="muted read-at">{{ _("Read at %(time)s.", time=tk.time(read_at)) }}</p>
+</div>

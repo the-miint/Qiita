@@ -19,14 +19,16 @@ from typing import Any
 
 import httpx
 from qiita_common.api_paths import PATH_REFERENCE_BY_IDX, PATH_REFERENCE_PREFIX
-from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle
+from qiita_common.models.reference import ReferenceHandle
 
 from ..reference_handle_walk import (
+    LOOKUP_FAILED_LABEL,
     ReferenceHandleValue,
     collect_reference_idxs,
     names_a_reference,
     substitute_reference_handles,
 )
+from ..reference_handle_walk import handle_label as reference_label
 from . import _common
 
 # Every dest registered through `add_reference_argument`; `resolve_reference_args`
@@ -35,22 +37,6 @@ _REFERENCE_DESTS: dict[str, str] = {}
 
 _IDX_SUFFIX = "_idx"
 _REFERENCE_IDX_KEY = "reference_idx"
-
-# What `ReferenceHandles` gives for a reference whose name it could not look up. A
-# failed lookup does not turn the answer that carried the idx into an error (a POST
-# that answered it has already taken effect), and does not print the idx instead.
-LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
-
-
-def reference_label(handle: Any) -> str:
-    """`name version` of a reference, for a message: `handle` is a mapping with
-    `name` and `version` (a reference row, or a handle `public_body` wrote), None
-    when no reference holds the idx, or `LOOKUP_FAILED_LABEL`."""
-    if handle is None:
-        return MISSING_REFERENCE_LABEL
-    if isinstance(handle, str):
-        return handle
-    return ReferenceHandle(name=handle["name"], version=handle["version"]).label()
 
 
 def argument_label(pair: list[str]) -> str:
