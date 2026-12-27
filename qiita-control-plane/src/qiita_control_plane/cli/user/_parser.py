@@ -262,8 +262,7 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
 
 
 def _add_sequenced_pool_idx_flag(subparser: argparse.ArgumentParser) -> None:
-    """Declare --sequenced-pool-idx on a command that creates a pool (the submit
-    gestures send it through `_pool_create_body`)."""
+    """Declare --sequenced-pool-idx on a command that creates a pool."""
     subparser.add_argument(
         "--sequenced-pool-idx",
         type=int,

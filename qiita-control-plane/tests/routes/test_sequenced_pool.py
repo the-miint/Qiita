@@ -709,6 +709,44 @@ async def test_create_sequenced_pool_explicit_idx_without_preflight_lands_and_re
     assert json.loads(row["extra_metadata"]) == {"classic_prep_id": pool_idx}
 
 
+async def test_create_sequenced_pool_explicit_idx_without_preflight_resend_without_metadata_200(
+    ctx,
+):
+    """A resend that leaves extra_metadata out is not compared: it reuses the pool and
+    the stored extra_metadata stays."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-no-preflight-no-meta")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    first = await _post_pool(
+        ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx, extra_metadata={"a": 1}
+    )
+    assert first.status_code == 201, first.text
+    again = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    assert again.status_code == 200, again.text
+    stored = await ctx["pool"].fetchval(
+        "SELECT extra_metadata FROM qiita.sequenced_pool WHERE idx = $1", pool_idx
+    )
+    assert json.loads(stored) == {"a": 1}
+
+
+async def test_create_sequenced_pool_explicit_idx_with_preflight_over_preflightless_pool_409(ctx):
+    """A pre-flight POST at an idx that holds a preflight-less pool: the idx is in use,
+    409."""
+    run_idx = await _seed_sequencing_run(ctx, "idx-preflight-vs-none")
+    pool_idx = await _free_reserved_pool_idx(ctx["pool"])
+    first = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    assert first.status_code == 201, first.text
+    resp = await _post_pool(
+        ctx["admin"],
+        ctx,
+        run_idx,
+        sequenced_pool_idx=pool_idx,
+        run_preflight_blob=_b64(b"late-preflight"),
+        run_preflight_filename="late.db",
+    )
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == "sequenced_pool_idx already in use"
+
+
 async def test_create_sequenced_pool_explicit_idx_without_preflight_on_other_run_409(ctx):
     """The idx already holds a pool on another run: a different pool, 409 naming
     sequencing_run_idx; nothing moves."""
