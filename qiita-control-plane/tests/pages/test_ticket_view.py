@@ -45,7 +45,6 @@ from qiita_control_plane.runner._dispatch import (
     _retries_exhausted_failure,
     _terminal_attempts_exhausted_failure,
 )
-from qiita_control_plane.ticket_redrive import redrive_keeps_completed_steps
 
 from .ticket_fixtures import ACTION, ORIGINATOR, ticket_body
 
@@ -236,19 +235,6 @@ def test_the_failed_confirmation_says_whether_completed_steps_run_again(action_i
         state="failed", failure_type="permanent", failure_reason="x", action_id=action_id
     )
     assert phrase in text
-
-
-@pytest.mark.parametrize("action_id", [ACTION[0], DOWNLOAD_ENA_STUDY_ACTION_ID])
-def test_the_failed_confirmation_follows_the_predicate_run_deletes_by(action_id):
-    """The page says what `/run` does to the completed steps: its text follows
-    `ticket_redrive.redrive_keeps_completed_steps`, by which the route deletes them."""
-    text = _confirmation(
-        state="failed", failure_type="permanent", failure_reason="x", action_id=action_id
-    )
-    keeps = redrive_keeps_completed_steps(action_id)
-    assert keeps is (action_id != DOWNLOAD_ENA_STUDY_ACTION_ID)
-    assert ("Steps that already completed are not run again." in text) is keeps
-    assert ("Every step runs again" in text) is not keeps
 
 
 def test_the_pending_confirmation_does_not_promise_an_immediate_start():

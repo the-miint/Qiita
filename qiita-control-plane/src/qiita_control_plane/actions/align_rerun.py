@@ -479,7 +479,7 @@ async def _rearm(
         await rearm_block(conn, block_idx=block_idx)
     else:
         step_rows_deleted = await drop_dead_step_rows(
-            conn, work_ticket_idx=work_ticket_idx, after_cancel=False
+            conn, work_ticket_idx=work_ticket_idx, action_id=ALIGN_ACTION_ID, after_cancel=False
         )
         try:
             check_step_progress(

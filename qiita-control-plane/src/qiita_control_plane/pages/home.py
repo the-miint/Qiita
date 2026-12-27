@@ -57,13 +57,17 @@ def attention_reason(ticket: WorkTicketSummary) -> AttentionReason:
     """The reason of a ticket the summary lists in "needs your attention". Whether a
     ticket belongs there is the server's grouping, `work_ticket_summary.summary_group`
     (the summary lists only tickets not dismissed); this picks which of its two kinds
-    the ticket is. Raises ValueError for any other ticket."""
-    group = summary_group(
-        ticket.state.value,
-        ticket.failure_type.value if ticket.failure_type is not None else None,
-        has_follow_on_error=ticket.follow_on_error is not None,
-        dismissed=False,
-    )
+    the ticket is. Raises ValueError, naming the ticket, for any other ticket or one
+    `summary_group` cannot group."""
+    try:
+        group = summary_group(
+            ticket.state.value,
+            ticket.failure_type.value if ticket.failure_type is not None else None,
+            has_follow_on_error=ticket.follow_on_error is not None,
+            dismissed=False,
+        )
+    except ValueError as exc:
+        raise ValueError(f"work_ticket {ticket.work_ticket_idx}: {exc}") from exc
     if group is not SummaryGroup.NEEDS_ATTENTION:
         raise ValueError(
             f"work_ticket {ticket.work_ticket_idx} ({ticket.state.value},"

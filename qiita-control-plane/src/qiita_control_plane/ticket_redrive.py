@@ -138,17 +138,18 @@ def redrive_keeps_completed_steps(action_id: str) -> bool:
     """Whether a redrive of a ticket running `action_id` keeps its `completed` progress
     rows, so the runner skips the steps that finished. Every action does except
     download-ena-study: its roster is read again on dispatch, so a kept completed
-    ingest would be stale, and `/run` deletes those rows too."""
+    ingest would be stale."""
     return action_id != DOWNLOAD_ENA_STUDY_ACTION_ID
 
 
 async def drop_dead_step_rows(
-    conn: asyncpg.Connection, *, work_ticket_idx: int, after_cancel: bool
+    conn: asyncpg.Connection, *, work_ticket_idx: int, action_id: str, after_cancel: bool
 ) -> int:
-    """Delete the progress rows a redrive must not keep, and return how many went.
+    """Delete the progress rows a redrive of a ticket running `action_id` must not
+    keep, and return how many went.
 
-    `completed` survives, so the runner still fast-forwards finished entries (the
-    caller deletes those too where `redrive_keeps_completed_steps` says so). Of
+    `completed` survives where `redrive_keeps_completed_steps(action_id)` says so,
+    and the runner then fast-forwards finished entries; otherwise it goes too. Of
     the rest, the question is whether the row still names a job worth adopting —
     `_adopt_or_submit` re-attaches by the persisted `slurm_job_id`, and the runner
     may only adopt a LIVE attempt.
@@ -180,11 +181,12 @@ async def drop_dead_step_rows(
     status = await conn.execute(
         "DELETE FROM qiita.work_ticket_step"
         " WHERE work_ticket_idx = $1"
-        "   AND state <> $2"
-        "   AND ($3::boolean OR state = $4 OR slurm_job_id IS NULL)",
+        "   AND CASE WHEN state = $2 THEN NOT $5::boolean"
+        "            ELSE $3::boolean OR state = $4 OR slurm_job_id IS NULL END",
         work_ticket_idx,
         StepProgressState.COMPLETED.value,
         after_cancel,
         StepProgressState.FAILED.value,
+        redrive_keeps_completed_steps(action_id),
     )
     return int(status.split()[-1])

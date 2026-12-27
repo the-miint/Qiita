@@ -6,6 +6,7 @@ from qiita_common.auth_constants import API_PREFIX
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
+from qiita_control_plane.auth.browser_session import REFRESH_HEADER
 from qiita_control_plane.pages.api_client import ApiAnswer, call_api
 from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, render_page
 
@@ -54,6 +55,28 @@ async def test_the_callers_token_is_sent_as_a_bearer(page_app):
     async with client_for(page_app.build()) as client:
         await client.get("/probe-auth-page")
     assert seen == [None, "Bearer tok"]
+
+
+async def test_a_call_that_records_no_use_sends_the_refresh_header(page_app):
+    """`records_use=False` sends the refresh header, as a refresh page request's
+    calls do, so the inner request starts no background write of the token's use."""
+    seen: list[str | None] = []
+
+    @page_app.api.get("/probe-use")
+    async def api_probe(request: Request) -> dict[str, bool]:
+        seen.append(request.headers.get(REFRESH_HEADER))
+        return {"ok": True}
+
+    @page_app.pages.get("/probe-use-page")
+    async def probe(request: Request) -> HTMLResponse:
+        await call_api(request, "GET", f"{API_PREFIX}/probe-use", token="tok")
+        await call_api(request, "GET", f"{API_PREFIX}/probe-use", token="tok", records_use=False)
+        return await render_page(request, _SHOW, {"message": ""})
+
+    async with client_for(page_app.build()) as client:
+        await client.get("/probe-use-page")
+        await client.get("/probe-use-page", headers={REFRESH_HEADER: "1"})
+    assert seen == [None, "1", "1", "1"]
 
 
 async def test_an_exception_in_the_inner_route_reaches_the_pages_500(page_app, caplog):

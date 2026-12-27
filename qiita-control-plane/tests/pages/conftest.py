@@ -161,10 +161,15 @@ class ApiStub:
             ("GET", URL_WORK_TICKET_SUMMARY): ApiAnswer(status_code=200, body=empty_summary())
         }
 
-    async def __call__(self, request, method, url, *, token=None, params=None, json=None):
-        self.calls.append(
-            {"method": method, "url": url, "token": token, "params": params, "json": json}
-        )
+    async def __call__(
+        self, request, method, url, *, token=None, params=None, json=None, records_use=True
+    ):
+        call = {"method": method, "url": url, "token": token, "params": params, "json": json}
+        # Only a call that records no use says so, so the tests comparing whole
+        # calls name it only where it holds.
+        if not records_use:
+            call["records_use"] = False
+        self.calls.append(call)
         return self.answers.get((method, url), ApiAnswer(status_code=200, body={}))
 
 

@@ -21,6 +21,7 @@ from qiita_common.api_paths import URL_REFERENCE_BY_IDX
 from qiita_common.models.reference import ReferenceHandle
 from starlette.requests import Request
 
+from ..db import REFERENCE_LOOKUP_CONCURRENCY
 from ..reference_handle_walk import (
     LOOKUP_FAILED_LABEL,
     ReferenceHandleValue,
@@ -31,14 +32,17 @@ from .api_client import call_api
 
 _log = logging.getLogger(__name__)
 
-# Process-wide bound on reference lookups running at once, shared by every page
-# request. Each lookup is a whole in-process API request whose reference read holds
-# one connection from the request pool, and a ticket list can name hundreds of
+
+# `db.REFERENCE_LOOKUP_CONCURRENCY` is the process-wide bound on reference lookups
+# running at once, shared by every page request. A ticket list can name hundreds of
 # references, so lookups queue here instead of taking the pool from every other
-# request. The pool is sized with room for it: see `dispatch.dispatch_cap_fits_pool`.
-REFERENCE_LOOKUP_CONCURRENCY = 4
-
-
+# request. Each lookup is a whole in-process API request whose reads (the token,
+# its principal, the terms gate, the reference) run one after another, so a permit
+# holds one connection of the request pool at a time. The lookup does not record the
+# token's use (`call_api`'s `records_use`): that write runs as a background task
+# (`auth.token.schedule_token_use`), which would hold a second connection beside the
+# reads and outlive the permit. The page request the lookup serves records the use.
+# The pool is sized with room for the bound: see `dispatch.dispatch_cap_fits_pool`.
 def build_reference_lookup_semaphore() -> asyncio.Semaphore:
     """The process-wide permit pool every page's reference lookups share; the lifespan
     puts it on `app.state.reference_lookup_semaphore`."""
@@ -48,7 +52,11 @@ def build_reference_lookup_semaphore() -> asyncio.Semaphore:
 async def _resolve_one(request: Request, token: str | None, idx: int) -> ReferenceHandleValue:
     try:
         answer = await call_api(
-            request, "GET", URL_REFERENCE_BY_IDX.format(reference_idx=idx), token=token
+            request,
+            "GET",
+            URL_REFERENCE_BY_IDX.format(reference_idx=idx),
+            token=token,
+            records_use=False,
         )
     except Exception:
         _log.exception("reference %s: the in-process lookup raised", idx)

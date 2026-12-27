@@ -30,6 +30,7 @@ from qiita_common.page_paths import (
 )
 
 from qiita_control_plane.auth.browser_session import REFRESH_HEADER
+from qiita_control_plane.db import REFERENCE_LOOKUP_CONCURRENCY
 from qiita_control_plane.pages import reference_name
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.home import AttentionReason, attention_reason
@@ -254,7 +255,7 @@ async def test_reference_lookups_run_at_most_the_bound_at_once(
     """A list naming many references looks each up once, at most
     `REFERENCE_LOOKUP_CONCURRENCY` at a time."""
     _signed_in(as_viewer)
-    count = 3 * reference_name.REFERENCE_LOOKUP_CONCURRENCY + 1
+    count = 3 * REFERENCE_LOOKUP_CONCURRENCY + 1
     rows = [
         ticket_body(i, scope_target={"kind": "reference", "reference_idx": i})
         for i in range(1, count + 1)
@@ -281,7 +282,10 @@ async def test_reference_lookups_run_at_most_the_bound_at_once(
     assert response.status_code == 200
     lookups = [c for c in api_stub.calls if c["url"].startswith(f"{URL_REFERENCE_PREFIX}/")]
     assert len(lookups) == count
-    assert in_flight["most"] == reference_name.REFERENCE_LOOKUP_CONCURRENCY
+    # A lookup records no token use: that write would run beside the lookup's reads
+    # and outlast its permit (`pages/reference_name.py`).
+    assert all(c.get("records_use") is False for c in lookups)
+    assert in_flight["most"] == REFERENCE_LOOKUP_CONCURRENCY
 
 
 async def test_two_pages_at_once_share_the_reference_lookup_bound(
@@ -290,7 +294,7 @@ async def test_two_pages_at_once_share_the_reference_lookup_bound(
     """The bound is process-wide: two ticket lists rendered at once run at most
     `REFERENCE_LOOKUP_CONCURRENCY` lookups between them, not that many each."""
     _signed_in(as_viewer)
-    count = 3 * reference_name.REFERENCE_LOOKUP_CONCURRENCY + 1
+    count = 3 * REFERENCE_LOOKUP_CONCURRENCY + 1
     rows = [
         ticket_body(i, scope_target={"kind": "reference", "reference_idx": i})
         for i in range(1, count + 1)
@@ -319,7 +323,7 @@ async def test_two_pages_at_once_share_the_reference_lookup_bound(
     assert (first.status_code, second.status_code) == (200, 200)
     lookups = [c for c in api_stub.calls if c["url"].startswith(f"{URL_REFERENCE_PREFIX}/")]
     assert len(lookups) == 2 * count
-    assert in_flight["most"] == reference_name.REFERENCE_LOOKUP_CONCURRENCY
+    assert in_flight["most"] == REFERENCE_LOOKUP_CONCURRENCY
 
 
 async def test_a_reference_lookup_that_raises_is_the_failed_label(
@@ -390,6 +394,14 @@ def test_attention_reason_raises_on_a_ticket_outside_the_group(overrides):
 
     with pytest.raises(ValueError, match="needs your attention"):
         attention_reason(WorkTicketSummary.model_validate(ticket_body(**overrides)))
+
+
+def test_attention_reason_names_the_ticket_summary_group_cannot_group():
+    from qiita_common.models.work_ticket import WorkTicketSummary
+
+    ticket = WorkTicketSummary.model_validate(ticket_body(81234, state="failed"))
+    with pytest.raises(ValueError, match=r"^work_ticket 81234: a failed work ticket has no"):
+        attention_reason(ticket)
 
 
 async def test_home_answers_500_for_an_attention_ticket_outside_the_group(

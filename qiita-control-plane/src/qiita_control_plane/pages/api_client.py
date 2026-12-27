@@ -68,11 +68,16 @@ async def call_api(
     token: str | None = None,
     params: dict[str, Any] | None = None,
     json: Any = None,
+    records_use: bool = True,
 ) -> ApiAnswer:
-    """Call an `/api/v1` route through this app, as the bearer of `token`."""
+    """Call an `/api/v1` route through this app, as the bearer of `token`. The call
+    records the token's use unless the page request is a refresh or `records_use` is
+    False; both send the refresh header (`auth.browser_session.records_use`)."""
     headers = {"Authorization": f"{BEARER_PREFIX}{token}"} if token is not None else {}
     if REFRESH_HEADER in request.headers:
         headers[REFRESH_HEADER] = request.headers[REFRESH_HEADER]
+    elif not records_use:
+        headers[REFRESH_HEADER] = "1"
     transport = httpx.ASGITransport(app=request.app, raise_app_exceptions=True)
     async with httpx.AsyncClient(transport=transport, base_url=IN_PROCESS_BASE_URL) as client:
         response = await client.request(method, url, params=params, json=json, headers=headers)

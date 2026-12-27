@@ -36,6 +36,7 @@ from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from qiita_control_plane.actions.library import persist_ena_run_outcomes
 from qiita_control_plane.auth.principal import HumanUser
+from qiita_control_plane.db import ENA_IMPORT_STUDY_CONCURRENCY
 from qiita_control_plane.dispatch import build_dispatch_semaphore
 from qiita_control_plane.ena_import import (
     DOWNLOAD_ENA_STUDY_ACTION_VERSION,
@@ -2634,7 +2635,7 @@ async def test_redrive_drops_a_ticket_it_replaced(
 
 # ---------------------------------------------------------------------------
 # The concurrency bound is process-wide: three batches scheduled together must
-# never together hold more than _STUDY_CONCURRENCY connections.
+# never together hold more than ENA_IMPORT_STUDY_CONCURRENCY connections.
 # ---------------------------------------------------------------------------
 
 
@@ -2646,13 +2647,12 @@ async def test_concurrency_bound_is_shared_across_batches(
     `_process_one_study` does -- so the semaphore permit must still be held
     that far into the item's flow, not just across `register_ena_study`."""
     from qiita_control_plane import work_ticket_submit as work_ticket_module
-    from qiita_control_plane.ena_import import batch as batch_module
 
-    concurrency = batch_module._STUDY_CONCURRENCY
-    # A misconfigured `_STUDY_CONCURRENCY` must fail here with a clear message,
+    concurrency = ENA_IMPORT_STUDY_CONCURRENCY
+    # A misconfigured `ENA_IMPORT_STUDY_CONCURRENCY` must fail here with a clear message,
     # not as the spare-connection acquire timing out below.
     assert concurrency <= POSTGRES_POOL_MAX_SIZE - 1, (
-        f"_STUDY_CONCURRENCY ({concurrency}) leaves the test pool"
+        f"ENA_IMPORT_STUDY_CONCURRENCY ({concurrency}) leaves the test pool"
         f" (max_size={POSTGRES_POOL_MAX_SIZE}) no spare connection"
     )
 

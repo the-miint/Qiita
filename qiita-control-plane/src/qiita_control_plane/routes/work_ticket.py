@@ -102,7 +102,6 @@ from qiita_common.models import (
     FanoutOverrideRequest,
     FanoutPumpResponse,
     ScopeTargetKind,
-    StepProgressState,
     WorkTicket,
     WorkTicketCancelRequest,
     WorkTicketCancelResponse,
@@ -162,7 +161,6 @@ from ..ticket_dismissal import dismiss_work_ticket, dismissed_sql
 from ..ticket_redrive import (
     ReapPending,
     drop_dead_step_rows,
-    redrive_keeps_completed_steps,
     reset_ticket_to_pending,
     sees_reap_note,
 )
@@ -1532,19 +1530,13 @@ async def run_work_ticket(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=_RUN_STATE_CHANGED,
                 )
-            # Which prior progress rows survive: `drop_dead_step_rows` and
-            # `redrive_keeps_completed_steps` say why.
+            # Which prior progress rows survive: `drop_dead_step_rows` says why.
             await drop_dead_step_rows(
                 conn,
                 work_ticket_idx=work_ticket_idx,
+                action_id=row["action_id"],
                 after_cancel=current_state == WorkTicketState.CANCELLED.value,
             )
-            if not redrive_keeps_completed_steps(row["action_id"]):
-                await conn.execute(
-                    "DELETE FROM qiita.work_ticket_step WHERE work_ticket_idx = $1 AND state = $2",
-                    work_ticket_idx,
-                    StepProgressState.COMPLETED.value,
-                )
 
             # Rows that no longer match the action's steps would only fail the
             # ticket again at submission; refused here, it stays as it was.

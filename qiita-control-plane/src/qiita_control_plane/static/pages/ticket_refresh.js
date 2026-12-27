@@ -12,17 +12,20 @@
   // <details>, the focus and a text selection inside it stay. A changed part is
   // replaced, keeping which of its <details> were open; the focus goes back to the
   // control that matches the focused one (same tag, href, name and text), or to
-  // the part itself when none does. A changed part that holds a text selection
+  // the part itself when none does; a part focused that way is focusable by
+  // script only until the focus leaves it. A changed part that holds a text selection
   // waits for a later read, except at a terminal state, where no later read comes
   // and every part is replaced. The block's signature is copied only once every
   // part has been applied, so a held part is announced when it is applied. A
   // fragment whose parts differ from the page's replaces the whole block.
   //
-  // One read is in flight at a time, and an answer older than one already applied
-  // is dropped.
+  // One read is in flight at a time. A read is aborted when it has not settled
+  // within the slow delay (`data-refresh-slow-seconds`), which counts as a failed
+  // read, and when the user resumes, which starts a new read at once; an aborted
+  // read's answer is dropped.
   //
-  // A failed read is tried again after at least the slow delay
-  // (`data-refresh-slow-seconds`). A 4xx answer (the ticket can no longer be read)
+  // A failed read, an error while putting its answer in place included, is tried
+  // again after at least the slow delay. A 4xx answer (the ticket can no longer be read)
   // stops the refresh and shows the stop notice, which links to the ticket page. A
   // read answered with a redirect (the session ended or must accept the terms)
   // opens the ticket page's own address, which then follows it; the fetch itself
@@ -50,10 +53,9 @@
   var timer = null;
   var paused = false;
   var stopped = false;
-  var inFlight = false;
-  // Each read's number, and the number of the last answer applied.
-  var sent = 0;
-  var applied = 0;
+  // The read in flight: its AbortController and the timer of its deadline.
+  var reading = null;
+  var deadline = null;
   var lastHtml = {};
 
   function partsOf(element) {
@@ -138,7 +140,16 @@
         return;
       }
     }
-    current.setAttribute("tabindex", "-1");
+    if (!current.hasAttribute("tabindex")) {
+      current.setAttribute("tabindex", "-1");
+      current.addEventListener(
+        "blur",
+        function () {
+          current.removeAttribute("tabindex");
+        },
+        { once: true }
+      );
+    }
     current.focus();
   }
 
@@ -175,20 +186,33 @@
     return changed;
   }
 
+  // Ends the read in flight, if any; its answer is no longer applied.
+  function abortRead() {
+    if (reading === null) return;
+    window.clearTimeout(deadline);
+    reading.abort();
+    reading = null;
+  }
+
   function read() {
-    if (stopped || inFlight) return;
-    inFlight = true;
-    var number = ++sent;
+    if (stopped || reading !== null) return;
+    var controller = new AbortController();
+    reading = controller;
+    deadline = window.setTimeout(function () {
+      abortRead();
+      failed();
+    }, seconds("data-refresh-slow-seconds") || seconds("data-refresh-seconds"));
+    // Whether this read's answer may still be applied.
+    function current() {
+      return !stopped && !controller.signal.aborted;
+    }
     var headers = {};
     headers[refreshHeader] = "1";
-    // Whether this read's answer may still be applied: false once a later one was.
-    function current() {
-      return !stopped && number > applied;
-    }
     fetch(block.getAttribute("data-status-url"), {
       headers: headers,
       credentials: "same-origin",
       redirect: "manual",
+      signal: controller.signal,
     })
       .then(function (response) {
         if (!current()) return;
@@ -210,7 +234,6 @@
           holder.innerHTML = html;
           var fresh = holder.content.getElementById("ticket-status");
           if (!fresh) return failed();
-          applied = number;
           var changed = apply(fresh);
           problem.textContent = "";
           if (changed && live) live.textContent = block.getAttribute("data-announce");
@@ -221,7 +244,9 @@
         if (current()) failed();
       })
       .then(function () {
-        inFlight = false;
+        if (reading !== controller) return;
+        window.clearTimeout(deadline);
+        reading = null;
       });
   }
 
@@ -232,6 +257,7 @@
     if (paused) {
       window.clearTimeout(timer);
     } else {
+      abortRead();
       read();
     }
   });
