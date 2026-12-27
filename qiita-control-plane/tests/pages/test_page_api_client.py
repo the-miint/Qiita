@@ -365,7 +365,8 @@ def test_a_cycle_in_the_schema_ends_the_walk():
 )
 def test_an_alias_of_no_known_shape_declares_none_of_its_parts(alias):
     """Pydantic refuses such an alias on a model, so only a hand-built schema has
-    one; none of its parts is declared, a text part beside the odd one included."""
+    one; the walk declares no name from the alias, not even a text part that sits
+    beside the unrecognized one."""
     adapter = TypeAdapter(_Keyed)
     node = {
         "type": "model-fields",

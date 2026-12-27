@@ -7,6 +7,7 @@ import pytest
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from qiita_common.page_paths import PAGE_SETTINGS
 
+from qiita_control_plane.pages.locations import sign_in_location
 from qiita_control_plane.pages.names import CSRF_FORM_FIELD, PREFERENCES_COOKIE_NAME
 from qiita_control_plane.pages.preferences import (
     PREFERENCES_COOKIE_MAX_AGE_SECONDS,
@@ -130,6 +131,9 @@ async def test_post_without_the_matching_value_is_refused_and_shows_the_form_aga
     assert _hidden_csrf(response.text) == cookie_csrf
     assert 'data-scheme="system"' in response.text
     assert "set-cookie" not in response.headers
+    # The header's sign-in link and language switch return to Settings.
+    assert f'<a class="btn" href="{sign_in_location(PAGE_SETTINGS)}">Sign in</a>' in response.text
+    assert set(re.findall(r'name="return_to" value="([^"]*)"', response.text)) == {PAGE_SETTINGS}
 
 
 async def test_two_pages_loaded_before_the_cookie_existed_recover_with_one_more_submit(main_app):

@@ -79,7 +79,7 @@ from .i18n import page_text
 from .names import FIELD_RETURN_TO
 from .reference_name import with_reference_names
 from .refusal import Refusal
-from .rendering import render_page, render_read_error
+from .rendering import render_page, render_read_error, set_form_page
 from .return_path import safe_return_path
 from .routing import page_fragment, page_router
 from .session import cached_viewer
@@ -523,6 +523,7 @@ async def rerun_confirmation(request: Request, n: int) -> Response:
 
 @router.post(PAGE_TICKET_RERUN)
 async def rerun(request: Request, n: int) -> Response:
+    set_form_page(request, PAGE_TICKET.format(n=n))
     answer = await call_api(
         request, "POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=n), token=_token(request)
     )
@@ -538,6 +539,7 @@ async def rerun(request: Request, n: int) -> Response:
 
 @router.post(PAGE_TICKET_DISMISS)
 async def dismiss(request: Request, n: int) -> Response:
+    set_form_page(request, PAGE_TICKET.format(n=n))
     return_path = None
     if is_form(request.headers):
         form = await read_page_form(request, max_fields=_MAX_DISMISS_FIELDS)

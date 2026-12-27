@@ -77,7 +77,13 @@ from .preferences import (
     set_preferences_cookie,
 )
 from .refusal import Refusal, server_text
-from .rendering import language_flag, language_name, page_preferences, render_page
+from .rendering import (
+    language_flag,
+    language_name,
+    page_preferences,
+    render_page,
+    set_form_page,
+)
 from .return_path import safe_return_path
 from .routing import page_router
 from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer, merge_preferences_once
@@ -455,6 +461,7 @@ async def render_form_again(request: Request) -> HTMLResponse | None:
     whose value is the session's, or a browser without the cookie's value."""
     if cached_viewer(request).session is not None or read_preferences(request).csrf_value is None:
         return None
+    set_form_page(request, PAGE_SETTINGS)
     with page_language(resolve_page_language(request)):
         return await _render(
             request,
@@ -483,6 +490,7 @@ async def settings_page(
 @router.post(PAGE_SETTINGS)
 @refused_form_answer(render_form_again)
 async def save_settings(request: Request) -> Response:
+    set_form_page(request, PAGE_SETTINGS)
     form = await read_page_form(request, max_fields=_MAX_FORM_FIELDS)
     location = SAVED_LOCATION
     if FIELD_RETURN_TO in form:
@@ -496,6 +504,7 @@ async def save_profile(request: Request) -> Response:
     (`profile_update`), and go back to Settings. Saves nothing while the profile could
     not be read, as the Settings form does. A refused save shows the Settings page
     with the server's reason and the values sent."""
+    set_form_page(request, PAGE_SETTINGS)
     form = await read_page_form(request, max_fields=_MAX_PROFILE_FIELDS)
     viewer = cached_viewer(request)
     if viewer.profile is None:

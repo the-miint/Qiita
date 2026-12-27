@@ -28,9 +28,9 @@ from .access import PageAccess
 from .api_client import ApiAnswer, call_api
 from .forms import read_page_form
 from .i18n import page_text
-from .locations import TERMS_NEXT_QUERY
+from .locations import TERMS_NEXT_QUERY, terms_prompt_location
 from .markdown import render_markdown
-from .rendering import render_page
+from .rendering import render_page, set_form_page
 from .return_path import safe_return_path
 from .routing import page_router
 from .session import cached_viewer
@@ -127,8 +127,10 @@ async def accept_terms(request: Request) -> Response:
     session = cached_viewer(request).session
     if session is None:
         raise RuntimeError("the route needs a session (pages.access)")
+    set_form_page(request, PAGE_TERMS_ACCEPT)
     form = await read_page_form(request, max_fields=_MAX_ACCEPT_FIELDS)
     checked_next = safe_return_path(form.get(FIELD_NEXT) or None)
+    set_form_page(request, terms_prompt_location(checked_next))
     if form.get(FIELD_CONFIRM_ABS) != CONFIRM_ABS_VALUE:
         terms = await _read_terms(request)
         if not terms.ok or not isinstance(terms.body, dict):

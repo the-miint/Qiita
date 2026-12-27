@@ -766,10 +766,14 @@ async def test_accepting_without_confirming_the_abs_statement_shows_the_prompt_a
     api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(200, _TERMS)
     async with client_for(main_app) as client:
         response = await client.post(
-            PAGE_TERMS_ACCEPT, data={CSRF_FORM_FIELD: SESSION_CSRF, "version": "2027-01-01"}
+            PAGE_TERMS_ACCEPT,
+            data={CSRF_FORM_FIELD: SESSION_CSRF, "version": "2027-01-01", "next": "/study/QS1"},
         )
     assert response.status_code == 400
     assert "Confirm the access and benefit-sharing statement to accept." in response.text
+    # The header's forms return to the prompt, still carrying the page to go on to.
+    returns = set(re.findall(r'name="return_to" value="([^"]*)"', response.text))
+    assert returns == {terms_prompt_location("/study/QS1")}
     assert not [c for c in api_stub.calls if c["url"] == URL_TERMS_ACCEPTANCE]
 
 

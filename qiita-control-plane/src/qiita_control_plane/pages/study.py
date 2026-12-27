@@ -88,7 +88,7 @@ from .forms import read_page_form
 from .i18n import page_text
 from .markdown import render_markdown
 from .refusal import Refusal
-from .rendering import failed_read_status, render_page, render_read_error
+from .rendering import failed_read_status, render_page, render_read_error, set_form_page
 from .routing import page_router
 from .session import cached_viewer
 from .study_view import (
@@ -655,6 +655,7 @@ def _field(form: Any, name: str) -> str:
 
 @signed_in_router.post(PAGE_STUDY_ACCESS)
 async def change_access(request: Request, handle: str) -> Response:
+    set_form_page(request, study_href(handle))
     form = await read_page_form(request, max_fields=_MAX_ACCESS_FIELDS)
     try:
         change = AccessChange(_field(form, FIELD_ACTION))
@@ -749,6 +750,7 @@ async def _refused_access(
 
 @signed_in_router.post(PAGE_STUDY_TRADITIONAL_KNOWLEDGE)
 async def answer_traditional_knowledge(request: Request, handle: str) -> Response:
+    set_form_page(request, study_href(handle))
     form = await read_page_form(request, max_fields=_MAX_ANSWER_FIELDS)
     found = await _record_for_post(request, handle)
     if isinstance(found, Response):

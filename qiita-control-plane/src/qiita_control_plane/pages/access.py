@@ -33,11 +33,11 @@ def access_redirect(
 ) -> RedirectResponse | None:
     """Where the route sends this viewer instead of serving it, or None to serve it.
 
-    The page to come back to is the request's own path for a GET; a form post has
-    none to return to, so it goes on to the home page afterwards."""
+    The page to come back to is `rendering.page_return_path`'s: the handler has not
+    run, so a form post has none and goes on to the home page afterwards."""
     if access is PageAccess.PUBLIC:
         return None
-    return_path = page_return_path(request) if request.method in ("GET", "HEAD") else None
+    return_path = page_return_path(request)
     if viewer.session is None:
         return RedirectResponse(sign_in_location(return_path), status_code=303)
     if access is PageAccess.SIGNED_IN and not viewer.session.accepted:

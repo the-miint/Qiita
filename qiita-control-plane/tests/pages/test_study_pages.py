@@ -29,7 +29,7 @@ from qiita_common.page_paths import (
 from qiita_control_plane.auth import study_access_policy as policy
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.locations import terms_prompt_location
-from qiita_control_plane.pages.names import CSRF_FORM_FIELD
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from qiita_control_plane.pages.study import (
     FIELD_ACTION,
     FIELD_ANSWER,
@@ -424,7 +424,8 @@ async def test_a_refused_study_read_links_to_sign_in_only_on_a_401(
     main_app, as_viewer, api_stub, status
 ):
     """A 401 on the record read links to sign-in, back to this study's page; the
-    header still shows the session the page route read."""
+    header shows the session that the page route read, which may have ended since,
+    so the header shows no sign-in link."""
     _signed_in(as_viewer)
     _stub_study(api_stub, full_record())
     api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = ApiAnswer(
@@ -565,6 +566,69 @@ async def test_a_study_the_api_does_not_show_is_its_error_page(
 
 def _post(client, path: str, fields: dict[str, str]):
     return client.post(path, data={CSRF_FORM_FIELD: SESSION_CSRF, **fields}, headers=_FORM)
+
+
+def _return_fields(html: str) -> set[str]:
+    """The values of the page's `return_to` fields (the header's language switch and
+    the idle warning's form)."""
+    return set(re.findall(rf'name="{FIELD_RETURN_TO}" value="([^"]*)"', html))
+
+
+@pytest.mark.parametrize(
+    ("post_path", "fields"),
+    [
+        (
+            PAGE_STUDY_ACCESS,
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "new@example.org", FIELD_TIER: "member"},
+        ),
+        (PAGE_STUDY_TRADITIONAL_KNOWLEDGE, {FIELD_ANSWER: "no"}),
+    ],
+    ids=["access", "traditional-knowledge"],
+)
+async def test_a_401_after_a_study_post_returns_to_the_study_page(
+    main_app, as_viewer, api_stub, post_path, fields
+):
+    """The page answering a study post whose record read answers 401 links to
+    sign-in, and its header forms return, to the study's page, which a GET reaches;
+    the post's own path does not answer a GET with that page."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    record_url = URL_STUDY_BY_HANDLE.format(handle=_HANDLE)
+    api_stub.answers[("GET", record_url)] = ApiAnswer(status_code=401, body={"detail": "x"})
+    async with client_for(main_app) as client:
+        response = await _post(client, post_path.format(handle=_HANDLE), fields)
+        assert response.status_code == 401
+        login = re.escape(URL_AUTH_LOGIN)
+        found = re.search(
+            rf'<a class="btn btn-primary" href="{login}\?next=([^"]+)">Sign in</a>', response.text
+        )
+        assert found is not None
+        back = found.group(1)
+        assert back == PAGE_STUDY.format(handle=_HANDLE)
+        assert _return_fields(response.text) == {back}
+        api_stub.answers[("GET", record_url)] = _ok(full_record())
+        again = await client.get(back, follow_redirects=False)
+    assert again.status_code == 200
+
+
+async def test_a_refused_grant_page_returns_its_header_forms_to_the_study(
+    main_app, as_viewer, api_stub
+):
+    """The study page shown for a refused grant is the study's page: the header's
+    forms return to it, not to the access path."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("POST", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": "SERVER-REASON"}
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "new@example.org", FIELD_TIER: "member"},
+        )
+    assert response.status_code == 409
+    assert _return_fields(response.text) == {PAGE_STUDY.format(handle=_HANDLE)}
 
 
 async def test_a_grant_sends_the_email_and_tier_and_comes_back_to_the_study(

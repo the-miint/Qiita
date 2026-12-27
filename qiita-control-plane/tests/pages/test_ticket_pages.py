@@ -551,7 +551,8 @@ async def test_a_failed_ticket_read_answers_the_apis_status_and_reason(
     """A ticket read the page cannot show answers as the study pages' reads do
     (`errors.render_api_error_page`): the API's status, or 502 for a body the page
     cannot read, its heading, and the server's reason; after a refused rerun the
-    refusal stays above it. A 401 links to sign-in, back to the page asked for."""
+    refusal stays above it. A 401 links to sign-in, back to the page asked for, or
+    after a refused rerun to the ticket page."""
     _signed_in(as_viewer)
     answer, status = _TICKET_READS[read]
     api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = answer
@@ -568,7 +569,8 @@ async def test_a_failed_ticket_read_answers_the_apis_status_and_reason(
     heading, detail = _TICKET_READ_PAGE[read]
     assert heading in main
     if read == "401":
-        assert f'<a class="btn btn-primary" href="{URL_AUTH_LOGIN}?next={path}">Sign in</a>' in main
+        back = PAGE_TICKET.format(n=_IDX) if page == "refused-rerun" else path
+        assert f'<a class="btn btn-primary" href="{URL_AUTH_LOGIN}?next={back}">Sign in</a>' in main
     else:
         assert URL_AUTH_LOGIN not in main
     if detail is None:
@@ -1165,3 +1167,59 @@ async def test_a_rerun_post_without_the_csrf_value_is_refused(main_app, as_viewe
         response = await client.post(PAGE_TICKET_RERUN.format(n=_IDX), data={}, headers=_FORM)
     assert response.status_code == 403
     assert not [c for c in api_stub.calls if c["method"] == "POST"]
+    # Refused before the route runs, so no page names the form's page: the header's
+    # forms go on to the home page, not to the path the post was sent to.
+    assert _return_fields(response.text) == {PAGE_HOME}
+
+
+def _return_fields(html: str) -> set[str]:
+    """The values of the page's `return_to` fields (the header's language switch and
+    the idle warning's form)."""
+    return set(re.findall(rf'name="{FIELD_RETURN_TO}" value="([^"]*)"', html))
+
+
+def _sign_in_next(html: str) -> str:
+    """The return path of the error page's sign-in link."""
+    login = re.escape(URL_AUTH_LOGIN)
+    found = re.search(rf'<a class="btn btn-primary" href="{login}\?next=([^"]+)">Sign in</a>', html)
+    assert found is not None
+    return found.group(1)
+
+
+@pytest.mark.parametrize("post_path", [PAGE_TICKET_RERUN, PAGE_TICKET_DISMISS])
+async def test_a_401_after_a_ticket_post_returns_to_the_ticket_page(
+    main_app, as_viewer, api_stub, post_path
+):
+    """The page answering a refused rerun or dismiss whose ticket read answers 401
+    links to sign-in, and its header forms return, to the ticket page, which a GET
+    reaches; the post's own path does not answer a GET with that page."""
+    _signed_in(as_viewer)
+    ticket_url = URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX)
+    api_stub.answers[("GET", ticket_url)] = ApiAnswer(status_code=401, body={"detail": "x"})
+    for url in (URL_WORK_TICKET_RUN, URL_WORK_TICKET_DISMISS):
+        api_stub.answers[("POST", url.format(work_ticket_idx=_IDX))] = ApiAnswer(
+            status_code=401, body={"detail": "x"}
+        )
+    response = await _post(main_app, post_path.format(n=_IDX))
+    assert response.status_code == 401
+    back = _sign_in_next(response.text)
+    assert back == PAGE_TICKET.format(n=_IDX)
+    assert _return_fields(response.text) == {back}
+    _stub_ticket(api_stub, ticket_body(_IDX))
+    again = await _get(main_app, back, follow_redirects=False)
+    assert again.status_code == 200
+
+
+async def test_a_refused_dismiss_page_returns_its_header_forms_to_the_ticket(
+    main_app, as_viewer, api_stub
+):
+    """The ticket page shown for a refused dismiss is the ticket's page: the header's
+    forms return to it, not to the dismiss path."""
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX))
+    api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": "SERVER-REASON"}
+    )
+    response = await _post(main_app, PAGE_TICKET_DISMISS.format(n=_IDX))
+    assert response.status_code == 409
+    assert _return_fields(response.text) == {PAGE_TICKET.format(n=_IDX)}

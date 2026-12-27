@@ -218,13 +218,32 @@ def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
     )
 
 
+# The `request.state` attribute naming the page a form was sent from (`set_form_page`).
+_STATE_FORM_PAGE = "page_form_page"
+
+
+def set_form_page(request: Request, page_path: str) -> None:
+    """Name the page whose form sent this request, for the pages rendered in answer
+    to it to return to (`page_return_path`). Called by a page route that answers a
+    method other than GET."""
+    setattr(request.state, _STATE_FORM_PAGE, page_path)
+
+
 def page_return_path(request: Request) -> str | None:
-    """The request's path and query when a page answers it (`safe_return_path`),
-    else None. Every value a page carries from its own URL (the sign-in and terms
-    links, the forms' return field) comes from here: a page rendered under the API
-    (the sign-in handoff's) has a query, the sign-in's token included, that must
-    not be copied into the page."""
-    return safe_return_path(request_page_path(request))
+    """The page to come back to, checked by `safe_return_path`, or None for the home
+    page. For a GET or HEAD it is the request's path and query. For another method
+    it is the page `set_form_page` named, else None: the request's own path may
+    answer only that method, and the browser comes back to a page with a GET, which
+    such a path answers with 405.
+
+    Every value a page carries from its own URL (the sign-in and terms links, the
+    forms' return field) comes from here: a page rendered under the API (the
+    sign-in handoff's) has a query, the sign-in's token included, that must not be
+    copied into the page."""
+    if request.method in ("GET", "HEAD"):
+        return safe_return_path(request_page_path(request))
+    form_page = getattr(request.state, _STATE_FORM_PAGE, None)
+    return safe_return_path(form_page) if isinstance(form_page, str) else None
 
 
 def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, object]:

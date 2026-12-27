@@ -189,6 +189,9 @@ async def test_a_refused_save_shows_the_reason_and_keeps_what_was_typed(
     assert 'name="orcid" value="not-an-orcid"' in response.text
     # The shown value stays the one the user's form showed.
     assert 'name="shown_orcid" value="0000-0002-1825-0097"' in response.text
+    # The header's forms return to Settings, which a GET reaches; the profile path
+    # answers only a post.
+    assert set(re.findall(r'name="return_to" value="([^"]*)"', response.text)) == {PAGE_SETTINGS}
 
 
 async def test_nothing_is_saved_while_the_profile_could_not_be_read(main_app, as_viewer, api_stub):
