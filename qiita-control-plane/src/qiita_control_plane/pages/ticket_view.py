@@ -15,8 +15,10 @@ from enum import StrEnum
 from typing import Any, assert_never
 
 from markupsafe import Markup
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.backend_failure import FailureKind
 from qiita_common.models import FailureType, WorkTicketState
+from qiita_common.models.reference import ReferenceHandle
 from qiita_common.models.work_ticket import (
     RUN_APPLICABLE_WORK_TICKET_STATES,
     TERMINAL_WORK_TICKET_STATES,
@@ -25,7 +27,7 @@ from qiita_common.models.work_ticket import (
     WorkTicket,
 )
 
-from ..reference_handle_walk import handle_label, names_a_reference
+from ..reference_handle_walk import LOOKUP_FAILED_LABEL, names_a_reference
 from ..ticket_dismissal import is_dismissable
 from .api_client import ApiAnswer
 from .i18n import page_text
@@ -128,7 +130,7 @@ def is_terminal(state: WorkTicketState) -> bool:
 
 
 class FailureCase(StrEnum):
-    """Which next step the page names for a FAILED ticket (plan: failure view)."""
+    """Which next step the page names for a FAILED ticket."""
 
     # Held for a rerun: a transient error, not retried automatically after it.
     RETRIABLE = "retriable"
@@ -141,16 +143,16 @@ class FailureCase(StrEnum):
     PERMANENT = "permanent"
 
 
-# The runner's `retries_exhausted` reasons start with the kind
-# (`runner._dispatch._retries_exhausted_failure`,
-# `_terminal_attempts_exhausted_failure`); its `resource_ceiling_exhausted` reason has
-# this fixed wording around the resource word (`_ceiling_exhausted_failure`). The
-# ticket row stores no kind, so the reason is read. `test_ticket_view` builds each
-# reason with the runner's own functions.
+# The ticket row stores no failure kind, so the case is read from the start of the
+# reason, which the runner stores as its failure builder wrote it: a
+# `retries_exhausted` reason starts with the kind, and a
+# `resource_ceiling_exhausted` reason with this wording around the event, the
+# resource word and the ceiling. Both are matched at the start only: a permanent
+# reason that quotes either wording later on (a tool's stderr, say) is another case.
 _RETRIES_EXHAUSTED_PREFIX = f"{FailureKind.RETRIES_EXHAUSTED.value} ("
 _RESOURCE_CEILING_REASON = re.compile(
-    r"escalation exhausted, not retrying\. Raise the action \w+ ceiling or shrink the input\."
-    r" Original: "
+    r"step [^;]+ at the action (\w+) ceiling \([^)]*\); \1 escalation exhausted, not"
+    r" retrying\. Raise the action \1 ceiling or shrink the input\. Original: "
 )
 
 
@@ -163,7 +165,7 @@ def failure_case(ticket: WorkTicket) -> FailureCase | None:
     reason = ticket.failure_reason or ""
     if reason.startswith(_RETRIES_EXHAUSTED_PREFIX):
         return FailureCase.RETRIES_EXHAUSTED
-    if _RESOURCE_CEILING_REASON.search(reason):
+    if _RESOURCE_CEILING_REASON.match(reason):
         return FailureCase.RESOURCE_CEILING_EXHAUSTED
     return FailureCase.PERMANENT
 
@@ -280,14 +282,28 @@ def rerun_block_text(block: RerunBlock) -> Markup:
     assert_never(block)
 
 
-def rerun_confirmation_text(state: WorkTicketState) -> list[Markup]:
-    """What a rerun does to a ticket in `state`, said before it runs."""
+def _rerun_keeps_completed_steps(action_id: str) -> bool:
+    """Whether a rerun keeps the steps that completed. `/run` keeps their progress
+    rows (`ticket_redrive.drop_dead_step_rows`), so the runner skips them, except
+    for a download-ena-study ticket, whose completed rows it deletes
+    (`routes/work_ticket.py`, `run_work_ticket`)."""
+    return action_id != DOWNLOAD_ENA_STUDY_ACTION_ID
+
+
+def rerun_confirmation_text(ticket: WorkTicket) -> list[Markup]:
+    """What a rerun does to `ticket`, said before it runs."""
+    state = ticket.state
     match state:
         case WorkTicketState.FAILED:
             return [
                 page_text(
                     "Rerunning starts this ticket again. Steps that already completed are"
                     " not run again."
+                )
+                if _rerun_keeps_completed_steps(ticket.action_id)
+                else page_text(
+                    "Rerunning starts this ticket again. Every step runs again, including"
+                    " the steps that already completed."
                 ),
                 page_text(
                     "The failure reason and the logs of every failed attempt will no longer"
@@ -303,10 +319,13 @@ def rerun_confirmation_text(state: WorkTicketState) -> list[Markup]:
                 page_text("The logs of the canceled attempt will no longer be shown."),
             ]
         case WorkTicketState.PENDING:
+            # `/run` hands the ticket to `dispatch.schedule_dispatch`, which can still
+            # hold it until the data plane is ready and a dispatch slot is free.
             return [
                 page_text(
-                    "This ticket is waiting to start. Rerunning it starts it now, instead of"
-                    " waiting for its turn among the tickets submitted with it."
+                    "This ticket is waiting to start. Rerunning it hands it to the server"
+                    " without waiting for its turn among the tickets submitted with it. It"
+                    " may still wait until the server has room to run it."
                 ),
             ]
         case (
@@ -317,6 +336,13 @@ def rerun_confirmation_text(state: WorkTicketState) -> list[Markup]:
         ):
             raise ValueError(f"a ticket in {state.value!r} cannot be rerun")
     assert_never(state)
+
+
+def rerun_not_applicable_text() -> Markup:
+    """Said on the rerun page of a ticket whose state `/run` does not accept. It
+    names the states of `RUN_APPLICABLE_WORK_TICKET_STATES`, and a test fails when
+    that set changes."""
+    return page_text("Only failed, canceled and pending tickets can be rerun.")
 
 
 def dismiss_offered(ticket: WorkTicket, viewer_principal_idx: int) -> bool:
@@ -351,27 +377,75 @@ def refresh_delay_seconds(ticket: WorkTicket, now: datetime) -> int | None:
 @dataclass(frozen=True)
 class TargetPart:
     key: str
-    value: str
+    # An identifier or a reference's `name version`, shown as code; or, for a
+    # reference no row holds or whose lookup failed, a translated label (`label`).
+    value: str | Markup
+    label: bool = False
+
+
+def missing_reference_label() -> Markup:
+    """The page's words for a reference no row holds: in en-US, the CLI's
+    `MISSING_REFERENCE_LABEL`."""
+    return page_text("(no such reference)")
+
+
+def lookup_failed_label() -> Markup:
+    """The page's words for a reference whose name could not be looked up: in en-US,
+    `reference_handle_walk.LOOKUP_FAILED_LABEL`."""
+    return page_text("(could not look up the reference's name)")
+
+
+def _reference_part(key: str, handle: Any) -> TargetPart:
+    if handle is None:
+        return TargetPart(key=key, value=missing_reference_label(), label=True)
+    if handle == LOOKUP_FAILED_LABEL:
+        return TargetPart(key=key, value=lookup_failed_label(), label=True)
+    return TargetPart(
+        key=key, value=ReferenceHandle(name=handle["name"], version=handle["version"]).label()
+    )
 
 
 def target_parts(scope_target: dict[str, Any]) -> tuple[str, list[TargetPart]]:
     """A scope target as the CLI prints it, after its reference was named
     (`reference_name.with_reference_names`): its kind, and each other field with its
-    value. A reference field holds the reference's name and version, or the label
-    the CLI prints when no reference holds the id or the lookup failed."""
+    value. A reference field holds the reference's name and version, or the page's
+    label for the CLI's other two answers (no reference holds the id, the lookup
+    failed)."""
     kind = str(scope_target["kind"])
     parts = []
     for key, value in scope_target.items():
         if key == "kind":
             continue
-        text = handle_label(value) if names_a_reference(key) else str(value)
-        parts.append(TargetPart(key=key, value=text))
+        if names_a_reference(key):
+            parts.append(_reference_part(key, value))
+        else:
+            parts.append(TargetPart(key=key, value=str(value)))
     return kind, parts
 
 
+def _translate_lookup_failures(body: Any) -> Any:
+    """`body` with each reference field that holds `LOOKUP_FAILED_LABEL` holding the
+    page's label as plain text instead."""
+    if isinstance(body, list):
+        return [_translate_lookup_failures(item) for item in body]
+    if not isinstance(body, dict):
+        return body
+    return {
+        key: (
+            lookup_failed_label().striptags()
+            if names_a_reference(key) and value == LOOKUP_FAILED_LABEL
+            else _translate_lookup_failures(value)
+        )
+        for key, value in body.items()
+    }
+
+
 def context_json(context: Any) -> str:
-    """An action context, its references named, as the CLI prints JSON."""
-    return json.dumps(context, indent=2, ensure_ascii=False, sort_keys=False)
+    """An action context, its references named, as the CLI prints JSON; a failed
+    lookup's label is in the page's language."""
+    return json.dumps(
+        _translate_lookup_failures(context), indent=2, ensure_ascii=False, sort_keys=False
+    )
 
 
 # ---------- commands ----------
@@ -394,6 +468,10 @@ NEEDS_ATTENTION_COMMANDS = (
 RUNNING_NOW_COMMAND = f"qiita ticket list --active {_limit_flag()}"
 
 
+def ticket_run_command(work_ticket_idx: int) -> str:
+    return f"qiita ticket run {work_ticket_idx}"
+
+
 def ticket_commands(
     work_ticket_idx: int,
     *,
@@ -407,7 +485,7 @@ def ticket_commands(
     if log_step_index is not None:
         commands.append(f"qiita ticket logs {work_ticket_idx} --step-index {log_step_index}")
     if rerun:
-        commands.append(f"qiita ticket run {work_ticket_idx}")
+        commands.append(ticket_run_command(work_ticket_idx))
     if dismiss:
         commands.append(f"qiita ticket dismiss {work_ticket_idx}")
     return commands

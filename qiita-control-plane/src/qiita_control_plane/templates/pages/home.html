@@ -10,17 +10,18 @@
   <h2 id="h-attention">{{ _("Needs your attention") }}</h2>
   {% if attention.rows %}
   <ul class="attention">
-    {% for row in attention.rows %}
+    {% for item in attention.rows %}
+    {% set row = item.row %}
     <li class="callout bad">
       <p>{{ tk.badge(row.badge) }} <a href="{{ row.href }}">{{ _("Ticket %(n)s", n=row.ticket.work_ticket_idx) }}</a> <code translate="no">{{ row.ticket.action_id }}</code> · {{ tk.target(row.target_kind, row.target) }}</p>
-      {% if row.ticket.state.value == "failed" %}
+      {% if item.reason == attention_reasons.RETRIABLE_FAILURE %}
       <p>{{ _("Held for a rerun after a transient error.") }}</p>
       <pre class="server-text" lang="en">{{ row.ticket.failure_reason }}</pre>
-      {% else %}
+      {% elif item.reason == attention_reasons.FOLLOW_ON_ERROR %}
       <p>{{ _("The follow-on ticket was not created") }}</p>
       <pre class="server-text" lang="en">{{ row.ticket.follow_on_error }}</pre>
       {% endif %}
-      {% if row.ticket.work_ticket_idx in attention_dismissable %}
+      {% if item.dismissable %}
       <form method="post" action="{{ dismiss_path.format(n=row.ticket.work_ticket_idx) }}" class="inline-form">
         <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
         <input type="hidden" name="{{ field_return_to }}" value="{{ home_path }}">

@@ -4,8 +4,10 @@ rules, the refresh rate and the refusal messages, without a request."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.backend_failure import BackendFailure, FailureKind
 from qiita_common.models import FailureType, WorkTicketState
+from qiita_common.models.reference import MISSING_REFERENCE_LABEL
 from qiita_common.models.user import UiLanguage
 from qiita_common.models.work_ticket import (
     RUN_APPLICABLE_WORK_TICKET_STATES,
@@ -22,12 +24,16 @@ from qiita_control_plane.pages.ticket_view import (
     SLOW_REFRESH_INTERVAL,
     FailureCase,
     RerunBlock,
+    context_json,
     dismiss_offered,
     dismiss_refusal,
     failure_case,
     failure_guidance,
+    lookup_failed_label,
+    missing_reference_label,
     refresh_delay_seconds,
     rerun_confirmation_text,
+    rerun_not_applicable_text,
     rerun_offer,
     rerun_refusal,
     state_label,
@@ -130,6 +136,26 @@ def _failed(failure_type: FailureType, reason: str) -> WorkTicket:
             FailureCase.RESOURCE_CEILING_EXHAUSTED,
         ),
         (_failed(FailureType.PERMANENT, "exit code 2"), FailureCase.PERMANENT),
+        # Either runner wording quoted after the start of another permanent reason
+        # (a tool's stderr) is not that case.
+        (
+            _failed(
+                FailureType.PERMANENT,
+                "exit code 1; stderr: "
+                + _ceiling_exhausted_failure(
+                    _CAUSE, event="OOM-killed", axis="memory", ceiling="32 GB"
+                ).reason,
+            ),
+            FailureCase.PERMANENT,
+        ),
+        (
+            _failed(
+                FailureType.PERMANENT,
+                "exit code 1; stderr: "
+                + _retries_exhausted_failure(_CAUSE, retry_count=3, max_retries=3).reason,
+            ),
+            FailureCase.PERMANENT,
+        ),
         (_ticket(state="completed"), None),
     ],
 )
@@ -182,14 +208,52 @@ def test_rerun_shows_when_get_action_could_not_be_read():
     assert rerun_offer(_ticket(state="pending"), None).shown
 
 
+def _confirmation(**overrides) -> str:
+    return " ".join(str(p) for p in rerun_confirmation_text(_ticket(**overrides)))
+
+
 @pytest.mark.parametrize("state", sorted(RUN_APPLICABLE_WORK_TICKET_STATES))
 def test_every_runnable_state_has_confirmation_text(state):
-    assert rerun_confirmation_text(WorkTicketState(state))
+    extra = {"failure_type": "retriable", "failure_reason": "x"} if state == "failed" else {}
+    assert _confirmation(state=state, **extra)
 
 
 def test_the_cancel_confirmation_says_it_undoes_the_operators_cancel():
-    text = " ".join(str(p) for p in rerun_confirmation_text(WorkTicketState.CANCELLED))
+    text = _confirmation(state="cancelled")
     assert "undoes that cancel" in text and "canceled attempt" in text
+
+
+@pytest.mark.parametrize(
+    ("action_id", "phrase"),
+    [
+        (ACTION[0], "Steps that already completed are not run again."),
+        (DOWNLOAD_ENA_STUDY_ACTION_ID, "Every step runs again"),
+    ],
+)
+def test_the_failed_confirmation_says_whether_completed_steps_run_again(action_id, phrase):
+    text = _confirmation(
+        state="failed", failure_type="permanent", failure_reason="x", action_id=action_id
+    )
+    assert phrase in text
+
+
+def test_the_pending_confirmation_does_not_promise_an_immediate_start():
+    text = _confirmation(state="pending")
+    assert "without waiting for its turn" in text and "may still wait" in text
+    assert "starts it now" not in text
+
+
+def test_the_not_applicable_text_names_the_states_run_accepts():
+    """The sentence names failed, canceled and pending; a change to the set `/run`
+    accepts fails here until the sentence follows it."""
+    assert RUN_APPLICABLE_WORK_TICKET_STATES == {
+        WorkTicketState.FAILED.value,
+        WorkTicketState.CANCELLED.value,
+        WorkTicketState.PENDING.value,
+    }
+    assert str(rerun_not_applicable_text()) == (
+        "Only failed, canceled and pending tickets can be rerun."
+    )
 
 
 # ---------- dismiss ----------
@@ -244,17 +308,32 @@ def test_the_refresh_stops_at_a_terminal_state(state):
 
 
 @pytest.mark.parametrize(
-    ("value", "shown"),
+    ("value", "shown", "label"),
     [
-        ({"name": "silva", "version": "138"}, "silva 138"),
-        (None, "(no such reference)"),
-        (LOOKUP_FAILED_LABEL, LOOKUP_FAILED_LABEL),
+        ({"name": "silva", "version": "138"}, "silva 138", False),
+        (None, MISSING_REFERENCE_LABEL, True),
+        (LOOKUP_FAILED_LABEL, LOOKUP_FAILED_LABEL, True),
     ],
 )
-def test_a_reference_target_is_named_with_the_clis_three_answers(value, shown):
+def test_a_reference_target_is_named_with_the_clis_three_answers(value, shown, label):
     kind, parts = target_parts({"kind": "reference", "reference": value})
     assert kind == "reference"
-    assert [(p.key, p.value) for p in parts] == [("reference", shown)]
+    assert [(p.key, str(p.value), p.label) for p in parts] == [("reference", shown, label)]
+
+
+def test_the_page_labels_are_the_clis_words_in_en_us():
+    assert str(missing_reference_label()) == MISSING_REFERENCE_LABEL
+    assert str(lookup_failed_label()) == LOOKUP_FAILED_LABEL
+
+
+def test_a_failed_lookup_in_a_context_is_labeled_in_the_page_language():
+    context = {"host_reference": LOOKUP_FAILED_LABEL, "other_reference": None, "note": "x"}
+    with page_language(UiLanguage.ES_MX):
+        shown = context_json(context)
+        label = lookup_failed_label().striptags()
+    assert label != LOOKUP_FAILED_LABEL
+    assert f'"host_reference": "{label}"' in shown
+    assert '"other_reference": null' in shown
 
 
 def test_other_targets_show_their_idx_as_the_cli_does():

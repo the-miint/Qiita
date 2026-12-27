@@ -30,6 +30,12 @@ msgstr "herramienta de línea de comandos de %(qiita)s"
 msgid "%(used)s of %(allowed)s used"
 msgstr "%(used)s de %(allowed)s usados"
 
+msgid "(could not look up the reference's name)"
+msgstr "(no se pudo consultar el nombre de la referencia)"
+
+msgid "(no such reference)"
+msgstr "(no existe esa referencia)"
+
 msgid "<strong>Status:</strong> alpha · open sign-up"
 msgstr "<strong>Estado:</strong> alfa · registro abierto"
 
@@ -392,6 +398,13 @@ msgstr ""
 msgid "Rerunning is not available right now. Try again later."
 msgstr "Ahora no se puede volver a ejecutar. Inténtalo más tarde."
 
+msgid ""
+"Rerunning starts this ticket again. Every step runs again, including the steps that "
+"already completed."
+msgstr ""
+"Volver a ejecutarlo inicia este ticket de nuevo. Todos los pasos se ejecutan otra "
+"vez, incluidos los que ya se completaron."
+
 msgid "Rerunning starts this ticket again. Steps that already completed are not run again."
 msgstr ""
 "Volver a ejecutarlo inicia este ticket de nuevo. Los pasos que ya se completaron no "
@@ -562,6 +575,9 @@ msgstr "No se pudieron leer los pasos."
 msgid "The terms of use are unavailable"
 msgstr "Las condiciones de uso no están disponibles"
 
+msgid "The ticket was dismissed from \"Needs your attention\"."
+msgstr "El ticket se descartó de «Requiere tu atención»."
+
 msgid ""
 "The ticket's stored request no longer passes the checks a new submission must pass, "
 "so it cannot be rerun as it is."
@@ -614,6 +630,13 @@ msgstr ""
 "Este inicio de sesión no empezó en este navegador, o sus datos se modificaron en el "
 "camino. Vuelve a iniciar sesión desde el principio."
 
+msgid ""
+"This ticket can no longer be read, so the updates stopped. Reload the page to try "
+"again."
+msgstr ""
+"Este ticket ya no se puede leer, así que las actualizaciones se detuvieron. Vuelve a "
+"cargar la página para intentarlo de nuevo."
+
 msgid "This ticket cannot be dismissed in its current state. Its page shows that state."
 msgstr "Este ticket no se puede descartar en su estado actual. Su página muestra ese estado."
 
@@ -641,11 +664,13 @@ msgstr ""
 "Vuelve a ejecutarlo cuando se corrija la causa."
 
 msgid ""
-"This ticket is waiting to start. Rerunning it starts it now, instead of waiting for "
-"its turn among the tickets submitted with it."
+"This ticket is waiting to start. Rerunning it hands it to the server without waiting "
+"for its turn among the tickets submitted with it. It may still wait until the server "
+"has room to run it."
 msgstr ""
-"Este ticket está esperando para empezar. Volver a ejecutarlo lo inicia ahora, en "
-"lugar de esperar su turno entre los tickets enviados con él."
+"Este ticket está esperando para empezar. Volver a ejecutarlo lo entrega al servidor "
+"sin esperar su turno entre los tickets enviados con él. Aún puede esperar hasta que "
+"el servidor tenga espacio para ejecutarlo."
 
 msgid "This ticket was dismissed from \"Needs your attention\"."
 msgstr "Este ticket se descartó de «Requiere tu atención»."
@@ -659,10 +684,6 @@ msgstr "Ticket"
 #, python-format
 msgid "Ticket %(n)s"
 msgstr "Ticket %(n)s"
-
-#, python-format
-msgid "Ticket %(n)s was dismissed from \"Needs your attention\"."
-msgstr "El ticket %(n)s se descartó de «Requiere tu atención»."
 
 #, python-format
 msgid "Ticket %(n)s: %(state)s."

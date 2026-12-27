@@ -16,7 +16,7 @@
 {% elif offer.applicable %}
 <p class="callout gap">{{ rerun_block }}</p>
 {% else %}
-<p class="callout gap">{{ _("Only failed, canceled and pending tickets can be rerun.") }}</p>
+<p class="callout gap">{{ not_applicable }}</p>
 {% endif %}
 {% endblock %}
 {% block scripts %}{{ tk.cli_script() }}{% endblock %}

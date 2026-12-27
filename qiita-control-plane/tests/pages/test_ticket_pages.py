@@ -2,6 +2,7 @@
 shows for each state and failure case, the rerun and dismiss rules, the refresh
 fragment, and the page messages for refused actions."""
 
+import asyncio
 import re
 
 import pytest
@@ -27,11 +28,13 @@ from qiita_common.page_paths import (
 )
 
 from qiita_control_plane.auth.browser_session import REFRESH_HEADER
+from qiita_control_plane.pages import reference_name
 from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.home import AttentionReason, attention_reason
 from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from qiita_control_plane.pages.rendering import STATIC_DIR
 from qiita_control_plane.pages.session import MERGE_STAMP_FIELD
-from qiita_control_plane.pages.ticket_view import LIST_LIMIT
+from qiita_control_plane.pages.ticket_view import LIST_LIMIT, SLOW_REFRESH_INTERVAL
 from qiita_control_plane.reference_handle_walk import LOOKUP_FAILED_LABEL
 
 from .conftest import CONTACT_EMAIL, SESSION_CSRF, client_for, stub_session
@@ -187,9 +190,187 @@ async def test_home_names_a_reference_target_by_name_and_version(main_app, as_vi
     )
     main = _main((await _get(main_app, PAGE_HOME)).text)
     assert '<code translate="no">silva 138.1</code>' in main
-    assert '<code translate="no">(no such reference)</code>' in main
-    assert f'<code translate="no">{LOOKUP_FAILED_LABEL}</code>'.replace("'", "&#39;") in main
+    # The other two answers are labels in the page's words, not code.
+    assert '<span class="muted">(no such reference)</span>' in main
+    assert '<span class="muted">(could not look up the reference\'s name)</span>' in main
+    assert f">{LOOKUP_FAILED_LABEL}</code>" not in main
     assert "reference_idx" not in main
+
+
+async def test_home_labels_a_missing_reference_in_the_page_language(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            running=[
+                ticket_body(21, scope_target={"kind": "reference", "reference_idx": 8}),
+                ticket_body(22, scope_target={"kind": "reference", "reference_idx": 9}),
+            ]
+        )
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=8))] = ApiAnswer(
+        status_code=404, body={"detail": "not found"}
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=9))] = ApiAnswer(
+        status_code=500, body=None
+    )
+    main = _main((await _get(main_app, PAGE_HOME, headers={"accept-language": "es-MX"})).text)
+    assert "(no such reference)" not in main
+    assert "could not look up" not in main
+    assert "(no existe esa referencia)" in main
+    assert "(no se pudo consultar el nombre de la referencia)" in main
+
+
+async def test_home_looks_up_a_reference_once_for_both_groups(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    target = {"kind": "reference", "reference_idx": 7}
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            attention=[
+                ticket_body(
+                    11,
+                    state="failed",
+                    failure_type="retriable",
+                    failure_reason="x",
+                    scope_target=target,
+                )
+            ],
+            running=[ticket_body(12, scope_target=target)],
+        )
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=7))] = _ok(
+        {"reference_idx": 7, "name": "silva", "version": "138.1"}
+    )
+    main = _main((await _get(main_app, PAGE_HOME)).text)
+    assert main.count('<code translate="no">silva 138.1</code>') == 2
+    lookups = [c for c in api_stub.calls if c["url"].startswith("/api/v1/reference/")]
+    assert len(lookups) == 1
+
+
+async def test_reference_lookups_run_at_most_the_bound_at_once(
+    main_app, as_viewer, api_stub, monkeypatch
+):
+    """A list naming many references looks each up once, at most
+    `REFERENCE_LOOKUP_CONCURRENCY` at a time."""
+    _signed_in(as_viewer)
+    count = 3 * reference_name.REFERENCE_LOOKUP_CONCURRENCY + 1
+    rows = [
+        ticket_body(i, scope_target={"kind": "reference", "reference_idx": i})
+        for i in range(1, count + 1)
+    ]
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(counts={"processing": count})
+    )
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": rows, "count": count, "truncated": False}
+    )
+    in_flight = {"now": 0, "most": 0}
+
+    async def counting(*args, **kwargs):
+        in_flight["now"] += 1
+        in_flight["most"] = max(in_flight["most"], in_flight["now"])
+        try:
+            await asyncio.sleep(0.001)
+            return await api_stub(*args, **kwargs)
+        finally:
+            in_flight["now"] -= 1
+
+    monkeypatch.setattr(reference_name, "call_api", counting)
+    response = await _get(main_app, PAGE_TICKET_LIST)
+    assert response.status_code == 200
+    lookups = [c for c in api_stub.calls if c["url"].startswith("/api/v1/reference/")]
+    assert len(lookups) == count
+    assert in_flight["most"] == reference_name.REFERENCE_LOOKUP_CONCURRENCY
+
+
+async def test_a_reference_lookup_that_raises_is_the_failed_label(
+    main_app, as_viewer, api_stub, monkeypatch
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            running=[ticket_body(21, scope_target={"kind": "reference", "reference_idx": 7})]
+        )
+    )
+
+    async def raising(request, method, url, **kwargs):
+        raise RuntimeError("the in-process call broke")
+
+    monkeypatch.setattr(reference_name, "call_api", raising)
+    response = await _get(main_app, PAGE_HOME)
+    assert response.status_code == 200
+    assert '<span class="muted">(could not look up the reference\'s name)</span>' in _main(
+        response.text
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"reference_idx": 7, "name": "silva"}, {"reference_idx": 7, "version": "1"}, {"name": ""}],
+)
+async def test_a_lookup_answer_that_is_not_a_reference_is_the_failed_label(
+    main_app, as_viewer, api_stub, body
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(
+            running=[ticket_body(21, scope_target={"kind": "reference", "reference_idx": 7})]
+        )
+    )
+    api_stub.answers[("GET", URL_REFERENCE_BY_IDX.format(reference_idx=7))] = _ok(body)
+    main = _main((await _get(main_app, PAGE_HOME)).text)
+    assert "could not look up the reference" in main
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        (
+            {"state": "failed", "failure_type": "retriable", "failure_reason": "x"},
+            AttentionReason.RETRIABLE_FAILURE,
+        ),
+        ({"state": "completed", "follow_on_error": "refused"}, AttentionReason.FOLLOW_ON_ERROR),
+    ],
+)
+def test_attention_reason_names_the_two_kinds(overrides, reason):
+    from qiita_common.models.work_ticket import WorkTicketSummary
+
+    assert attention_reason(WorkTicketSummary.model_validate(ticket_body(**overrides))) is reason
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"state": "failed", "failure_type": "permanent", "failure_reason": "x"},
+        {"state": "completed"},
+        {"state": "processing", "follow_on_error": "x"},
+    ],
+)
+def test_attention_reason_raises_on_a_ticket_outside_the_group(overrides):
+    from qiita_common.models.work_ticket import WorkTicketSummary
+
+    with pytest.raises(ValueError, match="needs your attention"):
+        attention_reason(WorkTicketSummary.model_validate(ticket_body(**overrides)))
+
+
+async def test_home_answers_500_for_an_attention_ticket_outside_the_group(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
+        summary_body(attention=[ticket_body(11, state="processing")])
+    )
+    response = await _get(main_app, PAGE_HOME)
+    assert response.status_code == 500
+
+
+@pytest.mark.parametrize("value", ["%C2%B2", "%D9%A3", "12a", "", "-3"])
+async def test_home_ignores_a_dismissed_value_that_is_not_ascii_digits(
+    main_app, as_viewer, api_stub, value
+):
+    _signed_in(as_viewer)
+    response = await _get(main_app, f"{PAGE_HOME}?dismissed={value}")
+    assert response.status_code == 200
+    assert "was dismissed from" not in response.text
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +378,9 @@ async def test_home_names_a_reference_target_by_name_and_version(main_app, as_vi
 # ---------------------------------------------------------------------------
 
 
-async def test_the_list_reads_500_and_filters_by_state_with_counts(main_app, as_viewer, api_stub):
+async def test_the_list_reads_the_largest_page_and_filters_by_state_with_counts(
+    main_app, as_viewer, api_stub
+):
     _signed_in(as_viewer, cli=True)
     api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
         summary_body(counts={"cancelled": 3, "completed": 4})
@@ -219,7 +402,7 @@ async def test_the_list_reads_500_and_filters_by_state_with_counts(main_app, as_
     assert f"qiita ticket list --state cancelled --limit {LIST_LIMIT}" in main
 
 
-async def test_the_list_says_when_it_was_cut_at_500(main_app, as_viewer, api_stub):
+async def test_the_list_says_when_it_was_cut_at_the_page_limit(main_app, as_viewer, api_stub):
     _signed_in(as_viewer, cli=True)
     api_stub.answers[("GET", URL_WORK_TICKET_SUMMARY)] = _ok(
         summary_body(counts={"completed": 900, "failed": 3})
@@ -422,6 +605,8 @@ async def test_rerun_is_hidden_with_the_reason_while_a_reap_is_pending(
     assert PAGE_TICKET_RERUN.format(n=_IDX) not in main
     assert "until an operator finishes canceling it" in main
     assert f"qiita ticket run {_IDX}" not in main
+    # The reap answers the question, so `GET /action` is not read.
+    assert not [c for c in api_stub.calls if c["url"] == URL_ACTION_LIST]
 
 
 async def test_rerun_is_hidden_when_the_action_version_is_not_available(
@@ -465,6 +650,9 @@ async def test_the_fragment_is_the_status_block_alone(main_app, as_viewer, api_s
     assert response.text.lstrip().startswith('<div id="ticket-status"')
     assert "<html" not in response.text
     assert 'data-refresh-seconds="60"' in response.text
+    slow = int(SLOW_REFRESH_INTERVAL.total_seconds())
+    assert f'data-refresh-slow-seconds="{slow}"' in response.text
+    assert f'data-page-url="{PAGE_TICKET.format(n=_IDX)}"' in response.text
     assert response.headers["cache-control"] == "private, no-store"
 
 
@@ -516,9 +704,11 @@ def test_the_refresh_script_sends_the_refresh_header_and_follows_no_redirect():
     assert 'headers[refreshHeader] = "1";' in script
     assert "headers: headers," in script
     assert 'redirect: "manual"' in script
-    assert "window.location.reload()" in script
+    # A redirect opens the ticket page's address; a reload could send a form again.
+    assert 'window.location.assign(block.getAttribute("data-page-url"))' in script
+    assert "location.reload" not in script
     # The delays come from the server, on the block; none is written in the script.
-    assert 'getAttribute("data-refresh-seconds")' in script
+    assert '"data-refresh-seconds"' in script and '"data-refresh-slow-seconds"' in script
     assert not re.search(r"\b(5000|60000)\b", script)
 
 
@@ -532,7 +722,7 @@ def test_the_refresh_script_sends_the_refresh_header_and_follows_no_redirect():
     [
         ("failed", "logs of every failed attempt will no longer be shown"),
         ("cancelled", "undoes that cancel"),
-        ("pending", "starts it now"),
+        ("pending", "without waiting for its turn"),
     ],
 )
 async def test_the_confirmation_says_what_a_rerun_does_for_the_state(
@@ -625,6 +815,22 @@ async def test_a_refused_rerun_shows_the_catalog_message_and_the_servers_reason(
         assert part in server
 
 
+async def test_a_refusal_is_outside_the_block_the_refresh_replaces(main_app, as_viewer, api_stub):
+    """The refresh replaces only the block's parts, so a refusal rendered outside
+    the block stays on the page after a read."""
+    _signed_in(as_viewer)
+    _stub_ticket(api_stub, ticket_body(_IDX, state="pending"))
+    api_stub.answers[("POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=_IDX))] = ApiAnswer(
+        status_code=409, body={"detail": "SERVER-REASON-XYZ"}
+    )
+    response = await _post(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+    main = _main(response.text)
+    assert "ticket_refresh.js" in response.text
+    block = main[main.index('<div id="ticket-status"') :]
+    assert 'id="h-refusal"' in main and 'id="h-refusal"' not in block
+    assert "SERVER-REASON-XYZ" in main and "SERVER-REASON-XYZ" not in block
+
+
 async def test_a_dismissal_from_home_goes_back_to_home(main_app, as_viewer, api_stub):
     _signed_in(as_viewer)
     api_stub.answers[("POST", URL_WORK_TICKET_DISMISS.format(work_ticket_idx=_IDX))] = _ok(
@@ -642,7 +848,10 @@ async def test_a_dismissal_from_home_goes_back_to_home(main_app, as_viewer, api_
         f"{PAGE_HOME}?dismissed={_IDX}",
     )
     home = await _get(main_app, response.headers["location"])
-    assert f"Ticket {_IDX} was dismissed from" in home.text
+    assert "The ticket was dismissed from" in home.text
+    # The number in the address is not checked against the user's tickets, so the
+    # notice does not repeat it.
+    assert f"Ticket {_IDX} was dismissed" not in home.text
 
 
 async def test_a_dismissal_from_the_ticket_goes_back_to_it(main_app, as_viewer, api_stub):
@@ -674,6 +883,17 @@ async def test_a_refused_dismissal_shows_why_and_the_ticket_keeps_its_error(
     main = _main(response.text)
     assert "cannot be dismissed in its current state" in main
     assert "exit code 2" in main
+
+
+async def test_a_dismissal_with_more_fields_than_the_form_sends_is_refused(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    response = await _post(
+        main_app, PAGE_TICKET_DISMISS.format(n=_IDX), {FIELD_RETURN_TO: PAGE_HOME, "extra": "1"}
+    )
+    assert response.status_code == 400
+    assert not [c for c in api_stub.calls if c["method"] == "POST"]
 
 
 async def test_a_rerun_post_without_the_csrf_value_is_refused(main_app, as_viewer, api_stub):

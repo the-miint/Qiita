@@ -5,8 +5,10 @@ in-process `GET /reference/{idx}`, then substitute.
 
 A reference resolves to `{name, version}`, to None when the API answers 404 (no
 reference holds the idx), or to `LOOKUP_FAILED_LABEL` when the lookup failed or
-answered something other than a reference row: the three answers the CLI gives
-(`cli._reference_handle.ReferenceHandles`).
+answered something other than a reference row: the three answers the CLI gives.
+
+A page resolves every reference it shows in one call, so each distinct id is
+looked up once per page.
 """
 
 import asyncio
@@ -27,6 +29,13 @@ from ..reference_handle_walk import (
 from .api_client import call_api
 
 _log = logging.getLogger(__name__)
+
+# How many of one page's reference lookups run at once. Each is a whole in-process
+# API request whose reference read takes a connection from the request pool, which
+# is as small as `db.PRODUCTION_POOL_FLOOR`; a ticket list can name hundreds of
+# references, so a page's lookups queue here instead of taking the pool from every
+# other request.
+REFERENCE_LOOKUP_CONCURRENCY = 4
 
 
 async def _resolve_one(request: Request, token: str | None, idx: int) -> ReferenceHandleValue:
@@ -53,9 +62,16 @@ async def _resolve_one(request: Request, token: str | None, idx: int) -> Referen
 async def resolve_reference_handles(
     request: Request, token: str | None, ids: set[int]
 ) -> dict[int, ReferenceHandleValue]:
-    """Each id's handle, one lookup per id."""
+    """Each id's handle, one lookup per id, at most `REFERENCE_LOOKUP_CONCURRENCY`
+    at once."""
+    permits = asyncio.Semaphore(REFERENCE_LOOKUP_CONCURRENCY)
+
+    async def bounded(idx: int) -> ReferenceHandleValue:
+        async with permits:
+            return await _resolve_one(request, token, idx)
+
     ordered = sorted(ids)
-    resolved = await asyncio.gather(*(_resolve_one(request, token, idx) for idx in ordered))
+    resolved = await asyncio.gather(*(bounded(idx) for idx in ordered))
     return dict(zip(ordered, resolved, strict=True))
 
 

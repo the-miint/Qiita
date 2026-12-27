@@ -1,7 +1,9 @@
 """The ticket pages, each reading the API in process as the signed-in user:
 
-  - `GET /ticket`: the user's tickets (`GET /work-ticket?limit=500`), with a state
-    filter whose counts come from `GET /work-ticket/summary`.
+  - `GET /ticket`: the user's tickets (`GET /work-ticket` with the largest `limit`
+    it accepts, `ticket_view.LIST_LIMIT`), with a state filter whose counts come from
+    `GET /work-ticket/summary`. The counts and the rows are two reads, so they can
+    differ by what changed between them.
   - `GET /ticket/{n}`: one ticket (`GET /work-ticket/{n}`), its step attempts
     (`GET /work-ticket/{n}/step`) and a log tail (`GET .../step/{i}/logs`), with the
     rerun and dismiss buttons where they apply (`ticket_view`). A ticket the API
@@ -16,8 +18,9 @@
     (`POST /work-ticket/{n}/dismiss`); the ticket page still shows its error.
 
 A refused rerun or dismissal renders the ticket page with the refusal
-(`ticket_view.rerun_refusal`, `dismiss_refusal`) and the API's status. Each POST
-passes the pages' CSRF check (`pages.csrf`) before its handler runs.
+(`ticket_view.rerun_refusal`, `dismiss_refusal`) and the API's status, outside the
+block the refresh replaces, so the refusal stays until the user leaves the page.
+Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs.
 
 The ticket's state comes from the ticket read; the steps and the log tail are
 separate reads, so on a refresh they can lag the state by one refresh, and the page
@@ -78,6 +81,7 @@ from .session import cached_viewer
 from .ticket_data import template_helpers, ticket_href, ticket_rows
 from .ticket_view import (
     LIST_LIMIT,
+    SLOW_REFRESH_INTERVAL,
     Badge,
     FailureGuidance,
     Refusal,
@@ -93,6 +97,7 @@ from .ticket_view import (
     rerun_applicable,
     rerun_block_text,
     rerun_confirmation_text,
+    rerun_not_applicable_text,
     rerun_offer,
     rerun_refusal,
     state_badge,
@@ -101,12 +106,13 @@ from .ticket_view import (
     target_parts,
     ticket_commands,
     ticket_list_command,
+    ticket_run_command,
 )
 
 router = page_router(PageAccess.SIGNED_IN)
 
-# The dismiss form sends its CSRF value and the page to return to.
-_MAX_DISMISS_FIELDS = 4
+# The dismiss form sends its CSRF value and, from Home, the page to return to.
+_MAX_DISMISS_FIELDS = 2
 
 
 class TicketNotice(StrEnum):
@@ -393,7 +399,9 @@ async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
             "dismiss_path": PAGE_TICKET_DISMISS.format(n=n),
             "field_return_to": FIELD_RETURN_TO,
             "status_url": PAGE_TICKET_STATUS.format(n=n),
+            "page_url": PAGE_TICKET.format(n=n),
             "refresh_seconds": refresh_delay_seconds(ticket, now),
+            "slow_refresh_seconds": int(SLOW_REFRESH_INTERVAL.total_seconds()),
             "terminal": is_terminal(ticket.state),
             "read_at": now,
             "signature": signature,
@@ -476,9 +484,10 @@ async def rerun_confirmation(request: Request, n: int) -> Response:
             "ticket_href": ticket_href(n),
             "offer": offer,
             "rerun_block": rerun_block_text(offer.blocked) if offer.blocked else None,
-            "confirmation": rerun_confirmation_text(ticket.state) if offer.shown else [],
+            "confirmation": rerun_confirmation_text(ticket) if offer.shown else [],
+            "not_applicable": rerun_not_applicable_text(),
             "rerun_path": PAGE_TICKET_RERUN.format(n=n),
-            "command": f"qiita ticket run {n}",
+            "command": ticket_run_command(n),
         },
     )
 

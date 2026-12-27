@@ -10,7 +10,7 @@
 {%- endmacro %}
 
 {% macro target(kind, parts) -%}
-<code translate="no">{{ kind }}</code>{% for part in parts %} <span class="target-part"><code translate="no">{{ part.key }}</code> <code translate="no">{{ part.value }}</code></span>{% endfor %}
+<code translate="no">{{ kind }}</code>{% for part in parts %} <span class="target-part"><code translate="no">{{ part.key }}</code> {% if part.label %}<span class="muted">{{ part.value }}</span>{% else %}<code translate="no">{{ part.value }}</code>{% endif %}</span>{% endfor %}
 {%- endmacro %}
 
 {% macro step_label(row) -%}

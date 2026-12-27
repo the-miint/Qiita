@@ -8,11 +8,16 @@ dismiss route and comes back here.
 """
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from markupsafe import Markup
 from qiita_common.api_paths import URL_WORK_TICKET_SUMMARY
-from qiita_common.models import WorkTicketState
-from qiita_common.models.work_ticket import WorkTicketGroup, WorkTicketSummaryResponse
+from qiita_common.models import FailureType, WorkTicketState
+from qiita_common.models.work_ticket import (
+    WorkTicketGroup,
+    WorkTicketSummary,
+    WorkTicketSummaryResponse,
+)
 from qiita_common.page_paths import PAGE_HOME, PAGE_TICKET_DISMISS, PAGE_TICKET_LIST
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
@@ -22,7 +27,7 @@ from .i18n import page_text
 from .names import FIELD_RETURN_TO
 from .rendering import render_page
 from .session import cached_viewer
-from .ticket_data import TicketRow, template_helpers, ticket_rows
+from .ticket_data import TicketRow, template_helpers, ticket_row_groups
 from .ticket_view import (
     LIST_LIMIT,
     NEEDS_ATTENTION_COMMANDS,
@@ -34,7 +39,37 @@ from .ticket_view import (
 )
 
 # The query parameter Home is opened with after a dismissal: the ticket dismissed.
+# The notice it opens does not name the ticket: a dismissed ticket has left the
+# summary Home reads, so the page cannot check the number against the user's
+# tickets.
 DISMISSED_QUERY = "dismissed"
+
+
+class AttentionReason(StrEnum):
+    """Why a ticket is in "needs your attention" (`ticket_dismissal`)."""
+
+    RETRIABLE_FAILURE = "retriable_failure"
+    FOLLOW_ON_ERROR = "follow_on_error"
+
+
+def attention_reason(ticket: WorkTicketSummary) -> AttentionReason:
+    """The reason of a ticket the summary lists in "needs your attention", one of
+    the two kinds `ticket_dismissal` names. Raises ValueError for any other ticket."""
+    if ticket.state is WorkTicketState.FAILED and ticket.failure_type is FailureType.RETRIABLE:
+        return AttentionReason.RETRIABLE_FAILURE
+    if ticket.state is WorkTicketState.COMPLETED and ticket.follow_on_error is not None:
+        return AttentionReason.FOLLOW_ON_ERROR
+    raise ValueError(
+        f"work_ticket {ticket.work_ticket_idx} ({ticket.state.value},"
+        f" failure_type {ticket.failure_type}) is not one 'needs your attention' holds"
+    )
+
+
+@dataclass(frozen=True)
+class AttentionItem:
+    row: TicketRow
+    reason: AttentionReason
+    dismissable: bool
 
 
 @dataclass(frozen=True)
@@ -45,16 +80,14 @@ class StateCount:
 
 
 @dataclass(frozen=True)
-class GroupView:
-    rows: list[TicketRow]
+class GroupView[Item]:
+    rows: list[Item]
     total: int
     truncated: bool
 
 
-async def _group(request: Request, group: WorkTicketGroup, bodies: list[dict]) -> GroupView:
-    return GroupView(
-        rows=await ticket_rows(request, bodies), total=group.total, truncated=group.truncated
-    )
+def _group[Item](group: WorkTicketGroup, rows: list[Item]) -> GroupView[Item]:
+    return GroupView(rows=rows, total=group.total, truncated=group.truncated)
 
 
 def state_counts(counts: dict[WorkTicketState, int]) -> list[StateCount]:
@@ -73,9 +106,9 @@ def state_counts(counts: dict[WorkTicketState, int]) -> list[StateCount]:
 
 def _dismissed_notice(request: Request) -> Markup | None:
     value = request.query_params.get(DISMISSED_QUERY)
-    if value is None or not value.isdigit():
+    if value is None or not (value.isascii() and value.isdigit()):
         return None
-    return page_text('Ticket %(n)s was dismissed from "Needs your attention".', n=int(value))
+    return page_text('The ticket was dismissed from "Needs your attention".')
 
 
 async def render_home(request: Request) -> HTMLResponse:
@@ -104,10 +137,21 @@ async def render_home(request: Request) -> HTMLResponse:
             status_code=answer.status_code if not answer.ok else 502,
         )
     summary = WorkTicketSummaryResponse.model_validate(answer.body)
-    attention = await _group(
-        request, summary.needs_attention, answer.body["needs_attention"]["tickets"]
+    attention_rows, running_rows = await ticket_row_groups(
+        request,
+        [answer.body["needs_attention"]["tickets"], answer.body["running_now"]["tickets"]],
     )
-    running = await _group(request, summary.running_now, answer.body["running_now"]["tickets"])
+    attention = _group(
+        summary.needs_attention,
+        [
+            AttentionItem(
+                row=row,
+                reason=attention_reason(row.ticket),
+                dismissable=dismiss_offered(row.ticket, viewer.session.principal_idx),
+            )
+            for row in attention_rows
+        ],
+    )
     return await render_page(
         request,
         "home.html",
@@ -115,12 +159,8 @@ async def render_home(request: Request) -> HTMLResponse:
             **context,
             "summary_error": None,
             "attention": attention,
-            "attention_dismissable": {
-                row.ticket.work_ticket_idx
-                for row in attention.rows
-                if dismiss_offered(row.ticket, viewer.session.principal_idx)
-            },
-            "running": running,
+            "attention_reasons": AttentionReason,
+            "running": _group(summary.running_now, running_rows),
             "state_counts": state_counts(summary.counts_by_state),
         },
     )

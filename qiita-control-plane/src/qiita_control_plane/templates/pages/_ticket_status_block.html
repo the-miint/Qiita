@@ -1,7 +1,10 @@
 {# The ticket page's status-and-steps block: rendered inside the ticket page and,
    alone, as the fragment `GET /ticket/{n}/status` that ticket_refresh.js reads.
-   `data-refresh-seconds` is absent at a terminal state, where the refresh stops. #}
-<div id="ticket-status" class="ticket-status" data-status-url="{{ status_url }}"{% if refresh_seconds is not none %} data-refresh-seconds="{{ refresh_seconds }}"{% endif %} data-signature="{{ signature }}" data-announce="{{ announce | striptags }}">
+   `data-refresh-seconds` is absent at a terminal state, where the refresh stops.
+   Each `data-part` element is always rendered, empty when it has nothing to show:
+   the script replaces a part only when its HTML changed. #}
+<div id="ticket-status" class="ticket-status" data-status-url="{{ status_url }}" data-page-url="{{ page_url }}"{% if refresh_seconds is not none %} data-refresh-seconds="{{ refresh_seconds }}"{% endif %} data-refresh-slow-seconds="{{ slow_refresh_seconds }}" data-signature="{{ signature }}" data-announce="{{ announce | striptags }}">
+<div data-part="facts">
 <dl class="kv">
   <dt>{{ _("State") }}</dt><dd>{{ tk.badge(badge) }}</dd>
   <dt>{{ _("Workflow") }}</dt><dd><code translate="no">{{ ticket.action_id }}</code> <code translate="no">{{ ticket.action_version }}</code></dd>
@@ -14,15 +17,9 @@
   <dt>{{ _("Follow-on ticket") }}</dt><dd><a href="{{ follow_on_href }}"><code translate="no">{{ ticket.follow_on_work_ticket_idx }}</code></a></dd>
   {% endif %}
 </dl>
+</div>
 
-{% if refusal %}
-<section class="callout bad" role="alert" aria-labelledby="h-refusal">
-  <h2 id="h-refusal">{{ _("Not done") }}</h2>
-  <p>{{ refusal.message }}</p>
-  {% if refusal.server_text %}{{ tk.server_text(refusal.server_text) }}{% endif %}
-</section>
-{% endif %}
-
+<div data-part="failure">
 {% if failure %}
 <section class="callout bad" aria-labelledby="h-failure">
   <h2 id="h-failure">{{ _("Why it failed") }}</h2>
@@ -37,7 +34,9 @@
   {% if failure.reason %}{{ tk.server_text(failure.reason) }}{% endif %}
 </section>
 {% endif %}
+</div>
 
+<div data-part="waiting">
 {% if ticket.transient_reason %}
 <section class="callout gap" aria-labelledby="h-waiting">
   <h2 id="h-waiting">{{ _("Waiting") }}</h2>
@@ -45,14 +44,18 @@
   {{ tk.server_text(ticket.transient_reason) }}
 </section>
 {% endif %}
+</div>
 
+<div data-part="follow-on">
 {% if ticket.follow_on_error %}
 <section class="callout bad" aria-labelledby="h-follow-on">
   <h2 id="h-follow-on">{{ _("The follow-on ticket was not created") }}</h2>
   {{ tk.server_text(ticket.follow_on_error) }}
 </section>
 {% endif %}
+</div>
 
+<div data-part="actions">
 {% if offer.applicable %}
 <section aria-labelledby="h-rerun">
   <h2 id="h-rerun">{{ _("Rerun") }}</h2>
@@ -71,7 +74,9 @@
   <button type="submit" class="btn">{{ _("Dismiss") }}</button>
 </form>
 {% endif %}
+</div>
 
+<div data-part="steps">
 <h2>{{ _("Steps") }}</h2>
 {% if steps_error %}
 <p class="callout bad">{{ _("The steps could not be read.") }} {{ steps_error }}</p>
@@ -94,7 +99,9 @@
 {% else %}
 <p class="muted">{{ _("No step has started yet.") }}</p>
 {% endif %}
+</div>
 
+<div data-part="log">
 {% if log_tail %}
 <section aria-labelledby="h-log">
   <h2 id="h-log">{{ _("Log of step %(n)s", n=log_tail.step.number) }}</h2>
@@ -110,7 +117,9 @@
   {% endif %}
 </section>
 {% endif %}
+</div>
 
+<div data-part="context">
 {% if action_context != "{}" or on_success %}
 <details>
   <summary>{{ _("Submitted context") }}</summary>
@@ -118,7 +127,8 @@
   {% if on_success %}<p>{{ _("Follow-on to submit on success:") }}</p><pre translate="no">{{ on_success }}</pre>{% endif %}
 </details>
 {% endif %}
+</div>
 
-{{ tk.cli_panel(commands) }}
-<p class="muted read-at">{{ _("Read at %(time)s.", time=tk.time(read_at)) }}</p>
+<div data-part="commands">{{ tk.cli_panel(commands) }}</div>
+<div data-part="read-at"><p class="muted read-at">{{ _("Read at %(time)s.", time=tk.time(read_at)) }}</p></div>
 </div>
