@@ -8,7 +8,7 @@ import pytest
 from qiita_common.models import LEGACY_IDX_RESERVED_CEILING
 
 from qiita_control_plane.repositories.sequencing_run import PayloadMismatch, insert_sequenced_pool
-from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.db_seeds import free_reserved_pool_idx, seed_user_principal
 
 pytestmark = pytest.mark.db
 
@@ -32,13 +32,19 @@ async def _seed_run(postgres_pool) -> tuple[int, int]:
     return run_idx, owner_idx
 
 
-async def _free_reserved_pool_idx(postgres_pool) -> int:
-    return await postgres_pool.fetchval(
-        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
-        " WHERE NOT EXISTS (SELECT 1 FROM qiita.sequenced_pool WHERE idx = i)"
-        " ORDER BY random() LIMIT 1",
-        LEGACY_IDX_RESERVED_CEILING,
-    )
+async def _wait_until_lock_waiting(postgres_pool, pid: int) -> None:
+    """Return once backend `pid` waits on a lock, so the test knows B reached its
+    INSERT and is blocked on A's row rather than not started yet."""
+    for _ in range(200):
+        if (
+            await postgres_pool.fetchval(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1", pid
+            )
+            == "Lock"
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"backend {pid} never waited on a lock")
 
 
 @pytest.mark.parametrize(
@@ -53,7 +59,7 @@ async def test_insert_sequenced_pool_preflightless_idx_waits_on_a_concurrent_ins
     it: once that one commits it reuses the row (or, if that row has a pre-flight,
     raises PayloadMismatch); once it rolls back it inserts."""
     run_idx, owner_idx = await _seed_run(postgres_pool)
-    pool_idx = await _free_reserved_pool_idx(postgres_pool)
+    pool_idx = await free_reserved_pool_idx(postgres_pool)
     blob = b"concurrent-preflight" if a_has_preflight else None
     async with postgres_pool.acquire() as conn_a, postgres_pool.acquire() as conn_b:
         tx_a = conn_a.transaction()
@@ -74,8 +80,7 @@ async def test_insert_sequenced_pool_preflightless_idx_waits_on_a_concurrent_ins
                 )
 
         task = asyncio.create_task(b())
-        await asyncio.sleep(0.5)
-        assert not task.done(), "B did not wait for A's uncommitted row"
+        await _wait_until_lock_waiting(postgres_pool, conn_b.get_server_pid())
         await (tx_a.commit() if a_commits else tx_a.rollback())
         if expected == "mismatch":
             with pytest.raises(PayloadMismatch):
