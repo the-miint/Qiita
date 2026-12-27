@@ -60,6 +60,7 @@ from qiita_common.auth_constants import Scope
 from qiita_common.flight_constants import REFERENCE_SEQUENCES_TABLE
 from qiita_common.genome_map import REFERENCE_GENOME_MAP_TABLE
 from qiita_common.models import (
+    REFERENCE_LIST_MAX_LIMIT,
     CurrentPlacementRuns,
     DoGetTicketRequest,
     DoGetTicketResponse,
@@ -176,7 +177,6 @@ _REFERENCE_RETURNING = REFERENCE_RETURNING
 # reference databases), so this never bites in practice; it bounds the
 # worst-case payload and is caller-overridable via ?limit=.
 _DEFAULT_LIST_LIMIT = 1000
-_MAX_LIST_LIMIT = 5000
 
 
 @router.post(PATH_REFERENCE_ROOT, status_code=201, responses=error_responses(409))
@@ -219,7 +219,7 @@ async def list_references(
     status: ReferenceStatus | None = None,
     name: str | None = None,
     version: str | None = None,
-    limit: int = Query(default=_DEFAULT_LIST_LIMIT, ge=1, le=_MAX_LIST_LIMIT),
+    limit: int = Query(default=_DEFAULT_LIST_LIMIT, ge=1, le=REFERENCE_LIST_MAX_LIMIT),
 ) -> list[ReferenceResponse]:
     """Anonymous-OK list of references, optionally filtered by `kind`,
     `is_host`, `status`, `name` and `version` (exact match; a name and version

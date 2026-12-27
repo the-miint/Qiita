@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("About") }}{% endblock %}
+{% block content %}
+<h1>{{ _("About this site") }}</h1>
+{% set qiita_command %}<code translate="no">qiita</code>{% endset %}
+<p>{{ _("qiita-miint manages microbiome studies and their processing. Everything these pages do can also be done with the %(qiita)s command-line tool.", qiita=qiita_command) }}</p>
+
+<section aria-labelledby="h-accessibility">
+  <h2 id="h-accessibility">{{ _("Accessibility") }}</h2>
+  {% set wcag %}<a href="{{ wcag_url }}" lang="en">Web Content Accessibility Guidelines 2.2</a>{% endset %}
+  {% set claim_time %}<time datetime="{{ claim_date_iso }}">{{ claim_date }}</time>{% endset %}
+  <p>{{ _("On %(date)s we claim that the pages listed below conform to the %(wcag)s at level AA.", date=claim_time, wcag=wcag) }}</p>
+  <h3>{{ _("Pages covered") }}</h3>
+  <ul>
+    <li>{{ _("The home page, for a visitor who is not signed in") }}</li>
+    <li>{{ _("Studies: the list of public studies and each public study's page") }}</li>
+    <li>{{ _("References") }}</li>
+    <li>{{ _("Settings, for a visitor who is not signed in") }}</li>
+    <li>{{ _("About") }}</li>
+    <li>{{ _("Terms of use") }}</li>
+  </ul>
+  <h3>{{ _("Technologies relied upon") }}</h3>
+  <p>{{ _("HTML, CSS and JavaScript. A browser with JavaScript turned off is outside the claim, though the pages listed above still work without it.") }}</p>
+  <h3>{{ _("Not covered yet: pages you see when signed in") }}</h3>
+  <p>{{ _("Signing in goes through a page that our sign-in provider, AuthRocket, hosts. That page does not meet the guidelines yet:") }}</p>
+  <ul>
+    <li>{{ _("it does not say which language it is in;") }}</li>
+    <li>{{ _("a link in its language menu has no name a screen reader can announce;") }}</li>
+    <li>{{ _("the email and password fields do not show when they have the keyboard focus;") }}</li>
+    <li>{{ _("its logo has no text alternative.") }}</li>
+  </ul>
+  <p>{{ _("Every page you see once signed in depends on that sign-in, so the claim leaves them out until these are fixed.") }}</p>
+  <h3>{{ _("Time limits once signed in") }}</h3>
+  <ul>
+    <li>{{ ngettext("A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be extended (an essential exception under the guidelines).", "A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be extended (an essential exception under the guidelines).", session_hours) }}</li>
+    <li>{{ ngettext("Signing in must finish within %(num)s second of starting it, for the same reason.", "Signing in must finish within %(num)s seconds of starting it, for the same reason.", sign_in_window_seconds) }}</li>
+    <li>{{ ngettext("After %(num)s minute without activity you are signed out.", "After %(num)s minutes without activity you are signed out.", idle_minutes) }} {{ ngettext("About %(num)s minute before that, the page asks whether you are still there and offers to keep you signed in.", "About %(num)s minutes before that, the page asks whether you are still there and offers to keep you signed in.", idle_warning_minutes) }}</li>
+  </ul>
+  <h3>{{ _("Report a problem") }}</h3>
+  {% set contact_link %}<a href="mailto:{{ contact_email }}?subject=qiita-miint%20accessibility" translate="no">{{ contact_email }}</a>{% endset %}
+  <p>{{ _("If something on these pages is hard to use, write to %(contact)s.", contact=contact_link) }}</p>
+</section>
+
+<section aria-labelledby="h-design">
+  <h2 id="h-design">{{ _("How this interface was designed") }}</h2>
+  {% if bibliography %}
+  <div class="markdown" lang="en" data-bibliography="rendered">{{ bibliography }}</div>
+  {% else %}
+  <p data-bibliography="unavailable">{{ _("The design references cannot be shown right now.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

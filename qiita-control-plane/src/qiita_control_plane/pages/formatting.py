@@ -31,3 +31,8 @@ def format_time(value: datetime) -> str:
 def iso_time(value: datetime) -> str:
     """The `datetime` attribute of a `<time>` element: ISO 8601 in UTC."""
     return value.astimezone(UTC).isoformat()
+
+
+def template_helpers() -> dict[str, object]:
+    """The formatting functions the page templates call."""
+    return {"format_number": format_number, "format_time": format_time, "iso_time": iso_time}

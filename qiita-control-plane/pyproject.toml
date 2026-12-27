@@ -38,6 +38,7 @@ dependencies = [
     "run-preflight @ git+https://github.com/the-miint/kl-run-preflight@f5c6c38941e4d4bf99966bf38c926ef54bfb36a7",
     "babel==2.19.0",
     "python-multipart==0.0.37",
+    "markdown-it-py==4.4.0",
 ]
 
 [project.scripts]

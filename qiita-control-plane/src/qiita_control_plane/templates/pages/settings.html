@@ -44,6 +44,46 @@
   <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
 </form>
 {% endif %}
+{% if profile_form %}
+<section aria-labelledby="h-profile">
+<h2 id="h-profile">{{ _("Profile") }}</h2>
+{% if profile_refusal %}
+<div class="callout bad" role="alert">
+  <p>{{ profile_refusal.message }}</p>
+  {% if profile_refusal.server_text %}
+  <p class="muted">{{ _("Message from the server (not translated):") }}</p>
+  <pre class="server-text" lang="en">{{ profile_refusal.server_text }}</pre>
+  {% endif %}
+</div>
+{% endif %}
+<dl class="kv">
+  <dt>{{ _("Name") }}</dt><dd>{{ profile_form.display_name }}</dd>
+  <dt>{{ _("Email") }}</dt><dd translate="no">{{ profile_form.email }}</dd>
+</dl>
+<form method="post" action="{{ profile_path }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  {% for name, label, rows in profile_text_fields %}
+  {# The line break after the start tag keeps a value's own leading line break: HTML
+     drops the first one that follows `<textarea>`. #}
+  <label class="field">{{ label }}
+    <textarea name="{{ name }}" rows="{{ rows }}">
+{{ profile_form.values[name] }}</textarea></label>
+  <input type="hidden" name="{{ shown_prefix }}{{ name }}" value="{{ profile_form.shown[name] }}">
+  {% endfor %}
+  <label class="field">{{ _("ORCID iD") }}
+    <input type="text" name="{{ field_orcid }}" value="{{ profile_form.values[field_orcid] }}" aria-describedby="orcid-help" autocomplete="off"></label>
+  <p id="orcid-help" class="muted">{{ _("Four groups of four digits joined by hyphens, such as 0000-0002-1825-0097. Leave it empty to remove it.") }}</p>
+  <input type="hidden" name="{{ shown_prefix }}{{ field_orcid }}" value="{{ profile_form.shown[field_orcid] }}">
+  <fieldset>
+    <legend>{{ _("Email") }}</legend>
+    <input type="hidden" name="{{ field_receive_processing_emails }}" value="false">
+    <label><input type="checkbox" name="{{ field_receive_processing_emails }}" value="true"{% if profile_form.receive_processing_emails %} checked{% endif %}> {{ _("Email me when my work tickets finish") }}</label>
+    <input type="hidden" name="{{ shown_prefix }}{{ field_receive_processing_emails }}" value="{{ profile_form.shown[field_receive_processing_emails] }}">
+  </fieldset>
+  <button type="submit" class="btn btn-primary">{{ _("Save profile") }}</button>
+</form>
+</section>
+{% endif %}
 {% if signed_in %}
 <h2>{{ _("Browser sessions") }}</h2>
 <p><a href="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">{{ _("Sign out of all browsers") }}</a></p>

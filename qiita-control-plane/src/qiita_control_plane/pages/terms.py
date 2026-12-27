@@ -29,6 +29,7 @@ from .api_client import ApiAnswer, call_api
 from .forms import read_page_form
 from .i18n import page_text
 from .locations import TERMS_NEXT_QUERY
+from .markdown import render_markdown
 from .rendering import render_page
 from .return_path import safe_return_path
 from .routing import page_router
@@ -48,17 +49,14 @@ CONFIRM_ABS_VALUE = "yes"
 _MAX_ACCEPT_FIELDS = 6
 
 
-def paragraphs(text: str) -> list[str]:
-    """The text's paragraphs: runs of lines separated by a blank line."""
-    return [block.strip() for block in text.split("\n\n") if block.strip()]
-
-
 def _terms_context(terms: dict[str, Any]) -> dict[str, object]:
+    """Each section rendered from Markdown as the About page's references are
+    (`markdown.render_markdown`, raw HTML shown as text)."""
     return {
         "terms_version": terms["version"],
-        "terms_paragraphs": paragraphs(terms["terms"]),
-        "abs_paragraphs": paragraphs(terms["abs_statement"]),
-        "notice_paragraphs": paragraphs(terms["data_user_notice"]),
+        "terms_html": render_markdown(terms["terms"]),
+        "abs_html": render_markdown(terms["abs_statement"]),
+        "notice_html": render_markdown(terms["data_user_notice"]),
     }
 
 

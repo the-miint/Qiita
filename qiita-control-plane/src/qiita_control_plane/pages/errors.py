@@ -18,9 +18,10 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
 from ..deps import get_settings
+from .api_client import ApiAnswer
 from .i18n import page_text
 from .paths import is_page_path
-from .rendering import render_without_page_handler
+from .rendering import failed_read_status, render_page, render_without_page_handler
 
 ERROR_TEMPLATE = "error.html"
 
@@ -91,6 +92,42 @@ async def render_error_page(
 
     return await render_without_page_handler(
         request, ERROR_TEMPLATE, context, status_code=status_code, headers=headers
+    )
+
+
+def _refusal_text(status_code: int, contact_email: str) -> tuple[Markup, Markup]:
+    """The heading and explanation of a page whose API read was refused or failed.
+    A 403 here is the API's refusal of the reader, not the pages' form check, so it
+    has its own words."""
+    if status_code == 401:
+        return (
+            page_text("Sign in to see this page"),
+            page_text("This page is shown only to someone who is signed in."),
+        )
+    if status_code == 403:
+        return (
+            page_text("You cannot see this page"),
+            page_text("Your account does not have access to what this page shows."),
+        )
+    return _error_text(status_code, contact_email)
+
+
+async def render_api_error_page(request: Request, answer: ApiAnswer) -> HTMLResponse:
+    """The page for an in-process API read the page cannot be shown without: the
+    API's status (502 for a success whose body the page cannot read), a heading for
+    it, and the server's reason when it gave one. Called inside a page route, so the
+    page language is set."""
+    status_code = failed_read_status(answer)
+    heading, explanation = _refusal_text(status_code, get_settings(request).require_contact_email())
+    return await render_page(
+        request,
+        ERROR_TEMPLATE,
+        {
+            "heading": heading,
+            "explanation": explanation,
+            "detail": answer.error_message() if not answer.ok else None,
+        },
+        status_code=status_code,
     )
 
 

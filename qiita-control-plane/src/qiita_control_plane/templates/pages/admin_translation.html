@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% block title %}{{ _attr("Missing translations") }}{% endblock %}
+{% macro message(m) -%}
+<code translate="no" lang="en">{{ m.msgid }}</code>{% if m.msgid_plural %}<br><code translate="no" lang="en">{{ m.msgid_plural }}</code>{% endif %}{% if m.context %} <span class="muted">({{ m.context }})</span>{% endif %}
+{%- endmacro %}
+{% block content %}
+<h1>{{ _("Missing translations") }}</h1>
+<p>{{ _("Interface text with no translation shows in %(language)s, marked as such for screen readers.", language=language_name(report.reference_language)) }}</p>
+{% for gaps in report.languages %}
+<section aria-labelledby="h-{{ gaps.language.value }}">
+  <h2 id="h-{{ gaps.language.value }}" lang="{{ gaps.language.value }}">{{ language_name(gaps.language) }}</h2>
+  <h3>{{ _("Not translated") }}</h3>
+  {% if gaps.missing %}
+  <div class="table-wrap">
+  <table>
+  <caption>{{ ngettext("%(num)s message", "%(num)s messages", gaps.missing | length) }}</caption>
+  <thead><tr><th scope="col">{{ _("Message") }}</th></tr></thead>
+  <tbody>
+  {% for m in gaps.missing %}
+  <tr><td data-label="{{ _attr('Message') }}"><div>{{ message(m) }}</div></td></tr>
+  {% endfor %}
+  </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ _("Every message is translated.") }}</p>
+  {% endif %}
+  <h3>{{ _("Placeholders that differ") }}</h3>
+  {% if gaps.placeholder_mismatches %}
+  <div class="table-wrap">
+  <table>
+  <caption>{{ ngettext("%(num)s message", "%(num)s messages", gaps.placeholder_mismatches | length) }}</caption>
+  <thead><tr>
+    <th scope="col">{{ _("Message") }}</th>
+    <th scope="col">{{ _("In the source text") }}</th>
+    <th scope="col">{{ _("In the translation") }}</th>
+    <th scope="col">{{ _("Problem") }}</th>
+  </tr></thead>
+  <tbody>
+  {% for mm in gaps.placeholder_mismatches %}
+  <tr>
+    <td data-label="{{ _attr('Message') }}"><div>{{ message(mm.message) }}</div></td>
+    <td data-label="{{ _attr('In the source text') }}"><div><code translate="no">{{ mm.reference_placeholders | join(" ") }}</code></div></td>
+    <td data-label="{{ _attr('In the translation') }}"><div><code translate="no">{{ mm.placeholders | join(" ") }}</code></div></td>
+    <td data-label="{{ _attr('Problem') }}"><div lang="en">{% if mm.format_error %}{{ mm.format_error }}{% elif mm.conversion_change %}{{ mm.conversion_change }}{% else %}—{% endif %}</div></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ _("No placeholder differs.") }}</p>
+  {% endif %}
+</section>
+{% endfor %}
+{{ tk.cli_panel(commands) }}
+{% endblock %}
+{% block scripts %}{{ tk.cli_script() }}{% endblock %}

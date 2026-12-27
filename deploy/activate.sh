@@ -147,6 +147,12 @@ rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/qiita-compute-orchestrator/"
 # qiita.action). Out-of-tree from the three Python packages above so
 # it ships independently of qiita-control-plane source.
 rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/workflows/"                 /opt/qiita/workflows/
+# The About page's design references (local-deploy.sh stages them), read by the
+# control plane at startup from this fixed path
+# (qiita_control_plane.bibliography.BIBLIOGRAPHY_PATH). A missing file does not stop
+# the control plane; verify-deploy's `about` row fails until it is there.
+install -d -o root -g root -m 0755 /opt/qiita/docs
+rsync -a --chmod=F0644 "$INCOMING/docs/web-ui-bibliography.md" /opt/qiita/docs/web-ui-bibliography.md
 
 # Build stamp for the CP landing footer. QIITA_BUILD_SHA is the FULL
 # deployed commit SHA, set by deploy/local-deploy.sh (from the git clone);

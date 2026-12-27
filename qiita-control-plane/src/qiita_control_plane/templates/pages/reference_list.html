@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% block title %}{{ _attr("References") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Reference databases") }}</h1>
+{% if read_error %}
+<div class="callout bad" role="alert"><p>{{ _("The references could not be read.") }} {{ read_error }}</p></div>
+{% elif rows %}
+{% if list_limit %}
+<div class="callout gap" role="note"><p>{{ _("This list shows the first %(count)s references, the most the server returns at once. There may be more.", count=format_number(list_limit)) }}</p></div>
+{% endif %}
+<div class="table-wrap">
+<table>
+<caption>{{ ngettext("%(num)s reference", "%(num)s references", rows | length) }}</caption>
+<thead><tr>
+  <th scope="col">{{ _("Name") }}</th>
+  <th scope="col">{{ _("Version") }}</th>
+  <th scope="col">{{ _("Kind") }}</th>
+  <th scope="col">{{ _("Status") }}</th>
+  <th scope="col">{{ _("Host reference") }}</th>
+  <th scope="col">{{ _("Added") }}</th>
+</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+  <td data-label="{{ _attr('Name') }}"><div><code translate="no">{{ row.name }}</code></div></td>
+  <td data-label="{{ _attr('Version') }}"><div><code translate="no">{{ row.version }}</code></div></td>
+  <td data-label="{{ _attr('Kind') }}"><div><code translate="no">{{ row.kind }}</code></div></td>
+  <td data-label="{{ _attr('Status') }}"><div>{{ tk.badge(row.badge) }}</div></td>
+  <td data-label="{{ _attr('Host reference') }}"><div>{% if row.is_host %}{{ _("Yes") }}{% else %}{{ _("No") }}{% endif %}</div></td>
+  <td data-label="{{ _attr('Added') }}"><div>{{ tk.time(row.created_at) }}</div></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ _("There are no reference databases yet.") }}</p>
+{% endif %}
+{{ tk.cli_panel(commands) }}
+{% endblock %}
+{% block scripts %}{{ tk.cli_script() }}{% endblock %}

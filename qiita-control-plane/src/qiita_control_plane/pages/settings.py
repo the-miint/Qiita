@@ -20,7 +20,13 @@ Each setting offers an unset choice, preselected when nothing is stored, and sav
 as `''`: the language then follows the browser's `Accept-Language`, and the density
 is Comfortable.
 
-A signed-in user gets the page without the form in two states, each with its own
+A signed-in user also gets a profile section: the profile fields `PATCH /user/me`
+takes (affiliation, address, phone, ORCID iD, processing emails), which
+`POST /settings/profile` saves (`profile_update` says what each field sends). It
+shows and saves only where the Settings form does: not while the profile could not
+be read.
+
+A signed-in user gets the page without the forms in two states, each with its own
 notice:
 - the profile could not be read (`session.PageViewer.profile` is None): a POST
   saves nothing, since the values it would preselect or write are not the stored
@@ -32,13 +38,15 @@ notice:
   and reads the profile again (`_render` says why the page shows no form).
 """
 
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import assert_never
 
 from fastapi import Query
 from markupsafe import Markup
 from qiita_common.api_paths import URL_USER_ME
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
-from qiita_common.page_paths import PAGE_SETTINGS
+from qiita_common.page_paths import PAGE_SETTINGS, PAGE_SETTINGS_PROFILE
 from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -53,8 +61,12 @@ from .names import (
     FIELD_COLOR_SCHEME,
     FIELD_DENSITY,
     FIELD_LANGUAGE,
+    FIELD_ORCID,
+    FIELD_RECEIVE_PROCESSING_EMAILS,
     FIELD_RETURN_TO,
     FIELD_SHOW_CLI_COMMANDS,
+    PROFILE_TEXT_FIELDS,
+    SHOWN_FIELD_PREFIX,
 )
 from .preferences import (
     Preferences,
@@ -64,12 +76,15 @@ from .preferences import (
     read_preferences,
     set_preferences_cookie,
 )
+from .refusal import Refusal, server_text
 from .rendering import language_flag, language_name, page_preferences, render_page
 from .return_path import safe_return_path
 from .routing import page_router
 from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer, merge_preferences_once
 
 router = page_router(PageAccess.PUBLIC)
+# The profile form saves to the user's profile, so it needs a user who has accepted.
+profile_router = page_router(PageAccess.SIGNED_IN)
 
 # The query parameter the redirect after a save carries, which shows the notice.
 SAVED_QUERY = "saved"
@@ -82,8 +97,23 @@ SAVED_LOCATION = f"{PAGE_SETTINGS}?{SAVED_QUERY}=true"
 _MAX_FORM_FIELDS = 10
 
 # The CLI-command toggle sends a hidden "false" and, when checked, a "true" after
-# it; the last value wins.
+# it; the last value wins. The profile form's processing-emails box does the same.
 _TOGGLE_ON = "true"
+_TOGGLE_OFF = "false"
+
+# The query parameter the redirect after a profile save carries.
+PROFILE_QUERY = "profile"
+
+# The profile form sends at most `csrf_token`, each text field and the ORCID iD with
+# its shown value, and the processing-emails box's hidden "false", checked "true"
+# and shown value. A post with more fields than that, plus two, is refused.
+_PROFILE_FORM_FIELDS = 1 + 2 * (len(PROFILE_TEXT_FIELDS) + 1) + 3
+_MAX_PROFILE_FIELDS = _PROFILE_FORM_FIELDS + 2
+
+
+class ProfileNotice(StrEnum):
+    SAVED = "saved"
+    UNCHANGED = "unchanged"
 
 
 def color_scheme_label(option: UiColorScheme) -> Markup:
@@ -152,6 +182,125 @@ def _profile_update(form: FormData, shown: Preferences | None) -> dict[str, obje
     return update
 
 
+def _shown(name: str) -> str:
+    return f"{SHOWN_FIELD_PREFIX}{name}"
+
+
+def _text(form: FormData, name: str) -> str | None:
+    value = form.get(name)
+    return value if isinstance(value, str) else None
+
+
+def _lines(value: str | None) -> str | None:
+    """`value` with every line break as `\\n`. A browser sends a `<textarea>`'s and a
+    hidden input's line breaks as CRLF (HTML's form encoding), while a stored value
+    may hold LF, so the form compares and saves the text in this one form."""
+    return value.replace("\r\n", "\n").replace("\r", "\n") if value is not None else None
+
+
+def profile_update(form: FormData) -> dict[str, object]:
+    """The `PATCH /user/me` body the profile form saves. A field is sent only when the
+    form carries it and its value differs from the one the form showed (its
+    `shown_` field), so a form submitted unchanged sends nothing, and a field another
+    request changed since the form was shown keeps that change unless this form
+    changed it too. A field whose shown value is missing counts as changed.
+
+    What each field sends when changed:
+    - affiliation, address, phone: the text as typed, compared and sent with its line
+      breaks as `\\n` (`_lines`); blank sends `''`, which the model accepts and
+      stores (the columns are NOT NULL, `''` when empty).
+    - ORCID iD: the text without surrounding spaces; blank sends null, which clears
+      it (the one nullable profile column). Any other text must match
+      `ORCID_PATTERN`, or the API answers 422.
+    - processing emails: a check box, so it is never blank: on or off."""
+    update: dict[str, object] = {}
+    for name in PROFILE_TEXT_FIELDS:
+        value = _lines(_text(form, name))
+        if value is not None and value != _lines(_text(form, _shown(name))):
+            update[name] = value
+    orcid = _text(form, FIELD_ORCID)
+    if orcid is not None and orcid != _text(form, _shown(FIELD_ORCID)):
+        update[FIELD_ORCID] = orcid.strip() or None
+    if FIELD_RECEIVE_PROCESSING_EMAILS in form:
+        on = form.getlist(FIELD_RECEIVE_PROCESSING_EMAILS)[-1] == _TOGGLE_ON
+        shown = _text(form, _shown(FIELD_RECEIVE_PROCESSING_EMAILS))
+        if shown not in (_TOGGLE_ON, _TOGGLE_OFF) or on != (shown == _TOGGLE_ON):
+            update[FIELD_RECEIVE_PROCESSING_EMAILS] = on
+    return update
+
+
+@dataclass(frozen=True)
+class ProfileForm:
+    """The values the profile form shows: the stored profile's, or after a refused
+    save the ones the user sent, with the shown values of the form they sent."""
+
+    display_name: str
+    email: str
+    values: dict[str, str]
+    receive_processing_emails: bool
+    shown: dict[str, str]
+
+
+def _stored_profile_form(profile: dict[str, object]) -> ProfileForm:
+    values = {name: str(profile.get(name) or "") for name in (*PROFILE_TEXT_FIELDS, FIELD_ORCID)}
+    emails = profile.get(FIELD_RECEIVE_PROCESSING_EMAILS) is True
+    return ProfileForm(
+        display_name=str(profile.get("display_name") or ""),
+        email=str(profile.get("email") or ""),
+        values=values,
+        receive_processing_emails=emails,
+        shown={**values, FIELD_RECEIVE_PROCESSING_EMAILS: _TOGGLE_ON if emails else _TOGGLE_OFF},
+    )
+
+
+def _submitted_profile_form(form: FormData, stored: ProfileForm) -> ProfileForm:
+    names = (*PROFILE_TEXT_FIELDS, FIELD_ORCID)
+    return ProfileForm(
+        display_name=stored.display_name,
+        email=stored.email,
+        values={name: _text(form, name) or "" for name in names},
+        receive_processing_emails=(
+            form.getlist(FIELD_RECEIVE_PROCESSING_EMAILS)[-1] == _TOGGLE_ON
+            if FIELD_RECEIVE_PROCESSING_EMAILS in form
+            else stored.receive_processing_emails
+        ),
+        shown={
+            name: _text(form, _shown(name)) or ""
+            for name in (*names, FIELD_RECEIVE_PROCESSING_EMAILS)
+        },
+    )
+
+
+def profile_refusal(status_code: int, text: str | None) -> Refusal:
+    """The page message for a refused profile save."""
+    if status_code == 422:
+        message = page_text(
+            "The server did not accept one of the values. An ORCID iD is four groups of"
+            " four digits joined by hyphens, such as 0000-0002-1825-0097."
+        )
+    elif status_code == 409:
+        message = page_text("Your profile changed while this form was open. Try again.")
+    elif status_code == 404:
+        message = page_text("Your profile could not be found.")
+    else:
+        message = page_text(
+            "The server answered with status %(status)s and did not save your profile.",
+            status=status_code,
+        )
+    return Refusal(message=message, server_text=text)
+
+
+def _profile_notice(notice: ProfileNotice | None) -> Markup | None:
+    match notice:
+        case None:
+            return None
+        case ProfileNotice.SAVED:
+            return page_text("Profile saved.")
+        case ProfileNotice.UNCHANGED:
+            return page_text("Nothing in your profile changed, so nothing was saved.")
+    assert_never(notice)
+
+
 async def _save(request: Request, response: Response, form: FormData) -> Response:
     """Keep the form's choices: in the profile for a signed-in user, else in the
     preferences cookie. Answers `response`, or the Settings page with the API's
@@ -215,6 +364,8 @@ async def _render(
     *,
     message: Markup | None = None,
     status_code: int = 200,
+    profile_refusal: Refusal | None = None,
+    profile_form: ProfileForm | None = None,
 ) -> HTMLResponse:
     """The Settings page. For a signed-in user whose profile could not be read, the
     page says so instead of showing the form. After a fill whose 409 was followed by
@@ -261,6 +412,25 @@ async def _render(
             "show_cli_commands": bool(
                 viewer.profile is not None and viewer.profile.get("ui_show_cli_commands")
             ),
+            "profile_form": (
+                profile_form
+                if profile_form is not None
+                else _stored_profile_form(viewer.profile)
+                if viewer.signed_in and viewer.profile is not None and not profile_unread
+                else None
+            ),
+            "profile_refusal": profile_refusal,
+            "profile_path": PAGE_SETTINGS_PROFILE,
+            # (name, label, rows): every text field is a `<textarea>`, since each
+            # may hold line breaks, which a one-line input drops on submit.
+            "profile_text_fields": [
+                ("affiliation", page_text("Affiliation"), 2),
+                ("address", page_text("Address"), 3),
+                ("phone", page_text("Phone"), 1),
+            ],
+            "field_orcid": FIELD_ORCID,
+            "field_receive_processing_emails": FIELD_RECEIVE_PROCESSING_EMAILS,
+            "shown_prefix": SHOWN_FIELD_PREFIX,
         },
         status_code=status_code,
     )
@@ -288,11 +458,15 @@ async def render_form_again(request: Request) -> HTMLResponse | None:
 
 
 @router.get(PAGE_SETTINGS, response_class=HTMLResponse)
-async def settings_page(request: Request, saved: bool = Query(False)) -> HTMLResponse:
+async def settings_page(
+    request: Request,
+    saved: bool = Query(False),
+    profile: ProfileNotice | None = Query(None, alias=PROFILE_QUERY),
+) -> HTMLResponse:
     return await _render(
         request,
         cached_viewer(request),
-        message=page_text("Settings saved.") if saved else None,
+        message=page_text("Settings saved.") if saved else _profile_notice(profile),
     )
 
 
@@ -304,3 +478,32 @@ async def save_settings(request: Request) -> Response:
     if FIELD_RETURN_TO in form:
         location = safe_return_path(form.get(FIELD_RETURN_TO)) or SAVED_LOCATION
     return await _save(request, RedirectResponse(location, status_code=303), form)
+
+
+@profile_router.post(PAGE_SETTINGS_PROFILE)
+async def save_profile(request: Request) -> Response:
+    """Save the profile form through `PATCH /user/me`, only the fields it changed
+    (`profile_update`), and go back to Settings. Saves nothing while the profile could
+    not be read, as the Settings form does. A refused save shows the Settings page
+    with the server's reason and the values sent."""
+    form = await read_page_form(request, max_fields=_MAX_PROFILE_FIELDS)
+    viewer = cached_viewer(request)
+    if viewer.profile is None:
+        return await _render(request, viewer, status_code=503)
+    update = profile_update(form)
+    if not update:
+        return RedirectResponse(
+            f"{PAGE_SETTINGS}?{PROFILE_QUERY}={ProfileNotice.UNCHANGED.value}", status_code=303
+        )
+    answer = await call_api(request, "PATCH", URL_USER_ME, token=viewer.api_token, json=update)
+    if not answer.ok:
+        return await _render(
+            request,
+            viewer,
+            status_code=answer.status_code,
+            profile_refusal=profile_refusal(answer.status_code, server_text(answer)),
+            profile_form=_submitted_profile_form(form, _stored_profile_form(viewer.profile)),
+        )
+    return RedirectResponse(
+        f"{PAGE_SETTINGS}?{PROFILE_QUERY}={ProfileNotice.SAVED.value}", status_code=303
+    )

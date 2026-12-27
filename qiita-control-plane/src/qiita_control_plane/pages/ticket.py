@@ -68,23 +68,24 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from .access import PageAccess
 from .api_client import ApiAnswer, call_api
+from .badge import Badge
 from .errors import render_error_page
+from .formatting import template_helpers
 from .forms import is_form, read_page_form
 from .home import DISMISSED_QUERY
 from .i18n import page_text
 from .names import FIELD_RETURN_TO
 from .reference_name import with_reference_names
-from .rendering import render_page
+from .refusal import Refusal
+from .rendering import failed_read_status, render_page, render_read_error
 from .return_path import safe_return_path
 from .routing import page_fragment, page_router
 from .session import cached_viewer
-from .ticket_data import template_helpers, ticket_href, ticket_rows
+from .ticket_data import ticket_href, ticket_rows
 from .ticket_view import (
     LIST_LIMIT,
     SLOW_REFRESH_INTERVAL,
-    Badge,
     FailureGuidance,
-    Refusal,
     RerunOffer,
     context_json,
     dismiss_offered,
@@ -163,12 +164,7 @@ async def ticket_list(
     }
     for answer in (summary_answer, list_answer):
         if not answer.ok or not isinstance(answer.body, dict):
-            return await render_page(
-                request,
-                "ticket_list.html",
-                {**context, "read_error": answer.error_message()},
-                status_code=answer.status_code if not answer.ok else 502,
-            )
+            return await render_read_error(request, "ticket_list.html", context, answer)
     summary = WorkTicketSummaryResponse.model_validate(summary_answer.body)
     listing = WorkTicketListResponse.model_validate(list_answer.body)
     counts = summary.counts_by_state
@@ -313,9 +309,7 @@ async def _ticket_page(request: Request, n: int) -> TicketPage | Response:
         raise RuntimeError("the ticket pages need a signed-in session (pages.access)")
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
     if not ticket_answer.ok or not isinstance(ticket_answer.body, dict):
-        return await render_error_page(
-            request, ticket_answer.status_code if not ticket_answer.ok else 502
-        )
+        return await render_error_page(request, failed_read_status(ticket_answer))
     body = ticket_answer.body
     ticket = WorkTicket.model_validate(body)
     named = await with_reference_names(
@@ -468,9 +462,7 @@ async def _refused(request: Request, n: int, refusal: Refusal, status_code: int)
 async def rerun_confirmation(request: Request, n: int) -> Response:
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
     if not ticket_answer.ok or not isinstance(ticket_answer.body, dict):
-        return await render_error_page(
-            request, ticket_answer.status_code if not ticket_answer.ok else 502
-        )
+        return await render_error_page(request, failed_read_status(ticket_answer))
     ticket = WorkTicket.model_validate(ticket_answer.body)
     offer = await _rerun_offer(request, ticket)
     return await render_page(

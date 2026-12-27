@@ -24,17 +24,18 @@ from starlette.responses import HTMLResponse
 
 from ..work_ticket_summary import SummaryGroup, summary_group
 from .api_client import call_api
+from .badge import Badge
+from .formatting import template_helpers
 from .i18n import page_text
 from .names import FIELD_RETURN_TO
-from .rendering import render_page
+from .rendering import render_page, render_read_error
 from .session import cached_viewer
-from .ticket_data import TicketRow, template_helpers, ticket_row_groups
+from .ticket_data import TicketRow, ticket_row_groups
 from .ticket_view import (
     LIST_LIMIT,
     NEEDS_ATTENTION_COMMANDS,
     RUNNING_NOW_COMMAND,
     SUMMARY_COMMAND,
-    Badge,
     dismiss_offered,
     state_badge,
 )
@@ -143,11 +144,8 @@ async def render_home(request: Request) -> HTMLResponse:
         "live_message": _dismissed_notice(request),
     }
     if not answer.ok or not isinstance(answer.body, dict):
-        return await render_page(
-            request,
-            "home.html",
-            {**context, "summary_error": answer.error_message()},
-            status_code=answer.status_code if not answer.ok else 502,
+        return await render_read_error(
+            request, "home.html", context, answer, error_key="summary_error"
         )
     summary = WorkTicketSummaryResponse.model_validate(answer.body)
     attention_rows, running_rows = await ticket_row_groups(

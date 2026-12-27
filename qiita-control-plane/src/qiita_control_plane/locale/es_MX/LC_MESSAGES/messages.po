@@ -16,11 +16,53 @@ msgstr ""
 "Generated-By: Babel 2.19.0\n"
 
 #, python-format
+msgid "%(num)s message"
+msgid_plural "%(num)s messages"
+msgstr[0] "%(num)s mensaje"
+msgstr[1] "%(num)s de mensajes"
+msgstr[2] "%(num)s mensajes"
+
+#, python-format
+msgid "%(num)s person"
+msgid_plural "%(num)s people"
+msgstr[0] "%(num)s persona"
+msgstr[1] "%(num)s de personas"
+msgstr[2] "%(num)s personas"
+
+#, python-format
+msgid "%(num)s reference"
+msgid_plural "%(num)s references"
+msgstr[0] "%(num)s referencia"
+msgstr[1] "%(num)s de referencias"
+msgstr[2] "%(num)s referencias"
+
+#, python-format
+msgid "%(num)s study"
+msgid_plural "%(num)s studies"
+msgstr[0] "%(num)s estudio"
+msgstr[1] "%(num)s de estudios"
+msgstr[2] "%(num)s estudios"
+
+#, python-format
+msgid "%(num)s study on this page"
+msgid_plural "%(num)s studies on this page"
+msgstr[0] "%(num)s estudio en esta página"
+msgstr[1] "%(num)s de estudios en esta página"
+msgstr[2] "%(num)s estudios en esta página"
+
+#, python-format
 msgid "%(num)s ticket"
 msgid_plural "%(num)s tickets"
 msgstr[0] "%(num)s ticket"
 msgstr[1] "%(num)s de tickets"
 msgstr[2] "%(num)s tickets"
+
+#, python-format
+msgid "%(num)s workflow"
+msgid_plural "%(num)s workflows"
+msgstr[0] "%(num)s flujo de trabajo"
+msgstr[1] "%(num)s de flujos de trabajo"
+msgstr[2] "%(num)s flujos de trabajo"
 
 #, python-format
 msgid "%(qiita)s command-line tool"
@@ -46,6 +88,23 @@ msgstr[0] "Una sesión en el navegador termina tras %(num)s minuto sin actividad
 msgstr[1] "Una sesión en el navegador termina tras %(num)s de minutos sin actividad."
 msgstr[2] "Una sesión en el navegador termina tras %(num)s minutos sin actividad."
 
+#, python-format
+msgid ""
+"A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be "
+"extended (an essential exception under the guidelines)."
+msgid_plural ""
+"A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be"
+" extended (an essential exception under the guidelines)."
+msgstr[0] ""
+"Una sesión dura como máximo %(num)s hora. Este límite protege tu cuenta y no se puede"
+" ampliar (una excepción esencial según las pautas)."
+msgstr[1] ""
+"Una sesión dura como máximo %(num)s de horas. Este límite protege tu cuenta y no se "
+"puede ampliar (una excepción esencial según las pautas)."
+msgstr[2] ""
+"Una sesión dura como máximo %(num)s horas. Este límite protege tu cuenta y no se "
+"puede ampliar (una excepción esencial según las pautas)."
+
 msgid ""
 "A step ran out of memory or time at the most this workflow allows. Rerunning as is "
 "will repeat this failure. An operator can raise the limit, or the work can be "
@@ -68,14 +127,80 @@ msgstr "Referencia de la API"
 msgid "About"
 msgstr "Acerca de"
 
+#, python-format
+msgid ""
+"About %(num)s minute before that, the page asks whether you are still there and "
+"offers to keep you signed in."
+msgid_plural ""
+"About %(num)s minutes before that, the page asks whether you are still there and "
+"offers to keep you signed in."
+msgstr[0] ""
+"Unos %(num)s minuto antes, la página pregunta si sigues ahí y ofrece mantener tu "
+"sesión iniciada."
+msgstr[1] ""
+"Unos %(num)s de minutos antes, la página pregunta si sigues ahí y ofrece mantener tu "
+"sesión iniciada."
+msgstr[2] ""
+"Unos %(num)s minutos antes, la página pregunta si sigues ahí y ofrece mantener tu "
+"sesión iniciada."
+
+msgid "About this site"
+msgstr "Acerca de este sitio"
+
+msgid "About this study"
+msgstr "Sobre este estudio"
+
+msgid "Abstract"
+msgstr "Resumen"
+
 msgid "Accept"
 msgstr "Aceptar"
 
 msgid "Accept the terms of use"
 msgstr "Aceptar las condiciones de uso"
 
+msgid "Access"
+msgstr "Acceso"
+
 msgid "Access and benefit-sharing statement"
 msgstr "Declaración de acceso y participación en los beneficios"
+
+msgid "Access was changed."
+msgstr "Se cambió el acceso."
+
+msgid "Access was given."
+msgstr "Se dio el acceso."
+
+msgid "Access was removed."
+msgstr "Se quitó el acceso."
+
+msgid "Accessibility"
+msgstr "Accesibilidad"
+
+msgid "Accession"
+msgstr "Accesión"
+
+msgid "Active"
+msgstr "Activa"
+
+msgid "Added"
+msgstr "Agregada"
+
+msgid "Address"
+msgstr "Dirección"
+
+msgid "Admin"
+msgstr "Administrador"
+
+msgid "Affiliation"
+msgstr "Afiliación"
+
+#, python-format
+msgid "After %(num)s minute without activity you are signed out."
+msgid_plural "After %(num)s minutes without activity you are signed out."
+msgstr[0] "Tras %(num)s minuto sin actividad se cierra tu sesión."
+msgstr[1] "Tras %(num)s de minutos sin actividad se cierra tu sesión."
+msgstr[2] "Tras %(num)s minutos sin actividad se cierra tu sesión."
 
 #, python-format
 msgid ""
@@ -94,8 +219,17 @@ msgstr[2] ""
 "Tras %(num)s minutos sin actividad se cierra tu sesión. Para seguir trabajando, elige"
 " Seguir con la sesión iniciada."
 
+msgid "Alias"
+msgstr "Alias"
+
 msgid "All"
 msgstr "Todos"
+
+msgid "All studies"
+msgstr "Todos los estudios"
+
+msgid "An account without an email"
+msgstr "Una cuenta sin correo"
 
 msgid ""
 "An operator canceled this ticket. Rerunning it undoes that cancel and starts the "
@@ -103,6 +237,12 @@ msgid ""
 msgstr ""
 "Un operador canceló este ticket. Volver a ejecutarlo deshace esa cancelación e inicia"
 " el ticket de nuevo."
+
+msgid "Another access change on this study ran at the same time. Try again."
+msgstr "Otro cambio de acceso a este estudio se hizo al mismo tiempo. Inténtalo de nuevo."
+
+msgid "Any access"
+msgstr "Cualquier acceso"
 
 #, python-format
 msgid ""
@@ -133,6 +273,9 @@ msgstr ""
 "Antes de usar qiita-miint, lee y acepta sus condiciones de uso, y confirma la "
 "declaración de acceso y participación en los beneficios que incluyen."
 
+msgid "BioProject accession"
+msgstr "Accesión BioProject"
+
 msgid "Browser sessions"
 msgstr "Sesiones en el navegador"
 
@@ -141,6 +284,12 @@ msgstr "Cancelar"
 
 msgid "Canceled"
 msgstr "Cancelado"
+
+msgid "Change"
+msgstr "Cambiar"
+
+msgid "Choose whether traditional knowledge was used."
+msgstr "Elige si se usaron conocimientos tradicionales."
 
 msgid "Classic"
 msgstr "Clásico"
@@ -193,8 +342,14 @@ msgstr "Plano de datos"
 msgid "Default"
 msgstr "Predeterminada"
 
+msgid "Default access"
+msgstr "Acceso predeterminado"
+
 msgid "Density"
 msgstr "Densidad"
+
+msgid "Description"
+msgstr "Descripción"
 
 msgid "Dismiss"
 msgstr "Descartar"
@@ -209,8 +364,30 @@ msgstr ""
 msgid "Documentation"
 msgstr "Documentación"
 
+msgid "ENA accession"
+msgstr "Accesión ENA"
+
+msgid "Email"
+msgstr "Correo electrónico"
+
+msgid "Email me when my work tickets finish"
+msgstr "Enviarme un correo cuando terminen mis tickets de trabajo"
+
+msgid "Email on their Qiita account"
+msgstr "Correo de su cuenta de Qiita"
+
 msgid "Empty."
 msgstr "Vacío."
+
+msgid "Every message is translated."
+msgstr "Todos los mensajes están traducidos."
+
+msgid ""
+"Every page you see once signed in depends on that sign-in, so the claim leaves them "
+"out until these are fixed."
+msgstr ""
+"Todas las páginas que ves con la sesión iniciada dependen de ese inicio de sesión, "
+"así que la declaración las deja fuera hasta que esto se corrija."
 
 msgid "Failed"
 msgstr "Fallido"
@@ -220,6 +397,18 @@ msgstr "Tipo de fallo"
 
 msgid "Filter by state"
 msgstr "Filtrar por estado"
+
+msgid ""
+"Finds whole English words, so soil also finds soils, in each study's title, alias and"
+" accessions, and in its abstract, description, funding and notes where you can read "
+"them."
+msgstr ""
+"Encuentra palabras completas en inglés, así que soil también encuentra soils, en el "
+"título, el alias y las accesiones de cada estudio, y en su resumen, descripción, "
+"financiamiento y notas cuando puedes leerlos."
+
+msgid "First page"
+msgstr "Primera página"
 
 msgid "Follow-on ticket"
 msgstr "Ticket de seguimiento"
@@ -235,11 +424,37 @@ msgstr ""
 "Por tu seguridad, un inicio de sesión debe terminar en %(seconds)s segundos desde que"
 " empieza. Vuelve a iniciar sesión para continuar."
 
+msgid ""
+"Four groups of four digits joined by hyphens, such as 0000-0002-1825-0097. Leave it "
+"empty to remove it."
+msgstr ""
+"Cuatro grupos de cuatro dígitos unidos por guiones, como 0000-0002-1825-0097. Déjalo "
+"vacío para quitarlo."
+
+msgid "Funding"
+msgstr "Financiamiento"
+
 msgid "Get started (CLI)"
 msgstr "Primeros pasos (CLI)"
 
+msgid "Give access"
+msgstr "Dar acceso"
+
+msgid "Given"
+msgstr "Otorgado"
+
 msgid "Go to the home page"
 msgstr "Ir a la página de inicio"
+
+msgid ""
+"HTML, CSS and JavaScript. A browser with JavaScript turned off is outside the claim, "
+"though the pages listed above still work without it."
+msgstr ""
+"HTML, CSS y JavaScript. Un navegador con JavaScript desactivado queda fuera de la "
+"declaración, aunque las páginas de la lista funcionan sin él."
+
+msgid "Hashing"
+msgstr "Calculando hashes"
 
 msgid "Held for a rerun after a transient error."
 msgstr "En espera de una nueva ejecución tras un error transitorio."
@@ -250,8 +465,14 @@ msgstr "Alto contraste"
 msgid "Home"
 msgstr "Inicio"
 
+msgid "Host reference"
+msgstr "Referencia de hospedador"
+
 msgid "How it works"
 msgstr "Cómo funciona"
+
+msgid "How this interface was designed"
+msgstr "Cómo se diseñó esta interfaz"
 
 msgid "I have read the terms of use and confirm the access and benefit-sharing statement."
 msgstr ""
@@ -259,10 +480,31 @@ msgstr ""
 " beneficios."
 
 #, python-format
+msgid "If something on these pages is hard to use, write to %(contact)s."
+msgstr "Si algo en estas páginas es difícil de usar, escribe a %(contact)s."
+
+#, python-format
 msgid "If you cannot fix the cause yourself, write to %(contact)s and give the ticket number."
 msgstr ""
 "Si no puedes corregir la causa tú mismo, escribe a %(contact)s e indica el número del"
 " ticket."
+
+msgid "In the source text"
+msgstr "En el texto original"
+
+msgid "In the translation"
+msgstr "En la traducción"
+
+msgid "Indexing"
+msgstr "Indexando"
+
+#, python-format
+msgid ""
+"Interface text with no translation shows in %(language)s, marked as such for screen "
+"readers."
+msgstr ""
+"El texto de la interfaz sin traducción se muestra en %(language)s, marcado así para "
+"los lectores de pantalla."
 
 #, python-format
 msgid "It lasts at most %(num)s hour."
@@ -270,6 +512,9 @@ msgid_plural "It lasts at most %(num)s hours."
 msgstr[0] "Dura como máximo %(num)s hora."
 msgstr[1] "Dura como máximo %(num)s de horas."
 msgstr[2] "Dura como máximo %(num)s horas."
+
+msgid "Kind"
+msgstr "Tipo"
 
 msgid "Language"
 msgstr "Idioma"
@@ -279,6 +524,9 @@ msgstr "Último cambio"
 
 msgid "Light"
 msgstr "Claro"
+
+msgid "Loading"
+msgstr "Cargando"
 
 #, python-format
 msgid "Log of step %(n)s"
@@ -293,8 +541,26 @@ msgstr "Usar el idioma del navegador"
 msgid "Match my device"
 msgstr "Igual que mi dispositivo"
 
+msgid "Member"
+msgstr "Miembro"
+
+msgid "Member or higher"
+msgstr "Miembro o superior"
+
+msgid "Message"
+msgstr "Mensaje"
+
 msgid "Message from the server (not translated):"
 msgstr "Mensaje del servidor (sin traducir):"
+
+msgid "Minting"
+msgstr "Asignando identificadores"
+
+msgid "Missing translations"
+msgstr "Traducciones faltantes"
+
+msgid "Name"
+msgstr "Nombre"
 
 msgid "Need help?"
 msgstr "¿Necesitas ayuda?"
@@ -302,17 +568,58 @@ msgstr "¿Necesitas ayuda?"
 msgid "Needs your attention"
 msgstr "Requiere tu atención"
 
+#, python-format
+msgid "New access for %(email)s"
+msgstr "Nuevo acceso para %(email)s"
+
+msgid "Next page"
+msgstr "Página siguiente"
+
+msgid "No"
+msgstr "No"
+
+msgid ""
+"No active Qiita account uses that email, or the email is not valid. The person must "
+"sign in to Qiita once before they can be given access."
+msgstr ""
+"Ninguna cuenta activa de Qiita usa ese correo, o el correo no es válido. La persona "
+"debe iniciar sesión en Qiita una vez antes de que se le pueda dar acceso."
+
 msgid "No data"
 msgstr "Sin datos"
+
+msgid "No placeholder differs."
+msgstr "Ningún marcador de posición es distinto."
 
 msgid "No step has started yet."
 msgstr "Todavía no ha empezado ningún paso."
 
+msgid "No study matches."
+msgstr "Ningún estudio coincide."
+
 msgid "No tickets match this filter."
 msgstr "Ningún ticket coincide con este filtro."
 
+msgid "No tickets on this study."
+msgstr "No hay tickets de este estudio."
+
+msgid "Not answered yet"
+msgstr "Aún sin respuesta"
+
+msgid "Not covered yet: pages you see when signed in"
+msgstr "Aún no incluidas: las páginas que ves con la sesión iniciada"
+
 msgid "Not done"
 msgstr "No se hizo"
+
+msgid "Not translated"
+msgstr "Sin traducir"
+
+msgid "Notes"
+msgstr "Notas"
+
+msgid "Nothing in your profile changed, so nothing was saved."
+msgstr "No cambió nada en tu perfil, así que no se guardó nada."
 
 msgid "Nothing is running."
 msgstr "No hay nada en ejecución."
@@ -329,6 +636,15 @@ msgstr ""
 
 msgid "Notice for data users"
 msgstr "Aviso para quienes usan los datos"
+
+msgid "ORCID iD"
+msgstr "ORCID iD"
+
+#, python-format
+msgid "On %(date)s we claim that the pages listed below conform to the %(wcag)s at level AA."
+msgstr ""
+"El %(date)s declaramos que las páginas de la lista siguiente cumplen las %(wcag)s en "
+"el nivel AA."
 
 msgid "Only failed, canceled and pending tickets can be rerun."
 msgstr "Solo se pueden volver a ejecutar los tickets fallidos, cancelados y pendientes."
@@ -347,14 +663,23 @@ msgstr ""
 msgid "Only the person who submitted this ticket can dismiss it."
 msgstr "Solo la persona que envió este ticket puede descartarlo."
 
+msgid "Only the study's owner can answer this question."
+msgstr "Solo la persona propietaria del estudio puede responder esta pregunta."
+
 msgid "Open the ticket page"
 msgstr "Abre la página del ticket"
 
 msgid "Orchestrator"
 msgstr "Orquestador"
 
+msgid "Owner"
+msgstr "Propietario"
+
 msgid "Page not found"
 msgstr "Página no encontrada"
+
+msgid "Pages covered"
+msgstr "Páginas incluidas"
 
 msgid "Part of the address or of the form is not in the form this page expects."
 msgstr "Una parte de la dirección o del formulario no tiene la forma que esta página espera."
@@ -368,8 +693,38 @@ msgstr "Pendiente"
 msgid "Permanent"
 msgstr "Permanente"
 
+msgid "Person"
+msgstr "Persona"
+
+msgid "Phone"
+msgstr "Teléfono"
+
+msgid "Placeholders that differ"
+msgstr "Marcadores de posición distintos"
+
+msgid "Principal investigator"
+msgstr "Investigador principal"
+
+msgid "Problem"
+msgstr "Problema"
+
 msgid "Processing"
 msgstr "Procesando"
+
+msgid "Profile"
+msgstr "Perfil"
+
+msgid "Profile saved."
+msgstr "Perfil guardado."
+
+msgid "Public"
+msgstr "Público"
+
+msgid "Public and other studies"
+msgstr "Estudios públicos y otros"
+
+msgid "Public studies"
+msgstr "Estudios públicos"
 
 msgid "Queued"
 msgstr "En cola"
@@ -378,8 +733,17 @@ msgstr "En cola"
 msgid "Read at %(time)s."
 msgstr "Leído el %(time)s."
 
+msgid "Reference databases"
+msgstr "Bases de datos de referencia"
+
 msgid "References"
 msgstr "Referencias"
+
+msgid "Remove access"
+msgstr "Quitar el acceso"
+
+msgid "Report a problem"
+msgstr "Informar de un problema"
 
 msgid "Rerun"
 msgstr "Volver a ejecutar"
@@ -425,14 +789,29 @@ msgstr "En ejecución"
 msgid "Running now"
 msgstr "En ejecución"
 
+msgid "Runs on"
+msgstr "Se ejecuta sobre"
+
 msgid "Save"
 msgstr "Guardar"
+
+msgid "Save profile"
+msgstr "Guardar el perfil"
+
+msgid "Save the answer"
+msgstr "Guardar la respuesta"
 
 msgid "Saved in this browser. Colors and density are separate choices."
 msgstr "Se guarda en este navegador. Los colores y la densidad son opciones separadas."
 
 msgid "Saved in your profile. Colors and density are separate choices."
 msgstr "Se guarda en tu perfil. Los colores y la densidad son opciones independientes."
+
+msgid "Search"
+msgstr "Buscar"
+
+msgid "Search studies"
+msgstr "Buscar estudios"
 
 msgid "Service status"
 msgstr "Estado del servicio"
@@ -443,6 +822,9 @@ msgstr "Configuración"
 msgid "Settings saved."
 msgstr "Configuración guardada."
 
+msgid "Settings, for a visitor who is not signed in"
+msgstr "Configuración, para quien visita sin iniciar sesión"
+
 msgid "Show the matching qiita command on each page"
 msgstr "Mostrar en cada página el comando qiita equivalente"
 
@@ -452,11 +834,34 @@ msgstr "Iniciar sesión"
 msgid "Sign in again"
 msgstr "Volver a iniciar sesión"
 
+msgid "Sign in to see this page"
+msgstr "Inicia sesión para ver esta página"
+
 msgid "Sign out"
 msgstr "Cerrar sesión"
 
 msgid "Sign out of all browsers"
 msgstr "Cerrar sesión en todos los navegadores"
+
+msgid ""
+"Signing in goes through a page that our sign-in provider, AuthRocket, hosts. That "
+"page does not meet the guidelines yet:"
+msgstr ""
+"Para iniciar sesión se pasa por una página que aloja nuestro proveedor de inicio de "
+"sesión, AuthRocket. Esa página aún no cumple las pautas:"
+
+#, python-format
+msgid "Signing in must finish within %(num)s second of starting it, for the same reason."
+msgid_plural "Signing in must finish within %(num)s seconds of starting it, for the same reason."
+msgstr[0] ""
+"El inicio de sesión debe terminar en %(num)s segundo desde que empieza, por la misma "
+"razón."
+msgstr[1] ""
+"El inicio de sesión debe terminar en %(num)s de segundos desde que empieza, por la "
+"misma razón."
+msgstr[2] ""
+"El inicio de sesión debe terminar en %(num)s segundos desde que empieza, por la misma"
+" razón."
 
 msgid "Skip to main content"
 msgstr "Saltar al contenido principal"
@@ -476,6 +881,9 @@ msgstr "Estado"
 msgid "State:"
 msgstr "Estado:"
 
+msgid "Status"
+msgstr "Estado"
+
 msgid "Stay signed in"
 msgstr "Seguir con la sesión iniciada"
 
@@ -489,6 +897,12 @@ msgstr "Pasos"
 msgid "Studies"
 msgstr "Estudios"
 
+msgid "Studies: the list of public studies and each public study's page"
+msgstr "Estudios: la lista de estudios públicos y la página de cada estudio público"
+
+msgid "Study"
+msgstr "Estudio"
+
 msgid "Submitted"
 msgstr "Enviado"
 
@@ -501,8 +915,27 @@ msgstr "Enviándose"
 msgid "Target"
 msgstr "Objetivo"
 
+msgid "Technologies relied upon"
+msgstr "Tecnologías de las que depende"
+
 msgid "Terms of use"
 msgstr "Condiciones de uso"
+
+msgid ""
+"That person already has access to this study. Change their access in the list "
+"instead, or try again if another change was being made at the same time."
+msgstr ""
+"Esa persona ya tiene acceso a este estudio. Cambia su acceso en la lista, o inténtalo"
+" de nuevo si se estaba haciendo otro cambio al mismo tiempo."
+
+msgid "That person has no access to this study, or the study is gone."
+msgstr "Esa persona no tiene acceso a este estudio, o el estudio ya no existe."
+
+msgid "The access list could not be read."
+msgstr "No se pudo leer la lista de acceso."
+
+msgid "The design references cannot be shown right now."
+msgstr "Por ahora no se pueden mostrar las referencias de diseño."
 
 msgid ""
 "The failure reason and the logs of every failed attempt will no longer be shown, "
@@ -524,6 +957,12 @@ msgstr ""
 "El formulario envió más de lo que esta página acepta. Vuelve a abrir la página y "
 "envíalo de nuevo."
 
+msgid "The form's values are not ones the server accepts."
+msgstr "El servidor no acepta los valores del formulario."
+
+msgid "The home page, for a visitor who is not signed in"
+msgstr "La página de inicio, para quien no ha iniciado sesión"
+
 msgid "The latest update failed. Trying again."
 msgstr "La última actualización falló. Se intentará de nuevo."
 
@@ -533,19 +972,40 @@ msgstr "No se pudo leer el registro."
 msgid "The logs of the canceled attempt will no longer be shown."
 msgstr "Los registros del intento cancelado ya no se mostrarán."
 
+msgid "The notice for data users cannot be shown right now."
+msgstr "Por ahora no se puede mostrar el aviso para usuarios de los datos."
+
 msgid "The page exists, but it does not accept this kind of request."
 msgstr "La página existe, pero no acepta este tipo de solicitud."
 
+msgid "The person must have signed in to Qiita once."
+msgstr "La persona debe haber iniciado sesión en Qiita una vez."
+
+msgid "The references could not be read."
+msgstr "No se pudieron leer las referencias."
+
 msgid "The rerun was started."
 msgstr "Se inició la nueva ejecución."
+
+#, python-format
+msgid "The server answered with status %(status)s and did not change the access."
+msgstr "El servidor respondió con el estado %(status)s y no cambió el acceso."
 
 #, python-format
 msgid "The server answered with status %(status)s and did not dismiss this ticket."
 msgstr "El servidor respondió con el estado %(status)s y no descartó este ticket."
 
 #, python-format
+msgid "The server answered with status %(status)s and did not record the answer."
+msgstr "El servidor respondió con el estado %(status)s y no registró la respuesta."
+
+#, python-format
 msgid "The server answered with status %(status)s and did not rerun this ticket."
 msgstr "El servidor respondió con el estado %(status)s y no volvió a ejecutar este ticket."
+
+#, python-format
+msgid "The server answered with status %(status)s and did not save your profile."
+msgstr "El servidor respondió con el estado %(status)s y no guardó tu perfil."
 
 #, python-format
 msgid "The server answered with status %(status)s and no explanation."
@@ -563,6 +1023,13 @@ msgstr ""
 "El servidor no pudo mostrar esta página. Inténtalo más tarde. Si sigue pasando, "
 "escribe a %(contact)s."
 
+msgid ""
+"The server did not accept one of the values. An ORCID iD is four groups of four "
+"digits joined by hyphens, such as 0000-0002-1825-0097."
+msgstr ""
+"El servidor no aceptó uno de los valores. Un ORCID iD son cuatro grupos de cuatro "
+"dígitos unidos por guiones, como 0000-0002-1825-0097."
+
 msgid "The server refused to rerun this ticket."
 msgstr "El servidor se negó a volver a ejecutar este ticket."
 
@@ -574,6 +1041,9 @@ msgstr "El inicio de sesión tardó demasiado"
 
 msgid "The steps could not be read."
 msgstr "No se pudieron leer los pasos."
+
+msgid "The studies could not be read."
+msgstr "No se pudieron leer los estudios."
 
 msgid "The terms of use are unavailable"
 msgstr "Las condiciones de uso no están disponibles"
@@ -587,6 +1057,26 @@ msgid ""
 msgstr ""
 "La solicitud guardada del ticket ya no pasa las comprobaciones que debe pasar un "
 "envío nuevo, así que no se puede volver a ejecutar tal cual."
+
+msgid "The tickets could not be read."
+msgstr "No se pudieron leer los tickets."
+
+msgid "The workflows could not be read."
+msgstr "No se pudieron leer los flujos de trabajo."
+
+#, python-format
+msgid ""
+"The workflows your account can start, and what each one runs on. Start them with the "
+"%(qiita)s command-line tool."
+msgstr ""
+"Los flujos de trabajo que tu cuenta puede iniciar y sobre qué se ejecuta cada uno. "
+"Inícialos con la herramienta de línea de comandos de %(qiita)s."
+
+msgid "There are no more public studies."
+msgstr "No hay más estudios públicos."
+
+msgid "There are no reference databases yet."
+msgstr "Aún no hay bases de datos de referencia."
 
 msgid ""
 "There is no page at this address. Check the address, or start again from the home "
@@ -620,11 +1110,22 @@ msgstr "No se puede leer este formulario"
 msgid "This is not a failure."
 msgstr "No es un fallo."
 
+#, python-format
+msgid ""
+"This list shows the first %(count)s references, the most the server returns at once. "
+"There may be more."
+msgstr ""
+"Esta lista muestra las primeras %(count)s referencias, el máximo que el servidor "
+"devuelve de una vez. Puede haber más."
+
 msgid "This page cannot be shown"
 msgstr "No se puede mostrar esta página"
 
 msgid "This page cannot be used this way"
 msgstr "Esta página no se puede usar de esta forma"
+
+msgid "This page is shown only to someone who is signed in."
+msgstr "Esta página solo se muestra a quien ha iniciado sesión."
 
 msgid ""
 "This sign-in did not start from this browser, or its details were changed on the way."
@@ -632,6 +1133,9 @@ msgid ""
 msgstr ""
 "Este inicio de sesión no empezó en este navegador, o sus datos se modificaron en el "
 "camino. Vuelve a iniciar sesión desde el principio."
+
+msgid "This study does not exist, or you cannot see it."
+msgstr "Este estudio no existe, o no puedes verlo."
 
 #, python-format
 msgid "This ticket can no longer be read, so the updates stopped. %(link)s to try again."
@@ -695,9 +1199,36 @@ msgstr "Ticket %(n)s: %(state)s."
 msgid "Ticket %(n)s: %(state)s. Step %(step)s: %(step_state)s."
 msgstr "Ticket %(n)s: %(state)s. Paso %(step)s: %(step_state)s."
 
+msgid "Tickets on this study"
+msgstr "Tickets de este estudio"
+
+msgid "Time limits once signed in"
+msgstr "Límites de tiempo con la sesión iniciada"
+
+msgid "Title"
+msgstr "Título"
+
+msgid "Traditional knowledge"
+msgstr "Conocimientos tradicionales"
+
+msgid "Traditional knowledge was not used"
+msgstr "No se usaron conocimientos tradicionales"
+
+msgid "Traditional knowledge was used"
+msgstr "Se usaron conocimientos tradicionales"
+
+msgid "Version"
+msgstr "Versión"
+
 #, python-format
 msgid "Version %(version)s"
 msgstr "Versión %(version)s"
+
+msgid "Viewer"
+msgstr "Lector"
+
+msgid "Viewer or higher"
+msgstr "Lector o superior"
 
 msgid "Waiting"
 msgstr "En espera"
@@ -706,11 +1237,22 @@ msgstr "En espera"
 msgid "Waiting since %(since)s. This is not a failure."
 msgstr "En espera desde el %(since)s. No es un fallo."
 
+msgid "Was traditional knowledge associated with this study's genetic resources used?"
+msgstr ""
+"¿Se usaron conocimientos tradicionales asociados a los recursos genéticos de este "
+"estudio?"
+
 msgid "What can I run"
 msgstr "Qué puedo ejecutar"
 
+msgid "What it does"
+msgstr "Qué hace"
+
 msgid "Where it failed"
 msgstr "Dónde falló"
+
+msgid "Who has access"
+msgstr "Quién tiene acceso"
 
 msgid "Why it failed"
 msgstr "Por qué falló"
@@ -720,6 +1262,9 @@ msgstr "Tickets de trabajo"
 
 msgid "Workflow"
 msgstr "Flujo de trabajo"
+
+msgid "Yes"
+msgstr "Sí"
 
 msgid "You are not allowed to rerun this ticket."
 msgstr "No tienes permiso para volver a ejecutar este ticket."
@@ -737,16 +1282,48 @@ msgstr ""
 " páginas. Para iniciar sesión desde la línea de comandos, instálala y ejecuta "
 "%(login)s."
 
+msgid "You cannot see this page"
+msgstr "No puedes ver esta página"
+
 msgid "You have no work tickets yet."
 msgstr "Todavía no tienes tickets de trabajo."
 
 msgid "You were signed out because you were inactive."
 msgstr "Se cerró tu sesión por inactividad."
 
+msgid "Your access"
+msgstr "Tu acceso"
+
+msgid "Your access on this study does not allow this change."
+msgstr "Tu acceso a este estudio no permite este cambio."
+
+msgid "Your access shows this study's summary only. Its owner can give you more access."
+msgstr ""
+"Tu acceso solo muestra el resumen de este estudio. Su propietario puede darte más "
+"acceso."
+
+msgid "Your account cannot start any workflow."
+msgstr "Tu cuenta no puede iniciar ningún flujo de trabajo."
+
+msgid "Your account does not have access to what this page shows."
+msgstr "Tu cuenta no tiene acceso a lo que muestra esta página."
+
 msgid "Your account sees your own studies, public studies, and studies others share with you."
 msgstr ""
 "Tu cuenta tiene acceso a tus propios estudios, a los estudios públicos y a los que "
 "otras personas comparten contigo."
+
+msgid "Your answer was recorded."
+msgstr "Se registró tu respuesta."
+
+msgid "Your own and shared studies"
+msgstr "Tus estudios propios y compartidos"
+
+msgid "Your profile changed while this form was open. Try again."
+msgstr "Tu perfil cambió mientras este formulario estaba abierto. Inténtalo de nuevo."
+
+msgid "Your profile could not be found."
+msgstr "No se encontró tu perfil."
 
 msgid ""
 "Your profile could not be read, so your settings cannot be shown or saved right now. "
@@ -773,6 +1350,14 @@ msgstr "Tu trabajo de un vistazo"
 msgid "Your work tickets"
 msgstr "Tus tickets de trabajo"
 
+msgid "a link in its language menu has no name a screen reader can announce;"
+msgstr ""
+"un enlace de su menú de idiomas no tiene un nombre que un lector de pantalla pueda "
+"anunciar;"
+
+msgid "a person"
+msgstr "una persona"
+
 msgid "accept the terms of use"
 msgstr "acepta las condiciones de uso"
 
@@ -781,6 +1366,12 @@ msgstr "comprobando…"
 
 msgid "degraded"
 msgstr "degradado"
+
+msgid "it does not say which language it is in;"
+msgstr "no indica en qué idioma está;"
+
+msgid "its logo has no text alternative."
+msgstr "su logotipo no tiene texto alternativo."
 
 msgid "not configured"
 msgstr "sin configurar"
@@ -794,6 +1385,18 @@ msgid ""
 msgstr ""
 "qiita-miint no puede mostrar sus condiciones de uso en este momento, así que no puede"
 " registrar que las aceptas."
+
+#, python-format
+msgid ""
+"qiita-miint manages microbiome studies and their processing. Everything these pages "
+"do can also be done with the %(qiita)s command-line tool."
+msgstr ""
+"qiita-miint gestiona estudios de microbioma y su procesamiento. Todo lo que hacen "
+"estas páginas también se puede hacer con la herramienta de línea de comandos de "
+"%(qiita)s."
+
+msgid "the email and password fields do not show when they have the keyboard focus;"
+msgstr "los campos de correo y contraseña no muestran cuándo tienen el foco del teclado;"
 
 #, python-format
 msgid "ticket %(n)s"

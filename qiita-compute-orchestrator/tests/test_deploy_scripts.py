@@ -1704,6 +1704,7 @@ _VERIFY_HATCHES = (
     "SKIP_CATALOG_CONNECTIONS",
     "SKIP_ENA_REACHABILITY",
     "SKIP_TERMS",
+    "SKIP_ABOUT",
 )
 
 
@@ -1823,6 +1824,51 @@ def test_verify_terms_row_names_a_missing_interpreter(tmp_path: Path) -> None:
     row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
     assert row.lstrip().startswith("\u2717"), row
     assert f"{python} cannot run to read the body (exit 127)" in row
+
+
+def _verify_about_row(status: str, body: str) -> str:
+    """verify.sh's `about` row for an answer of `status` with `body`, in the form
+    verify.sh hands over (curl's `-w '\\n%{http_code}'` output)."""
+    result = _run_common('qiita_verify_about_row "$1"', f"{body}\n{status}")
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_about_row_passes_a_page_with_the_references_rendered() -> None:
+    body = '<html>\n<div class="markdown" lang="en" data-bibliography="rendered">x</div>\n</html>'
+    row = _verify_about_row("200", body)
+    assert row.lstrip().startswith("\u2713"), row
+
+
+def test_verify_about_row_fails_a_page_without_the_references() -> None:
+    row = _verify_about_row("200", '<p data-bibliography="unavailable">gone</p>')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "/opt/qiita/docs/web-ui-bibliography.md" in row
+
+
+def test_verify_about_row_fails_a_status_other_than_200() -> None:
+    row = _verify_about_row("500", 'data-bibliography="rendered"')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "GET /about → 500" in row
+
+
+def test_the_deploy_copies_the_bibliography_to_opt_qiita_before_restarting() -> None:
+    """local-deploy.sh stages docs/web-ui-bibliography.md into INCOMING, and
+    activate.sh copies it to /opt/qiita/docs/ before any restart, so the control
+    plane that starts reads the file the deploy shipped."""
+    local = (_DEPLOY / "local-deploy.sh").read_text()
+    assert _first_command(
+        local,
+        r'rsync -a --chown=root:root --chmod=F0644 "\$QIITA_CLONE/docs/web-ui-bibliography\.md"'
+        r' "\$INCOMING/docs/web-ui-bibliography\.md"',
+    ) < _first_command(local, r'exec "\$QIITA_CLONE/deploy/activate\.sh"')
+    src = (_DEPLOY / "activate.sh").read_text()
+    copied = _first_command(
+        src,
+        r'rsync -a --chmod=F0644 "\$INCOMING/docs/web-ui-bibliography\.md"'
+        r" /opt/qiita/docs/web-ui-bibliography\.md",
+    )
+    assert copied < _first_command(src, r"restart_if_env_present qiita-control-plane")
 
 
 def _write_dropins(unitdir: Path, ports: str, value: str) -> subprocess.CompletedProcess[str]:

@@ -214,8 +214,10 @@ sudo SKIP_PULL=1 QIITA_HOSTNAME=qiita-miint.ucsd.edu \
 ```
 
 This builds the data-plane binary, rsyncs all four components +
-`workflows/` into `/opt/qiita/incoming/`, then exec's `activate.sh`,
-which: stages into `/opt/qiita/`, `uv sync`s the Python venvs
+`workflows/`, `deploy/`, `scripts/` and `docs/web-ui-bibliography.md` into
+`/opt/qiita/incoming/`, then exec's `activate.sh`, which: stages into `/opt/qiita/`
+(the bibliography into `/opt/qiita/docs/`, where the control plane reads it at
+startup for the About page), `uv sync`s the Python venvs
 (`--reinstall-package qiita-common` to defeat cross-package staleness),
 **asserts every shipped migration is applied and aborts if not**, runs
 `qiita-admin actions sync` (picks up new/changed workflow YAML),
@@ -345,7 +347,12 @@ env file it actually needs:
   503 means the control plane could not use its terms file at startup (its
   journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset (what
   that breaks: its entry under *Configuration* in [`auth.md`](../auth.md)). Fix
-  it and restart the service.
+  it and restart the service;
+- **about** — `GET http://localhost:8080/about` on the running control plane;
+  green when the page carries the design references the control plane rendered
+  from `/opt/qiita/docs/web-ui-bibliography.md` at startup. Red when that file
+  could not be read (the journal names the cause and the path): put the file
+  back (re-run the deploy) and restart the service.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
 `terms-file` row loads the checkout's copy of the terms file with the control
@@ -365,7 +372,7 @@ cannot search.
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_TERMS`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS`, `SKIP_ABOUT`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the

@@ -1,0 +1,1081 @@
+"""The study pages against stubbed in-process API answers: the list's scan and
+sections, the anonymous list's paging, the three views of a study, and the access
+and traditional-knowledge forms with their refusals."""
+
+import re
+
+import pytest
+from qiita_common.api_paths import (
+    URL_AUTH_WHOAMI,
+    URL_STUDY_ACCESS,
+    URL_STUDY_ACCESS_BY_PRINCIPAL,
+    URL_STUDY_BY_HANDLE,
+    URL_STUDY_PREFIX,
+    URL_STUDY_PUBLIC,
+    URL_STUDY_TRADITIONAL_KNOWLEDGE,
+    URL_TERMS,
+    URL_WORK_TICKET_LIST,
+)
+from qiita_common.auth_constants import Scope
+from qiita_common.models import STUDY_LIST_MAX_LIMIT, StudyAccessVia, StudyRecordView, Tier
+from qiita_common.page_paths import (
+    PAGE_STUDY,
+    PAGE_STUDY_ACCESS,
+    PAGE_STUDY_LIST,
+    PAGE_STUDY_TRADITIONAL_KNOWLEDGE,
+)
+
+from qiita_control_plane.auth import study_access_policy as policy
+from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.locations import terms_prompt_location
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD
+from qiita_control_plane.pages.study import (
+    FIELD_ACTION,
+    FIELD_ANSWER,
+    FIELD_EMAIL,
+    FIELD_TIER,
+    PUBLIC_LIST_PAGE_SIZE,
+)
+from qiita_control_plane.pages.study_view import (
+    TIER_WORDS,
+    StudyPageView,
+    StudySection,
+    study_page_view,
+    study_section,
+)
+from qiita_control_plane.pages.ticket_view import LIST_LIMIT
+from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
+
+from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, stub_session
+from .ticket_fixtures import ticket_body
+
+_FORM = {"content-type": "application/x-www-form-urlencoded"}
+# Internal ids the stubs carry, chosen so that a page that printed one would show a
+# number found nowhere else on it.
+_STUDY_IDX = 987_654
+_OWNER_IDX = 2  # stub_session's principal_idx
+_GRANTEE_IDX = 55_501
+_HANDLE = "QS41"
+_NOTICE = "Users of these data should share benefits <script>x</script>."
+
+
+def _ok(body: object) -> ApiAnswer:
+    return ApiAnswer(status_code=200, body=body)
+
+
+def _cli_profile() -> dict[str, object]:
+    return {
+        "ui_language": "",
+        "ui_color_scheme": "",
+        "ui_density": "",
+        "ui_show_cli_commands": True,
+    }
+
+
+def _signed_in(as_viewer, *, cli: bool = False) -> None:
+    as_viewer(stub_session(profile=_cli_profile() if cli else None))
+
+
+def _main(html: str) -> str:
+    return html.split('<main id="main"', 1)[1].split("</main>", 1)[0]
+
+
+def summary_row(handle: str, access_via: str, *, study_idx: int, tier: str = "admin") -> dict:
+    return {
+        "study_idx": study_idx,
+        "export_entity_id": handle,
+        "title": f"Title of {handle}",
+        "alias": None,
+        "bioproject_accession": None,
+        "ena_study_accession": "PRJEB1",
+        "default_tier": "member",
+        "caller_tier": tier,
+        "access_via": access_via,
+        "record_view": "full",
+        "updated_at": "2026-12-01T10:00:00+00:00",
+    }
+
+
+def public_row(handle: str, access_via: str = "public") -> dict:
+    return {
+        "export_entity_id": handle,
+        "title": f"Title of {handle}",
+        "alias": None,
+        "bioproject_accession": None,
+        "ena_study_accession": None,
+        "default_tier": "public",
+        "caller_tier": "public",
+        "access_via": access_via,
+        "record_view": "public",
+    }
+
+
+def public_record(handle: str = _HANDLE) -> dict:
+    return {
+        "view": "public",
+        "export_entity_id": handle,
+        "title": "Soil of the <b>coast</b>",
+        "alias": "coast",
+        "description": "A description.",
+        "abstract": "An abstract.",
+        "funding": None,
+        "bioproject_accession": None,
+        "ena_study_accession": "PRJEB9",
+        "default_tier": "public",
+    }
+
+
+def full_record(handle: str = _HANDLE, *, owner_idx: int = _OWNER_IDX, tk: str = "unanswered"):
+    return {
+        "view": "full",
+        "study_idx": _STUDY_IDX,
+        "export_entity_id": handle,
+        "owner_idx": owner_idx,
+        "principal_investigator_idx": None,
+        "title": "Soil of the coast",
+        "alias": None,
+        "description": None,
+        "abstract": "An abstract.",
+        "funding": None,
+        "ena_study_accession": None,
+        "bioproject_accession": None,
+        "notes": "lab notes",
+        "last_submission_at": None,
+        "submission_error": None,
+        "extra_metadata": None,
+        "default_tier": "member",
+        "traditional_knowledge": tk,
+        "traditional_knowledge_answered_by_idx": owner_idx if tk != "unanswered" else None,
+        "traditional_knowledge_answered_at": (
+            "2026-12-02T10:00:00+00:00" if tk != "unanswered" else None
+        ),
+        "created_by_idx": owner_idx,
+        "created_at": "2026-11-01T10:00:00+00:00",
+        "updated_at": "2026-12-01T10:00:00+00:00",
+    }
+
+
+def access_rows() -> list[dict]:
+    return [
+        {
+            "study_idx": _STUDY_IDX,
+            "principal_idx": _OWNER_IDX,
+            "email": "owner@example.org",
+            "access_tier": "admin",
+            "granted_by_idx": None,
+            "granted_at": "2026-11-01T10:00:00+00:00",
+        },
+        {
+            "study_idx": _STUDY_IDX,
+            "principal_idx": _GRANTEE_IDX,
+            "email": "grantee@example.org",
+            "access_tier": "viewer",
+            "granted_by_idx": _OWNER_IDX,
+            "granted_at": "2026-11-05T10:00:00+00:00",
+        },
+    ]
+
+
+def _terms() -> ApiAnswer:
+    return _ok(
+        {
+            "version": "v1",
+            "terms_url": "https://x/terms",
+            "terms": "terms",
+            "abs_statement": "abs",
+            "data_user_notice": _NOTICE,
+        }
+    )
+
+
+def whoami_body(
+    *,
+    scopes: tuple[str, ...] = (Scope.STUDY_READ.value, Scope.STUDY_WRITE.value),
+    role: str = "user",
+    principal_idx: int = _OWNER_IDX,
+) -> dict:
+    return {
+        "kind": "human",
+        "principal_idx": principal_idx,
+        "email": "reader@example.org",
+        "system_role": role,
+        "scopes": list(scopes),
+        "profile_complete": True,
+        "terms_acceptance": "accepted",
+    }
+
+
+def _stub_study(
+    api_stub, record: dict, *, access: ApiAnswer | None = None, whoami: dict | None = None
+) -> None:
+    api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = _ok(record)
+    api_stub.answers[("GET", URL_AUTH_WHOAMI)] = _ok(whoami or whoami_body())
+    api_stub.answers[("GET", URL_TERMS)] = _terms()
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok({"tickets": [], "truncated": False})
+    api_stub.answers[("GET", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = (
+        access if access is not None else _ok(access_rows())
+    )
+
+
+def _no_idx(html: str) -> None:
+    for idx in (_STUDY_IDX, _GRANTEE_IDX):
+        assert str(idx) not in html, idx
+
+
+# ---------- the list ----------
+
+
+def test_every_access_via_has_a_section():
+    assert {study_section(via) for via in StudyAccessVia} == set(StudySection)
+    assert study_section(StudyAccessVia.OWNER) is StudySection.OWN_AND_SHARED
+    assert study_section(StudyAccessVia.GRANT) is StudySection.OWN_AND_SHARED
+    assert study_section(StudyAccessVia.PUBLIC) is StudySection.PUBLIC
+    assert study_section(StudyAccessVia.ROLE) is StudySection.PUBLIC
+
+
+async def test_the_signed_in_list_follows_the_cursor_and_lists_each_study_once(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+
+    def pages(*, params, json, token):
+        if params.get("after_study_idx") is None:
+            rows = [summary_row("QS3", "owner", study_idx=30), public_row("QS2")]
+            return _ok({"studies": rows, "next_after_study_idx": 7})
+        assert params["after_study_idx"] == 7
+        rows = [summary_row("QS1", "grant", study_idx=10, tier="viewer")]
+        return _ok({"studies": rows, "next_after_study_idx": None})
+
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = pages
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+
+    assert response.status_code == 200, response.text
+    calls = api_stub.calls_to("GET", URL_STUDY_PREFIX)
+    assert [call["params"] for call in calls] == [
+        {"limit": STUDY_LIST_MAX_LIMIT},
+        {"limit": STUDY_LIST_MAX_LIMIT, "after_study_idx": 7},
+    ]
+    assert all(call["token"] == SESSION_TOKEN for call in calls)
+    main = _main(response.text)
+    own = main.split('id="h-own"')[1].split('id="h-public"')[0]
+    public = main.split('id="h-public"')[1]
+    for handle in ("QS3", "QS1"):
+        assert f'href="{PAGE_STUDY.format(handle=handle)}"' in own
+    assert f'href="{PAGE_STUDY.format(handle="QS2")}"' in public
+    for handle in ("QS1", "QS2", "QS3"):
+        assert main.count(f'href="{PAGE_STUDY.format(handle=handle)}"') == 1
+    # No cursor and no study_idx reaches the page: every link is a handle.
+    hrefs = re.findall(r'href="(/study[^"]*)"', main)
+    assert all(re.fullmatch(r"/study(/QS\d+)?", href) for href in hrefs), hrefs
+    assert "after" not in main and ">30<" not in main and ">10<" not in main
+    assert "Public studies" in public and "Public and other studies" not in public
+    assert '<div lang="en-US">Title of QS3' in own
+    assert_no_inline_style_or_script(response.text)
+
+
+async def test_a_study_the_scan_answers_twice_is_the_500_page(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+
+    def pages(*, params, json, token):
+        if params.get("after_study_idx") is None:
+            return _ok({"studies": [public_row("QS2")], "next_after_study_idx": 7})
+        return _ok({"studies": [public_row("QS2")], "next_after_study_idx": None})
+
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = pages
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    assert response.status_code == 500
+
+
+async def test_role_rows_head_the_second_section_public_and_other(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    rows = [public_row("QS2"), summary_row("QS5", "role", study_idx=50, tier="public")]
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = _ok(
+        {"studies": rows, "next_after_study_idx": None}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    public = _main(response.text).split('id="h-public"')[1]
+    assert "Public and other studies" in public
+    assert "QS5" in public and "QS2" in public
+
+
+@pytest.mark.parametrize(
+    ("query", "params", "command"),
+    [
+        ("", {"limit": STUDY_LIST_MAX_LIMIT}, "qiita study list --min-tier public --all"),
+        (
+            "?min_tier=viewer",
+            {"limit": STUDY_LIST_MAX_LIMIT, "min_tier": "viewer"},
+            "qiita study list --min-tier viewer --all",
+        ),
+        (
+            "?q=soil+water&min_tier=public",
+            {"limit": STUDY_LIST_MAX_LIMIT, "q": "soil water"},
+            "qiita study list --query &#39;soil water&#39; --min-tier public --all",
+        ),
+    ],
+)
+async def test_the_filter_and_search_set_the_scan_and_the_command(
+    main_app, as_viewer, api_stub, query, params, command
+):
+    _signed_in(as_viewer, cli=True)
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = _ok({"studies": [], "next_after_study_idx": None})
+    async with client_for(main_app) as client:
+        response = await client.get(f"{PAGE_STUDY_LIST}{query}")
+    assert response.status_code == 200, response.text
+    assert api_stub.calls_to("GET", URL_STUDY_PREFIX)[0]["params"] == params
+    assert command in response.text
+    # The filter keeps both sections.
+    assert 'id="h-own"' in response.text and 'id="h-public"' in response.text
+
+
+async def test_a_failed_scan_shows_the_servers_reason(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = ApiAnswer(
+        status_code=422, body={"detail": "bad query"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    assert response.status_code == 422
+    assert "The studies could not be read." in response.text and "bad query" in response.text
+
+
+@pytest.mark.parametrize("accepted", [None, False])
+async def test_the_anonymous_list_reads_one_public_page_without_a_token(
+    main_app, as_viewer, api_stub, accepted
+):
+    if accepted is not None:
+        as_viewer(stub_session(accepted=accepted))
+    api_stub.answers[("GET", URL_STUDY_PUBLIC)] = _ok(
+        {"studies": [public_row("QS9"), public_row("QS8")], "next_after": "QS8"}
+    )
+    async with client_for(main_app) as client:
+        first = await client.get(PAGE_STUDY_LIST)
+        second = await client.get(f"{PAGE_STUDY_LIST}?after=QS8")
+
+    assert first.status_code == 200, first.text
+    calls = api_stub.calls_to("GET", URL_STUDY_PUBLIC)
+    assert [call["params"] for call in calls] == [
+        {"limit": PUBLIC_LIST_PAGE_SIZE},
+        {"limit": PUBLIC_LIST_PAGE_SIZE, "after": "QS8"},
+    ]
+    assert all(call["token"] is None for call in calls)
+    assert not api_stub.calls_to("GET", URL_STUDY_PREFIX)
+    main = _main(first.text)
+    assert f'href="{PAGE_STUDY_LIST}?after=QS8"' in main
+    assert 'role="search"' not in main
+    assert 'href="/study">First page' in _main(second.text)
+    assert "data-requires-js" not in first.text
+
+
+async def test_an_anonymous_cursor_no_public_study_holds_answers_404(main_app, api_stub):
+    api_stub.answers[("GET", URL_STUDY_PUBLIC)] = ApiAnswer(
+        status_code=404, body={"detail": "study QS7 not found"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(f"{PAGE_STUDY_LIST}?after=QS7")
+    assert response.status_code == 404
+    assert "study QS7 not found" in response.text
+    assert 'href="/study">First page' in response.text
+
+
+# ---------- one study ----------
+
+
+@pytest.mark.parametrize(
+    ("record_view", "signed_in", "reads", "expected"),
+    [
+        (StudyRecordView.PUBLIC, False, False, StudyPageView.PUBLIC),
+        (StudyRecordView.PUBLIC, True, False, StudyPageView.PUBLIC),
+        (StudyRecordView.PUBLIC, True, True, StudyPageView.READER),
+        (StudyRecordView.SUMMARY, True, True, StudyPageView.READER),
+        (StudyRecordView.FULL, True, True, StudyPageView.FULL),
+    ],
+)
+def test_the_page_view_for_each_record_view(record_view, signed_in, reads, expected):
+    assert study_page_view(record_view, signed_in=signed_in, reads_studies=reads) is expected
+
+
+async def test_an_anonymous_visitor_gets_the_public_view_and_nothing_else(main_app, api_stub):
+    _stub_study(api_stub, public_record())
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+
+    assert response.status_code == 200, response.text
+    record_call = api_stub.calls_to("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))[0]
+    assert record_call["token"] is None
+    main = _main(response.text)
+    assert '<h1 lang="en-US">Soil of the &lt;b&gt;coast&lt;/b&gt;</h1>' in main
+    assert '<p class="user-text" lang="en-US">An abstract.</p>' in main
+    for absent in ('id="h-notice"', 'id="h-tickets"', 'id="h-access"', 'id="h-tk"'):
+        assert absent not in main
+    called = {(call["method"], call["url"]) for call in api_stub.calls}
+    assert called == {("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))}
+    assert "data-requires-js" not in response.text
+
+
+async def test_a_signed_in_reader_without_study_read_gets_the_public_view(
+    main_app, as_viewer, api_stub
+):
+    """The API answers a token without `study:read` a public study's public view;
+    the page shows the public view too, not the reader's."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, public_record(), whoami=whoami_body(scopes=("self:profile",)))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    assert 'id="h-notice"' not in main and 'id="h-tickets"' not in main
+    assert not api_stub.calls_to("GET", URL_WORK_TICKET_LIST)
+
+
+async def test_a_signed_in_reader_of_a_public_study_gets_the_notice_and_their_tickets(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer, cli=True)
+    _stub_study(api_stub, public_record(), whoami=whoami_body(scopes=(Scope.STUDY_READ.value,)))
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = _ok(
+        {"tickets": [ticket_body(81234)], "truncated": False}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    notice = main.split('id="h-notice"')[1].split("</section>")[0]
+    assert "Users of these data should share benefits &lt;script&gt;x&lt;/script&gt;." in notice
+    tickets_call = api_stub.calls_to("GET", URL_WORK_TICKET_LIST)[0]
+    assert tickets_call["params"] == {"study": _HANDLE, "limit": LIST_LIMIT}
+    assert 'href="/ticket/81234"' in main.split('id="h-tickets"')[1]
+    # A public record view has no study_idx, so no access list is read.
+    assert not any("/access" in str(call["url"]) for call in api_stub.calls)
+    assert f"qiita study get --study-export-id {_HANDLE}" in main
+    assert f"qiita ticket list --study {_HANDLE} --limit {LIST_LIMIT}" in main
+
+
+async def test_the_owner_gets_the_full_view_with_the_access_list_and_forms(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer, cli=True)
+    _stub_study(api_stub, full_record(tk="used"))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    access = main.split('id="h-access"')[1].split("</section>")[0]
+    assert "grantee@example.org" in access and "owner@example.org" in access
+    access_path = PAGE_STUDY_ACCESS.format(handle=_HANDLE)
+    # The grant form, and change and remove on the viewer's row; the owner's own
+    # admin row is one only wet_lab_admin+ may change (`policy`).
+    assert access.count(f'action="{access_path}"') == 3
+    assert f'name="{FIELD_EMAIL}" value="grantee@example.org"' in access
+    assert f'name="{FIELD_EMAIL}" value="owner@example.org"' not in access
+    tk = main.split('id="h-tk"')[1].split("</section>")[0]
+    assert "Traditional knowledge was used" in tk and "owner@example.org" in tk
+    assert f'action="{PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE)}"' in tk
+    assert 'id="h-notice"' in main
+    assert 'Owner</dt><dd translate="no">owner@example.org' in main
+    assert f"qiita study access list --study-export-id {_HANDLE}" in main
+    assert "--answer {used,not_used}" in main
+    _no_idx(response.text)
+    assert_no_inline_style_or_script(response.text)
+
+
+async def test_a_reader_whom_the_access_list_refuses_sees_no_access_forms(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(
+        api_stub,
+        full_record(owner_idx=77),
+        access=ApiAnswer(status_code=403, body={"detail": "listing study access requires"}),
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    main = _main(response.text)
+    assert 'id="h-access"' not in main
+    assert PAGE_STUDY_ACCESS.format(handle=_HANDLE) not in main
+    # Not the owner: the answer is shown, without the form.
+    assert 'id="h-tk"' in main
+    assert PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE) not in main
+
+
+async def test_the_notice_says_when_the_terms_cannot_be_read(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_TERMS)] = ApiAnswer(
+        status_code=503, body={"detail": "terms unavailable; write to help@x"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    notice = _main(response.text).split('id="h-notice"')[1].split("</section>")[0]
+    assert "The notice for data users cannot be shown right now." in notice
+    assert "terms unavailable; write to help@x" in notice
+
+
+@pytest.mark.parametrize(
+    ("status", "heading"), [(404, "Page not found"), (403, "You cannot see this page")]
+)
+async def test_a_study_the_api_does_not_show_is_its_error_page(
+    main_app, as_viewer, api_stub, status, heading
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = ApiAnswer(
+        status_code=status, body={"detail": f"study {_HANDLE}: refused"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == status
+    assert f"<h1>{heading}</h1>" in response.text
+    assert f"study {_HANDLE}: refused" in response.text
+
+
+# ---------- access changes ----------
+
+
+def _post(client, path: str, fields: dict[str, str]):
+    return client.post(path, data={CSRF_FORM_FIELD: SESSION_CSRF, **fields}, headers=_FORM)
+
+
+async def test_a_grant_sends_the_email_and_tier_and_comes_back_to_the_study(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    grant_url = URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX)
+    api_stub.answers[("POST", grant_url)] = ApiAnswer(status_code=201, body=access_rows()[1])
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "new@example.org", FIELD_TIER: "member"},
+        )
+    assert response.status_code == 303
+    assert (
+        response.headers["location"] == f"{PAGE_STUDY.format(handle=_HANDLE)}?notice=access_granted"
+    )
+    (call,) = api_stub.calls_to("POST", grant_url)
+    assert call["json"] == {"email": "new@example.org", "access_tier": "member"}
+    assert call["token"] == SESSION_TOKEN
+
+
+@pytest.mark.parametrize(
+    ("action", "method", "body"),
+    [("change", "PATCH", {"access_tier": "member"}), ("revoke", "DELETE", None)],
+)
+async def test_a_change_or_revoke_finds_the_person_by_email_in_the_access_list(
+    main_app, as_viewer, api_stub, action, method, body
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    target = URL_STUDY_ACCESS_BY_PRINCIPAL.format(study_idx=_STUDY_IDX, principal_idx=_GRANTEE_IDX)
+    api_stub.answers[(method, target)] = _ok(access_rows()[1])
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: action, FIELD_EMAIL: "grantee@example.org", FIELD_TIER: "member"},
+        )
+    assert response.status_code == 303, response.text
+    notice = {"change": "access_changed", "revoke": "access_revoked"}[action]
+    assert response.headers["location"].endswith(f"?notice={notice}")
+    (call,) = api_stub.calls_to(method, target)
+    assert call["json"] == body
+
+
+async def test_a_change_for_someone_not_in_the_list_is_refused_without_a_call(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "revoke", FIELD_EMAIL: "nobody@example.org"},
+        )
+    assert response.status_code == 404
+    assert "That person has no access to this study" in response.text
+    assert not [call for call in api_stub.calls if call["method"] in ("PATCH", "DELETE")]
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "message"),
+    [
+        (
+            409,
+            f"that account already has 'viewer' access on study {_STUDY_IDX}; change the tier"
+            " instead",
+            "That person already has access to this study.",
+        ),
+        (403, "your access on this study cannot grant 'admin'", "does not allow this change"),
+        (
+            422,
+            "no Qiita account uses that email; the person must log in to Qiita once",
+            "No active Qiita account uses that email",
+        ),
+        (404, f"study {_STUDY_IDX} not found", "This study does not exist, or you cannot see it."),
+    ],
+)
+async def test_a_refused_grant_shows_our_words_and_the_servers_with_the_handle(
+    main_app, as_viewer, api_stub, status, detail, message
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("POST", URL_STUDY_ACCESS.format(study_idx=_STUDY_IDX))] = ApiAnswer(
+        status_code=status, body={"detail": detail}
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "grant", FIELD_EMAIL: "x@example.org", FIELD_TIER: "admin"},
+        )
+    assert response.status_code == status
+    main = _main(response.text)
+    assert message in main
+    assert detail.replace(f"study {_STUDY_IDX}", f"study {_HANDLE}").replace("'", "&#39;") in main
+    _no_idx(response.text)
+
+
+async def test_a_refused_revoke_names_the_person_by_email(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    target = URL_STUDY_ACCESS_BY_PRINCIPAL.format(study_idx=_STUDY_IDX, principal_idx=_GRANTEE_IDX)
+    api_stub.answers[("DELETE", target)] = ApiAnswer(
+        status_code=404,
+        body={"detail": f"principal {_GRANTEE_IDX} has no access row on study {_STUDY_IDX}"},
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "revoke", FIELD_EMAIL: "grantee@example.org"},
+        )
+    assert response.status_code == 404
+    assert f"grantee@example.org has no access row on study {_HANDLE}" in response.text
+    _no_idx(response.text)
+
+
+async def test_an_access_change_before_acceptance_goes_to_the_terms_prompt(
+    main_app, as_viewer, api_stub
+):
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await _post(
+            client, PAGE_STUDY_ACCESS.format(handle=_HANDLE), {FIELD_ACTION: "grant"}
+        )
+    assert response.status_code == 303
+    assert response.headers["location"] == terms_prompt_location(None)
+    assert not api_stub.calls
+
+
+# ---------- traditional knowledge ----------
+
+
+async def test_the_owners_answer_is_put_and_the_page_comes_back(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    put_url = URL_STUDY_TRADITIONAL_KNOWLEDGE.format(study_idx=_STUDY_IDX)
+    api_stub.answers[("PUT", put_url)] = _ok(full_record(tk="not_used"))
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE),
+            {FIELD_ANSWER: "not_used"},
+        )
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("?notice=traditional_knowledge_saved")
+    (call,) = api_stub.calls_to("PUT", put_url)
+    assert call["json"] == {"answer": "not_used"}
+
+
+async def test_a_refused_answer_shows_why(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record(owner_idx=77))
+    api_stub.answers[("PUT", URL_STUDY_TRADITIONAL_KNOWLEDGE.format(study_idx=_STUDY_IDX))] = (
+        ApiAnswer(
+            status_code=403,
+            body={
+                "detail": f"only the owner of study {_STUDY_IDX} may answer its"
+                " traditional-knowledge question"
+            },
+        )
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE),
+            {FIELD_ANSWER: "used"},
+        )
+    assert response.status_code == 403
+    assert "Only the study's owner can answer this question." in response.text
+    assert f"only the owner of study {_HANDLE} may answer" in response.text
+    _no_idx(response.text)
+
+
+# ---------- handles, record bodies and the reader's standing ----------
+
+
+async def _raw(app, method: str, path: str, body: bytes = b"") -> tuple[int, str]:
+    """Send one request straight to the ASGI app, so a path such as `/study/..`
+    reaches it as written (an HTTP client removes the dot segment first)."""
+    sent: list[dict] = []
+    headers = [(b"host", b"test")]
+    if body:
+        headers.append((b"content-type", b"application/x-www-form-urlencoded"))
+        headers.append((b"content-length", str(len(body)).encode()))
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("127.0.0.1", 1),
+        "server": ("test", 443),
+        "state": {},
+    }
+    await app(scope, receive, send)
+    (start,) = [m for m in sent if m["type"] == "http.response.start"]
+    text = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], text.decode()
+
+
+@pytest.mark.parametrize("handle", ["..", ".", "QS", "QS4a", "study", "-1", "QS" + "9" * 30])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_a_handle_of_neither_form_is_404_before_any_api_call(
+    main_app, as_viewer, api_stub, handle, method
+):
+    _signed_in(as_viewer)
+    if method == "GET":
+        path = PAGE_STUDY.format(handle=handle)
+        body = b""
+    else:
+        path = PAGE_STUDY_ACCESS.format(handle=handle)
+        body = f"{CSRF_FORM_FIELD}={SESSION_CSRF}&{FIELD_ACTION}=grant".encode()
+    status, _ = await _raw(main_app, method, path, body)
+    assert status == 404
+    assert not api_stub.calls
+
+
+async def test_a_classic_study_id_is_read_by_handle(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle="41"))] = _ok(public_record())
+    api_stub.answers[("GET", URL_AUTH_WHOAMI)] = _ok(whoami_body(scopes=("self:profile",)))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle="41"))
+    assert response.status_code == 200, response.text
+    assert api_stub.calls_to("GET", URL_STUDY_BY_HANDLE.format(handle="41"))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"studies": [], "next_after_study_idx": None},
+        {"view": "full", "export_entity_id": _HANDLE},
+        {"view": "unknown", "export_entity_id": _HANDLE},
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_a_record_body_that_is_not_a_study_record_is_the_502_page(
+    main_app, as_viewer, api_stub, body, method
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_BY_HANDLE.format(handle=_HANDLE))] = _ok(body)
+    async with client_for(main_app) as client:
+        if method == "GET":
+            response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+        else:
+            response = await _post(
+                client,
+                PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+                {FIELD_ACTION: "grant", FIELD_EMAIL: "x@example.org", FIELD_TIER: "viewer"},
+            )
+    assert response.status_code == 502
+    assert not [call for call in api_stub.calls if call["method"] != "GET"]
+
+
+def _access_rows_with(*extra: dict) -> list[dict]:
+    return [*access_rows(), *extra]
+
+
+def _row(principal_idx: int, email: str, tier: str) -> dict:
+    return {
+        "study_idx": _STUDY_IDX,
+        "principal_idx": principal_idx,
+        "email": email,
+        "access_tier": tier,
+        "granted_by_idx": _OWNER_IDX,
+        "granted_at": "2026-11-06T10:00:00+00:00",
+    }
+
+
+_MEMBER_IDX = 55_502
+_ADMIN_IDX = 55_503
+
+
+def _forms_for(access: str, email: str) -> tuple[bool, bool]:
+    """Whether the access section offers a change form and a remove form for `email`."""
+    change = re.search(
+        rf'value="change">\s*<input type="hidden" name="{FIELD_EMAIL}" value="{re.escape(email)}"',
+        access,
+    )
+    revoke = re.search(
+        rf'value="revoke">\s*<input type="hidden" name="{FIELD_EMAIL}" value="{re.escape(email)}"',
+        access,
+    )
+    return change is not None, revoke is not None
+
+
+def _grant_options(access: str) -> list[str]:
+    grant = access.split('value="grant">', 1)[1].split("</form>", 1)[0]
+    return re.findall(r'<option value="([a-z]+)"', grant)
+
+
+@pytest.mark.parametrize(
+    ("whoami", "owner_idx", "grant", "owner_row", "admin_row", "member_row"),
+    [
+        # The owner: an admin standing; admin rows are wet_lab_admin+'s to change.
+        (
+            whoami_body(),
+            _OWNER_IDX,
+            ["viewer", "member", "admin"],
+            (False, False),
+            (False, False),
+            (True, True),
+        ),
+        # A study admin who is not the owner: the same.
+        (
+            whoami_body(principal_idx=_ADMIN_IDX),
+            77,
+            ["viewer", "member", "admin"],
+            (False, False),
+            (False, False),
+            (True, True),
+        ),
+        # A study member: grants member and viewer only, no admin row to change.
+        (
+            whoami_body(principal_idx=_MEMBER_IDX),
+            77,
+            ["viewer", "member"],
+            (False, False),
+            (False, False),
+            (True, True),
+        ),
+        # wet_lab_admin with no row: every row and tier.
+        (
+            whoami_body(principal_idx=99_999, role="wet_lab_admin"),
+            77,
+            ["viewer", "member", "admin"],
+            (True, True),
+            (True, True),
+            (True, True),
+        ),
+    ],
+    ids=["owner", "study-admin", "study-member", "wet-lab-admin"],
+)
+async def test_the_access_forms_offer_only_what_the_readers_standing_allows(
+    main_app, as_viewer, api_stub, whoami, owner_idx, grant, owner_row, admin_row, member_row
+):
+    _signed_in(as_viewer)
+    rows = _access_rows_with(
+        _row(_MEMBER_IDX, "member@example.org", "member"),
+        _row(_ADMIN_IDX, "admin@example.org", "admin"),
+    )
+    _stub_study(api_stub, full_record(owner_idx=owner_idx), access=_ok(rows), whoami=whoami)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    access = _main(response.text).split('id="h-access"')[1].split("</section>")[0]
+    assert _grant_options(access) == grant
+    assert _forms_for(access, "owner@example.org") == owner_row
+    assert _forms_for(access, "admin@example.org") == admin_row
+    assert _forms_for(access, "member@example.org") == member_row
+    # Each change form offers only the tiers the standing may set the row to.
+    for email in ("member@example.org", "grantee@example.org"):
+        form = access.split(f'name="{FIELD_EMAIL}" value="{email}"', 1)[1].split("</form>", 1)[0]
+        assert re.findall(r'<option value="([a-z]+)"', form) == grant
+
+
+async def test_an_unread_whoami_lists_access_without_forms(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_AUTH_WHOAMI)] = ApiAnswer(status_code=503, body=None)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    access = _main(response.text).split('id="h-access"')[1].split("</section>")[0]
+    assert "grantee@example.org" in access
+    assert PAGE_STUDY_ACCESS.format(handle=_HANDLE) not in access
+
+
+def test_the_page_derives_standings_as_the_policy_does():
+    """The page's standing (`policy.standing_from`) is the one the routes use
+    (`policy.standing_of`), for each role, owner and row tier."""
+    from qiita_control_plane.auth.principal import HumanUser
+    from qiita_control_plane.repositories.study_access import CallerStudyAccessRow
+
+    for role in ("user", "wet_lab_admin", "system_admin"):
+        for owner in (True, False):
+            for tier in (None, *policy.STORABLE_ACCESS_TIERS):
+                caller = HumanUser(
+                    principal_idx=5,
+                    email="x@example.org",
+                    system_role=role,
+                    scopes=frozenset(),
+                    profile_complete=True,
+                    disabled=False,
+                    retired=False,
+                )
+                row = CallerStudyAccessRow(
+                    owner_idx=5 if owner else 6, access_tier=tier, default_tier=policy.Tier.MEMBER
+                )
+                assert policy.standing_of(caller, row) == policy.standing_from(
+                    staff=policy.is_staff_role(role), owner=owner, access_tier=tier
+                )
+
+
+# ---------- read failures and guards ----------
+
+
+async def test_an_access_list_failure_shows_the_reason_with_the_handle(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(
+        api_stub,
+        full_record(),
+        access=ApiAnswer(status_code=404, body={"detail": f"study {_STUDY_IDX} not found"}),
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    access = _main(response.text).split('id="h-access"')[1].split("</section>")[0]
+    assert "The access list could not be read." in access
+    assert f"study {_HANDLE} not found" in access
+    assert PAGE_STUDY_ACCESS.format(handle=_HANDLE) not in access
+    _no_idx(response.text)
+
+
+async def test_an_access_list_failure_without_a_reason_shows_the_catalog_message(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record(), access=ApiAnswer(status_code=500, body=None))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    access = _main(response.text).split('id="h-access"')[1].split("</section>")[0]
+    assert "The server answered with status 500 and no explanation." in access
+
+
+async def test_a_ticket_list_failure_shows_the_reason(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("GET", URL_WORK_TICKET_LIST)] = ApiAnswer(
+        status_code=503, body={"detail": "tickets are resting"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    tickets = _main(response.text).split('id="h-tickets"')[1].split("</section>")[0]
+    assert "The tickets could not be read." in tickets and "tickets are resting" in tickets
+
+
+async def test_a_failed_whoami_on_a_public_study_gives_the_public_view(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, public_record())
+    api_stub.answers[("GET", URL_AUTH_WHOAMI)] = ApiAnswer(status_code=500, body=None)
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    main = _main(response.text)
+    assert 'id="h-notice"' not in main and 'id="h-tickets"' not in main
+    assert not api_stub.calls_to("GET", URL_WORK_TICKET_LIST)
+
+
+async def test_a_cursor_that_does_not_move_down_is_the_500_page(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+
+    def pages(*, params, json, token):
+        if params.get("after_study_idx") is None:
+            return _ok({"studies": [public_row("QS3")], "next_after_study_idx": 7})
+        return _ok({"studies": [public_row("QS2")], "next_after_study_idx": 7})
+
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = pages
+    async with client_for(main_app, raise_app_exceptions=False) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    assert response.status_code == 500
+    assert len(api_stub.calls_to("GET", URL_STUDY_PREFIX)) == 2
+
+
+@pytest.mark.parametrize(
+    ("path", "fields"),
+    [
+        (PAGE_STUDY_ACCESS, {FIELD_ACTION: "grant", FIELD_EMAIL: "x@example.org"}),
+        (PAGE_STUDY_TRADITIONAL_KNOWLEDGE, {FIELD_ANSWER: "used"}),
+    ],
+)
+async def test_a_post_on_a_public_record_view_is_403_without_a_write(
+    main_app, as_viewer, api_stub, path, fields
+):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, public_record(), whoami=whoami_body(scopes=("self:profile",)))
+    async with client_for(main_app) as client:
+        response = await _post(client, path.format(handle=_HANDLE), fields)
+    assert response.status_code == 403
+    assert not [call for call in api_stub.calls if call["method"] != "GET"]
+
+
+async def test_an_unknown_action_is_the_422_page_without_a_call(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    async with client_for(main_app) as client:
+        response = await _post(
+            client, PAGE_STUDY_ACCESS.format(handle=_HANDLE), {FIELD_ACTION: "promote"}
+        )
+    assert response.status_code == 422
+    assert not api_stub.calls
+
+
+async def test_a_person_the_page_cannot_name_is_a_person_in_the_servers_text(
+    main_app, as_viewer, api_stub
+):
+    """A `principal <idx>` the access list does not name becomes catalog text, so no
+    idx reaches the page."""
+    _signed_in(as_viewer)
+    _stub_study(api_stub, full_record())
+    target = URL_STUDY_ACCESS_BY_PRINCIPAL.format(study_idx=_STUDY_IDX, principal_idx=_GRANTEE_IDX)
+    unknown = 66_601
+    api_stub.answers[("DELETE", target)] = ApiAnswer(
+        status_code=409, body={"detail": f"principal {unknown} changed the row first"}
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_ACCESS.format(handle=_HANDLE),
+            {FIELD_ACTION: "revoke", FIELD_EMAIL: "grantee@example.org"},
+        )
+    assert response.status_code == 409
+    assert "a person changed the row first" in response.text
+    assert str(unknown) not in response.text
+
+
+def test_every_tier_has_a_word():
+    assert set(TIER_WORDS) == set(Tier)

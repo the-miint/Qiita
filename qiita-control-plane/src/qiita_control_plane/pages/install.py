@@ -5,7 +5,18 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import landing, settings, sign_out, terms, ticket
+from . import (
+    about,
+    admin_translation,
+    landing,
+    reference,
+    settings,
+    sign_out,
+    study,
+    terms,
+    ticket,
+    workflow,
+)
 from .csrf import CsrfMiddleware
 from .errors import ValidationErrorHandler, handle_http_exception, validation_error_handler
 from .rendering import load_page_templates, startup_static_hash
@@ -13,7 +24,14 @@ from .security import PageHeadersMiddleware
 
 PAGE_ROUTERS = (
     landing.router,
+    study.router,
+    study.signed_in_router,
+    reference.router,
+    workflow.router,
+    about.router,
+    admin_translation.router,
     settings.router,
+    settings.profile_router,
     terms.router,
     terms.session_router,
     sign_out.router,

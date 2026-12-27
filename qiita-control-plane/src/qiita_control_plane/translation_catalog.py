@@ -24,7 +24,7 @@ its value.
 text, from `qiita-control-plane/`:
 
     uv run pybabel extract -F babel.cfg -k page_text -k attribute_text -k _attr \\
-        --no-location --omit-header -o messages.pot .
+        -k gettext_noop --no-location --omit-header -o messages.pot .
     uv run pybabel update -i messages.pot -d src/qiita_control_plane/locale \\
         -D messages --no-fuzzy-matching --ignore-obsolete
     rm messages.pot
@@ -60,8 +60,8 @@ log = logging.getLogger(__name__)
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 BABEL_CONFIG = PACKAGE_ROOT / "babel.cfg"
-# `pybabel extract`'s default keywords plus the pages' own: `i18n.page_text`, and
-# `i18n.attribute_text`, which templates call as `_attr`.
+# `pybabel extract`'s default keywords plus the pages' own: `i18n.page_text`,
+# `i18n.attribute_text`, which templates call as `_attr`, and `i18n.gettext_noop`.
 EXTRACT_KEYWORDS = {
     "_": None,
     "gettext": None,
@@ -69,6 +69,7 @@ EXTRACT_KEYWORDS = {
     "page_text": None,
     "attribute_text": None,
     "_attr": None,
+    "gettext_noop": None,
 }
 
 # A printf-style conversion as Python's `%` operator reads it: `%(name)s` or `%s`.

@@ -268,6 +268,11 @@ class StudyPublicSummary(BaseModel):
     record_view: Literal[StudyRecordView.PUBLIC] = StudyRecordView.PUBLIC
 
 
+# The largest `limit` GET /api/v1/study and GET /api/v1/study/public accept. A page
+# costs what `fetch_study_list_candidates` says (control plane, `repositories.study`).
+STUDY_LIST_MAX_LIMIT = 500
+
+
 class StudySummaryListResponse(BaseModel):
     """GET /api/v1/study — the studies the caller may read, highest study_idx
     first.

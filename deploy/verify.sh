@@ -21,7 +21,7 @@
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
 # SKIP_SLURM_PROBE, SKIP_CP_MIINT, SKIP_DP_POOL, SKIP_DP_UNITS,
 # SKIP_DP_MEMORY_MAX, SKIP_CATALOG_CONNECTIONS, SKIP_ENA_REACHABILITY,
-# SKIP_TERMS, SKIP_PREFLIGHT (the last passes through to preflight.sh).
+# SKIP_TERMS, SKIP_ABOUT, SKIP_PREFLIGHT (the last passes through to preflight.sh).
 # SKIP_ENA_REACHABILITY skips the CONTROL-PLANE row only; its compute-node
 # counterpart (probe/ena-from-compute) rides the SLURM probe job and goes with
 # SKIP_SLURM_PROBE, which also drops sra-from-compute, native-import, the miint
@@ -366,6 +366,20 @@ elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}/api/v1/t
     fail "terms" "${QIITA_CP_LOCAL_URL}/api/v1/terms unreachable: ${resp%$'\n'*}"
 else
     qiita_verify_terms_row "${CONTROL_PLANE_VENV}/bin/python" "$resp"
+fi
+
+# --- 4e. The About page's design references --------------------------------
+# The control plane renders docs/web-ui-bibliography.md at startup from
+# /opt/qiita/docs/ (qiita_control_plane.bibliography); a file it could not read
+# leaves the About page without them, and the control plane's log names the cause.
+# The row fails unless GET /about answers 200 with the references rendered
+# (qiita_verify_about_row in _common.sh judges the answer).
+if [ -n "${SKIP_ABOUT:-}" ]; then
+    skip "about" "SKIP_ABOUT=1"
+elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}/about" 2>&1); then
+    fail "about" "${QIITA_CP_LOCAL_URL}/about unreachable: ${resp%$'\n'*}"
+else
+    qiita_verify_about_row "$resp"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

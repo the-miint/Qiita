@@ -1,6 +1,5 @@
-"""The ticket reads the Home and ticket pages share: rows for a ticket table, built
-from the API's ticket summaries with each target's reference named, and the
-helpers the ticket templates call."""
+"""The ticket reads the Home, ticket and study pages share: rows for a ticket table,
+built from the API's ticket summaries with each target's reference named."""
 
 from dataclasses import dataclass
 from typing import Any
@@ -9,10 +8,10 @@ from qiita_common.models.work_ticket import WorkTicketSummary
 from qiita_common.page_paths import PAGE_TICKET
 from starlette.requests import Request
 
-from .formatting import format_number, format_time, iso_time
+from .badge import Badge
 from .reference_name import with_reference_names
 from .session import cached_viewer
-from .ticket_view import Badge, TargetPart, state_badge, target_parts
+from .ticket_view import TargetPart, state_badge, target_parts
 
 
 @dataclass(frozen=True)
@@ -70,8 +69,3 @@ def _rows(bodies: list[dict[str, Any]], named_targets: list[dict[str, Any]]) -> 
             )
         )
     return rows
-
-
-def template_helpers() -> dict[str, object]:
-    """The formatting functions the ticket templates call."""
-    return {"format_number": format_number, "format_time": format_time, "iso_time": iso_time}

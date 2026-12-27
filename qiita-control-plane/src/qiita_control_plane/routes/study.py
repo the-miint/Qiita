@@ -35,6 +35,7 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     STUDY_EXPORT_PREFIX,
+    STUDY_LIST_MAX_LIMIT,
     NaturalKeyLookupResponse,
     StudyCreate,
     StudyDeleteResponse,
@@ -147,11 +148,9 @@ _MSG_ACCESSION_HELD = (
     " import); retry once it finishes"
 )
 
-# GET /study page size. Bounded so a wet_lab_admin (who may read every study)
-# cannot ask for the whole table in one response. What a page costs is in
-# `repositories.study.fetch_study_list_candidates`.
+# GET /study page size. Bounded (`STUDY_LIST_MAX_LIMIT`) so a wet_lab_admin (who may
+# read every study) cannot ask for the whole table in one response.
 _DEFAULT_LIST_LIMIT = 100
-_MAX_LIST_LIMIT = 500
 _MAX_LIST_QUERY_LENGTH = 200
 # Candidate batches one GET /study may read while filling a page whose rows the
 # access check keeps dropping. Bounds the work per request; a page that runs
@@ -333,7 +332,7 @@ async def list_studies(
     after_study_idx: Annotated[
         int | None, Query(gt=0, description="Cursor: the previous page's next_after_study_idx.")
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+    limit: Annotated[int, Query(ge=1, le=STUDY_LIST_MAX_LIMIT)] = _DEFAULT_LIST_LIMIT,
 ) -> StudySummaryListResponse:
     """The studies the caller may read, highest study_idx first: the same set
     GET /study/{idx} answers (owned, shared with them at any tier, or
@@ -443,7 +442,7 @@ async def list_public_studies(
             " 404, as GET /study/handle/{handle} answers an unknown study.",
         ),
     ] = None,
-    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+    limit: Annotated[int, Query(ge=1, le=STUDY_LIST_MAX_LIMIT)] = _DEFAULT_LIST_LIMIT,
 ) -> StudyPublicListResponse:
     """The public studies, highest study first, as an anonymous caller reads them
     (`StudyPublicSummary`). Every caller gets this same answer, signed in or not.

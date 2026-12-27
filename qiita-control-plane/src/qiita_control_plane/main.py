@@ -22,6 +22,7 @@ from qiita_common.models import HealthResponse, HealthStatus
 
 from .auth.cli_login_code_sweeper import run_cli_login_code_sweeper
 from .auth.oidc import AuthRocketVerifier
+from .bibliography import load_app_bibliography
 from .config import Settings
 from .db import close_pool, get_pool
 from .deps import get_db_pool
@@ -102,6 +103,9 @@ async def lifespan(app: FastAPI):
     # Read once here so the outcome is logged at startup. An unusable file does not
     # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
     load_app_terms(app)
+    # Rendered once here so the outcome is logged at startup; a missing file does not
+    # stop the boot (`bibliography`).
+    load_app_bibliography(app)
     # Built once here so the outcome is logged at startup; an unreadable catalog does
     # not stop the boot (`translation_catalog`).
     load_app_translation_report(app)

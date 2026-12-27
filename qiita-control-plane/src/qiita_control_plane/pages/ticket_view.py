@@ -29,7 +29,9 @@ from ..reference_handle_walk import LOOKUP_FAILED_LABEL, handle_label, names_a_r
 from ..ticket_dismissal import is_dismissable
 from ..ticket_redrive import redrive_keeps_completed_steps
 from .api_client import ApiAnswer
+from .badge import Badge
 from .i18n import page_text
+from .refusal import Refusal, answer_detail, server_text
 
 # The ticket refresh (`static/pages/ticket_refresh.js`): every FAST_REFRESH_INTERVAL
 # during FAST_REFRESH_WINDOW after the ticket started running (`started_at`), then
@@ -42,16 +44,6 @@ FAST_REFRESH_WINDOW = timedelta(minutes=1)
 # The CLI word for every list's page size: the pages read `GET /work-ticket` with the
 # largest `limit` it accepts, and the printed command says so.
 LIST_LIMIT = WORK_TICKET_LIST_MAX_LIMIT
-
-
-@dataclass(frozen=True)
-class Badge:
-    """A status shown as icon, word and color (WCAG 1.4.1): `css` names the color
-    class, `icon` is hidden from screen readers, `label` is the word."""
-
-    css: str
-    icon: str
-    label: Markup
 
 
 def state_label(state: WorkTicketState) -> Markup:
@@ -485,52 +477,15 @@ def ticket_commands(
 # ---------- refusals ----------
 
 
-@dataclass(frozen=True)
-class Refusal:
-    """A page message for an API refusal: our wording, and the server's text shown
-    untranslated beside it (None when it sent none)."""
-
-    message: Markup
-    server_text: str | None
-
-
-def _detail(answer: ApiAnswer) -> Any:
-    return answer.body.get("detail") if isinstance(answer.body, dict) else None
-
-
-def _server_text(answer: ApiAnswer) -> str | None:
-    """The server's reason in every form `/run` and `/dismiss` send: a string
-    `detail`; an object's `reason`, with its inner `detail` (the reap message) and
-    its `refused` (a string or an object, shown as JSON) after it."""
-    detail = _detail(answer)
-    if isinstance(detail, str):
-        return detail
-    if not isinstance(detail, dict):
-        return None
-    parts = [str(detail["reason"])] if "reason" in detail else []
-    inner = detail.get("detail")
-    if isinstance(inner, str):
-        parts.append(inner)
-    refused = detail.get("refused")
-    if isinstance(refused, str):
-        parts.append(refused)
-    elif refused is not None:
-        parts.append(json.dumps(refused, indent=2, ensure_ascii=False))
-    missing = detail.get("missing_scopes")
-    if isinstance(missing, list):
-        parts.append(", ".join(str(scope) for scope in missing))
-    return "\n".join(parts) if parts else None
-
-
 def _reason(answer: ApiAnswer) -> object:
-    detail = _detail(answer)
+    detail = answer_detail(answer)
     return detail.get("reason") if isinstance(detail, dict) else None
 
 
 def rerun_refusal(answer: ApiAnswer) -> Refusal:
     """The page message for a refused `POST /work-ticket/{idx}/run`."""
-    server_text = _server_text(answer)
-    detail = _detail(answer)
+    text = server_text(answer)
+    detail = answer_detail(answer)
     status = answer.status_code
     if status == 404:
         message = page_text("This ticket does not exist, or you cannot see it.")
@@ -560,12 +515,12 @@ def rerun_refusal(answer: ApiAnswer) -> Refusal:
             "The server answered with status %(status)s and did not rerun this ticket.",
             status=status,
         )
-    return Refusal(message=message, server_text=server_text)
+    return Refusal(message=message, server_text=text)
 
 
 def dismiss_refusal(answer: ApiAnswer) -> Refusal:
     """The page message for a refused `POST /work-ticket/{idx}/dismiss`."""
-    server_text = _server_text(answer)
+    text = server_text(answer)
     status = answer.status_code
     if status == 404:
         message = page_text("This ticket does not exist, or you cannot see it.")
@@ -580,4 +535,4 @@ def dismiss_refusal(answer: ApiAnswer) -> Refusal:
             "The server answered with status %(status)s and did not dismiss this ticket.",
             status=status,
         )
-    return Refusal(message=message, server_text=server_text)
+    return Refusal(message=message, server_text=text)

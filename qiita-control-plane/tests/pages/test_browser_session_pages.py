@@ -24,11 +24,15 @@ from qiita_common.auth_constants import API_PREFIX, LAST_USED_AT_COALESCE_INTERV
 from qiita_common.models import TermsAcceptanceState
 from qiita_common.models.user import UiDensity, UiLanguage
 from qiita_common.page_paths import (
+    PAGE_ABOUT,
     PAGE_HOME,
     PAGE_LOGOUT,
+    PAGE_REFERENCE,
     PAGE_SETTINGS,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
+    PAGE_STUDY,
+    PAGE_STUDY_LIST,
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
 )
@@ -248,6 +252,10 @@ def test_only_the_listed_pages_serve_viewers_without_an_accepted_session(main_ap
     }
     assert loose == {
         ("GET", PAGE_HOME): PageAccess.PUBLIC,
+        ("GET", PAGE_STUDY_LIST): PageAccess.PUBLIC,
+        ("GET", PAGE_STUDY): PageAccess.PUBLIC,
+        ("GET", PAGE_REFERENCE): PageAccess.PUBLIC,
+        ("GET", PAGE_ABOUT): PageAccess.PUBLIC,
         ("GET", PAGE_SETTINGS): PageAccess.PUBLIC,
         ("POST", PAGE_SETTINGS): PageAccess.PUBLIC,
         ("GET", PAGE_TERMS): PageAccess.PUBLIC,

@@ -7,7 +7,8 @@ tests that need a route of their own (an in-process API call, a validated path
 parameter) without adding it to the real app.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -40,14 +41,21 @@ def page_settings(**overrides: object) -> Settings:
     return Settings(**fields)  # type: ignore[arg-type]
 
 
+# The repo's one copy of the About page's references; page tests read it in place of
+# the deployed `bibliography.BIBLIOGRAPHY_PATH`.
+REPO_BIBLIOGRAPHY = Path(__file__).resolve().parents[3] / "docs" / "web-ui-bibliography.md"
+
+
 @pytest.fixture
 def main_app() -> Iterator[FastAPI]:
     from qiita_control_plane.main import app
 
-    names = ("settings", "reference_lookup_semaphore")
+    names = ("settings", "reference_lookup_semaphore", "bibliography", "bibliography_path")
     prior = {name: getattr(app.state, name) for name in names if hasattr(app.state, name)}
     app.state.settings = page_settings()
     app.state.reference_lookup_semaphore = build_reference_lookup_semaphore()
+    app.state.bibliography = None
+    app.state.bibliography_path = REPO_BIBLIOGRAPHY
     try:
         yield app
     finally:
@@ -151,13 +159,15 @@ def empty_summary() -> dict[str, object]:
 
 class ApiStub:
     """Records the pages' in-process API calls and answers each from `answers`,
-    keyed by (method, url); an unlisted call answers 200 with an empty object.
+    keyed by (method, url); an unlisted call answers 200 with an empty object. An
+    answer may be a function of the call (its `params`, `json` and `token`), for a
+    route the page calls more than once with different parameters.
     `GET /work-ticket/summary`, which Home reads, answers a user with no tickets
     unless the test sets it."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
-        self.answers: dict[tuple[str, str], ApiAnswer] = {
+        self.answers: dict[tuple[str, str], ApiAnswer | Callable[..., ApiAnswer]] = {
             ("GET", URL_WORK_TICKET_SUMMARY): ApiAnswer(status_code=200, body=empty_summary())
         }
 
@@ -170,22 +180,44 @@ class ApiStub:
         if not records_use:
             call["records_use"] = False
         self.calls.append(call)
-        return self.answers.get((method, url), ApiAnswer(status_code=200, body={}))
+        answer = self.answers.get((method, url), ApiAnswer(status_code=200, body={}))
+        if callable(answer):
+            return answer(params=params, json=json, token=token)
+        return answer
+
+    def calls_to(self, method: str, url: str) -> list[dict[str, object]]:
+        return [call for call in self.calls if (call["method"], call["url"]) == (method, url)]
 
 
 @pytest.fixture
 def api_stub(monkeypatch) -> ApiStub:
     from qiita_control_plane.pages import (
+        admin_translation,
         home,
+        reference,
         reference_name,
         session,
         settings,
         sign_out,
+        study,
         terms,
         ticket,
+        workflow,
     )
 
     stub = ApiStub()
-    for module in (session, settings, sign_out, terms, home, ticket, reference_name):
+    for module in (
+        session,
+        settings,
+        sign_out,
+        terms,
+        home,
+        ticket,
+        reference_name,
+        study,
+        reference,
+        workflow,
+        admin_translation,
+    ):
         monkeypatch.setattr(module, "call_api", stub)
     return stub

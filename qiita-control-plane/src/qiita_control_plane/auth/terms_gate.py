@@ -34,11 +34,19 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
 from qiita_common.models import TermsAcceptanceState
 from qiita_common.page_paths import (
+    PAGE_ABOUT,
+    PAGE_ADMIN_TRANSLATION,
     PAGE_HOME,
     PAGE_LOGOUT,
+    PAGE_REFERENCE,
     PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
+    PAGE_STUDY,
+    PAGE_STUDY_ACCESS,
+    PAGE_STUDY_LIST,
+    PAGE_STUDY_TRADITIONAL_KNOWLEDGE,
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
     PAGE_TICKET,
@@ -46,6 +54,7 @@ from qiita_common.page_paths import (
     PAGE_TICKET_LIST,
     PAGE_TICKET_RERUN,
     PAGE_TICKET_STATUS,
+    PAGE_WORKFLOW,
 )
 
 from ..config import Settings
@@ -113,6 +122,7 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", PAGE_HOME),
         ("GET", PAGE_SETTINGS),
         ("POST", PAGE_SETTINGS),
+        ("POST", PAGE_SETTINGS_PROFILE),
         ("GET", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
         ("POST", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
         ("GET", PAGE_TERMS),
@@ -126,6 +136,14 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", PAGE_TICKET_RERUN),
         ("POST", PAGE_TICKET_RERUN),
         ("POST", PAGE_TICKET_DISMISS),
+        ("GET", PAGE_STUDY_LIST),
+        ("GET", PAGE_STUDY),
+        ("POST", PAGE_STUDY_ACCESS),
+        ("POST", PAGE_STUDY_TRADITIONAL_KNOWLEDGE),
+        ("GET", PAGE_REFERENCE),
+        ("GET", PAGE_WORKFLOW),
+        ("GET", PAGE_ABOUT),
+        ("GET", PAGE_ADMIN_TRANSLATION),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),
         ("GET", REDOC_PATH),

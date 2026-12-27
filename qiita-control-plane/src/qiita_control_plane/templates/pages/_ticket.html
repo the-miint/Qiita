@@ -1,5 +1,5 @@
 {# Pieces the Home and ticket pages share. Import with context: they call the
-   formatting helpers the page context carries (`ticket_data.template_helpers`). #}
+   formatting helpers the page context carries (`formatting.template_helpers`). #}
 
 {% macro badge(b) -%}
 <span class="badge {{ b.css }}"><span class="icon" aria-hidden="true">{{ b.icon }}</span>{{ b.label }}</span>

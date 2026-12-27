@@ -135,8 +135,10 @@ footer { border-top: 1px solid var(--border); padding: var(--space-3) var(--spac
 .noscript-message { display: none; }
 
 /* ---------- components ---------- */
-.btn, select, input[type="search"], input[type="text"] { min-height: var(--control-h); min-width: 24px; font: inherit;
+.btn, select, input[type="search"], input[type="text"], input[type="email"] { min-height: var(--control-h); min-width: 24px; font: inherit;
   border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0 var(--space-3); }
+textarea { min-height: var(--control-h); font: inherit; border: 1px solid var(--control-border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); padding: var(--space-2) var(--space-3); resize: vertical; }
 .btn { cursor: pointer; display: inline-flex; align-items: center; gap: var(--space-2); text-decoration: none; }
 .btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .btn-small { min-height: 28px; padding: 0 var(--space-2); font-size: .9rem; }
@@ -150,7 +152,7 @@ legend { font-weight: 700; padding: 0 var(--space-2); }
 .radio-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .radio-row label { display: inline-flex; gap: var(--space-2); align-items: center; min-height: var(--control-h);
   border: 1px solid var(--control-border); border-radius: var(--radius); padding: 0 var(--space-3); cursor: pointer; }
-.radio-row input, fieldset input[type="checkbox"] { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
+.radio-row input, fieldset input[type="checkbox"] { width: 24px; height: 24px; flex: none; margin: 0; accent-color: var(--accent); }
 
 /* Landing page: one pill per backend service, set from /health by landing.js. */
 .service-status { list-style: none; padding: 0 0 var(--space-3); margin: 0 0 var(--space-4); display: flex; flex-wrap: wrap;
@@ -215,6 +217,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--
 summary { cursor: pointer; min-height: 24px; }
 .inline-form { margin: 0 0 var(--space-3); }
 .refresh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: 0 0 var(--space-3); }
+/* Forms on the study and Settings pages, and text a person wrote. */
+.toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); margin: 0 0 var(--space-3); }
+.field { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 0 var(--space-3); }
+.toolbar .field { margin: 0; }
+.row-forms { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.row-forms form { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: 0; }
+.user-text { max-width: 72ch; white-space: pre-line; }
+.markdown { max-width: 72ch; overflow-wrap: anywhere; }
 .cli { margin: var(--space-3) 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); }
 .cli-head { display: flex; justify-content: space-between; align-items: center; padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border); font-size: .85rem; color: var(--text); }

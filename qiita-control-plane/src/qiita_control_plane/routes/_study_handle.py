@@ -29,6 +29,14 @@ _CLASSIC_STUDY_ID_RE = re.compile(r"[0-9]+")
 STUDY_HANDLE_MAX_LENGTH = len(STUDY_EXPORT_PREFIX) + len(str(2**63 - 1))
 
 
+def names_a_study_form(handle: str) -> bool:
+    """Whether `handle` has the form of a study handle or a classic study id, the two
+    forms `resolve_study_handle` looks up (no lookup here)."""
+    return len(handle) <= STUDY_HANDLE_MAX_LENGTH and bool(
+        _STUDY_HANDLE_RE.fullmatch(handle) or _CLASSIC_STUDY_ID_RE.fullmatch(handle)
+    )
+
+
 async def resolve_study_handle(
     conn: asyncpg.Pool | asyncpg.Connection, handle: str
 ) -> tuple[int | None, int | str]:

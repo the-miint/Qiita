@@ -1135,6 +1135,23 @@ print(value)
     fi
 }
 
+# verify.sh's `about` row. $1 = curl's body plus `-w '\n%{http_code}'`. The About
+# page marks its references section with ABOUT_BIBLIOGRAPHY_RENDERED when the control
+# plane rendered the file at startup (templates/pages/about.html).
+ABOUT_BIBLIOGRAPHY_RENDERED='data-bibliography="rendered"'
+qiita_verify_about_row() {
+    local resp="$1" status body
+    status=${resp##*$'\n'}
+    body=${resp%$'\n'*}
+    if [ "$status" != 200 ]; then
+        fail "about" "GET /about → ${status}"
+    elif [[ "$body" == *"$ABOUT_BIBLIOGRAPHY_RENDERED"* ]]; then
+        pass "about" "GET /about → 200, design references rendered"
+    else
+        fail "about" "GET /about → 200 without the design references: the control plane could not read /opt/qiita/docs/web-ui-bibliography.md at startup (its log names the cause); fix the file and restart qiita-control-plane"
+    fi
+}
+
 # ATTACH takes no bind parameters, so connection strings and paths are
 # interpolated into SQL. Reject the same characters
 # qiita-data-plane/src/ducklake.rs validate_sql_literal does — this is input

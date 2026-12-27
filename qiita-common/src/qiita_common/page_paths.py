@@ -26,6 +26,7 @@ PAGE_TICKET_DISMISS = "/ticket/{n}/dismiss"
 PAGE_WORKFLOW = "/workflow"
 PAGE_REFERENCE = "/reference"
 PAGE_SETTINGS = "/settings"
+PAGE_SETTINGS_PROFILE = "/settings/profile"
 PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS = "/settings/sign-out-all-browsers"
 PAGE_STAY_SIGNED_IN = "/stay-signed-in"
 PAGE_ABOUT = "/about"
@@ -48,6 +49,7 @@ PAGE_PATHS: tuple[str, ...] = (
     PAGE_WORKFLOW,
     PAGE_REFERENCE,
     PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
     PAGE_ABOUT,

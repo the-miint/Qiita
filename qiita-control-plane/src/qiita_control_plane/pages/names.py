@@ -19,3 +19,12 @@ FIELD_DENSITY = "density"
 FIELD_SHOW_CLI_COMMANDS = "show_cli_commands"
 # The page the header's language switch returns to after the save.
 FIELD_RETURN_TO = "return_to"
+
+# The Settings page's profile form (`pages.settings`, `POST /settings/profile`): one
+# field per `PATCH /user/me` profile field, named as the API names it, and beside
+# each a hidden field carrying the value the form showed (`SHOWN_FIELD_PREFIX` +
+# the name), so a field submitted unchanged is not sent.
+PROFILE_TEXT_FIELDS = ("affiliation", "address", "phone")
+FIELD_ORCID = "orcid"
+FIELD_RECEIVE_PROCESSING_EMAILS = "receive_processing_emails"
+SHOWN_FIELD_PREFIX = "shown_"

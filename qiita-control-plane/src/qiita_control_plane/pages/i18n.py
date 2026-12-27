@@ -218,6 +218,13 @@ def _with_format_fallback(inner: Callable[..., str]) -> Callable[..., str]:
     return wrapper
 
 
+def gettext_noop(message: str) -> str:
+    """`message` unchanged. Marks a message id for extraction where the text is kept
+    in a table and translated later, by `page_text` or `attribute_text`, at the
+    place that shows it."""
+    return message
+
+
 def attribute_text(message: str, **variables: object) -> str:
     """A translated string for a place markup cannot go: an attribute value, the
     `<title>`, an `<option>`. Untranslated text is not marked; the result is plain

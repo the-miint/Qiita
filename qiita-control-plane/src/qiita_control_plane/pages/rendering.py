@@ -34,6 +34,7 @@ from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
 from ..template_loading import build_template_environment, load_templates
+from .api_client import ApiAnswer
 from .i18n import current_translations, install_page_gettext, page_language, resolve_page_language
 from .locations import sign_in_location, terms_prompt_location
 from .names import CSRF_FORM_FIELD, FIELD_LANGUAGE, FIELD_RETURN_TO
@@ -263,6 +264,8 @@ def _base_context(
         "paths": page_paths,
         "asset_url": lambda name: asset_url(settings, name),
         "contact_email": settings.require_contact_email(),
+        # The `lang` of user-entered text: study titles, abstracts and descriptions.
+        "content_lang": settings.content_language.value,
         "version": settings.build_version or _PACKAGE_VERSION,
         "build_sha": settings.build_sha,
         "nav_current": None,
@@ -334,6 +337,30 @@ async def render_page(
     if preferences.csrf_value != stored.csrf_value:
         set_preferences_cookie(response, preferences)
     return response
+
+
+def failed_read_status(answer: ApiAnswer) -> int:
+    """The status a page answers for an in-process read it could not show: the API's,
+    or 502 for a success whose body the page cannot read."""
+    return answer.status_code if not answer.ok else 502
+
+
+async def render_read_error(
+    request: Request,
+    template: str,
+    context: Mapping[str, object],
+    answer: ApiAnswer,
+    *,
+    error_key: str = "read_error",
+) -> HTMLResponse:
+    """`template` with the failed read's message (`ApiAnswer.error_message`) under
+    `error_key`, at `failed_read_status`."""
+    return await render_page(
+        request,
+        template,
+        {**context, error_key: answer.error_message()},
+        status_code=failed_read_status(answer),
+    )
 
 
 async def render_without_page_handler(
