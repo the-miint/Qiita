@@ -1,6 +1,7 @@
 """qiita user CLI — shared body/arg helpers and generic read/patch handlers."""
 
 import argparse
+import base64
 import math
 import re
 import sqlite3
@@ -10,12 +11,14 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 from qiita_common.api_paths import PATH_RUN_FOLDER_INSPECT, PATH_RUN_FOLDER_PREFIX
+from qiita_common.auth_constants import SystemRole, role_at_least
 from qiita_common.models import (
     GLOBAL_FIELD_INTERNAL_NAME_PATTERN,
     RUN_PREFLIGHT_MAX_BYTES,
     Platform,
     RunFolderInspectRequest,
     RunFolderInspectResponse,
+    SequencedPoolCreateRequest,
     WorkTicketFollowOn,
 )
 
@@ -114,6 +117,41 @@ def _read_preflight_blob(path: Path, parser: argparse.ArgumentParser, *, flag: s
         parser.error(f"{flag} {path}: cannot read: {exc.strerror}")
     _require_preflight_within_limit(blob, path, parser, flag=flag)
     return blob
+
+
+def _pool_create_body(
+    blob: bytes, path: Path, sequenced_pool_idx: int | None, parser: argparse.ArgumentParser
+) -> dict:
+    """The sequenced-pool create body for a submit gesture: the pre-flight bytes, the
+    file's basename, and the explicit pool idx when `--sequenced-pool-idx` gave one.
+    An idx the model refuses exits 2 via `parser.error`, before any network call."""
+    fields: dict = {}
+    if sequenced_pool_idx is not None:
+        fields["sequenced_pool_idx"] = sequenced_pool_idx
+    try:
+        return SequencedPoolCreateRequest(
+            run_preflight_blob=base64.b64encode(blob).decode("ascii"),
+            run_preflight_filename=path.name,
+            **fields,
+        ).model_dump(exclude_unset=True, mode="json")
+    except ValidationError as exc:
+        parser.error(f"invalid --sequenced-pool-idx: {_common.validation_messages(exc)}")
+
+
+def _refuse_explicit_pool_idx_below_system_admin(base_url: str, token: str) -> None:
+    """Exit 1 unless the caller is a system_admin.
+
+    The pool route answers an explicit idx from anyone else with a 403, by the same
+    role_at_least. A submit gesture calls this before its first write, so a refused
+    submission leaves no run row behind."""
+    role = _common.whoami(base_url, token).get("system_role")
+    if role not in SystemRole or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
+        yours = f"your role: {role}" if role is not None else "you have no system role"
+        print(
+            f"--sequenced-pool-idx requires system_admin ({yours}); nothing was created",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def _require_preflight_within_limit(

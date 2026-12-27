@@ -1,7 +1,6 @@
 """qiita user CLI — bcl-convert and pool-masking operator gestures."""
 
 import argparse
-import base64
 import json
 import sqlite3
 import sys
@@ -50,7 +49,6 @@ from qiita_common.models import (
     RosterResolveResponse,
     RosterResolveRow,
     ScopeTargetKind,
-    SequencedPoolCreateRequest,
     SequencedSampleCreateRequest,
     SequencingRunCreateRequest,
     WorkTicketCreateRequest,
@@ -59,7 +57,13 @@ from qiita_common.models import (
 from ...preflight import SHEET_TYPE_PACBIO_ABSQUANT, SampleRefs, sample_refs
 from .. import _common
 from .._reference_handle import ReferenceHandles, argument_label, reference_label
-from ._helpers import _inspect_run_folder, _load_preflight_conn, _read_preflight_blob
+from ._helpers import (
+    _inspect_run_folder,
+    _load_preflight_conn,
+    _pool_create_body,
+    _read_preflight_blob,
+    _refuse_explicit_pool_idx_below_system_admin,
+)
 
 # The bcl-convert version the bundled submission flow submits, pinned so it does
 # not drift from the workflow YAML the operator's deploy syncs into qiita.action;
@@ -408,12 +412,11 @@ def _handle_submit_bcl_convert(args: argparse.Namespace, parser: argparse.Argume
     # metadata at submit-host-filter-pool, so intake carries no host-filter intent
     # to echo.
 
-    pool_body = SequencedPoolCreateRequest(
-        run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),
-        run_preflight_filename=args.preflight_blob.name,
-    ).model_dump(exclude_unset=True, mode="json")
+    pool_body = _pool_create_body(blob_bytes, args.preflight_blob, args.sequenced_pool_idx, parser)
 
     def _run(token: str) -> dict:
+        if args.sequenced_pool_idx is not None:
+            _refuse_explicit_pool_idx_below_system_admin(args.base_url, token)
         # Step 0: read RunInfo.xml on the control plane. This is what lets the
         # gesture run from a machine that does not mount the cluster — the run
         # folder is opened where it exists, and only the parsed instrument
