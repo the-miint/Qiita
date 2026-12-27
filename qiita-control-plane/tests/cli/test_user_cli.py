@@ -3103,12 +3103,12 @@ def test_submit_bcl_convert_happy_path_chains_full_flow(
     # so this is the first call and the instrument identity comes back in its
     # body — which is what lets the gesture run off the cluster.
     assert requests[0]["method"] == "POST"
-    assert requests[0]["url"].endswith("/run-folder/inspect")
+    assert requests[0]["url"].endswith(URL_RUN_FOLDER_INSPECT)
     assert requests[0]["json"] == {"path": str(folder), "platform": "illumina"}
 
     # Leg 2: whoami.
     assert requests[1]["method"] == "GET"
-    assert requests[1]["url"].endswith("/auth/whoami")
+    assert requests[1]["url"].endswith(URL_AUTH_WHOAMI)
 
     # Leg 3: resolve-roster, one row per preflight row keyed by illumina_sample_idx.
     assert requests[2]["method"] == "POST"
