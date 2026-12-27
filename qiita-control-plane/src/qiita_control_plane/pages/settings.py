@@ -20,9 +20,14 @@ Each setting offers an unset choice, preselected when nothing is stored, and sav
 as `''`: the language then follows the browser's `Accept-Language`, and the density
 is Comfortable.
 
-A signed-in user whose profile could not be read (`session.PageViewer.profile` is
-None) gets the page without the form, saying so, and a POST saves nothing: the
-values it would preselect or write are not the stored ones.
+A signed-in user gets the page without the form in two states, each with its own
+notice:
+- the profile could not be read (`session.PageViewer.profile` is None): a POST
+  saves nothing, since the values it would preselect or write are not the stored
+  ones;
+- the once-only fill answered 409 and the profile could not be read again
+  (`session.PageViewer.stamped_unread`): a POST (the header's language switch)
+  writes only the fields it sends (`_render` and `_save` say why).
 """
 
 from typing import assert_never
@@ -149,7 +154,8 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     """Keep the form's choices: in the profile for a signed-in user, else in the
     preferences cookie. Answers `response`, or the Settings page with the API's
     reason when the profile write fails, or, saving nothing, when the user's
-    profile could not be read.
+    profile could not be read. After a 409 whose re-read failed it writes only the
+    fields the form sent (below).
 
     A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
     gets it first; a failed fill is logged there and the save goes ahead.
@@ -182,9 +188,12 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
             json=_profile_update(form, shown),
         )
         if not answer.ok:
-            return await _render(
-                request, viewer, message=answer.error_message(), status_code=answer.status_code
-            )
+            # The route set the page language from the viewer before the fill; the
+            # fill can change which settings apply (`PageViewer.profile_only`).
+            with page_language(resolve_page_language(request, viewer)):
+                return await _render(
+                    request, viewer, message=answer.error_message(), status_code=answer.status_code
+                )
         return response
     set_preferences_cookie(response, _submitted_preferences(form, read_preferences(request)))
     return response
@@ -206,18 +215,26 @@ async def _render(
     status_code: int = 200,
 ) -> HTMLResponse:
     """The Settings page. For a signed-in user whose profile could not be read, the
-    page says so instead of showing the form. So it does after a fill whose 409 was
-    followed by a failed re-read (`PageViewer.stamped_unread`): the form would
-    preselect values from the profile read before the 409, which the request that
-    set the stamp may have changed, and the form posts every field it shows. A
-    failed save's reason (`status_code` 400 or above) is shown before that notice."""
+    page says so instead of showing the form. After a fill whose 409 was followed by
+    a failed re-read (`PageViewer.stamped_unread`) it shows no form either, with a
+    notice that does not say a save is refused: the form would preselect values from
+    the profile read before the 409, which the request that set the stamp may have
+    changed, and the form posts every field it shows, while the header's language
+    switch, which sends only the language, still saves. A failed save's reason
+    (`status_code` 400 or above) is shown before either notice."""
     shown = _form_preferences(request, viewer)
     profile_unread = viewer.signed_in and (viewer.profile is None or viewer.stamped_unread)
     if profile_unread:
-        unread = page_text(
-            "Your profile could not be read, so your settings cannot be shown or saved"
-            " right now. Try again in a moment."
-        )
+        if viewer.profile is None:
+            unread = page_text(
+                "Your profile could not be read, so your settings cannot be shown or saved"
+                " right now. Try again in a moment."
+            )
+        else:
+            unread = page_text(
+                "Your settings cannot be shown right now. A language you choose in the"
+                " header is still saved. Try again in a moment."
+            )
         failure = message if message is not None and status_code >= 400 else None
         message = unread if failure is None else Markup("{} {}").format(failure, unread)
     return await render_page(

@@ -362,6 +362,11 @@ msgstr ""
 "No se pudo leer tu perfil, así que por ahora no se puede mostrar ni guardar tu "
 "configuración. Inténtalo de nuevo en un momento."
 
+msgid "Your settings cannot be shown right now. A language you choose in the header is still saved. Try again in a moment."
+msgstr ""
+"Por ahora no se puede mostrar tu configuración. El idioma que elijas en el "
+"encabezado sí se guarda. Inténtalo de nuevo en un momento."
+
 msgid "accept the terms of use"
 msgstr "acepta las condiciones de uso"
 

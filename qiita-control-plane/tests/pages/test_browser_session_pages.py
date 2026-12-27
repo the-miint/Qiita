@@ -76,6 +76,7 @@ from qiita_control_plane.pages.session import (
     merge_preferences_into_profile,
     profile_fill,
 )
+from qiita_control_plane.pages.settings import SAVED_LOCATION
 from qiita_control_plane.pages.sign_in import SignInProblem, render_sign_in_problem
 from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
 from qiita_control_plane.testing.html_checks import shown_settings
@@ -1065,6 +1066,8 @@ async def test_a_failed_fill_before_a_save_then_a_stamped_profile_sends_no_fill(
 
 
 _PROFILE_READ_FAILED = "Your profile could not be read"
+# The notice after a 409 whose re-read failed, which does not say a save is refused.
+_STALE_COPY = "Your settings cannot be shown right now. A language you choose in the header"
 
 
 @pytest.mark.parametrize(
@@ -1092,6 +1095,7 @@ async def test_a_save_whose_profile_read_fails_writes_nothing(main_app, live_ses
         )
     assert saved.status_code == 503, saved.text
     assert _PROFILE_READ_FAILED in saved.text
+    assert _STALE_COPY not in saved.text
     assert "profile read for a page raised" in caplog.text
     assert api.patches() == []
     assert api.stored == before
@@ -1110,11 +1114,27 @@ async def test_settings_without_a_profile_says_so_instead_of_showing_the_form(
         page = await client.get(PAGE_SETTINGS)
     assert page.status_code == 200, page.text
     assert _PROFILE_READ_FAILED in page.text
+    assert _STALE_COPY not in page.text
     assert "Saved in your profile" not in page.text
     assert shown_settings(page.text) == {}
     assert f'<form method="post" action="{PAGE_SETTINGS}">' not in page.text
     assert PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS in page.text
     assert api.patches() == []
+
+
+async def test_the_saved_notice_does_not_show_when_the_profile_could_not_be_read(
+    main_app, live_session
+):
+    """`GET /settings?saved=true` whose profile read raises shows the unread notice
+    alone: "Settings saved." is a message, not a failed save's reason, so it is not
+    put before the notice."""
+    live_session(_ProfileApi(raise_first_read=True))
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        page = await client.get(SAVED_LOCATION)
+    assert page.status_code == 200, page.text
+    assert _PROFILE_READ_FAILED in page.text
+    assert "Settings saved." not in page.text
 
 
 async def test_a_language_switch_while_the_fill_fails_writes_the_cookies_other_settings(
@@ -1260,20 +1280,25 @@ async def test_a_failed_save_after_a_409_whose_re_read_fails_shows_its_reason_an
     main_app, live_session
 ):
     """The save after the 409 answers 422: the Settings page shows the API's reason
-    and the profile-unread notice, and no form preselected from the stale read."""
+    and the stale-copy notice, and no form preselected from the stale read. It
+    renders in the language that applies after the 409, the browser's (the profile
+    sets none and the cookie no longer applies), not the cookie's."""
     api = live_session(_StampedThenTheSaveFailsApi())
     async with client_for(main_app) as client:
         client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
-        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:en-US|scheme:dark|density:compact")
+        client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX|scheme:dark|density:compact")
         saved = await client.post(
             PAGE_SETTINGS,
             data={CSRF_FORM_FIELD: SESSION_CSRF, FIELD_LANGUAGE: "en-US"},
+            headers={"accept-language": "en"},
             follow_redirects=False,
         )
     assert saved.status_code == 422, saved.text
+    assert '<html lang="en-US"' in saved.text
     assert api.patches()[-1] == ({"ui_language": "en-US"}, 422)
     assert "save refused" in saved.text
-    assert _PROFILE_READ_FAILED in saved.text
+    assert _STALE_COPY in saved.text
+    assert _PROFILE_READ_FAILED not in saved.text
     assert shown_settings(saved.text) == {}
 
 
@@ -1283,8 +1308,8 @@ async def test_a_page_after_a_409_whose_re_read_fails_reads_the_profile_alone(
     """After the 409 the page renders from the profile it read, with the cookie
     no longer applying: a profile language '' follows the browser. The Settings
     page shows no form, since the profile it read may be stale (the stored color
-    scheme is `light` while the read shows ''), and says the profile could not be
-    read."""
+    scheme is `light` while the read shows ''), and shows the stale-copy notice,
+    which does not say a save is refused."""
     api = live_session(_StampedBeforeTheFillApi())
     async with client_for(main_app) as client:
         client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
@@ -1293,7 +1318,8 @@ async def test_a_page_after_a_409_whose_re_read_fails_reads_the_profile_alone(
     assert page.status_code == 200, page.text
     assert '<html lang="en-US"' in page.text
     assert api.stored["ui_color_scheme"] == "light"
-    assert _PROFILE_READ_FAILED in page.text
+    assert _STALE_COPY in page.text
+    assert _PROFILE_READ_FAILED not in page.text
     assert "Saved in your profile" not in page.text
     assert shown_settings(page.text) == {}
     assert f'<form method="post" action="{PAGE_SETTINGS}">' not in page.text
