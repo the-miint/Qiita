@@ -9,6 +9,7 @@ re-raises an exception the inner route does not handle (`raise_app_exceptions`),
 so it reaches the page route and its 500 page (`routing.PageRoute`).
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,8 @@ from starlette.requests import Request
 
 from ..auth.browser_session import REFRESH_HEADER
 from .i18n import page_text
+
+_log = logging.getLogger(__name__)
 
 # The host name in-process requests carry; nothing resolves it.
 IN_PROCESS_BASE_URL = "http://qiita-in-process"
@@ -78,36 +81,101 @@ _BODY_KEY = "*"
 _KEY_MARKER = "[key]"
 
 
-def _declared_names(schema: Any) -> frozenset[str]:
-    """The names a pydantic core schema declares, which a `loc` may hold without
-    taking them from the input: field names, validation aliases, and the tags of a
-    tagged union."""
+# The keys of a pydantic-core `CoreSchema` node whose values are schemas, or lists or
+# tuples of them, that validation runs (read from `pydantic_core.core_schema`).
+# `fields` and `choices` also hold schemas; `_walk_declared` reads them by node type.
+# Every other key (`metadata`, which holds a field's `json_schema_extra`, `default`,
+# `serialization`, `config`, `cls`, `ref`, ...) holds data, so the walk never reads it.
+_SCHEMA_KEYS = (
+    "schema",
+    "items_schema",
+    "keys_schema",
+    "values_schema",
+    "extras_schema",
+    "extras_keys_schema",
+    "steps",
+    "definitions",
+    "lax_schema",
+    "strict_schema",
+    "json_schema",
+    "python_schema",
+    "arguments_schema",
+    "var_args_schema",
+    "var_kwargs_schema",
+    "return_schema",
+)
+# The node types that hold a field's `validation_alias`.
+_FIELD_TYPES = ("model-field", "typed-dict-field", "dataclass-field")
+
+
+def _alias_names(alias: Any) -> list[str]:
+    """The text parts of a `validation_alias`: a str, or a list or tuple of str and
+    int parts (a path), or a list or tuple of those (choices). Any other shape gives
+    no names, so its parts become `_BODY_KEY`."""
+    if isinstance(alias, str):
+        return [alias]
+    if not isinstance(alias, list | tuple):
+        return []
+    names: list[str] = []
+    for item in alias:
+        path = item if isinstance(item, list | tuple) else (item,)
+        for part in path:
+            if isinstance(part, str):
+                names.append(part)
+            elif not isinstance(part, int):
+                return []
+    return names
+
+
+def _walk_declared(schema: Any) -> frozenset[str]:
     names: set[str] = set()
+    seen: set[int] = set()
     stack = [schema]
     while stack:
         node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
         if isinstance(node, list | tuple):
             stack.extend(node)
             continue
         if not isinstance(node, dict):
             continue
         kind = node.get("type")
-        if kind in ("model-fields", "typed-dict"):
-            names.update(node["fields"])
-        elif kind == "dataclass-args":
-            names.update(field["name"] for field in node["fields"])
-        elif kind == "tagged-union":
-            names.update(str(tag) for tag in node["choices"])
-        alias = node.get("validation_alias")
-        aliases = [alias] if isinstance(alias, str) else list(alias or ())
-        while aliases:
-            part = aliases.pop()
-            if isinstance(part, str):
-                names.add(part)
-            elif isinstance(part, list | tuple):
-                aliases.extend(part)
-        stack.extend(node.values())
+        fields = node.get("fields")
+        if kind in ("model-fields", "typed-dict") and isinstance(fields, dict):
+            names.update(name for name in fields if isinstance(name, str))
+            stack.extend(fields.values())
+        elif kind == "dataclass-args" and isinstance(fields, list | tuple):
+            for field in fields:
+                if isinstance(field, dict) and isinstance(field.get("name"), str):
+                    names.add(field["name"])
+            stack.extend(fields)
+        choices = node.get("choices")
+        if kind == "tagged-union" and isinstance(choices, dict):
+            names.update(str(tag) for tag in choices)
+            stack.extend(choices.values())
+        elif kind == "union" and isinstance(choices, list | tuple):
+            # A member is a schema or a (schema, label) pair; the label is not walked
+            # into, being text, and is not declared (`_loc_text`).
+            stack.extend(choices)
+        if kind in _FIELD_TYPES:
+            names.update(_alias_names(node.get("validation_alias")))
+        stack.extend(node[key] for key in _SCHEMA_KEYS if key in node)
     return frozenset(names)
+
+
+def _declared_names(schema: Any) -> frozenset[str]:
+    """The names a pydantic core schema declares, which a `loc` may hold without
+    taking them from the input: field names, validation aliases, and the tags of a
+    tagged union. A walk that raises gives no names, so every text part of `loc`
+    becomes `_BODY_KEY`; the warning names only the exception's type, since its text
+    may quote a value."""
+    try:
+        return _walk_declared(schema)
+    except Exception as exc:
+        _log.warning("could not read the names a schema declares: %s", type(exc).__name__)
+        return frozenset()
 
 
 def _loc_text(loc: tuple[int | str, ...], declared: frozenset[str]) -> str:

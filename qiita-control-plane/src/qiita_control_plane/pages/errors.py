@@ -119,11 +119,13 @@ def _refusal_text(status_code: int, contact_email: str) -> tuple[Markup, Markup]
     return _error_text(status_code, contact_email)
 
 
-async def render_api_error_page(request: Request, answer: ApiAnswer) -> HTMLResponse:
+async def render_api_error_page(
+    request: Request, answer: ApiAnswer, *, refusal: Refusal | None = None
+) -> HTMLResponse:
     """The page for an in-process API read the page cannot be shown without: the
     API's status (502 for a success whose body the page cannot read), a heading for
-    it, and the server's reason when it gave one. Called inside a page route, so the
-    page language is set."""
+    it, and the server's reason when it gave one. `refusal` is as in
+    `render_error_page`. Called inside a page route, so the page language is set."""
     status_code = failed_read_status(answer)
     heading, explanation = _refusal_text(status_code, get_settings(request).require_contact_email())
     return await render_page(
@@ -133,6 +135,7 @@ async def render_api_error_page(request: Request, answer: ApiAnswer) -> HTMLResp
             "heading": heading,
             "explanation": explanation,
             "detail": answer.error_message() if not answer.ok else None,
+            "refusal": refusal,
         },
         status_code=status_code,
     )

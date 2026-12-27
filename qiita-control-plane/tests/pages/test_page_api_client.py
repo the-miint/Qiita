@@ -1,17 +1,20 @@
 """Page handlers calling `/api/v1` in process."""
 
 import logging
-from typing import Literal
+import threading
+from typing import Annotated, Any, Literal
 
 import pytest
 from fastapi import Header
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, TypeAdapter
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, TypeAdapter
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from qiita_common.auth_constants import API_PREFIX
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.auth.browser_session import REFRESH_HEADER
+from qiita_control_plane.pages import api_client
 from qiita_control_plane.pages.api_client import ApiAnswer, UnreadableAnswer, call_api, read_body
 from qiita_control_plane.pages.rendering import PAGE_ENVIRONMENT, render_page
 
@@ -260,3 +263,157 @@ def test_server_detail_reads_text_or_a_reason():
     assert ApiAnswer(403, {"detail": {"reason": "no", "missing_scopes": []}}).server_detail == "no"
     assert ApiAnswer(422, {"detail": [{"loc": ["body"]}]}).server_detail is None
     assert ApiAnswer(502, None).server_detail is None
+
+
+def _unreadable_within(adapter: TypeAdapter[Any], body: Any, seconds: float = 5.0) -> str:
+    """The message of the `UnreadableAnswer` that `read_body` raises for `body`,
+    failing the test if it raises anything else or has not returned in `seconds`
+    (`read_body` runs on the event loop, so a walk that does not end holds it)."""
+    outcome: list[BaseException | None] = []
+
+    def run() -> None:
+        try:
+            read_body(ApiAnswer(200, body), adapter)
+        except BaseException as exc:  # noqa: BLE001 - the test inspects it
+            outcome.append(exc)
+        else:
+            outcome.append(None)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert outcome, f"read_body had not returned after {seconds}s"
+    (raised,) = outcome
+    assert isinstance(raised, UnreadableAnswer), repr(raised)
+    return str(raised)
+
+
+class _ExtraLooksLikeFields(BaseModel):
+    a: int = Field(json_schema_extra={"type": "model-fields"})
+
+
+class _ExtraDeclaresTheKey(BaseModel):
+    counts: dict[str, int] = Field(
+        json_schema_extra={"type": "model-fields", "fields": {_KEY: {"type": "model-field"}}}
+    )
+
+
+class _ExtraWithAnIntAlias(BaseModel):
+    a: int = Field(json_schema_extra={"validation_alias": 5})
+
+
+class _DefaultLooksLikeATypedDict(BaseModel):
+    a: dict[str, Any] = Field(default={"type": "typed-dict"})
+    b: int
+
+
+_CYCLE: list[Any] = []
+_CYCLE.append(_CYCLE)
+
+
+class _CyclicDefault(BaseModel):
+    a: list[Any] = Field(default=_CYCLE)
+    b: int
+
+
+@pytest.mark.parametrize(
+    ("adapter", "body", "where"),
+    [
+        (TypeAdapter(_ExtraLooksLikeFields), {"a": _KEY}, "a: int_parsing"),
+        (TypeAdapter(_ExtraDeclaresTheKey), {"counts": {_KEY: _KEY}}, "counts.*: int_parsing"),
+        (TypeAdapter(_ExtraWithAnIntAlias), {"a": _KEY}, "a: int_parsing"),
+        (TypeAdapter(_DefaultLooksLikeATypedDict), {"b": _KEY}, "b: int_parsing"),
+        (TypeAdapter(_CyclicDefault), {"b": _KEY}, "b: int_parsing"),
+    ],
+    ids=[
+        "extra-typed-model-fields",
+        "extra-declaring-a-body-key",
+        "extra-with-an-int-alias",
+        "default-typed-typed-dict",
+        "cyclic-default",
+    ],
+)
+def test_data_inside_a_schema_is_not_read_as_a_schema(adapter, body, where):
+    """A field's `json_schema_extra` (kept in the core schema's `metadata`) and its
+    default are data that may look like schema nodes; the walk does not read them,
+    so they neither break `read_body` nor declare a body key."""
+    message = _unreadable_within(adapter, body)
+    assert message.endswith(where)
+    assert _KEY not in message and "reader.key" not in message
+
+
+def test_a_cycle_in_the_schema_ends_the_walk():
+    adapter = TypeAdapter(_Keyed)
+    node: dict[str, Any] = {"type": "model-fields", "fields": {"counts": {"type": "model-field"}}}
+    node["fields"]["counts"]["schema"] = node
+    adapter.core_schema = node  # type: ignore[assignment] - the names only; validation is unchanged
+    message = _unreadable_within(adapter, {"counts": {_KEY: _KEY}})
+    assert message.endswith("counts.*: int_parsing")
+    assert _KEY not in message
+
+
+def test_a_walk_that_raises_declares_nothing_and_logs_no_value(monkeypatch, caplog):
+    def broken(schema: Any) -> frozenset[str]:
+        raise RuntimeError(_KEY)
+
+    monkeypatch.setattr(api_client, "_walk_declared", broken)
+    with pytest.raises(UnreadableAnswer) as raised:
+        read_body(ApiAnswer(200, {"counts": {_KEY: _KEY}}), TypeAdapter(_Keyed))
+    assert str(raised.value).endswith("*.*: int_parsing")
+    assert _KEY not in str(raised.value)
+    assert "could not read the names a schema declares: RuntimeError" in caplog.text
+    assert _KEY not in caplog.text
+
+
+class _Aliased(BaseModel):
+    a: int = Field(validation_alias="alpha")
+    counts: dict[str, int] = {}
+
+
+class _AliasedByChoiceOrPath(BaseModel):
+    a: int = Field(validation_alias=AliasChoices("alpha", AliasPath("deep", 0, "inner")))
+    counts: dict[str, int] = {}
+
+
+class _TagA(BaseModel):
+    kind: Literal["a"]
+    counts: dict[str, int]
+
+
+class _TagB(BaseModel):
+    kind: Literal["b"]
+
+
+@pydantic_dataclass
+class _Dataclass:
+    x: int
+    counts: dict[str, int]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "body", "where"),
+    [
+        (
+            TypeAdapter(_Aliased),
+            {"alpha": "z", "counts": {_KEY: "z"}},
+            "alpha: int_parsing; counts.*",
+        ),
+        (
+            TypeAdapter(_AliasedByChoiceOrPath),
+            {"deep": [{"inner": "z"}], "counts": {_KEY: "z"}},
+            "deep.0.inner: int_parsing; counts.*",
+        ),
+        (
+            TypeAdapter(Annotated[_TagA | _TagB, Field(discriminator="kind")]),
+            {"kind": "a", "counts": {_KEY: "z"}},
+            "a.counts.*: int_parsing",
+        ),
+        (TypeAdapter(_Dataclass), {"x": "z", "counts": {_KEY: "z"}}, "x: int_parsing; counts.*"),
+    ],
+    ids=["validation-alias", "alias-choices-and-path", "tagged-union", "pydantic-dataclass"],
+)
+def test_declared_aliases_tags_and_dataclass_fields_are_kept(adapter, body, where):
+    with pytest.raises(UnreadableAnswer) as raised:
+        read_body(ApiAnswer(200, body), adapter)
+    assert where in str(raised.value)
+    assert _KEY not in str(raised.value)

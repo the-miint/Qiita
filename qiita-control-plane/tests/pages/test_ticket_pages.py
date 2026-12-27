@@ -530,6 +530,67 @@ async def test_an_unreadable_ticket_answers_the_apis_status(main_app, as_viewer,
     assert "<h1>Page not found</h1>" in response.text
 
 
+_TICKET_READS = {
+    "401": (ApiAnswer(status_code=401, body={"detail": "SERVER-401-TEXT"}), 401),
+    "404": (ApiAnswer(status_code=404, body={"detail": "SERVER-404-TEXT"}), 404),
+    "unreadable": (_ok({"work_ticket_idx": _IDX}), 502),
+}
+_TICKET_READ_PAGE = {
+    "401": ("<h1>Sign in to see this page</h1>", '<span lang="en">SERVER-401-TEXT</span>'),
+    "404": ("<h1>Page not found</h1>", '<span lang="en">SERVER-404-TEXT</span>'),
+    "unreadable": ("<h1>Something went wrong</h1>", None),
+}
+
+
+@pytest.mark.parametrize("read", list(_TICKET_READS))
+@pytest.mark.parametrize("page", ["ticket", "rerun-confirmation", "refused-rerun"])
+async def test_a_failed_ticket_read_answers_the_apis_status_and_reason(
+    main_app, as_viewer, api_stub, read, page
+):
+    """A ticket read the page cannot show answers as the study pages' reads do
+    (`errors.render_api_error_page`): the API's status, or 502 for a body the page
+    cannot read, its heading, and the server's reason; after a refused rerun the
+    refusal stays above it."""
+    _signed_in(as_viewer)
+    answer, status = _TICKET_READS[read]
+    api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = answer
+    if page == "refused-rerun":
+        api_stub.answers[("POST", URL_WORK_TICKET_RUN.format(work_ticket_idx=_IDX))] = ApiAnswer(
+            status_code=409, body={"detail": "SERVER-REASON-XYZ"}
+        )
+        response = await _post(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+    else:
+        path = PAGE_TICKET if page == "ticket" else PAGE_TICKET_RERUN
+        response = await _get(main_app, path.format(n=_IDX))
+    assert response.status_code == status
+    main = _main(response.text)
+    heading, detail = _TICKET_READ_PAGE[read]
+    assert heading in main
+    if detail is None:
+        assert "SERVER-" not in main.replace("SERVER-REASON-XYZ", "")
+    else:
+        assert detail in main
+    if page == "refused-rerun":
+        refusal = main.split('id="h-refusal"')[1].split("</section>")[0]
+        assert "SERVER-REASON-XYZ" in refusal
+    else:
+        assert 'id="h-refusal"' not in main
+
+
+async def test_an_unreadable_ticket_shows_the_page_routes_502_page(main_app, as_viewer, api_stub):
+    """The ticket page renders the error page for an unreadable ticket itself; with
+    no refusal to show, it is the page `routing.PageRoute` answers for one, as the
+    rerun confirmation (which leaves the read's failure to the route) shows."""
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=_IDX))] = _ok(
+        {"work_ticket_idx": _IDX}
+    )
+    own = await _get(main_app, PAGE_TICKET.format(n=_IDX))
+    routed = await _get(main_app, PAGE_TICKET_RERUN.format(n=_IDX))
+    assert own.status_code == routed.status_code == 502
+    assert _main(own.text) == _main(routed.text)
+
+
 async def test_steps_are_labeled_from_one_and_commands_keep_the_api_index(
     main_app, as_viewer, api_stub
 ):

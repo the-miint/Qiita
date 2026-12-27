@@ -71,7 +71,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from .access import PageAccess
 from .api_client import ApiAnswer, UnreadableAnswer, call_api, read_body
 from .badge import Badge
-from .errors import render_error_page
+from .errors import render_api_error_page
 from .formatting import template_helpers
 from .forms import is_form, read_page_form
 from .home import DISMISSED_QUERY
@@ -79,7 +79,7 @@ from .i18n import page_text
 from .names import FIELD_RETURN_TO
 from .reference_name import with_reference_names
 from .refusal import Refusal
-from .rendering import failed_read_status, render_page, render_read_error
+from .rendering import render_page, render_read_error
 from .return_path import safe_return_path
 from .routing import page_fragment, page_router
 from .session import cached_viewer
@@ -321,22 +321,21 @@ async def _ticket_page(
     request: Request, n: int, *, refusal: Refusal | None = None
 ) -> TicketPage | Response:
     """The ticket page's context, or the error page for a ticket the API does not
-    show the user. `refusal` is the refused rerun or dismiss this page follows: an
-    error page shows it above its explanation, so it is not lost with the ticket."""
+    show the user or answers in a form the page cannot read
+    (`errors.render_api_error_page`). `refusal` is the refused rerun or dismiss this
+    page follows: an error page shows it above its explanation, so it is not lost
+    with the ticket."""
     viewer = cached_viewer(request)
     if viewer.session is None:
         raise RuntimeError("the ticket pages need a signed-in session (pages.access)")
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
     if not ticket_answer.ok:
-        return await render_error_page(request, failed_read_status(ticket_answer), refusal=refusal)
+        return await render_api_error_page(request, ticket_answer, refusal=refusal)
     try:
         ticket = read_body(ticket_answer, _TICKET)
     except UnreadableAnswer:
-        if refusal is None:
-            # The 502 page (`routing.PageRoute`).
-            raise
-        _log.exception("ticket %s, read after a refused change", n)
-        return await render_error_page(request, failed_read_status(ticket_answer), refusal=refusal)
+        _log.exception("ticket %s: an API answer the page cannot read", n)
+        return await render_api_error_page(request, ticket_answer, refusal=refusal)
     named = await with_reference_names(
         request,
         viewer.api_token,
@@ -500,7 +499,7 @@ async def _refused(request: Request, n: int, refusal: Refusal, status_code: int)
 async def rerun_confirmation(request: Request, n: int) -> Response:
     ticket_answer = await _get(request, URL_WORK_TICKET_BY_IDX.format(work_ticket_idx=n))
     if not ticket_answer.ok:
-        return await render_error_page(request, failed_read_status(ticket_answer))
+        return await render_api_error_page(request, ticket_answer)
     ticket = read_body(ticket_answer, _TICKET)
     offer = await _rerun_offer(request, ticket)
     return await render_page(

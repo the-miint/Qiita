@@ -51,11 +51,6 @@
 <p class="muted">{{ _("Only the newest %(shown)s of these %(total)s tickets are listed. The %(command)s command narrows them with its filters, such as %(filters)s.", shown=format_number(shown), total=format_number(total), command=command, filters=filters) }}</p>
 {%- endmacro %}
 
-{% macro server_text(text) -%}
-<p class="muted">{{ _("Message from the server (not translated):") }}</p>
-<pre class="server-text" lang="en">{{ text }}</pre>
-{%- endmacro %}
-
 {% macro cli_panel(commands) -%}
 {% if show_cli and commands %}
 <div class="cli">
