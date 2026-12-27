@@ -32,10 +32,13 @@ async def _seed_run(postgres_pool) -> tuple[int, int]:
     return run_idx, owner_idx
 
 
-async def _wait_until_lock_waiting(postgres_pool, pid: int) -> None:
+async def _wait_until_lock_waiting(postgres_pool, pid: int, task: asyncio.Task) -> None:
     """Return once backend `pid` waits on a lock, so the test knows B reached its
-    INSERT and is blocked on A's row rather than not started yet."""
+    INSERT and is blocked on A's row rather than not started yet. If B's task ends
+    first, its exception (or result) is what the test reports."""
     for _ in range(200):
+        if task.done():
+            raise AssertionError(f"B finished before waiting on a lock: {await task!r}")
         if (
             await postgres_pool.fetchval(
                 "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1", pid
@@ -80,7 +83,7 @@ async def test_insert_sequenced_pool_preflightless_idx_waits_on_a_concurrent_ins
                 )
 
         task = asyncio.create_task(b())
-        await _wait_until_lock_waiting(postgres_pool, conn_b.get_server_pid())
+        await _wait_until_lock_waiting(postgres_pool, conn_b.get_server_pid(), task)
         await (tx_a.commit() if a_commits else tx_a.rollback())
         if expected == "mismatch":
             with pytest.raises(PayloadMismatch):
