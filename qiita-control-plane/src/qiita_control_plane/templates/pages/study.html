@@ -1,15 +1,11 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% import "_refusal.html" as rf with context %}
 {% block title %}{{ record.title }}{% endblock %}
 {% block content %}
 <p><a href="{{ paths.PAGE_STUDY_LIST }}">{{ _("All studies") }}</a></p>
 <h1 lang="{{ content_lang }}">{{ record.title }}</h1>
-{% if refusal %}
-<div class="callout bad" role="alert">
-  <p>{{ refusal.message }}</p>
-  {% if refusal.server_text %}{{ tk.server_text(refusal.server_text) }}{% endif %}
-</div>
-{% endif %}
+{% if refusal %}{{ rf.refusal_callout(refusal) }}{% endif %}
 <section aria-labelledby="h-record">
   <h2 id="h-record" class="sr-only">{{ _("About this study") }}</h2>
   <dl class="kv">

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% import "_refusal.html" as rf with context %}
 {% block title %}{{ _attr("Ticket %(n)s", n=ticket.work_ticket_idx) }}{% endblock %}
 {% block content %}
 <p><a href="{{ paths.PAGE_TICKET_LIST }}">← {{ _("Your work tickets") }}</a></p>
@@ -11,13 +12,7 @@
   <span id="refresh-stopped" class="muted" hidden>{% set ticket_link %}<a href="{{ page_url }}">{{ _("Open the ticket page") }}</a>{% endset %}{{ _("This ticket can no longer be read, so the updates stopped. %(link)s to try again.", link=ticket_link) }}</span>
 </div>
 {% endif %}
-{% if refusal %}
-<section class="callout bad" role="alert" aria-labelledby="h-refusal">
-  <h2 id="h-refusal">{{ _("Not done") }}</h2>
-  <p>{{ refusal.message }}</p>
-  {% if refusal.server_text %}{{ tk.server_text(refusal.server_text) }}{% endif %}
-</section>
-{% endif %}
+{% if refusal %}{{ rf.refusal_callout(refusal, titled=True) }}{% endif %}
 {% include "_ticket_status_block.html" %}
 {% endblock %}
 {% block scripts %}

@@ -3,6 +3,7 @@
    `data-refresh-seconds` is absent at a terminal state, where the refresh stops.
    Each `data-part` element is always rendered, empty when it has nothing to show:
    the script replaces a part only when its HTML changed. #}
+{% import "_refusal.html" as rf with context %}
 <div id="ticket-status" class="ticket-status" data-status-url="{{ status_url }}" data-page-url="{{ page_url }}"{% if refresh_seconds is not none %} data-refresh-seconds="{{ refresh_seconds }}"{% endif %} data-refresh-slow-seconds="{{ slow_refresh_seconds }}" data-signature="{{ signature }}" data-announce="{{ announce | striptags }}">
 <div data-part="facts">
 <dl class="kv">
@@ -31,7 +32,7 @@
     <dt>{{ _("Failure type") }}</dt><dd>{{ failure.type_label }}</dd>
     {% if failure.stage %}<dt>{{ _("Where it failed") }}</dt><dd><code translate="no">{{ failure.stage }}</code>{% if failure.step_name %} · <code translate="no">{{ failure.step_name }}</code>{% endif %}</dd>{% endif %}
   </dl>
-  {% if failure.reason %}{{ tk.server_text(failure.reason) }}{% endif %}
+  {% if failure.reason %}{{ rf.server_text(failure.reason) }}{% endif %}
 </section>
 {% endif %}
 </div>
@@ -41,7 +42,7 @@
 <section class="callout gap" aria-labelledby="h-waiting">
   <h2 id="h-waiting">{{ _("Waiting") }}</h2>
   <p>{% if ticket.transient_since %}{{ _("Waiting since %(since)s. This is not a failure.", since=tk.time(ticket.transient_since)) }}{% else %}{{ _("This is not a failure.") }}{% endif %}</p>
-  {{ tk.server_text(ticket.transient_reason) }}
+  {{ rf.server_text(ticket.transient_reason) }}
 </section>
 {% endif %}
 </div>
@@ -50,7 +51,7 @@
 {% if ticket.follow_on_error %}
 <section class="callout bad" aria-labelledby="h-follow-on">
   <h2 id="h-follow-on">{{ _("The follow-on ticket was not created") }}</h2>
-  {{ tk.server_text(ticket.follow_on_error) }}
+  {{ rf.server_text(ticket.follow_on_error) }}
 </section>
 {% endif %}
 </div>

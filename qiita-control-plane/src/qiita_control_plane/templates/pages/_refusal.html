@@ -1,0 +1,22 @@
+{# The server's own text and the refusal callout, for any page. Import with
+   context: they call the page gettext. #}
+
+{% macro server_text(text) -%}
+<p class="muted">{{ _("Message from the server (not translated):") }}</p>
+<pre class="server-text" lang="en">{{ text }}</pre>
+{%- endmacro %}
+
+{# A refused change (`pages.refusal.Refusal`): its message and, when the server
+   gave one, the server's text. `titled` heads it "Not done", for a page whose
+   other content does not say what the refusal is about. #}
+{% macro refusal_callout(refusal, titled=False) -%}
+{% if titled %}
+<section class="callout bad" role="alert" aria-labelledby="h-refusal">
+  <h2 id="h-refusal">{{ _("Not done") }}</h2>
+{% else %}
+<div class="callout bad" role="alert">
+{% endif %}
+  <p>{{ refusal.message }}</p>
+  {% if refusal.server_text %}{{ server_text(refusal.server_text) }}{% endif %}
+{% if titled %}</section>{% else %}</div>{% endif %}
+{%- endmacro %}

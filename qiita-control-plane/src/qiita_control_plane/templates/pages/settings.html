@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_refusal.html" as rf with context %}
 {% block title %}{{ _attr("Settings") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Settings") }}</h1>
@@ -47,15 +48,7 @@
 {% if profile_form %}
 <section aria-labelledby="h-profile">
 <h2 id="h-profile">{{ _("Profile") }}</h2>
-{% if profile_refusal %}
-<div class="callout bad" role="alert">
-  <p>{{ profile_refusal.message }}</p>
-  {% if profile_refusal.server_text %}
-  <p class="muted">{{ _("Message from the server (not translated):") }}</p>
-  <pre class="server-text" lang="en">{{ profile_refusal.server_text }}</pre>
-  {% endif %}
-</div>
-{% endif %}
+{% if profile_refusal %}{{ rf.refusal_callout(profile_refusal) }}{% endif %}
 <dl class="kv">
   <dt>{{ _("Name") }}</dt><dd>{{ profile_form.display_name }}</dd>
   <dt>{{ _("Email") }}</dt><dd translate="no">{{ profile_form.email }}</dd>
