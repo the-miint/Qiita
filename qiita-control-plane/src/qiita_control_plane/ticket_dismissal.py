@@ -101,15 +101,12 @@ async def dismiss_work_ticket(
             },
         )
     recorded = await conn.fetchrow(
-        "INSERT INTO qiita.work_ticket_dismissal"
-        " (work_ticket_idx, dismissed_state, dismissed_by_idx)"
-        " VALUES ($1, $2::qiita.work_ticket_state, $3)"
+        "INSERT INTO qiita.work_ticket_dismissal (work_ticket_idx, dismissed_state)"
+        " VALUES ($1, $2::qiita.work_ticket_state)"
         " ON CONFLICT (work_ticket_idx, dismissed_state) DO UPDATE"
-        " SET dismissed_by_idx = EXCLUDED.dismissed_by_idx,"
-        "     dismissed_at = now()"
+        " SET dismissed_at = now()"
         " RETURNING work_ticket_idx, dismissed_state, dismissed_at",
         work_ticket_idx,
         state,
-        principal.principal_idx,
     )
     return WorkTicketDismissal.model_validate(dict(recorded))

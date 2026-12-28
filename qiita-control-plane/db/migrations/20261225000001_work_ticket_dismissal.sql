@@ -1,7 +1,7 @@
 -- migrate:up
 
--- The foreign keys take SHARE ROW EXCLUSIVE locks on qiita.work_ticket and
--- qiita.principal, and the running API's writes to them queue behind the wait.
+-- The foreign key takes a SHARE ROW EXCLUSIVE lock on qiita.work_ticket, and the
+-- running API's writes to it queue behind the wait.
 -- SET LOCAL bounds it for this file's transaction; when it runs out, rerun
 -- `make migrate`. The value and the reason for it are those of the migration
 -- that adds api_token.origin.
@@ -18,7 +18,6 @@ CREATE TABLE qiita.work_ticket_dismissal (
     dismissed_state   qiita.work_ticket_state NOT NULL
         CONSTRAINT work_ticket_dismissal_state_dismissable
         CHECK (dismissed_state IN ('failed', 'completed')),
-    dismissed_by_idx  BIGINT NOT NULL REFERENCES qiita.principal(idx) ON DELETE RESTRICT,
     dismissed_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (work_ticket_idx, dismissed_state)
 );

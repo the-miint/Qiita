@@ -41,14 +41,14 @@ async def _listed(client, **params) -> list[int]:
     return [t["work_ticket_idx"] for t in resp.json()["tickets"]]
 
 
-async def _dismissals(pool, idx: int) -> dict[str, int]:
-    """The ticket's dismissals: the state each dismissed, and who dismissed it."""
+async def _dismissals(pool, idx: int) -> set[str]:
+    """The states in which the ticket was dismissed."""
     rows = await pool.fetch(
-        "SELECT dismissed_state::text AS state, dismissed_by_idx"
+        "SELECT dismissed_state::text AS state"
         " FROM qiita.work_ticket_dismissal WHERE work_ticket_idx = $1",
         idx,
     )
-    return {row["state"]: row["dismissed_by_idx"] for row in rows}
+    return {row["state"] for row in rows}
 
 
 def _as_principal(principal_idx: int) -> HumanUser:
@@ -103,7 +103,7 @@ async def test_the_originator_dismisses_a_failed_retriable_ticket(ticket_env):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["work_ticket_idx"], body["dismissed_state"]) == (idx, _FAILED)
-    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED}
 
 
 async def test_the_originator_dismisses_with_a_token_carrying_no_scope(ticket_env):
@@ -114,7 +114,7 @@ async def test_the_originator_dismisses_with_a_token_carrying_no_scope(ticket_en
     resp = await _dismiss(user.client, idx)
 
     assert resp.status_code == 200, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED}
 
 
 async def test_the_originator_dismisses_a_completed_ticket_with_a_follow_on_error(ticket_env):
@@ -151,7 +151,7 @@ async def test_a_ticket_that_is_not_dismissable_is_refused(
 
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["current_state"] == state
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
 
 async def test_another_user_gets_404_as_for_a_missing_ticket(ticket_env):
@@ -165,7 +165,7 @@ async def test_another_user_gets_404_as_for_a_missing_ticket(ticket_env):
     assert resp.status_code == 404, resp.text
     assert missing.status_code == 404
     assert resp.json()["detail"] == f"work_ticket {idx} not found"
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
 
 @pytest.mark.parametrize("role", [SystemRole.WET_LAB_ADMIN, SystemRole.SYSTEM_ADMIN])
@@ -177,7 +177,7 @@ async def test_an_admin_who_reads_the_ticket_but_did_not_submit_it_gets_403(tick
     resp = await _dismiss(admin.client, idx)
 
     assert resp.status_code == 403, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
 
 async def test_dismissing_in_another_state_adds_a_record_for_that_state(ticket_env):
@@ -189,10 +189,7 @@ async def test_dismissing_in_another_state_adds_a_record_for_that_state(ticket_e
     resp = await _dismiss(user.client, idx)
 
     assert resp.status_code == 200, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {
-        _COMPLETED: user.principal_idx,
-        _FAILED: user.principal_idx,
-    }
+    assert await _dismissals(ticket_env.pool, idx) == {_COMPLETED, _FAILED}
 
 
 async def test_dismissing_again_in_the_same_state_replaces_that_record(ticket_env):
@@ -203,7 +200,7 @@ async def test_dismissing_again_in_the_same_state_replaces_that_record(ticket_en
     resp = await _dismiss(user.client, idx)
 
     assert resp.status_code == 200, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED}
     assert datetime.fromisoformat(resp.json()["dismissed_at"]) >= first
 
 
@@ -215,7 +212,7 @@ async def test_anonymous_gets_401(ticket_env):
     resp = await _dismiss(user.client, idx)
 
     assert resp.status_code == 401, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +251,7 @@ async def test_a_dismissal_waits_for_a_concurrent_reset_and_then_refuses(ticket_
             await asyncio.wait_for(dismissal, 10)
 
     assert getattr(refused.value, "status_code", None) == 409, refused.value
-    assert await _dismissals(pool, idx) == {}
+    assert await _dismissals(pool, idx) == set()
 
 
 async def test_a_reset_that_waits_for_a_dismissal_then_deletes_it(ticket_env):
@@ -284,7 +281,7 @@ async def test_a_reset_that_waits_for_a_dismissal_then_deletes_it(ticket_env):
             await dismiss_tx.commit()
         assert await asyncio.wait_for(reset, 10)
 
-    assert await _dismissals(pool, idx) == {}
+    assert await _dismissals(pool, idx) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -393,7 +390,7 @@ async def test_run_deletes_the_dismissal_and_a_new_failure_is_listed(ticket_env)
 
     resp = await user.client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=idx))
     assert resp.status_code == 202, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
     await _fail_again(ticket_env.pool, idx)
     assert await _listed(user.client, dismissed="false") == [idx]
@@ -415,7 +412,7 @@ async def test_a_run_from_failed_keeps_the_dismissal_of_a_completed_state(ticket
     resp = await user.client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=idx))
 
     assert resp.status_code == 202, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {_COMPLETED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_COMPLETED}
     await _complete_again(ticket_env.pool, idx)
     assert await _listed(user.client, dismissed="false") == []
     assert await _listed(user.client, follow_on_error="true") == []
@@ -435,12 +432,12 @@ async def test_failed_then_cancelled_then_run_deletes_the_dismissal(ticket_env):
     outcome = await cancel_work_ticket(ticket_env.pool, _Backend(), idx)
     assert outcome["state"] == WorkTicketState.CANCELLED.value
     # The record stays through the cancel, and hides nothing while CANCELLED.
-    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED}
     assert await _listed(user.client, dismissed="false") == [idx]
 
     resp = await user.client.post(URL_WORK_TICKET_RUN.format(work_ticket_idx=idx))
     assert resp.status_code == 202, resp.text
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
     await _fail_again(ticket_env.pool, idx)
     assert await _listed(user.client, dismissed="false") == [idx]
@@ -464,10 +461,7 @@ async def test_a_reset_from_completed_deletes_no_dismissal(ticket_env):
     async with ticket_env.pool.acquire() as conn, conn.transaction():
         assert await reset_ticket_to_pending(conn, work_ticket_idx=idx, from_state=_COMPLETED)
 
-    assert await _dismissals(ticket_env.pool, idx) == {
-        _COMPLETED: user.principal_idx,
-        _FAILED: user.principal_idx,
-    }
+    assert await _dismissals(ticket_env.pool, idx) == {_COMPLETED, _FAILED}
 
 
 @pytest.mark.parametrize("isolation", ["repeatable_read", "serializable"])
@@ -484,7 +478,7 @@ async def test_a_reset_outside_read_committed_raises_and_changes_nothing(ticket_
         "SELECT state::text FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx
     )
     assert state == _FAILED
-    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED}
 
 
 async def test_a_deleted_ticket_takes_its_dismissal_with_it(ticket_env):
@@ -494,7 +488,7 @@ async def test_a_deleted_ticket_takes_its_dismissal_with_it(ticket_env):
 
     await ticket_env.delete_tickets()
 
-    assert await _dismissals(ticket_env.pool, idx) == {}
+    assert await _dismissals(ticket_env.pool, idx) == set()
 
 
 # ---------------------------------------------------------------------------
