@@ -2,9 +2,8 @@
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
 catalog attached, inserts, and closes it again. Every statement sent to ENA
-lives here. `deposit.submit_project` and `deposit.submit_samples` reach the inserts
-through `EnaSubmissionCatalog._submit_project_row` and `_submit_sample_rows`, which
-open one session per call.
+lives here. The inserts are `EnaSubmissionCatalog._submit_project_row` and
+`_submit_sample_rows`, which open one session per call.
 """
 
 from __future__ import annotations
@@ -334,7 +333,7 @@ class EnaSubmissionCatalog:
 
     Holds no connection. `_submit_project_row` and `_submit_sample_rows` each open a
     session of their own (`_run_session`), insert, and close it before returning, so
-    no two submits share a connection. Both block; call them off the event loop.
+    no two inserts share a connection. Both block; call them off the event loop.
     Parameters are validated here, before any session is opened.
     """
 

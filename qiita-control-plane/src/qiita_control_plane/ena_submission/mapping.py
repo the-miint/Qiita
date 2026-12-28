@@ -1,9 +1,8 @@
 """Row bodies for the ENA objects this package submits, and the mapping into them.
 
 One model per `ena` catalog table, each field named for the ENA column it
-populates. The mappers are pure: they read only their arguments. In
-`deposit.submit_project` and `deposit.submit_samples`, the study columns come from
-`deposit.check_ena_deposit`, and each sample's source comes from the caller.
+populates. The mappers are pure, reading only their arguments: the study's columns
+(`EnaDepositStudy`) and, for a sample, its source (`EnaSampleSource`).
 """
 
 from __future__ import annotations
