@@ -31,4 +31,8 @@ COMMENT ON TABLE qiita.work_ticket_dismissal IS
 
 -- migrate:down
 
+-- Bounds this half's lock waits as the migrate:up half's are, for the reason given
+-- there.
+SET LOCAL lock_timeout = '3s';
+
 DROP TABLE qiita.work_ticket_dismissal;

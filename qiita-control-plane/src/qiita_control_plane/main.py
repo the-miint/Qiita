@@ -53,6 +53,7 @@ from .root_paths import (
 )
 from .routes import api_router
 from .terms import load_app_terms
+from .terms_page import router as terms_page_router
 
 _log = logging.getLogger(__name__)
 
@@ -280,6 +281,7 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
 
 
 app.include_router(landing_router)
+app.include_router(terms_page_router)
 app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 

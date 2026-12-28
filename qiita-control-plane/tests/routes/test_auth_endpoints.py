@@ -1711,14 +1711,17 @@ async def test_auth_login_binds_cookie_and_return_address_with_one_nonce(auth_cl
 
 
 async def test_auth_login_cookie_has_host_prefix_attributes(auth_client):
-    """The `__Host-` cookie is Secure, Path=/ and carries no Domain."""
+    """The `__Host-` cookie is Secure, Path=/ and carries no Domain, and is
+    SameSite=Lax (`routes.auth._LOGIN_COOKIE_TRANSPORT` says why not Strict)."""
     from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
 
     resp = await auth_client.get(URL_AUTH_LOGIN, follow_redirects=False)
     set_cookie = resp.headers["set-cookie"]
     assert set_cookie.startswith(f"{LOGIN_COOKIE_NAME}=")
-    attributes = {a.strip().split("=")[0].lower() for a in set_cookie.split(";")[1:]}
+    pairs = [a.strip().partition("=") for a in set_cookie.split(";")[1:]]
+    attributes = {name.lower() for name, _, _ in pairs}
     assert {"secure", "path", "httponly", "samesite"} <= attributes
+    assert {name.lower(): value.lower() for name, _, value in pairs}["samesite"] == "lax"
     assert "domain" not in attributes
     assert "Path=/;" in set_cookie or set_cookie.endswith("Path=/")
 

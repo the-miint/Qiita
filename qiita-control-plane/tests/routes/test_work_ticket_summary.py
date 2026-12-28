@@ -130,6 +130,28 @@ async def test_a_ticket_carries_its_started_at(ticket_env):
     assert datetime.fromisoformat(ticket["started_at"]) == started
 
 
+@pytest.mark.parametrize("role", list(SystemRole))
+async def test_a_failed_reaps_note_is_shown_to_a_system_admin_only(ticket_env, role):
+    """Every caller sees `reap_pending_since` on its own ticket; `reap_note` comes back
+    to a system_admin only (`sees_reap_note`)."""
+    caller = await ticket_env.caller(role)
+    idx = await ticket_env.ticket(caller.principal_idx, state=WorkTicketState.PROCESSING.value)
+    await ticket_env.pool.execute(
+        "UPDATE qiita.work_ticket SET reap_pending_since = now(), reap_note = 'reap failed'"
+        " WHERE work_ticket_idx = $1",
+        idx,
+    )
+
+    resp = await caller.client.get(URL_WORK_TICKET_SUMMARY)
+
+    assert resp.status_code == 200, resp.text
+    [ticket] = resp.json()["running_now"]["tickets"]
+    assert ticket["work_ticket_idx"] == idx
+    assert ticket["reap_pending_since"] is not None
+    expected = "reap failed" if role is SystemRole.SYSTEM_ADMIN else None
+    assert ticket["reap_note"] == expected
+
+
 async def test_anonymous_gets_401(ticket_env):
     caller = await ticket_env.caller()
     caller.client.headers.pop("Authorization")

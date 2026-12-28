@@ -37,6 +37,10 @@ COMMENT ON COLUMN qiita.user.ui_show_cli_commands IS
 
 -- migrate:down
 
+-- Bounds this half's lock waits as the migrate:up half's are, for the reason given
+-- there.
+SET LOCAL lock_timeout = '3s';
+
 ALTER TABLE qiita.user
     DROP COLUMN IF EXISTS ui_show_cli_commands,
     DROP COLUMN IF EXISTS ui_density,

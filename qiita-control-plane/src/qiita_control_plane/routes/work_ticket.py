@@ -1062,7 +1062,9 @@ async def dismiss_work_ticket_route(
     """The originator takes the ticket off "needs your attention": a FAILED ticket
     with `failure_type` retriable, or a COMPLETED ticket with a `follow_on_error`
     (`ticket_dismissal.dismiss_work_ticket` holds the refusals and the row lock).
-    The ticket and its failure text stay readable."""
+    The ticket and its failure text stay readable. No scope is required, as for
+    `/run`: being the ticket's originator is the check, so a token with no scopes
+    dismisses its own ticket."""
     async with pool.acquire() as conn, conn.transaction():
         return await dismiss_work_ticket(conn, work_ticket_idx=work_ticket_idx, principal=principal)
 

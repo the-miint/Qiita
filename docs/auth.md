@@ -183,7 +183,11 @@ are never asked. Work that does not go through a user's own request is not
 gated, because it never passes through `get_current_principal`: tickets already
 running, follow-ons the runner submits in-process (`follow_on.py`, which loads
 the originator with `load_human_user`), ENA import batches already accepted
-(`ena_import/batch.py`, likewise) and the ticket digest (`notify/`). A
+(`ena_import/batch.py`, likewise) and the ticket digest (`notify/`). Nor is a
+Flight ticket minted before a new terms version took effect: the data plane does
+not consult the gate, so the ticket starts a `DoGet` until it expires (the data
+plane refuses an expiry further out than `MAX_TICKET_LIFETIME` in
+`qiita-data-plane/src/auth.rs`), and a stream already started runs to its end. A
 route-coverage test (`tests/auth/test_terms_route_coverage.py`) fails on a route
 that neither refuses nor is listed.
 
@@ -421,7 +425,7 @@ The token path returns the token's **own** `scopes` frozenset (whatever the mint
 
 | Route | Method | Notes |
 |---|---|---|
-| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, terms, abs_statement, data_user_notice}`, from the terms file's version line and its three sections (`terms` is the full body); `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`; this control plane serves no page there. 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
+| `/api/v1/terms` | GET | Public; no principal is resolved. `{version, terms_url, terms, abs_statement, data_user_notice}`, from the terms file's version line and its three sections (`terms` is the full body); `terms_url` is `QIITA_ENDPOINT_URL` + `/terms`, the terms page (`terms_page.py`: the same text as plain HTML, no token). 503 while the terms are unavailable or `QIITA_ENDPOINT_URL` is unset. |
 | `/api/v1/terms/acceptance` | POST | Body `{version}`: the version the caller was shown. Records the caller's acceptance with a `terms_accept` event; a repeat for an accepted version answers the first acceptance and writes nothing. 409 when `version` is not the current one; 503 while the terms are unavailable. Humans only (`require_human`); no scope. |
 
 ### Admin (system_admin only)
@@ -489,8 +493,10 @@ answer between `used` and `not_used`.
 The study's owner only, under `study:write`: a grant on the study or a bypass
 role does not admit anyone else (403). Each write records who answered and when
 and bumps `updated_at`; the response carries the new `ETag`. The full study
-record carries the three columns. Qiita records the answer and returns it in the
-study record; nothing else uses it: no route refuses or permits anything by it.
+record carries the three columns. No route refuses or permits anything by the
+answer. The ENA project mapping (`ena_submission.mapping.map_study_to_ena_project_row`)
+refuses a study that is `unanswered`, as section 15(b) of the terms of use requires;
+`used` and `not_used` both pass it.
 CLI: `qiita study traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)

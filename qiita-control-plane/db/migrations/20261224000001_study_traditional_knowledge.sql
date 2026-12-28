@@ -57,6 +57,10 @@ CREATE TRIGGER study_traditional_knowledge_no_reset
 
 -- migrate:down
 
+-- Bounds this half's lock waits as the migrate:up half's are, for the reason given
+-- there.
+SET LOCAL lock_timeout = '3s';
+
 DROP TRIGGER study_traditional_knowledge_no_reset ON qiita.study;
 DROP FUNCTION qiita.tg_study_traditional_knowledge_no_reset();
 

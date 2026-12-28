@@ -41,6 +41,7 @@ from ..root_paths import (
     LANDING_PATH,
     OPENAPI_PATH,
     REDOC_PATH,
+    TERMS_PAGE_PATH,
 )
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
@@ -90,6 +91,7 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", URL_AUTH_HANDOFF),
         ("POST", URL_AUTH_CLI_EXCHANGE),
         ("GET", LANDING_PATH),
+        ("GET", TERMS_PAGE_PATH),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),
         ("GET", REDOC_PATH),

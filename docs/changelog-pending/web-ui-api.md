@@ -17,7 +17,9 @@
   ship with the control plane. `GET /terms` serves them without a token:
   `{version, terms_url, terms, abs_statement, data_user_notice}`, where `terms`
   is the full text of the terms and `terms_url` is `QIITA_ENDPOINT_URL` +
-  `/terms`, a page this control plane does not serve.
+  `/terms`. The control plane serves that page, outside `/api/v1` and without a
+  token: the version line, the terms, the ABS statement and the notice for data
+  users as plain text, or 503 while the terms file is unavailable.
   `POST /terms/acceptance` with `{version}` records the acceptance, which also
   confirms the ABS statement; it answers 409, naming the current version, for any
   other version. Until a human accepts the current version, every route that
@@ -57,7 +59,9 @@
   under `study:write`. The full study record carries `traditional_knowledge`
   (`unanswered` until the owner answers), `traditional_knowledge_answered_by_idx`
   and `traditional_knowledge_answered_at`. An answered study cannot be set back to
-  `unanswered`. Qiita records the answer and returns it; nothing else uses it.
+  `unanswered`. The mapping of a study into an ENA project row refuses a study
+  that is still `unanswered`, as section 15(b) of the terms of use requires; no
+  route refuses anything by the answer.
 - **A ticket's step attempts: `GET /work-ticket/{idx}/step` and `qiita ticket steps`
   (#1125).** Every recorded attempt of every step, with its state, and on a failed
   attempt its `failure_kind` and `failure_reason`. The originator or wet_lab_admin+
@@ -107,6 +111,10 @@
 
 ### Changed
 
+- **Every route that resolves a principal answers a human who has not accepted the
+  current terms of use 403 (#1125),** admins included, with a detail naming `qiita
+  terms accept`. Under Added, the terms entry lists the routes that still answer
+  them and what they answer.
 - **A change of a user's system role revokes their `browser` tokens (#1125),**
   through `PATCH /admin/principal/{idx}/system-role` and `qiita-admin
   set-system-role` alike, with one `token_revoke` event each (`reason:
@@ -119,9 +127,15 @@
   cookie's. A cookie under the old name `qiita_login_state` is ignored, so a sign-in
   begun before the deploy does not complete: the browser is sent back to
   `/auth/login`, and a `qiita login` waiting for it times out. Run it again.
-- **The CLIs' printed text spells the state "canceled" (#1125).** The wire value
-  `cancelled`, the JSON keys that carry it (`cancelled_work_ticket_idx`,
-  `ingest_cancelled`, …) and `--state cancelled` keep their spelling.
+- **Some CLI text spells the state "canceled" (#1125):** the summary line of
+  `qiita-admin ticket cancel` (`canceled 1/2 ticket(s).`), the summary line of
+  `qiita-admin alignment abandon-plan` (`held ticket(s) canceled`), the verdict
+  line of `qiita pool-completion` (`2 canceled,`), and the help of `qiita-admin
+  ticket cancel`, `qiita pool-completion` and `qiita ticket dismiss`. The
+  per-ticket lines of `qiita-admin ticket cancel` still print the state as the
+  wire value (`processing -> cancelled`), and the wire value `cancelled`, the JSON
+  keys that carry it (`cancelled_work_ticket_idx`, `ingest_cancelled`, …) and
+  `--state cancelled` keep their spelling.
 - **`POST /alignment-definition/{idx}/rerun-block` can take up to 44 s before it
   commits or gives up, up from 40 s (#1125).** Its transaction runs two more
   statements (16, up from 14), each under the 2 s statement timeout. `qiita-admin

@@ -95,10 +95,15 @@ def _expected_sample(
     )
 
 
-def _study(*, description: str | None) -> StudyResponse:
-    """A study carrying the three fields the project mapping reads; the rest
-    are the model's required columns, filled flatly."""
+def _study(
+    *,
+    description: str | None,
+    traditional_knowledge: TraditionalKnowledgeAnswer = TraditionalKnowledgeAnswer.NOT_USED,
+) -> StudyResponse:
+    """A study carrying the fields the project mapping reads; the rest are the
+    model's required columns, filled flatly."""
     stamp = datetime(2026, 3, 11, tzinfo=UTC)
+    answered = traditional_knowledge != TraditionalKnowledgeAnswer.UNANSWERED
     return StudyResponse(
         study_idx=25001,
         export_entity_id=_STUDY_EXPORT_ENTITY_ID,
@@ -116,9 +121,9 @@ def _study(*, description: str | None) -> StudyResponse:
         submission_error=None,
         extra_metadata=None,
         default_tier=Tier.MEMBER,
-        traditional_knowledge=TraditionalKnowledgeAnswer.UNANSWERED,
-        traditional_knowledge_answered_by_idx=None,
-        traditional_knowledge_answered_at=None,
+        traditional_knowledge=traditional_knowledge,
+        traditional_knowledge_answered_by_idx=1 if answered else None,
+        traditional_knowledge_answered_at=stamp if answered else None,
         created_by_idx=1,
         created_at=stamp,
         updated_at=stamp,
@@ -140,6 +145,33 @@ def test_map_study_to_ena_project_row():
         project_type=None,
     )
     assert result == expected
+
+
+@pytest.mark.parametrize(
+    "answer", [TraditionalKnowledgeAnswer.USED, TraditionalKnowledgeAnswer.NOT_USED]
+)
+def test_map_study_to_ena_project_row_maps_an_answered_study(answer):
+    study = _study(description=None, traditional_knowledge=answer)
+
+    assert map_study_to_ena_project_row(study).alias == _STUDY_EXPORT_ENTITY_ID
+
+
+def test_map_study_to_ena_project_row_refuses_an_unanswered_study():
+    """Section 15(b) of the terms of use: no ENA deposit before the owner answers
+    the traditional-knowledge question. The refusal names the study by its
+    export_entity_id and the command that answers."""
+    study = _study(description=None, traditional_knowledge=TraditionalKnowledgeAnswer.UNANSWERED)
+
+    with pytest.raises(EnaMappingError) as excinfo:
+        map_study_to_ena_project_row(study)
+
+    message = str(excinfo.value)
+    assert _STUDY_EXPORT_ENTITY_ID in message
+    assert str(study.study_idx) not in message
+    assert (
+        f"qiita study traditional-knowledge set --study-export-id {_STUDY_EXPORT_ENTITY_ID}"
+        in message
+    )
 
 
 def test_map_biosample_to_ena_sample_row():

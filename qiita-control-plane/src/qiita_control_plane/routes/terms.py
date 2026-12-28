@@ -24,7 +24,8 @@ from ..auth.terms_gate import terms_unavailable_detail
 from ..config import Settings
 from ..deps import TxConnFactory, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses
-from ..terms import TERMS_PAGE_PATH, Terms, TermsUnavailable, load_app_terms
+from ..root_paths import TERMS_PAGE_PATH
+from ..terms import Terms, TermsUnavailable, load_app_terms
 
 router = APIRouter(prefix=PATH_TERMS_PREFIX, tags=["terms"])
 

@@ -155,7 +155,10 @@ Verify the realm is wired correctly without any qiita code:
 echo "https://<realm>.loginrocket.com/login?redirect_uri=$(python3 -c "import urllib.parse; print(urllib.parse.quote('https://httpbin.org/get?n=probe123', safe=''))")"
 ```
 
-Log in with your test user. After successful auth, AuthRocket redirects
+Sign in only as a dedicated test user, never with a real person's account:
+httpbin.org receives the JWT in the URL, and until the JWT's `exp` Qiita's API
+accepts it as a bearer credential on any route
+(`auth.principal.get_current_principal`). After successful auth, AuthRocket redirects
 to `https://httpbin.org/get?n=probe123&token=<JWT>` and httpbin echoes the
 request back as JSON. Check that `args` holds both `n` (`probe123`; qiita's
 handoff needs it, see "App or login URL" above) and `token`, then copy the

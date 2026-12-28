@@ -1,8 +1,8 @@
-"""Each migration below opens its `migrate:up` half with a nonzero `SET LOCAL lock_timeout`,
-inside the transaction dbmate runs the file in, so that a long transaction on a table it
-locks fails the migration rather than leave it waiting. What queues behind such a wait is
-in each file; the reason for the bound's value is in the migration that adds
-api_token.origin."""
+"""Each migration below opens its `migrate:up` and `migrate:down` halves with a nonzero
+`SET LOCAL lock_timeout`, inside the transaction dbmate runs each half in, so that a long
+transaction on a table it locks fails the migration rather than leave it waiting. What
+queues behind such a wait is in each file; the reason for the bound's value is in the
+migration that adds api_token.origin."""
 
 import re
 
@@ -10,6 +10,7 @@ import pytest
 
 from qiita_control_plane.testing.migrations import (
     MIGRATIONS_DIR,
+    migrate_down,
     migrate_up,
     strip_sql_comments,
 )
@@ -23,13 +24,15 @@ LOCK_BOUNDED_MIGRATIONS = (
     "20261225000002_user_ui_preferences.sql",
 )
 
-# dbmate's up marker, with its options. Under `transaction:false` dbmate opens no
+# dbmate's up and down markers, with their options. Under `transaction:false` dbmate opens no
 # transaction; dbmate 2.32.0 on Postgres 17 still kept the SET LOCAL in effect for the
 # file's later statements, through the implicit transaction Postgres gives a
 # multi-statement query string, while the same statements sent one per query lose it
 # (Postgres warns and the setting stays 0). The bound's scope would then depend on how
 # the file is sent rather than on the migration, so the check refuses it.
-_UP_MARKER = re.compile(r"(?m)^--\s*migrate:up\b(?P<options>[^\n]*)")
+_MARKERS = {
+    half: re.compile(rf"(?m)^--\s*migrate:{half}\b(?P<options>[^\n]*)") for half in ("up", "down")
+}
 # The value as Postgres reads it: a number, quoted or not, with an optional unit
 # (no unit means milliseconds). Zero turns the bound off. Postgres 17 rounds the value to
 # whole milliseconds (`SHOW lock_timeout` gave 0 for '0.4ms', '500us' and '0.5', and 1ms
@@ -42,23 +45,28 @@ _LEADING_LOCK_TIMEOUT = re.compile(
 _MS_PER_UNIT = {"us": 0.001, "ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 
-def _lock_bound_refusal(sql: str, source: str = "<sql>") -> str | None:
-    """Why `sql`'s `migrate:up` half does not open with a working lock bound, or None.
+def _lock_bound_refusal(sql: str, source: str = "<sql>", half: str = "up") -> str | None:
+    """Why `sql`'s `migrate:<half>` half (`up` or `down`) does not open with a working
+    lock bound, or None.
 
     `source` names the file in a comment-stripping error."""
-    marker = _UP_MARKER.search(sql)
+    marker = _MARKERS[half].search(sql)
     if marker is None:
-        return "no '-- migrate:up' line"
+        return f"no '-- migrate:{half}' line"
     if "transaction:false" in marker.group("options"):
         return (
-            "its migrate:up runs with transaction:false, where the scope of SET LOCAL "
+            f"its migrate:{half} runs with transaction:false, where the scope of SET LOCAL "
             "depends on how the file is sent"
         )
-    up = strip_sql_comments(migrate_up(sql)[marker.end() :], source=source).lstrip()
-    bound = _LEADING_LOCK_TIMEOUT.match(up)
+    if half == "up":
+        body = migrate_up(sql)[marker.end() :]
+    else:
+        body = migrate_down(sql)[len(marker.group("options")) :]
+    body = strip_sql_comments(body, source=source).lstrip()
+    bound = _LEADING_LOCK_TIMEOUT.match(body)
     if bound is None:
-        first = up.split(";", 1)[0].strip()[:60]
-        return f"the first statement of its migrate:up is not SET LOCAL lock_timeout: {first!r}"
+        first = body.split(";", 1)[0].strip()[:60]
+        return f"the first statement of its migrate:{half} is not SET LOCAL lock_timeout: {first!r}"
     unit = (bound.group("unit") or "ms").lower()
     milliseconds = float(bound.group("number")) * _MS_PER_UNIT[unit]
     if milliseconds < 1:
@@ -69,11 +77,12 @@ def _lock_bound_refusal(sql: str, source: str = "<sql>") -> str | None:
     return None
 
 
+@pytest.mark.parametrize("half", ["up", "down"])
 @pytest.mark.parametrize("name", LOCK_BOUNDED_MIGRATIONS)
-def test_migrate_up_opens_with_a_nonzero_lock_timeout(name):
+def test_each_half_opens_with_a_nonzero_lock_timeout(name, half):
     path = MIGRATIONS_DIR / name
     assert path.is_file(), f"{name} is not in {MIGRATIONS_DIR}"
-    refusal = _lock_bound_refusal(path.read_text(), source=name)
+    refusal = _lock_bound_refusal(path.read_text(), source=name, half=half)
     assert refusal is None, f"{name}: {refusal}"
 
 
@@ -117,6 +126,29 @@ def test_lock_bound_check_accepts(sql):
 )
 def test_lock_bound_check_refuses(sql, reason):
     refusal = _lock_bound_refusal(sql)
+    assert refusal is not None and reason in refusal, refusal
+
+
+_GOOD_DOWN = (
+    _GOOD_UP + "\n-- migrate:down\n\n-- why\nSET LOCAL lock_timeout = '3s';\nDROP TABLE t;\n"
+)
+
+
+def test_lock_bound_check_accepts_a_bounded_down_half():
+    assert _lock_bound_refusal(_GOOD_DOWN, half="down") is None
+
+
+@pytest.mark.parametrize(
+    ("sql", "reason"),
+    [
+        (_GOOD_UP + "\n-- migrate:down\nDROP TABLE t;\n", "first statement of its migrate:down"),
+        (_GOOD_DOWN.replace("migrate:down", "migrate:down transaction:false"), "transaction:false"),
+        (_GOOD_DOWN.rsplit("'3s'", 1)[0] + "0;\nDROP TABLE t;\n", "is 0"),
+        (_GOOD_UP, "no '-- migrate:down'"),
+    ],
+)
+def test_lock_bound_check_refuses_a_down_half(sql, reason):
+    refusal = _lock_bound_refusal(sql, half="down")
     assert refusal is not None and reason in refusal, refusal
 
 

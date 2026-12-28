@@ -46,8 +46,8 @@ from qiita_control_plane.auth.terms_gate import TermsRoutePolicy, terms_acceptan
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.config import Settings
 from qiita_control_plane.main import app
+from qiita_control_plane.root_paths import TERMS_PAGE_PATH
 from qiita_control_plane.terms import (
-    TERMS_PAGE_PATH,
     Terms,
     TermsUnavailable,
     TermsUnavailableCause,

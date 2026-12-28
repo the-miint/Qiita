@@ -67,6 +67,10 @@ ALTER TABLE qiita.api_token ALTER COLUMN origin SET NOT NULL;
 
 -- migrate:down
 
+-- Bounds this half's lock waits as the migrate:up half's are, for the reason given
+-- there.
+SET LOCAL lock_timeout = '3s';
+
 DROP TRIGGER api_token_fill_origin ON qiita.api_token;
 DROP FUNCTION qiita.tg_api_token_fill_origin();
 DROP FUNCTION qiita.api_token_origin_for_principal(BIGINT);

@@ -679,8 +679,8 @@ async def handoff(
     scopes = sorted(role_ceiling(principal.system_role))
     expires_at = datetime.now(UTC) + timedelta(days=settings.token_default_ttl_days)
     # Label + audit `via` distinguish the two anchored entry points (CLI vs
-    # browser login) so audit-log readers and end users (via `qiita-admin token
-    # list`) can tell at a glance which flow produced a given PAT.
+    # browser login) so audit-log readers and end users (via `GET /auth/token`)
+    # can tell which flow produced a given PAT.
     if is_cli:
         label, via = _LABEL_CLI, _VIA_CLI
     else:

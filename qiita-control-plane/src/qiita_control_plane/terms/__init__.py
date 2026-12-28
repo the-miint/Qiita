@@ -34,10 +34,6 @@ log = logging.getLogger(__name__)
 
 TERMS_FILE_NAME = "terms-of-use.md"
 
-# `GET /api/v1/terms` answers `terms_url` as QIITA_ENDPOINT_URL + this path; this
-# control plane serves no page there.
-TERMS_PAGE_PATH = "/terms"
-
 _VERSION_LINE = re.compile(r"Version: (\S+)")
 _SECTION_OPEN = re.compile(r"<!-- section: ([a-z-]+) -->")
 _SECTION_CLOSE = re.compile(r"<!-- end section: ([a-z-]+) -->")

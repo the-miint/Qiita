@@ -18,6 +18,7 @@ from qiita_common.models import (
     SampleMetadataValue,
     StudyResponse,
     TerminologyTermRef,
+    TraditionalKnowledgeAnswer,
 )
 
 from qiita_control_plane.repositories._sample_helpers import (
@@ -99,7 +100,19 @@ def map_study_to_ena_project_row(
     study: StudyResponse, *, project_type: str | None = None
 ) -> EnaProjectRow:
     """Build the `ena.projects` row body for `study`, aliased by its
-    export_entity_id."""
+    export_entity_id.
+
+    Raises EnaMappingError for a study whose owner has not answered the
+    traditional-knowledge question: section 15(b) of the terms of use allows ENA
+    deposit only once they have. A study reaches ENA as the row built here
+    (`EnaSubmissionCatalog.submit_project`), so the refusal is held here."""
+    if study.traditional_knowledge == TraditionalKnowledgeAnswer.UNANSWERED:
+        raise EnaMappingError(
+            f"study {study.export_entity_id} cannot be deposited to ENA until its owner"
+            " answers whether traditional knowledge was used: `qiita study"
+            f" traditional-knowledge set --study-export-id {study.export_entity_id}"
+            " --answer used|not_used`"
+        )
     row = EnaProjectRow(
         alias=study.export_entity_id,
         title=study.title,

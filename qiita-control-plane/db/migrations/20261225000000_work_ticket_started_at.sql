@@ -22,5 +22,9 @@ COMMENT ON COLUMN qiita.work_ticket.started_at IS
 
 -- migrate:down
 
+-- Bounds this half's lock waits as the migrate:up half's are, for the reason given
+-- there.
+SET LOCAL lock_timeout = '3s';
+
 ALTER TABLE qiita.work_ticket
     DROP COLUMN IF EXISTS started_at;
