@@ -109,14 +109,6 @@ def lookup_reference_idx(base_url: str, token: str, name: str, version: str) -> 
     return row[_REFERENCE_IDX_KEY]
 
 
-def _token_or_exit(parser: argparse.ArgumentParser) -> str:
-    """The PAT; with none, exits through `parser.error`."""
-    try:
-        return _common.read_token()
-    except RuntimeError as exc:
-        parser.error(str(exc))
-
-
 def _lookup_or_exit(base_url: str, token: str, name: str, version: str) -> int | None:
     """`lookup_reference_idx`; a failed lookup prints its error and exits 1."""
     try:
@@ -134,7 +126,8 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
     """For each reference flag the namespace carries, set `<dest>_idx` to the
     reference it names (None when the flag was not given). A pair that names no
     reference exits through `parser.error`; a failed lookup prints its error and
-    exits 1. Reads the token only when a flag was given."""
+    exits 1. Reads the token only when a flag was given; with none, prints
+    `read_token_or_report`'s error and exits 1."""
     given = {
         dest: flag
         for dest, flag in _REFERENCE_DESTS.items()
@@ -145,7 +138,9 @@ def resolve_reference_args(args: argparse.Namespace, parser: argparse.ArgumentPa
             setattr(args, f"{dest}{_IDX_SUFFIX}", None)
     if not given:
         return
-    token = _token_or_exit(parser)
+    token = _common.read_token_or_report()
+    if token is None:
+        sys.exit(1)
     for dest, flag in given.items():
         name, version = getattr(args, dest)
         idx = _lookup_or_exit(args.base_url, token, name, version)
@@ -206,15 +201,18 @@ def resolve_context_references(
     context: Any, args: argparse.Namespace, parser: argparse.ArgumentParser, *, flag: str
 ) -> Any:
     """`context` (parsed from `flag`) as `context_with_reference_idx` returns it, for
-    a handler. Reads the token only when the context names a reference. A
-    `*reference` key it refuses exits through `parser.error`; a failed lookup
-    prints its error and exits 1."""
+    a handler. Reads the token only when the context names a reference; with none,
+    prints `read_token_or_report`'s error and exits 1. A `*reference` key it
+    refuses exits through `parser.error`; a failed lookup prints its error and
+    exits 1."""
     token: str | None = None
 
     def lookup(name: str, version: str) -> int | None:
         nonlocal token
         if token is None:
-            token = _token_or_exit(parser)
+            token = _common.read_token_or_report()
+            if token is None:
+                sys.exit(1)
         return _lookup_or_exit(args.base_url, token, name, version)
 
     try:

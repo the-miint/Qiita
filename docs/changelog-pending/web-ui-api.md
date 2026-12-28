@@ -172,3 +172,8 @@
   holds: absent, present but unreadable, or behind a directory the caller cannot
   search. A row comparing a value across the three env files skips, naming the file
   it cannot read, instead of comparing only the files it can read.
+- **A `qiita` command given a reference by name and version exits 1 with one
+  `error:` line when no token is found (#1125),** as every other command does,
+  instead of printing usage and exiting 2. This covers the reference flags
+  (`--reference`, `--source-reference`, `--host-*-reference`, `--syndna-reference`)
+  and a `*reference` key in `ticket submit`'s and `submit-golay-demux`'s JSON flags.
