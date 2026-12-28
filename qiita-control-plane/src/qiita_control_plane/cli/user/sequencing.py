@@ -172,7 +172,9 @@ def _handle_sequenced_pool_list(args: argparse.Namespace, parser: argparse.Argum
 
 
 def _handle_sequenced_pool_create(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Mint a sequenced-pool under a sequencing-run.
+    """Create a sequenced-pool under a sequencing-run: at a minted idx, or at the
+    legacy idx --sequenced-pool-idx names (created there, or reused when the same
+    pool is already there).
 
     The run-preflight is an optional co-populated pair. When
     --run-preflight-blob is supplied: read the file, refuse-on-empty,

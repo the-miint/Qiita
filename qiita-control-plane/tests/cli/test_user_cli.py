@@ -1608,6 +1608,41 @@ def test_sequenced_pool_create_minimal_no_preflight(monkeypatch):
     assert captured["json"] == {}
 
 
+def test_sequenced_pool_create_sends_the_explicit_pool_idx_without_preflight(monkeypatch):
+    """--sequenced-pool-idx rides on the body with no pre-flight, beside
+    --extra-metadata: the shape an already-demultiplexed legacy prep is created with."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={"sequenced_pool_idx": 1331})
+    rc = main(
+        [
+            "sequenced-pool",
+            "create",
+            "--run-idx",
+            "4",
+            "--sequenced-pool-idx",
+            "1331",
+            "--extra-metadata",
+            '{"classic_prep_id": 1331}',
+        ]
+    )
+    assert rc == 0
+    assert captured["json"] == {
+        "sequenced_pool_idx": 1331,
+        "extra_metadata": {"classic_prep_id": 1331},
+    }
+
+
+def test_sequenced_pool_create_refuses_a_pool_idx_outside_the_band(monkeypatch, capsys):
+    """An out-of-band --sequenced-pool-idx is a usage error before any request."""
+    captured: dict = {}
+    _stub_post(monkeypatch, captured, response_json={"sequenced_pool_idx": 9})
+    with pytest.raises(SystemExit) as exc:
+        main(["sequenced-pool", "create", "--run-idx", "4", "--sequenced-pool-idx", "0"])
+    assert exc.value.code == 2
+    assert "sequenced_pool_idx" in capsys.readouterr().err
+    assert "json" not in captured
+
+
 def test_sequenced_pool_create_with_preflight_blob_and_explicit_filename(monkeypatch, tmp_path):
     """--run-preflight-blob reads bytes from the file, --run-preflight-filename
     overrides the auto-default."""
