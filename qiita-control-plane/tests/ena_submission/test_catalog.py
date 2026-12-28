@@ -842,7 +842,7 @@ async def test_a_sample_answer_missing_an_alias_logs_and_names_what_ena_returned
                 samples=[_sample_source("QB11"), _sample_source("QB12"), _sample_source("QB13")],
             )
     assert str(raised.value) == (
-        "ENA's answer to the sample submission has no row for samples ['QB12'];"
+        "ENA's answer to the sample submission has no row for ENA samples ['QB12'];"
         " it returned: QB13: ERS3/SAMEA3, QB11: ERS1/SAMEA1"
     )
     assert _assigned_log(caplog) == [
@@ -875,7 +875,7 @@ async def test_an_answer_with_no_rows_outside_dry_run_logs_nothing_returned_and_
         )
         if path == "project"
         else (
-            "ENA's answer to the sample submission has no row for samples"
+            "ENA's answer to the sample submission has no row for ENA samples"
             " ['QB11', 'QB12']; it returned: nothing",
             "ENA sample submission returned: nothing",
         )
@@ -889,15 +889,21 @@ async def test_an_answer_with_no_rows_outside_dry_run_logs_nothing_returned_and_
     [
         pytest.param(
             [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", "SAMEA2"), ("QB11", "ERS9", "SAMEA9")],
-            "more than one row for samples ['QB11']",
+            "rows with different accessions for ENA samples ['QB11']",
             "QB11: ERS1/SAMEA1, QB12: ERS2/SAMEA2, QB11: ERS9/SAMEA9",
-            id="repeated",
+            id="conflicting-repeat",
         ),
         pytest.param(
             [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", "SAMEA2"), ("QB19", "ERS9", "SAMEA9")],
-            "rows for aliases not submitted ['QB19']",
+            "rows for ENA sample aliases not submitted ['QB19']",
             "QB11: ERS1/SAMEA1, QB12: ERS2/SAMEA2, QB19: ERS9/SAMEA9",
             id="stray",
+        ),
+        pytest.param(
+            [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", None)],
+            "a NULL accession for ENA samples ['QB12']",
+            "QB11: ERS1/SAMEA1, QB12: ERS2/NULL",
+            id="null-accession",
         ),
     ],
 )
@@ -909,9 +915,9 @@ async def test_a_sample_answer_with_an_unexpected_row_logs_every_row_and_raises(
     expected_problem: str,
     expected_returned: str,
 ):
-    """ENA's answer repeats a submitted alias with other accessions, or carries an
-    alias that was not submitted: the submit fails naming it, and the log line
-    carries every row as ENA returned it."""
+    """ENA's answer repeats a submitted alias with other accessions, carries an
+    alias that was not submitted, or carries a NULL accession: the submit fails
+    naming the alias, and the log line carries every row as ENA returned it."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
     catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned))
     with caplog.at_level("INFO", logger=catalog_module.__name__):
@@ -924,6 +930,125 @@ async def test_a_sample_answer_with_an_unexpected_row_logs_every_row_and_raises(
         f" it returned: {expected_returned}"
     )
     assert _assigned_log(caplog) == [f"ENA sample submission returned: {expected_returned}"]
+
+
+async def test_a_sample_answer_repeating_an_identical_row_is_one_answer(
+    monkeypatch, caplog, password_file: Path
+):
+    """ENA's answer repeats a submitted alias with the same accessions: the rows are
+    one answer for it, the submit returns each alias's accessions, and the log line
+    carries every row as ENA returned it."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    returned = [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", "SAMEA2"), ("QB11", "ERS1", "SAMEA1")]
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned))
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        assigned = await submit_samples(
+            catalog, None, study_idx=1, samples=[_sample_source("QB11"), _sample_source("QB12")]
+        )
+    assert assigned == [("ERS1", "SAMEA1"), ("ERS2", "SAMEA2")]
+    assert _assigned_log(caplog) == [
+        "ENA sample submission returned: QB11: ERS1/SAMEA1, QB12: ERS2/SAMEA2, QB11: ERS1/SAMEA1"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("returned", "expected_problem", "expected_returned"),
+    [
+        pytest.param(
+            [("PRJEB1", "ERP1"), ("PRJEB2", "ERP2")],
+            "more than one row",
+            "QS1: PRJEB1/ERP1, QS1: PRJEB2/ERP2",
+            id="two-rows",
+        ),
+        pytest.param(
+            [("PRJEB1", None)],
+            "a NULL accession",
+            "QS1: PRJEB1/NULL",
+            id="null-accession",
+        ),
+    ],
+)
+async def test_a_project_answer_with_an_unexpected_row_logs_every_row_and_raises(
+    monkeypatch,
+    caplog,
+    password_file: Path,
+    returned: list[tuple],
+    expected_problem: str,
+    expected_returned: str,
+):
+    """ENA's answer to a project carries more than one row, or a NULL accession:
+    the submit fails, and the log line carries every row under the submitted
+    alias."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned))
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        with pytest.raises(EnaSubmissionError) as raised:
+            await submit_project(catalog, None, study_idx=1)
+    assert str(raised.value) == (
+        f"ENA's answer to the submission of project 'QS1' has {expected_problem};"
+        f" it returned: {expected_returned}"
+    )
+    assert _assigned_log(caplog) == [f"ENA project submission returned: {expected_returned}"]
+
+
+@pytest.mark.parametrize("path", ["project", "samples"])
+async def test_a_dry_run_answer_with_a_null_accession_is_returned_as_is(
+    monkeypatch, caplog, password_file: Path, path: str
+):
+    """Under dry-run a returned row with a NULL accession is not refused: it is
+    logged with `NULL` and handed back as returned, as every row of a dry-run
+    answer is."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    returned = [("PRJEB1", None)] if path == "project" else [("QB11", "ERS1", None)]
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned), dry_run=True)
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        assigned = (
+            await submit_project(catalog, None, study_idx=1)
+            if path == "project"
+            else await submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
+        )
+    assert assigned == (("PRJEB1", None) if path == "project" else [("ERS1", None)])
+    assert _assigned_log(caplog) == [
+        "ENA project submission returned: QS1: PRJEB1/NULL"
+        if path == "project"
+        else "ENA sample submission returned: QB11: ERS1/NULL"
+    ]
+
+
+@pytest.mark.parametrize("path", ["project", "samples"])
+async def test_a_refused_answer_is_logged_before_its_session_closes(
+    monkeypatch, caplog, password_file: Path, path: str
+):
+    """The log line is already written when the session closes, on an answer the
+    check then refuses: the log runs inside the session, before the check."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    logged_at_close: list[list[str]] = []
+
+    class _SnapshotConn(_RecordingConn):
+        def close(self) -> None:
+            logged_at_close.append(_assigned_log(caplog))
+            super().close()
+
+    returned = (
+        [("PRJEB1", "ERP1"), ("PRJEB2", "ERP2")]
+        if path == "project"
+        else [("QB11", "ERS1", "SAMEA1"), ("QB19", "ERS9", "SAMEA9")]
+    )
+    catalog = _catalog_over(monkeypatch, password_file, _SnapshotConn(returned))
+    submit = (
+        submit_project(catalog, None, study_idx=1)
+        if path == "project"
+        else submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
+    )
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        with pytest.raises(EnaSubmissionError):
+            await submit
+    expected = (
+        "ENA project submission returned: QS1: PRJEB1/ERP1, QS1: PRJEB2/ERP2"
+        if path == "project"
+        else "ENA sample submission returned: QB11: ERS1/SAMEA1, QB19: ERS9/SAMEA9"
+    )
+    assert logged_at_close == [[expected]]
 
 
 async def test_a_failed_insert_closes_its_session_and_raises_its_own_error(

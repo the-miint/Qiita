@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -58,13 +57,24 @@ class EnaObjectKind(StrEnum):
     SAMPLE = "sample"
 
 
+def _describe_value(value: object) -> str:
+    """One returned value as the log and error text print it: `NULL` for None."""
+    return "NULL" if value is None else str(value)
+
+
 def _describe_returned(returned_rows: Sequence[tuple]) -> str:
-    """Each row ENA returned, `alias: acc1/acc2`, in the order returned and joined
-    by commas, or `nothing` when no row came back."""
+    """Each row, `alias: acc1/acc2`, in the order given and joined by commas, or
+    `nothing` when there is no row. A None alias or accession prints as `NULL`."""
     described = ", ".join(
-        f"{alias}: {'/'.join(accessions)}" for alias, *accessions in returned_rows
+        f"{_describe_value(alias)}: {'/'.join(_describe_value(a) for a in accessions)}"
+        for alias, *accessions in returned_rows
     )
     return described or "nothing"
+
+
+def _has_null_accession(returned_row: tuple) -> bool:
+    """Whether a row led by its alias carries a None accession."""
+    return any(accession is None for accession in returned_row[1:])
 
 
 def _log_returned(
@@ -74,10 +84,15 @@ def _log_returned(
     *,
     dry_run: bool,
 ) -> None:
-    """Log at INFO every row ENA returned for one submission, as it returned them
-    (`_describe_returned`), or, under dry-run when none came back, each submitted
-    alias with `none assigned (dry-run)`. Aliases and accessions are public ENA
-    handles; neither the Webin credentials nor the row bodies are logged.
+    """Log at INFO, in one line (`_describe_returned`), every row ENA returned for
+    one submission, in the order returned, or, under dry-run when none came back,
+    each submitted alias with `none assigned (dry-run)`.
+
+    Each row in `returned_rows` is led by an alias. A sample row is the RETURNING
+    tuple as ENA returned it, alias included. A project's RETURNING carries no
+    alias, so each of its rows is the submitted alias followed by one returned
+    accession pair. Aliases and accessions are public ENA handles; neither the
+    Webin credentials nor the row bodies are logged.
     """
     if dry_run and not returned_rows:
         described = ", ".join(f"{alias}: none assigned (dry-run)" for alias in aliases)
@@ -325,18 +340,6 @@ def _insert_returning_rows(
         raise EnaSubmissionError(f"ENA {spec.object_kind} submission failed: {exc}") from exc
 
 
-def _insert_one_returning(
-    con: duckdb.DuckDBPyConnection,
-    spec: EnaObjectSpec,
-    values: tuple[object, ...],
-    returning: tuple[str, ...],
-) -> tuple | None:
-    """Insert a single row and return its RETURNING tuple, or None when none
-    comes back."""
-    returned_rows = _insert_returning_rows(con, spec, [values], returning)
-    return returned_rows[0] if returned_rows else None
-
-
 def _close_session(con: duckdb.DuckDBPyConnection) -> None:
     """Close `con`, logging a DuckDB error from the close instead of raising it.
 
@@ -405,21 +408,38 @@ class EnaSubmissionCatalog:
 
     def _submit_project_row(self, row: EnaProjectRow) -> tuple[str, str] | None:
         """Insert one `ena.projects` row in a session of its own and return its
-        (prjeb_accession, erp_accession), or None under dry-run. What ENA returned
-        is logged (`_log_returned`) before it is checked, as in
-        `_submit_sample_rows`."""
+        (prjeb_accession, erp_accession), or None under dry-run.
 
-        def insert(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
+        Every row ENA returned is logged (`_log_returned`) as soon as the insert
+        returns, before it is checked: no row (outside dry-run), more than one row,
+        or a NULL accession (outside dry-run) fails the submit, and the accessions
+        ENA assigned stay in the log.
+        """
+
+        def insert(con: duckdb.DuckDBPyConnection) -> list[tuple]:
             values = _bind_values(_PROJECT_SPEC, row)
-            returned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
-            returned_rows = [] if returned is None else [(row.alias, *returned)]
+            returned = _insert_returning_rows(con, _PROJECT_SPEC, [values], _PROJECT_SPEC.returning)
+            returned_rows = [(row.alias, *accessions) for accessions in returned]
             _log_returned(EnaObjectKind.PROJECT, [row.alias], returned_rows, dry_run=self._dry_run)
-            return returned
+            return returned_rows
 
-        assigned = self._run_session(insert)
-        if assigned is None and not self._dry_run:
+        returned_rows = self._run_session(insert)
+        if not returned_rows and not self._dry_run:
             raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
-        return assigned
+        problems = []
+        if len(returned_rows) > 1:
+            problems.append("more than one row")
+        if not self._dry_run and any(_has_null_accession(r) for r in returned_rows):
+            problems.append("a NULL accession")
+        if problems:
+            raise EnaSubmissionError(
+                f"ENA's answer to the submission of project {row.alias!r} has"
+                f" {'; '.join(problems)}; it returned: {_describe_returned(returned_rows)}"
+            )
+        if not returned_rows:
+            return None
+        _, prjeb_accession, erp_accession = returned_rows[0]
+        return prjeb_accession, erp_accession
 
     def _submit_sample_rows(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
         """Insert every row as one submission, in a session of its own, and return
@@ -428,10 +448,11 @@ class EnaSubmissionCatalog:
         the envelope's all-or-nothing contract.
 
         Every row ENA returned is logged (`_log_returned`) as soon as the insert
-        returns, before the answer is checked against the aliases sent: a submitted
-        alias with no row (outside dry-run), an alias returned more than once, or one
-        not submitted fails the submit, and the accessions ENA assigned stay in the
-        log.
+        returns, before the answer is checked against the aliases sent. Rows that
+        repeat an alias with the same accessions are one answer for it. A submitted
+        alias with no row (outside dry-run), an alias whose rows carry different
+        accessions, an alias not submitted, or a row with a NULL accession (outside
+        dry-run) fails the submit, and the accessions ENA assigned stay in the log.
         """
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.
@@ -456,18 +477,25 @@ class EnaSubmissionCatalog:
         returned_rows = self._run_session(insert)
         # Matched by the alias each row came back with: the return order is not
         # promised.
-        returned_counts = Counter(returned[0] for returned in returned_rows)
+        accessions_by_alias: dict[str, set[tuple]] = {}
+        for returned in returned_rows:
+            accessions_by_alias.setdefault(returned[0], set()).add(tuple(returned[1:]))
         submitted = set(aliases)
         problems = []
-        missing = [alias for alias in aliases if alias not in returned_counts]
+        missing = [alias for alias in aliases if alias not in accessions_by_alias]
         if missing and not self._dry_run:
-            problems.append(f"no row for samples {missing!r}")
-        repeated = [alias for alias, count in returned_counts.items() if count > 1]
-        if repeated:
-            problems.append(f"more than one row for samples {repeated!r}")
-        stray = [alias for alias in returned_counts if alias not in submitted]
+            problems.append(f"no row for ENA samples {missing!r}")
+        disagreeing = [
+            alias for alias, accessions in accessions_by_alias.items() if len(accessions) > 1
+        ]
+        if disagreeing:
+            problems.append(f"rows with different accessions for ENA samples {disagreeing!r}")
+        stray = [alias for alias in accessions_by_alias if alias not in submitted]
         if stray:
-            problems.append(f"rows for aliases not submitted {stray!r}")
+            problems.append(f"rows for ENA sample aliases not submitted {stray!r}")
+        with_null = list(dict.fromkeys(r[0] for r in returned_rows if _has_null_accession(r)))
+        if with_null and not self._dry_run:
+            problems.append(f"a NULL accession for ENA samples {with_null!r}")
         if problems:
             raise EnaSubmissionError(
                 f"ENA's answer to the sample submission has {'; '.join(problems)};"

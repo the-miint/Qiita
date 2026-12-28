@@ -148,7 +148,6 @@ _SUBMIT_INTERNALS: dict[str, frozenset[str]] = {
     "_open_ena_submission_session": frozenset(),
     "_close_session": frozenset(),
     "_insert_returning_rows": frozenset(),
-    "_insert_one_returning": frozenset(),
     "_bind_values": frozenset(),
     "_PROJECT_SPEC": frozenset(),
     "_SAMPLE_SPEC": frozenset(),
