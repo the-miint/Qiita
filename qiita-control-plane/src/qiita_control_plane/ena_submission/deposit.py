@@ -171,9 +171,13 @@ async def _run_to_completion[T](
     """Run `fn` in one worker-thread call and return its result, so no part of it
     runs on the event loop.
 
-    An exception `fn` raises is logged at WARNING from inside that call, with
-    `object_kind`, `aliases` and the exception's type and message, then re-raised,
-    so the log carries the text the caller gets and no more.
+    An exception `fn` raises is logged at WARNING from inside that call, then
+    re-raised. The record holds `object_kind`, `aliases`, the exception's type and
+    its full text as the exception renders it. That text can span several lines
+    and can quote values from the submitted rows: DuckDB 2.0.0's conversion error
+    repeats the bound value. A checklist refusal carries miint's validator text
+    word for word (`EnaChecklistValidationError`). The Webin password is not in the
+    session's SQL (`catalog._close_session`).
 
     Cancelling the caller does not stop the thread: `asyncio.to_thread` hands the
     cancellation back at once, and `fn` runs on to its end, its `finally` blocks
