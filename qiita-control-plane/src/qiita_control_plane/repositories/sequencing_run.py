@@ -36,6 +36,7 @@ from qiita_common.models import (
 from qiita_common.qc_metrics import DATA_TYPE_THRESHOLD_KINDS, DataTypeThresholdKind
 
 from . import INT4_MASK, require_transaction
+from ._sample_helpers import TransientWriteRaceError
 from .block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_INVALIDATED, MASK_SAMPLE_PENDING
 from .sequenced_sample import ACTIVE_POOL_SAMPLE, newest_ingest_record_sql
 
@@ -383,6 +384,8 @@ async def insert_sequenced_pool(
         (``sequenced_pool_pkey``).
       asyncpg.ForeignKeyViolationError: bad sequencing_run_idx.
       asyncpg.CheckViolationError: half-populated preflight pair.
+      TransientWriteRaceError: the row the insert collided with was deleted before
+        the follow-up read found it; the identical call can be retried.
       asyncpg.PostgresError: other constraint failures.
     """
     check_legacy_idx("sequenced_pool", idx)
@@ -453,10 +456,9 @@ async def insert_sequenced_pool(
         run_preflight_blob,
     )
     if existing is None:
-        raise asyncpg.PostgresError(
-            "find-or-create on sequenced_pool"
-            f"({sequencing_run_idx!r}, <preflight content hash>)"
-            " collided on insert but the existing row is not visible"
+        raise TransientWriteRaceError(
+            row_label="sequenced_pool",
+            slot_summary=f"sequencing_run_idx={sequencing_run_idx}, <pre-flight content hash>",
         )
 
     _assert_jsonb_matches(
@@ -493,9 +495,8 @@ async def _find_or_create_preflightless_pool_at_idx(
         idx,
     )
     if existing is None:
-        raise asyncpg.PostgresError(
-            f"find-or-create on sequenced_pool idx {idx!r} collided on insert"
-            " but the existing row is not visible"
+        raise TransientWriteRaceError(
+            row_label="sequenced_pool", slot_summary=f"sequenced_pool_idx={idx}"
         )
     if existing["sequencing_run_idx"] != sequencing_run_idx:
         raise PayloadMismatch(

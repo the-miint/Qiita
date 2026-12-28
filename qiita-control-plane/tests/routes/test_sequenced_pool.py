@@ -18,6 +18,8 @@ from qiita_common.api_paths import URL_SEQUENCING_RUN_SEQUENCED_POOL
 from qiita_common.models import LEGACY_IDX_RESERVED_CEILING, RUN_PREFLIGHT_MAX_BYTES
 
 from qiita_control_plane.main import app
+from qiita_control_plane.repositories._sample_helpers import TransientWriteRaceError
+from qiita_control_plane.routes import sequencing_run as sequencing_run_routes
 from qiita_control_plane.testing.db_seeds import free_reserved_pool_idx
 from qiita_control_plane.testing.db_teardown import delete_idxs
 
@@ -797,6 +799,24 @@ async def test_create_sequenced_pool_explicit_idx_without_preflight_below_system
         await ctx["pool"].fetchval("SELECT 1 FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
         is None
     )
+
+
+async def test_create_sequenced_pool_collided_row_deleted_before_read_503(ctx, monkeypatch):
+    """A pool deleted between the insert's collision and the read of the row it
+    collided with: the slot is free again, so 503 with Retry-After, not a 500."""
+
+    async def raced(*_args, **_kwargs):
+        raise TransientWriteRaceError(
+            row_label="sequenced_pool", slot_summary="sequenced_pool_idx=1"
+        )
+
+    monkeypatch.setattr(sequencing_run_routes, "insert_sequenced_pool", raced)
+    run_idx = await _seed_sequencing_run(ctx, "idx-raced")
+    pool_idx = await free_reserved_pool_idx(ctx["pool"])
+    resp = await _post_pool(ctx["admin"], ctx, run_idx, sequenced_pool_idx=pool_idx)
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"] == "1"
+    assert "resubmit the identical request" in resp.json()["detail"]
 
 
 async def test_create_sequenced_pool_without_idx_mints_above_reserved_band(ctx):

@@ -1,5 +1,6 @@
 """insert_sequenced_pool with an explicit idx: the band check, which applies to every
-caller, and a preflight-less create racing another insert at the same idx."""
+caller, a preflight-less create racing another insert at the same idx, and a collided
+row deleted before it is read."""
 
 import asyncio
 import secrets
@@ -7,6 +8,7 @@ import secrets
 import pytest
 from qiita_common.models import LEGACY_IDX_RESERVED_CEILING
 
+from qiita_control_plane.repositories._sample_helpers import TransientWriteRaceError
 from qiita_control_plane.repositories.sequencing_run import PayloadMismatch, insert_sequenced_pool
 from qiita_control_plane.testing.db_seeds import free_reserved_pool_idx, seed_user_principal
 
@@ -90,3 +92,63 @@ async def test_insert_sequenced_pool_preflightless_idx_waits_on_a_concurrent_ins
                 await task
         else:
             assert await task == (pool_idx, expected == "created")
+
+
+class _DeleteAfterInsert:
+    """`conn`, except that right after the first `fetchval` (the INSERT) another
+    connection deletes and commits the pool at `pool_idx`, so the follow-up read
+    finds no row: the window a concurrent delete can land in."""
+
+    def __init__(self, conn, postgres_pool, pool_idx: int) -> None:
+        self._conn = conn
+        self._postgres_pool = postgres_pool
+        self._pool_idx = pool_idx
+        self._deleted = False
+
+    async def fetchval(self, *args, **kwargs):
+        result = await self._conn.fetchval(*args, **kwargs)
+        if not self._deleted:
+            self._deleted = True
+            await self._postgres_pool.execute(
+                "DELETE FROM qiita.sequenced_pool WHERE idx = $1", self._pool_idx
+            )
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+@pytest.mark.parametrize("has_preflight", [False, True], ids=["preflightless", "preflight"])
+async def test_insert_sequenced_pool_collided_row_deleted_before_read_raises_transient(
+    postgres_pool, has_preflight
+):
+    """The row the insert collided with is deleted before the follow-up read: a
+    TransientWriteRaceError (the routes answer 503), and nothing is written."""
+    run_idx, owner_idx = await _seed_run(postgres_pool)
+    pool_idx = await free_reserved_pool_idx(postgres_pool)
+    blob = b"deleted-preflight" if has_preflight else None
+    filename = "d.db" if has_preflight else None
+    async with postgres_pool.acquire() as conn:
+        await insert_sequenced_pool(
+            conn,
+            sequencing_run_idx=run_idx,
+            run_preflight_blob=blob,
+            run_preflight_filename=filename,
+            created_by_idx=owner_idx,
+            idx=pool_idx,
+        )
+        with pytest.raises(TransientWriteRaceError):
+            await insert_sequenced_pool(
+                _DeleteAfterInsert(conn, postgres_pool, pool_idx),
+                sequencing_run_idx=run_idx,
+                run_preflight_blob=blob,
+                run_preflight_filename=filename,
+                created_by_idx=owner_idx,
+                idx=pool_idx,
+            )
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.sequenced_pool WHERE idx = $1", pool_idx
+        )
+        == 0
+    )

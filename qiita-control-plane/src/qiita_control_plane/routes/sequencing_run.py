@@ -170,6 +170,7 @@ from ..deps import (
 )
 from ..error_responses import error_responses
 from ..preflight import open_blob
+from ..repositories._sample_helpers import TransientWriteRaceError
 from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
     list_alignments_over_prep_samples,
@@ -201,6 +202,7 @@ from ._helpers import (
     cap_rows,
     deprecated_upstream_read,
     load_groups_as_of,
+    raise_for_transient_write_race,
     require_known_decision_set,
     resolve_natural_keys,
 )
@@ -335,7 +337,7 @@ _MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN = (
 
 
 @router.post(
-    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409)
+    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409, 503)
 )
 async def create_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
@@ -376,6 +378,10 @@ async def create_sequenced_pool(
     no preflight is reused (200) unless the body's extra_metadata differs from the
     stored one (a body without extra_metadata is not compared); a pool at that idx
     on another run, with a preflight, or with different extra_metadata is a 409.
+
+    A pool deleted between the insert's collision and the read of the row it collided
+    with answers 503 with Retry-After: the slot is free again and the same body can be
+    resent.
     """
     if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):
         raise HTTPException(status_code=403, detail=_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN)
@@ -409,6 +415,8 @@ async def create_sequenced_pool(
             # for the sequencing_run_idx column; a TOCTOU race (run deleted
             # between the guard and the INSERT) lands here and surfaces as 422.
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
+        except TransientWriteRaceError as exc:
+            raise_for_transient_write_race(exc)
 
     if not created:
         response.status_code = status.HTTP_200_OK
