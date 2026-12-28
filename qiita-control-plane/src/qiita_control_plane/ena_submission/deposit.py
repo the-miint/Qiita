@@ -163,15 +163,14 @@ async def check_ena_deposit(
 
 
 async def _run_to_completion[T](fn: Callable[[], T]) -> T:
-    """Run `fn` in one worker-thread call and return its result.
+    """Run `fn` in one worker-thread call and return its result, so no part of it
+    runs on the event loop.
 
-    `fn` maps the rows, then opens an ENA session, inserts and closes it, so none of
-    it runs on the event loop. Cancelling the caller does not stop the thread:
-    `asyncio.to_thread` hands the cancellation back at once, and the thread runs on to
-    the `finally` that closes its session (`EnaSubmissionCatalog._run_session`). A
-    call cancelled before a worker takes it up never starts, so it opens nothing.
-    Not `run_on_connection`: the connection exists only inside `fn`, so the loop has
-    none to interrupt.
+    Cancelling the caller does not stop the thread: `asyncio.to_thread` hands the
+    cancellation back at once, and `fn` runs on to its end, its `finally` blocks
+    included. A call cancelled before a worker takes it up never starts. Not
+    `run_on_connection`: that interrupts a connection the loop holds, and the loop
+    holds none here.
     """
     result = await asyncio.to_thread(fn)
     return result

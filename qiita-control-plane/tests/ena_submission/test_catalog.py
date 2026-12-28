@@ -39,6 +39,7 @@ from .conftest import (
     _CHECKLIST,
     _CHECKLIST_VALIDATION_DETAIL,
     _ENDPOINT,
+    _INSERT,
     _OPEN_SESSION,
     _WEBIN_USER,
     _already_exists_error,
@@ -51,10 +52,9 @@ from .conftest import (
     _valid_kwargs,
 )
 
-# Statement prefixes a recording connection can be told to fail on.
-_INSERT = "INSERT INTO "
+# A statement prefix a recording connection can be told to fail on.
 _ATTACH = "ATTACH "
-_DETACH = "DETACH "
+_CLOSE_FAILURE = "close refused"
 
 _INVALID_ENDPOINTS = ["", "https://wwwdev.ebi.ac.uk/ena/submit/webin-v2/", "Production"]
 
@@ -178,6 +178,27 @@ def test__open_ena_submission_session_setup_failure_closes(monkeypatch, password
     assert conn.closed is True
 
 
+def test__open_ena_submission_session_interrupted_setup_closes(monkeypatch, password_file: Path):
+    """Tests the case where setup is interrupted by an exception outside
+    `Exception` (here `KeyboardInterrupt`, after the secret is created): it
+    propagates, and the connection holding the secret is closed."""
+
+    class _InterruptedConn(_RecordingConn):
+        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+            if sql.startswith(_ATTACH):
+                raise KeyboardInterrupt
+            return super().execute(sql, params)
+
+    conn = _InterruptedConn()
+    monkeypatch.setattr(catalog_module, "connect_with_miint_staged", lambda: conn)
+
+    with pytest.raises(KeyboardInterrupt):
+        catalog_module._open_ena_submission_session(**_valid_kwargs(password_file, dry_run=False))
+
+    assert any(sql.startswith("CREATE SECRET") for sql in conn.statements)
+    assert conn.close_count == 1
+
+
 def test__open_ena_submission_session_emits_no_install(monkeypatch, password_file: Path):
     """Tests the case where a session is opened: no extension statement is
     issued, since the staged connect helper already loads miint and httpfs."""
@@ -225,10 +246,10 @@ def test_EnaSubmissionCatalog_invalid_configuration_raises(
 
 
 @pytest.mark.parametrize("insert_raises", [False, True])
-def test__run_session_detaches_and_closes(monkeypatch, password_file: Path, insert_raises: bool):
+def test__run_session_closes(monkeypatch, password_file: Path, insert_raises: bool):
     """Tests the case where the insert returns and the case where it raises: the
-    catalog is detached and the connection closed once either way, and an error
-    from the insert is not swallowed."""
+    connection is closed once either way, with no statement after the insert's,
+    and an error from the insert is not swallowed."""
     conn = _RecordingConn()
     catalog = _catalog_over(monkeypatch, password_file, conn)
 
@@ -243,32 +264,34 @@ def test__run_session_detaches_and_closes(monkeypatch, password_file: Path, inse
     else:
         assert catalog._run_session(insert) == "inserted"
 
-    assert conn.statements[-1] == "DETACH ena"
+    assert conn.statements == []
     assert conn.close_count == 1
 
 
-@pytest.mark.parametrize(
-    ("insert_raises", "expected_error"),
-    [(False, duckdb.Error), (True, ValueError)],
-    ids=["clean insert", "raising insert"],
-)
-def test__run_session_detach_failure(
-    monkeypatch, password_file: Path, insert_raises: bool, expected_error: type[Exception]
-):
-    """Tests the case where the detach fails after an insert that returned and the
-    case where it fails after an insert that raised: the connection is closed once
-    either way, and a detach error surfaces only when the insert raised none."""
-    conn = _RecordingConn(failures={_DETACH: "detach refused"})
+@pytest.mark.parametrize("insert_raises", [False, True], ids=["clean insert", "raising insert"])
+def test__run_session_close_failure(monkeypatch, caplog, password_file: Path, insert_raises: bool):
+    """Tests the case where the close fails after an insert that returned and the
+    case where it fails after an insert that raised: the insert's result or error
+    is the one that leaves, the close is attempted once, and its failure is logged."""
+    conn = _RecordingConn(close_failure=_CLOSE_FAILURE)
     catalog = _catalog_over(monkeypatch, password_file, conn)
 
     def insert(con):
         if insert_raises:
             raise ValueError("from the insert")
+        return "inserted"
 
-    with pytest.raises(expected_error):
-        catalog._run_session(insert)
+    with caplog.at_level("WARNING", logger=catalog_module.__name__):
+        if insert_raises:
+            with pytest.raises(ValueError, match="from the insert"):
+                catalog._run_session(insert)
+        else:
+            assert catalog._run_session(insert) == "inserted"
 
     assert conn.close_count == 1
+    assert [record.getMessage() for record in caplog.records] == [
+        f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"
+    ]
 
 
 def test_each_submit_opens_and_closes_a_session_of_its_own(monkeypatch, password_file: Path):
@@ -588,8 +611,7 @@ class _ThreadRecordingConn(_RecordingConn):
 
 
 async def _passing_check(app, *, study_idx, biosample_export_ids=()):
-    """Stands in for the deposit check, whose own tests are
-    test_deposit_preconditions.py's."""
+    """Stands in for the deposit check, passing every study."""
     return EnaDepositStudy(export_entity_id=f"QS{study_idx}", title="A study", description=None)
 
 
@@ -598,7 +620,7 @@ async def test_a_submit_maps_opens_inserts_and_closes_in_one_worker_thread(
     monkeypatch, password_file: Path, path: str
 ):
     """The mapping, the open (extension LOAD, secret, ATTACH), the insert (a round
-    trip to ENA) and the teardown (DETACH, close) all run in one worker-thread call,
+    trip to ENA) and the close all run in one worker-thread call,
     none of them on the loop's thread."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
     ran_on: dict[str, int] = {}
@@ -626,7 +648,7 @@ async def test_a_submit_maps_opens_inserts_and_closes_in_one_worker_thread(
         await submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
 
     ran_on.update(conn.threads)
-    assert set(ran_on) == {"map", "open", "INSERT", "DETACH", "close"}
+    assert set(ran_on) == {"map", "open", "INSERT", "close"}
     assert len(set(ran_on.values())) == 1
     assert threading.get_ident() not in ran_on.values()
 
@@ -671,7 +693,7 @@ async def test_a_submit_cancelled_mid_insert_still_closes_its_session(
     monkeypatch, password_file: Path
 ):
     """Cancelling the caller does not stop the worker thread: the insert finishes,
-    and the thread then detaches and closes the session, off the loop."""
+    and the thread then closes the session, off the loop."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
     inserting, release, closed = threading.Event(), threading.Event(), threading.Event()
 
@@ -697,7 +719,7 @@ async def test_a_submit_cancelled_mid_insert_still_closes_its_session(
     release.set()
 
     assert await asyncio.to_thread(closed.wait, 5)
-    assert conn.statements[-1] == "DETACH ena"
+    assert conn.statements[-1].startswith(_INSERT)
     assert conn.close_count == 1
     assert conn.threads["close"] != threading.get_ident()
 
@@ -705,19 +727,34 @@ async def test_a_submit_cancelled_mid_insert_still_closes_its_session(
 async def test_a_failed_insert_closes_its_session_and_raises_its_own_error(
     monkeypatch, password_file: Path
 ):
-    """An insert that fails, followed by a detach that fails too: the session is
-    closed once, and the insert's error is the one the caller gets."""
+    """An insert that fails, followed by a close that fails too: the close is
+    attempted once, and the insert's error is the one the caller gets."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
     conn = _RecordingConn(
-        failures={
-            _INSERT: "INSERT INTO ena.projects failed: Webin account is suspended",
-            _DETACH: "detach refused",
-        }
+        failures={_INSERT: "INSERT INTO ena.projects failed: Webin account is suspended"},
+        close_failure=_CLOSE_FAILURE,
     )
     catalog = _catalog_over(monkeypatch, password_file, conn)
     with pytest.raises(EnaSubmissionError, match="Webin account is suspended"):
         await submit_project(catalog, None, study_idx=1)
     assert conn.close_count == 1
+
+
+async def test_a_close_failure_after_an_accepted_insert_keeps_its_accessions(
+    monkeypatch, caplog, password_file: Path
+):
+    """ENA accepts the insert and the close then fails: the caller still gets the
+    accessions ENA assigned, the close is attempted once, and its failure is
+    logged."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    conn = _RecordingConn([("PRJEB1", "ERP1")], close_failure=_CLOSE_FAILURE)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with caplog.at_level("WARNING", logger=catalog_module.__name__):
+        assert await submit_project(catalog, None, study_idx=1) == ("PRJEB1", "ERP1")
+    assert conn.close_count == 1
+    assert [record.getMessage() for record in caplog.records] == [
+        f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"
+    ]
 
 
 async def test_a_refused_check_opens_no_session(monkeypatch, password_file: Path):

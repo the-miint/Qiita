@@ -53,7 +53,13 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 
-from .conftest import _catalog_over, _last_insert_parameters, _RecordingConn, _sample_source
+from .conftest import (
+    _INSERT,
+    _catalog_over,
+    _last_insert_parameters,
+    _RecordingConn,
+    _sample_source,
+)
 
 _CONTACT_EMAIL = "qiita-help@example.org"
 _SETTINGS = Settings(
@@ -287,7 +293,7 @@ async def _answer(pool, g: _Graph, answer=TraditionalKnowledgeAnswer.NOT_USED) -
 
 
 def _inserts(conn: _RecordingConn) -> list[str]:
-    return [sql for sql in conn.statements if sql.startswith("INSERT INTO ")]
+    return [sql for sql in conn.statements if sql.startswith(_INSERT)]
 
 
 @pytest.mark.db
@@ -403,7 +409,6 @@ async def test_a_biosample_of_another_study_is_refused_by_its_handle(
         study_idx=graph.study_idx,
         samples=[_sample_source(graph.biosample_export_id)],
     )
-    # Read before the block exits, whose teardown statement would be last.
     assert _last_insert_parameters(conn)[0] == graph.biosample_export_id
 
     assert assigned == [("ERS1", "SAMEA1")]

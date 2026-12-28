@@ -1,7 +1,7 @@
 """The miint ENA (Webin V2) submission catalog — this package's one I/O boundary to ENA.
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
-catalog attached, inserts, and tears both down again. Every statement sent to ENA
+catalog attached, inserts, and closes it again. Every statement sent to ENA
 lives here. `deposit.submit_project` and `deposit.submit_samples` reach the inserts
 through `EnaSubmissionCatalog._submit_project_row` and `_submit_sample_rows`, which
 open one session per call.
@@ -9,6 +9,7 @@ open one session per call.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from qiita_common.sql import sql_string_literal
 from qiita_control_plane.miint import connect_with_miint_staged
 
 from .mapping import EnaProjectRow, EnaSampleRow
+
+_log = logging.getLogger(__name__)
 
 # Fixed names, never caller input, so they interpolate into SQL unescaped.
 _SECRET_NAME = "qiita_ena_submission"
@@ -212,7 +215,7 @@ def _open_ena_submission_session(
         )
         if dry_run:
             con.execute("SET miint_ena_validate_only = true")
-    except Exception:
+    except BaseException:
         con.close()
         raise
     return con
@@ -306,20 +309,23 @@ def _insert_one_returning(
     return returned_rows[0] if returned_rows else None
 
 
-def _close_session(con: duckdb.DuckDBPyConnection, error_leaving: bool) -> None:
-    """Detach the catalog and close `con`.
+def _close_session(con: duckdb.DuckDBPyConnection) -> None:
+    """Close `con`, logging a failure instead of raising it.
 
-    Closes even if the detach fails, or a failed teardown leaks the connection. A
-    failed detach is raised only when `error_leaving` is False, so it does not
-    replace an error the session's insert raised.
+    No DETACH first: the session is its own in-memory database, so closing it
+    discards the attached catalog and the secret, and the one state miint names for
+    DETACH, the catalog's in-memory `submission_log`, is never read here
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#audit-log).
+
+    A raised close error would replace whatever the session's insert produced: the
+    accessions ENA assigned to a deposit it accepted, or the insert's own error.
+    The log carries the error's type and text; the Webin password is never in this
+    module's SQL, since miint reads it from `PASSWORD_FILE`.
     """
     try:
-        con.execute(f"DETACH {_CATALOG_ALIAS}")
-    except duckdb.Error:
-        if not error_leaving:
-            raise
-    finally:
         con.close()
+    except duckdb.Error as exc:
+        _log.warning("ENA submission session failed to close: %s: %s", type(exc).__name__, exc)
 
 
 class EnaSubmissionCatalog:
@@ -328,9 +334,8 @@ class EnaSubmissionCatalog:
 
     Holds no connection. `_submit_project_row` and `_submit_sample_rows` each open a
     session of their own (`_run_session`), insert, and close it before returning, so
-    no two submits share a connection. Both block; `deposit.submit_project` and
-    `deposit.submit_samples` call them on a worker thread. Parameters are validated
-    here, before any session is opened.
+    no two submits share a connection. Both block; call them off the event loop.
+    Parameters are validated here, before any session is opened.
     """
 
     def __init__(
@@ -352,11 +357,11 @@ class EnaSubmissionCatalog:
         self._dry_run = dry_run
 
     def _run_session[T](self, insert: Callable[[duckdb.DuckDBPyConnection], T]) -> T:
-        """Open a session, run `insert` on it, then detach and close it, all in the
-        calling thread.
+        """Open a session, run `insert` on it, then close it, all in the calling
+        thread.
 
-        The detach and close run in a `finally`, so a session is closed once on every
-        path out of `insert`, and an error `insert` raises is the one that leaves.
+        The close runs in a `finally`, so a session is closed once on every path out
+        of `insert`, and `insert`'s result or error is the one that leaves.
         """
         con = _open_ena_submission_session(
             webin_user=self._webin_user,
@@ -364,19 +369,17 @@ class EnaSubmissionCatalog:
             endpoint=self._endpoint,
             dry_run=self._dry_run,
         )
-        error_leaving = True
         try:
             result = insert(con)
-            error_leaving = False
         finally:
-            _close_session(con, error_leaving)
+            _close_session(con)
         return result
 
     def _submit_project_row(self, row: EnaProjectRow) -> tuple[str, str] | None:
         """Insert one `ena.projects` row in a session of its own and return its
         (prjeb_accession, erp_accession), or None under dry-run."""
 
-        def insert(con: duckdb.DuckDBPyConnection) -> tuple | None:
+        def insert(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
             values = _bind_values(_PROJECT_SPEC, row)
             returned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
             return returned

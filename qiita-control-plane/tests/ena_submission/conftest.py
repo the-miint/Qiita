@@ -27,6 +27,9 @@ from qiita_control_plane.repositories._sample_helpers import (
 
 _OPEN_SESSION = "qiita_control_plane.ena_submission.catalog._open_ena_submission_session"
 
+# The prefix of every insert statement the catalog sends.
+_INSERT = "INSERT INTO "
+
 _WEBIN_USER = "Webin-00000"
 _ENDPOINT = "test"
 _CHECKLIST = "ERC000011"
@@ -116,16 +119,22 @@ def _sample_source(export_entity_id: str) -> EnaSampleSource:
 class _RecordingConn:
     """Stands in for a DuckDB connection, recording every statement executed
     and handing back a canned result set; a statement starting with a key of
-    `failures` raises that key's error text instead."""
+    `failures` raises that key's error text instead, and `close` raises
+    `close_failure` after counting the close."""
 
     def __init__(
-        self, returned_rows: list[tuple] | None = None, *, failures: dict[str, str] | None = None
+        self,
+        returned_rows: list[tuple] | None = None,
+        *,
+        failures: dict[str, str] | None = None,
+        close_failure: str | None = None,
     ) -> None:
         self.statements: list[str] = []
         self.parameters: list[list | None] = []
         self.close_count = 0
         self._returned_rows = [] if returned_rows is None else returned_rows
         self._failures = failures or {}
+        self._close_failure = close_failure
 
     def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
         self.statements.append(sql)
@@ -144,6 +153,8 @@ class _RecordingConn:
 
     def close(self) -> None:
         self.close_count += 1
+        if self._close_failure is not None:
+            raise duckdb.Error(self._close_failure)
 
 
 def _catalog_over(
@@ -155,10 +166,10 @@ def _catalog_over(
 
 
 def _last_insert_parameters(conn: _RecordingConn) -> list | None:
-    """The bind values of the last INSERT `conn` ran; its session's DETACH follows it."""
+    """The bind values of the last INSERT `conn` ran."""
     inserts = [
         params
         for sql, params in zip(conn.statements, conn.parameters, strict=True)
-        if sql.startswith("INSERT INTO ")
+        if sql.startswith(_INSERT)
     ]
     return inserts[-1]
