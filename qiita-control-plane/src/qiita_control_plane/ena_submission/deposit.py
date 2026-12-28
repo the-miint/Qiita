@@ -14,6 +14,7 @@ submits.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Sequence
 
 import asyncpg
@@ -35,13 +36,15 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.repositories.biosample import fetch_linked_biosample_export_ids
 from qiita_control_plane.terms import load_app_terms
 
-from .catalog import EnaSubmissionCatalog
+from .catalog import EnaObjectKind, EnaSubmissionCatalog
 from .mapping import (
     EnaDepositStudy,
     EnaSampleSource,
     map_biosample_to_ena_sample_row,
     map_study_to_ena_project_row,
 )
+
+_log = logging.getLogger(__name__)
 
 
 class EnaDepositRefused(Exception):
@@ -162,17 +165,38 @@ async def check_ena_deposit(
     return deposit_study
 
 
-async def _run_to_completion[T](fn: Callable[[], T]) -> T:
+async def _run_to_completion[T](
+    fn: Callable[[], T], *, object_kind: EnaObjectKind, aliases: Sequence[str]
+) -> T:
     """Run `fn` in one worker-thread call and return its result, so no part of it
     runs on the event loop.
 
+    An exception `fn` raises is logged at WARNING from inside that call, with
+    `object_kind`, `aliases` and the exception's type and message, then re-raised,
+    so the log carries the text the caller gets and no more.
+
     Cancelling the caller does not stop the thread: `asyncio.to_thread` hands the
     cancellation back at once, and `fn` runs on to its end, its `finally` blocks
-    included. A call cancelled before a worker takes it up never starts. Not
+    and that log line included, so the failure of a cancelled submit still reaches
+    the log. A call cancelled before a worker takes it up never starts. Not
     `run_on_connection`: that interrupts a connection the loop holds, and the loop
     holds none here.
     """
-    result = await asyncio.to_thread(fn)
+
+    def run_logging_failure() -> T:
+        try:
+            return fn()
+        except Exception as exc:
+            _log.warning(
+                "ENA %s submission of %s failed: %s: %s",
+                object_kind,
+                ", ".join(aliases),
+                type(exc).__name__,
+                exc,
+            )
+            raise
+
+    result = await asyncio.to_thread(run_logging_failure)
     return result
 
 
@@ -188,9 +212,11 @@ async def submit_project(
 
     `check_ena_deposit` reads the study and refuses it first. One worker-thread call
     then maps the row, inserts it in an ENA session of its own, which it opens and
-    closes; the catalog logs what ENA returned (`EnaSubmissionCatalog._submit_project_row`).
+    closes; the catalog logs what ENA returned (`EnaSubmissionCatalog._submit_project_row`),
+    and a mapping, insert or answer that fails is logged too (`_run_to_completion`).
     A submit cancelled during the insert raises `CancelledError` to its caller, while
-    the thread runs on and logs the outcome. Not handled here; the Qiita issue on
+    the thread runs on and logs the outcome: what ENA returned, the error, or both
+    when ENA's answer is refused. Not handled here; the Qiita issue on
     reading sample content in the check and closing the check-to-insert window
     covers a change committed between the check's snapshot and the insert, such as
     a new owner, which is not seen.
@@ -202,7 +228,9 @@ async def submit_project(
         assigned = catalog._submit_project_row(row)
         return assigned
 
-    assigned = await _run_to_completion(map_and_insert)
+    assigned = await _run_to_completion(
+        map_and_insert, object_kind=EnaObjectKind.PROJECT, aliases=[study.export_entity_id]
+    )
     return assigned
 
 
@@ -219,10 +247,11 @@ async def submit_samples(
 
     `check_ena_deposit` reads the study and each biosample's link to it, and refuses
     them first. One worker-thread call then maps the rows and inserts them; the
-    catalog logs every row ENA returned (`EnaSubmissionCatalog._submit_sample_rows`).
-    Cancellation behaves as in `submit_project`. The change `submit_project` names
-    holds here too; a link retired after the check is one such change. Not handled
-    here; the same issue also covers:
+    catalog logs every row ENA returned (`EnaSubmissionCatalog._submit_sample_rows`),
+    and a failure is logged as in `submit_project`. Cancellation behaves as in
+    `submit_project`. The change `submit_project` names holds here too; a link
+    retired after the check is one such change. Not handled here; the same issue
+    also covers:
     - a sample's checklist, requirements and metadata come from the caller; the
       check reads only its handle's link to the study;
     - a biosample withdrawn from use (`biosample.retired`) is not refused, only a
@@ -239,5 +268,9 @@ async def submit_samples(
         assigned = catalog._submit_sample_rows(rows)
         return assigned
 
-    assigned = await _run_to_completion(map_and_insert)
+    assigned = await _run_to_completion(
+        map_and_insert,
+        object_kind=EnaObjectKind.SAMPLE,
+        aliases=[sample.export_entity_id for sample in samples],
+    )
     return assigned

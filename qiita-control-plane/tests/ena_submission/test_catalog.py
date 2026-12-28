@@ -7,6 +7,7 @@ replaced by fully-qualified name.
 """
 
 import asyncio
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -33,7 +34,13 @@ from qiita_control_plane.ena_submission.deposit import (
     submit_project,
     submit_samples,
 )
-from qiita_control_plane.ena_submission.mapping import EnaDepositStudy, EnaProjectRow, EnaSampleRow
+from qiita_control_plane.ena_submission.mapping import (
+    EnaDepositStudy,
+    EnaMappingError,
+    EnaProjectRow,
+    EnaSampleRow,
+    EnaSampleSource,
+)
 
 from .conftest import (
     _CHECKLIST,
@@ -802,6 +809,189 @@ async def test_a_submit_cancelled_mid_insert_logs_what_ena_assigned(
     assert _assigned_log(caplog) == [expected]
 
 
+def _failure_log(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == deposit_module.__name__]
+
+
+_SUSPENDED = "INSERT INTO ena.projects failed: Webin account is suspended"
+
+
+def _submit_two(catalog: EnaSubmissionCatalog, path: str):
+    """The project submit of study 1, or the sample submit of QB11 and QB12."""
+    if path == "project":
+        return submit_project(catalog, None, study_idx=1)
+    return submit_samples(
+        catalog, None, study_idx=1, samples=[_sample_source("QB11"), _sample_source("QB12")]
+    )
+
+
+class _EventHandler(logging.Handler):
+    """Sets `event` on the first record it handles."""
+
+    def __init__(self, event: threading.Event) -> None:
+        super().__init__()
+        self.event = event
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.event.set()
+
+
+@pytest.mark.parametrize(
+    ("path", "returned", "failures", "expected_returned_log", "expected_failure_log"),
+    [
+        pytest.param(
+            "project",
+            None,
+            {_INSERT: _SUSPENDED},
+            [],
+            "ENA project submission of QS1 failed: EnaSubmissionError:"
+            f" ENA project submission failed: {_SUSPENDED}",
+            id="project-insert-raises",
+        ),
+        pytest.param(
+            "samples",
+            None,
+            {_INSERT: _SUSPENDED},
+            [],
+            "ENA sample submission of QB11, QB12 failed: EnaSubmissionError:"
+            f" ENA sample submission failed: {_SUSPENDED}",
+            id="samples-insert-raises",
+        ),
+        pytest.param(
+            "project",
+            [("PRJEB1", "ERP1"), ("PRJEB2", "ERP2")],
+            None,
+            ["ENA project submission returned: QS1: PRJEB1/ERP1, QS1: PRJEB2/ERP2"],
+            "ENA project submission of QS1 failed: EnaSubmissionError: ENA's answer to the"
+            " submission of project 'QS1' has rows with different accessions;"
+            " it returned: QS1: PRJEB1/ERP1, QS1: PRJEB2/ERP2",
+            id="project-answer-refused",
+        ),
+        pytest.param(
+            "samples",
+            [("QB11", "ERS1", "SAMEA1")],
+            None,
+            ["ENA sample submission returned: QB11: ERS1/SAMEA1"],
+            "ENA sample submission of QB11, QB12 failed: EnaSubmissionError: ENA's answer to"
+            " the sample submission has no row for ENA samples ['QB12'];"
+            " it returned: QB11: ERS1/SAMEA1",
+            id="samples-answer-refused",
+        ),
+    ],
+)
+async def test_a_submit_cancelled_mid_insert_logs_its_failure(
+    monkeypatch,
+    caplog,
+    password_file: Path,
+    path: str,
+    returned: list[tuple] | None,
+    failures: dict[str, str] | None,
+    expected_returned_log: list[str],
+    expected_failure_log: str,
+):
+    """Cancel the submit while its insert is blocked, then let the insert raise, or
+    return an answer the submit refuses: the caller gets CancelledError, and the
+    worker thread logs the error once at WARNING, after any row ENA returned."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    inserting, release, failure_logged = threading.Event(), threading.Event(), threading.Event()
+
+    class _BlockingConn(_RecordingConn):
+        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+            if sql.startswith(_INSERT):
+                inserting.set()
+                release.wait(timeout=5)
+            return super().execute(sql, params)
+
+    conn = _BlockingConn(returned, failures=failures)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    handler = _EventHandler(failure_logged)
+    deposit_module._log.addHandler(handler)
+    try:
+        with caplog.at_level("INFO"):
+            task = asyncio.create_task(_submit_two(catalog, path))
+            assert await asyncio.to_thread(inserting.wait, 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert _failure_log(caplog) == []
+            release.set()
+            assert await asyncio.to_thread(failure_logged.wait, 5)
+    finally:
+        deposit_module._log.removeHandler(handler)
+
+    assert _assigned_log(caplog) == expected_returned_log
+    assert _failure_log(caplog) == [expected_failure_log]
+    ours = [
+        r for r in caplog.records if r.name in {catalog_module.__name__, deposit_module.__name__}
+    ]
+    assert [r.name for r in ours][-1] == deposit_module.__name__
+    assert ours[-1].levelname == "WARNING"
+
+
+@pytest.mark.parametrize(
+    ("path", "returned", "failures", "expected"),
+    [
+        pytest.param(
+            "project",
+            None,
+            {_INSERT: _SUSPENDED},
+            "ENA project submission of QS1 failed: EnaSubmissionError:"
+            f" ENA project submission failed: {_SUSPENDED}",
+            id="project-insert-raises",
+        ),
+        pytest.param(
+            "samples",
+            [("QB11", "ERS1", "SAMEA1")],
+            None,
+            "ENA sample submission of QB11, QB12 failed: EnaSubmissionError: ENA's answer to"
+            " the sample submission has no row for ENA samples ['QB12'];"
+            " it returned: QB11: ERS1/SAMEA1",
+            id="samples-answer-refused",
+        ),
+    ],
+)
+async def test_a_failed_submit_logs_its_failure_once_and_raises_it(
+    monkeypatch,
+    caplog,
+    password_file: Path,
+    path: str,
+    returned: list[tuple] | None,
+    failures: dict[str, str] | None,
+    expected: str,
+):
+    """A submit that is not cancelled and fails: the caller gets the error, and the
+    worker thread logs it once."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned, failures=failures))
+    with caplog.at_level("INFO"):
+        with pytest.raises(EnaSubmissionError) as raised:
+            await _submit_two(catalog, path)
+    assert _failure_log(caplog) == [expected]
+    assert expected.endswith(f": {raised.value}")
+
+
+async def test_a_mapping_failure_is_logged_with_the_aliases(
+    monkeypatch, caplog, password_file: Path
+):
+    """A biosample the mapper refuses fails the sample submit before any session is
+    opened, and the worker thread logs the error with every alias submitted."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    monkeypatch.setattr(_OPEN_SESSION, lambda **kwargs: pytest.fail("no session may be opened"))
+    catalog = EnaSubmissionCatalog(**_valid_kwargs(password_file))
+    unmappable = EnaSampleSource(
+        export_entity_id="QB12", checklist=None, requirements=[], metadata={}
+    )
+    with caplog.at_level("INFO"):
+        with pytest.raises(EnaMappingError):
+            await submit_samples(
+                catalog, None, study_idx=1, samples=[_sample_source("QB11"), unmappable]
+            )
+    assert _failure_log(caplog) == [
+        "ENA sample submission of QB11, QB12 failed: EnaMappingError: biosample QB12 claims"
+        " no metadata checklist, which an ENA sample requires"
+    ]
+
+
 async def test_a_dry_run_submit_logs_that_none_was_assigned(
     monkeypatch, caplog, password_file: Path
 ):
@@ -903,7 +1093,13 @@ async def test_an_answer_with_no_rows_outside_dry_run_logs_nothing_returned_and_
             [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", None)],
             "a NULL accession for ENA samples ['QB12']",
             "QB11: ERS1/SAMEA1, QB12: ERS2/NULL",
-            id="null-accession",
+            id="null-last-accession",
+        ),
+        pytest.param(
+            [("QB11", "ERS1", "SAMEA1"), ("QB12", None, "SAMEA2")],
+            "a NULL accession for ENA samples ['QB12']",
+            "QB11: ERS1/SAMEA1, QB12: NULL/SAMEA2",
+            id="null-first-accession",
         ),
     ],
 )
@@ -964,7 +1160,13 @@ async def test_a_sample_answer_repeating_an_identical_row_is_one_answer(
             [("PRJEB1", None)],
             "a NULL accession",
             "QS1: PRJEB1/NULL",
-            id="null-accession",
+            id="null-last-accession",
+        ),
+        pytest.param(
+            [(None, "ERP1")],
+            "a NULL accession",
+            "QS1: NULL/ERP1",
+            id="null-first-accession",
         ),
     ],
 )
@@ -1012,11 +1214,17 @@ async def test_a_project_answer_repeating_an_identical_row_is_one_answer(
     ("path", "returned", "expected_returned"),
     [
         pytest.param("project", [("PRJEB1", "ERP1")], "QS1: PRJEB1/ERP1", id="project-accessioned"),
-        pytest.param("project", [("PRJEB1", None)], "QS1: PRJEB1/NULL", id="project-null"),
+        pytest.param("project", [("PRJEB1", None)], "QS1: PRJEB1/NULL", id="project-null-last"),
+        pytest.param("project", [(None, "ERP1")], "QS1: NULL/ERP1", id="project-null-first"),
         pytest.param(
             "samples", [("QB11", "ERS1", "SAMEA1")], "QB11: ERS1/SAMEA1", id="samples-accessioned"
         ),
-        pytest.param("samples", [("QB11", "ERS1", None)], "QB11: ERS1/NULL", id="samples-null"),
+        pytest.param(
+            "samples", [("QB11", "ERS1", None)], "QB11: ERS1/NULL", id="samples-null-last"
+        ),
+        pytest.param(
+            "samples", [("QB11", None, "SAMEA1")], "QB11: NULL/SAMEA1", id="samples-null-first"
+        ),
     ],
 )
 async def test_a_dry_run_answer_with_any_row_logs_and_raises(
