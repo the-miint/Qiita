@@ -36,7 +36,7 @@ def test_set_puts_the_answer(monkeypatch, answer):
         return {}, 200
 
     monkeypatch.setattr(_common, "call_with_status", fake_call_with_status)
-    assert main([*_SET_ON_STUDY, "--answer", answer]) == 0
+    assert main([*_SET_ON_STUDY, TRADITIONAL_KNOWLEDGE_ANSWER_FLAG, answer]) == 0
     path = f"{PATH_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}".format(study_idx=_STUDY_IDX)
     assert calls == [("PUT", path, {"answer": answer})]
 
@@ -45,14 +45,14 @@ def test_set_puts_the_answer(monkeypatch, answer):
 @pytest.mark.parametrize("answer", [TraditionalKnowledgeAnswer.UNANSWERED, "maybe"])
 def test_set_offers_only_used_and_not_used(answer):
     with pytest.raises(SystemExit) as exc_info:
-        main([*_SET_ON_STUDY, "--answer", answer])
+        main([*_SET_ON_STUDY, TRADITIONAL_KNOWLEDGE_ANSWER_FLAG, answer])
     assert exc_info.value.code == 2
 
 
 @pytest.mark.parametrize("answer", ANSWERED_TRADITIONAL_KNOWLEDGE)
 def test_the_command_the_ena_refusal_names_sets_the_answer(monkeypatch, answer):
     # Run as the constants spell it, so the command the ENA deposit refusal names
-    # (`ena_submission.mapping`) is the one that records the answer.
+    # (`ena_submission.deposit`) is the one that records the answer.
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
     calls = []
 

@@ -123,11 +123,16 @@ async def terms_acceptance_state(
     return TermsAcceptanceState.ACCEPTED if accepted else TermsAcceptanceState.NOT_ACCEPTED
 
 
+def terms_contact_clause(settings: Settings) -> str:
+    """The clause that ends every message about unavailable terms: where to write."""
+    return f"write to {settings.require_contact_email()}"
+
+
 def terms_unavailable_detail(settings: Settings) -> str:
     """What a caller is told while the terms are unavailable."""
     return (
         "the terms of use are unavailable on this deployment, so Qiita cannot record"
-        f" or check their acceptance; write to {settings.require_contact_email()}"
+        f" or check their acceptance; {terms_contact_clause(settings)}"
     )
 
 

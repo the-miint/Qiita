@@ -1,8 +1,10 @@
 """The miint ENA (Webin V2) submission catalog — this package's one I/O boundary to ENA.
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
-catalog attached, and tears both down again. Every statement this boundary needs
-lives here; it touches no Qiita database and knows nothing of Qiita rows.
+catalog attached, and tears both down again. Every statement sent to ENA lives
+here. The two submit methods are the only way in: each takes a study's identity,
+has `deposit.check_ena_deposit` read and check it, maps what the check read, and
+inserts the rows.
 """
 
 from __future__ import annotations
@@ -15,12 +17,20 @@ from types import TracebackType
 from typing import NamedTuple
 
 import duckdb
+from fastapi import FastAPI
 from pydantic import BaseModel
 from qiita_common.sql import sql_string_literal
 
-from qiita_control_plane.miint import connect_with_miint_staged
+from qiita_control_plane.miint import connect_with_miint_staged, run_on_connection
 
-from .mapping import EnaProjectDeposit, EnaSampleDeposit
+from .deposit import check_ena_deposit
+from .mapping import (
+    EnaProjectRow,
+    EnaSampleRow,
+    EnaSampleSource,
+    map_biosample_to_ena_sample_row,
+    map_study_to_ena_project_row,
+)
 
 # Fixed names, never caller input, so they interpolate into SQL unescaped.
 _SECRET_NAME = "qiita_ena_submission"
@@ -216,15 +226,6 @@ def _open_ena_submission_session(
     return con
 
 
-def _require_deposit(deposit: object, kind: type) -> None:
-    """Refuse anything but a deposit of `kind`, such as a bare row."""
-    if not isinstance(deposit, kind):
-        raise TypeError(
-            f"expected a {kind.__name__} built by ena_submission.mapping, got"
-            f" {type(deposit).__name__}"
-        )
-
-
 def _bind_values(spec: EnaObjectSpec, row: BaseModel) -> tuple[object, ...]:
     """The bind values for one row, ordered to the spec's columns.
 
@@ -316,9 +317,10 @@ def _insert_one_returning(
 class EnaSubmissionCatalog:
     """One prepared ENA submission session, held for the life of a `with` block.
 
-    A DuckDB connection cannot be used from more than one thread, so a caller
-    submitting in parallel gives each worker its own catalog; instances share no
-    state and may be opened concurrently. Parameters are validated before any
+    A DuckDB connection cannot be used from more than one thread at once, so a
+    caller awaits one submit before starting the next on a catalog, and submitting in
+    parallel gives each worker its own catalog; instances share no state and may be
+    opened concurrently. Parameters are validated before any
     connection is opened.
     """
 
@@ -379,15 +381,46 @@ class EnaSubmissionCatalog:
             )
         return self._con
 
-    def submit_project(self, deposit: EnaProjectDeposit) -> tuple[str, str] | None:
-        """Register one `ena.projects` row and return its (prjeb_accession,
-        erp_accession), or None under dry-run, where validation assigns none.
+    async def submit_project(
+        self, app: FastAPI, *, study_idx: int, project_type: str | None = None
+    ) -> tuple[str, str] | None:
+        """Deposit the study `study_idx` as one `ena.projects` row and return its
+        (prjeb_accession, erp_accession), or None under dry-run, where validation
+        assigns none.
 
-        Takes the row only inside the deposit `mapping` builds from a cleared study,
-        so the deposit preconditions (`mapping.clear_study_for_ena_deposit`) hold
-        for every row submitted here."""
-        _require_deposit(deposit, EnaProjectDeposit)
-        row = deposit.row
+        `check_ena_deposit` reads the study and refuses it first. The insert, a
+        round trip to ENA, runs off the event loop (`run_on_connection`).
+        """
+        con = self._require_connection()
+        study = await check_ena_deposit(app, study_idx=study_idx)
+        row = map_study_to_ena_project_row(study, project_type=project_type)
+        assigned = await run_on_connection(con, self._insert_project, row)
+        return assigned
+
+    async def submit_samples(
+        self, app: FastAPI, *, study_idx: int, samples: list[EnaSampleSource]
+    ) -> list[tuple[str, str] | None]:
+        """Deposit every biosample in `samples`, each a biosample of the study
+        `study_idx`, as one submission of `ena.samples` rows, and return each row's
+        (ers_accession, samea_accession) in input order, or None per row under
+        dry-run.
+
+        `check_ena_deposit` reads the study and each biosample's link to it, and
+        refuses them first. The insert runs off the event loop, as
+        `submit_project`'s does.
+        """
+        con = self._require_connection()
+        study = await check_ena_deposit(
+            app,
+            study_idx=study_idx,
+            biosample_export_ids=[sample.export_entity_id for sample in samples],
+        )
+        rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
+        assigned = await run_on_connection(con, self._insert_samples, rows)
+        return assigned
+
+    def _insert_project(self, row: EnaProjectRow) -> tuple[str, str] | None:
+        """Insert one `ena.projects` row; `submit_project`'s insert."""
         con = self._require_connection()
         values = _bind_values(_PROJECT_SPEC, row)
         assigned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
@@ -395,18 +428,11 @@ class EnaSubmissionCatalog:
             raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
         return assigned
 
-    def submit_samples(self, deposits: list[EnaSampleDeposit]) -> list[tuple[str, str] | None]:
-        """Register every deposit's `ena.samples` row as one submission and return
-        each row's (ers_accession, samea_accession) in input order, or None per row
-        under dry-run.
-
-        Takes rows only inside deposits, as `submit_project` does. Every alias must
-        be distinct. `_insert_returning_rows` carries the envelope's all-or-nothing
-        contract.
+    def _insert_samples(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
+        """Insert every row as one submission; `submit_samples`'s insert. Every
+        alias must be distinct. `_insert_returning_rows` carries the envelope's
+        all-or-nothing contract.
         """
-        for deposit in deposits:
-            _require_deposit(deposit, EnaSampleDeposit)
-        rows = [deposit.row for deposit in deposits]
         con = self._require_connection()
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.

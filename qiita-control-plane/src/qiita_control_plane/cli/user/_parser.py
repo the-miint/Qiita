@@ -635,7 +635,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_terms_accept = p_terms_sub.add_parser(
         "accept",
         help="Accept the current terms of use, which confirms the access-and-benefit-sharing"
-        " statement in them (POST /terms/acceptance). Prints the terms' link and the"
+        " statement in them (POST /api/v1/terms/acceptance). Prints the terms' link and the"
         " statement first; running this command is the acceptance. Qiita refuses your"
         " other requests until you have accepted the current version",
     )
@@ -886,8 +886,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Answer whether traditional knowledge associated with the study's genetic"
         " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
         " Qiita records the answer and returns it in the study record, and an ENA"
-        " deposit of the study requires an answer (and the owner's acceptance of the"
-        " current terms) (PUT /study/{S}/traditional-knowledge)",
+        " deposit of the study requires an answer and the owner's acceptance of the"
+        " current terms (PUT /study/{S}/traditional-knowledge)",
     )
     _add_study_arg(p_study_tk_set)
     p_study_tk_set.add_argument(

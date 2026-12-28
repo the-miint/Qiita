@@ -21,7 +21,7 @@
   token: the version line, the terms, the ABS statement and the notice for data
   users as preformatted text in an HTML page, or 503 while the terms file is
   unavailable.
-  `POST /terms/acceptance` with `{version}` records the acceptance, which also
+  `POST /api/v1/terms/acceptance` with `{version}` records the acceptance, which also
   confirms the ABS statement; it answers 409, naming the current version, for any
   other version. Until a human accepts the current version, every route that
   resolves a principal answers them 403 with a detail naming `qiita terms accept`,
@@ -62,8 +62,9 @@
   and `traditional_knowledge_answered_at`. An answered study cannot be set back to
   `unanswered`. As section 15(b) of the terms of use requires, an ENA deposit of
   the study (its project and its biosamples) requires an answer and the owner's
-  acceptance of the current terms. Nothing in Qiita deposits to ENA yet, and no
-  route refuses anything by the answer.
+  acceptance of the current terms; the ENA submission catalog reads both from the
+  database at submission and refuses until both are met. Nothing in Qiita deposits
+  to ENA yet, and no route refuses anything by the answer.
 - **A ticket's step attempts: `GET /work-ticket/{idx}/step` and `qiita ticket steps`
   (#1125).** Every recorded attempt of every step, with its state, and on a failed
   attempt its `failure_kind` and `failure_reason`. The originator or wet_lab_admin+

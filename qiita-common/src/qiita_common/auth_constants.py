@@ -305,7 +305,7 @@ class AuthEventType(StrEnum):
     STUDY_ACCESS_GRANT = "study_access_grant"
     STUDY_ACCESS_TIER_CHANGE = "study_access_tier_change"
     STUDY_ACCESS_REVOKE = "study_access_revoke"
-    # POST /terms/acceptance recorded a first acceptance of a terms version
+    # POST /api/v1/terms/acceptance recorded a first acceptance of a terms version
     # (routes/terms.py). detail carries the version.
     TERMS_ACCEPT = "terms_accept"
 
@@ -325,10 +325,13 @@ TERMS_ACCEPT_COMMAND = "qiita terms accept"
 TERMS_SHOW_COMMAND = "qiita terms show"
 
 # The user-CLI command by which a study's owner answers the traditional-knowledge
-# question, and its two flags.
+# question, and its answer flag.
 STUDY_TRADITIONAL_KNOWLEDGE_SET_COMMAND = "qiita study traditional-knowledge set"
-STUDY_EXPORT_ID_FLAG = "--study-export-id"
 TRADITIONAL_KNOWLEDGE_ANSWER_FLAG = "--answer"
+
+# The user-CLI flag that names a study by its export_entity_id, on every
+# study-scoped command.
+STUDY_EXPORT_ID_FLAG = "--study-export-id"
 
 
 # REST API path prefix. The control plane mounts every route under this prefix

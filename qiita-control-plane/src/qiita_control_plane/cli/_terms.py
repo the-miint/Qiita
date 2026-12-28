@@ -1,5 +1,5 @@
 """How the CLIs show and accept Qiita's terms of use: `GET /api/v1/terms` (no token), the
-acceptance (`POST /terms/acceptance`), the offer after a login, and the notice file
+acceptance (`POST /api/v1/terms/acceptance`), the offer after a login, and the notice file
 an export writes beside its output.
 
 `accept_current_terms` is the one fetch → print → accept sequence, and
@@ -40,7 +40,7 @@ def fetch_terms(base_url: str) -> TermsResponse:
 
 
 def accept_terms(base_url: str, token: str, version: str) -> TermsAcceptanceResponse:
-    """POST /terms/acceptance for `version`, the version the user was shown."""
+    """POST /api/v1/terms/acceptance for `version`, the version the user was shown."""
     body = TermsAcceptanceRequest(version=version).model_dump()
     answer = _common.call(
         "POST", base_url, token, f"{PATH_TERMS_PREFIX}{PATH_TERMS_ACCEPTANCE}", json=body

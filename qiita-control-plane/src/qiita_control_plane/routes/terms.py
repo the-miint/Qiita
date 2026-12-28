@@ -1,11 +1,11 @@
 """Terms-of-use routes: the anonymous read and the caller's acceptance.
 
-  GET  /terms            — the terms page's link, the wording version, the terms'
-                           body, ENA's access-and-benefit-sharing statement and
-                           the notice for data users, from the terms file loaded
-                           at startup.
-  POST /terms/acceptance — record that the caller accepted the version they were
-                           shown, which must be the current one.
+  GET  /api/v1/terms            — the terms page's link, the wording version, the
+                                  terms' body, ENA's access-and-benefit-sharing
+                                  statement and the notice for data users, from the
+                                  terms file loaded at startup.
+  POST /api/v1/terms/acceptance — record that the caller accepted the version they
+                                  were shown, which must be the current one.
 
 Both answer 503 while the terms file is unavailable: there is no version to
 show or to record. The terms gate (`auth.terms_gate`) lets a human who has not

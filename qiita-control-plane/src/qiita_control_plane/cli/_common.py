@@ -250,6 +250,17 @@ def read_token(token_file: Path | None = None) -> str:
     )
 
 
+def read_token_or_report() -> str | None:
+    """`read_token()`, or None after printing its error as one stderr line, for a
+    handler that exits 1 when no token is found."""
+    try:
+        token = read_token()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    return token
+
+
 def write_token(path: Path, plaintext: str) -> None:
     """Write the PAT plaintext to `path` with mode 0600.
 
@@ -1068,10 +1079,8 @@ def run_http_subcommand(
     useless JSON-escaped) passes `render` to print it its own way; `render` owns
     stdout entirely for the success path.
     """
-    try:
-        token = read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = read_token_or_report()
+    if token is None:
         return 1
     body = report_call_errors(lambda: rewrite_output(fn(token), token))
     if body is CALL_FAILED:

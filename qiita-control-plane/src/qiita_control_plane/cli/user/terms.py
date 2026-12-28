@@ -8,7 +8,6 @@ after `qiita login` is.
 """
 
 import argparse
-import sys
 
 from .. import _common, _terms
 
@@ -22,9 +21,7 @@ def _handle_terms_show(args: argparse.Namespace, parser: argparse.ArgumentParser
 
 
 def _handle_terms_accept(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
     return _terms.accept_current_terms(args.base_url, token)
