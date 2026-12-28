@@ -241,7 +241,7 @@ def _host_filter_refusal_http(exc: block_planner.PoolHostFilterRefusal) -> HTTPE
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
 
 
-@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201, responses=error_responses(409))
+@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201, responses=error_responses(409, 503))
 async def create_sequencing_run(
     body: SequencingRunCreateRequest,
     response: Response,
@@ -261,7 +261,9 @@ async def create_sequencing_run(
     this idempotency to be retry-safe across the three POSTs the
     submit-bcl-convert flow chains together). 409 when an existing row
     matches the instrument_run_id but a supplied non-None field disagrees
-    with the stored value — detail names the conflicting field.
+    with the stored value — detail names the conflicting field. 503 with
+    Retry-After when the run the create collided with is deleted before it is read
+    back.
     """
     async with tx() as conn:
         try:
@@ -284,6 +286,8 @@ async def create_sequencing_run(
                     "supplied_value": exc.supplied_value,
                 },
             )
+        except TransientWriteRaceError as exc:
+            raise_for_transient_write_race(exc)
 
     if not created:
         response.status_code = status.HTTP_200_OK

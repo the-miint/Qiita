@@ -147,6 +147,8 @@ async def insert_sequencing_run(
       PayloadMismatch: a row with this instrument_run_id exists but a
         supplied non-None field disagrees with the stored value. Carries
         the field name and both values for the route's 409 detail.
+      TransientWriteRaceError: the row the insert collided with was deleted before
+        the follow-up read found it; the identical call can be retried.
       asyncpg.PostgresError: other constraint failures (e.g., a malformed
         platform value reaching the ENUM cast).
     """
@@ -181,14 +183,10 @@ async def insert_sequencing_run(
         instrument_run_id,
     )
     if existing is None:
-        # The ON CONFLICT path was taken but no row is visible — a race
-        # window where another transaction's row was rolled back between
-        # the INSERT attempt and our SELECT, or row visibility under a
-        # surprising isolation level. Re-raise as an opaque error rather
-        # than silently looping; the caller can retry.
-        raise asyncpg.PostgresError(
-            f"find-or-create on sequencing_run({instrument_run_id!r}) collided"
-            " on insert but the existing row is not visible"
+        # The INSERT saw a committed row and did nothing; a delete committed before
+        # this SELECT. The slot is free again, so the identical call can be retried.
+        raise TransientWriteRaceError(
+            row_label="sequencing_run", slot_summary=f"instrument_run_id={instrument_run_id!r}"
         )
 
     _assert_field_matches(
