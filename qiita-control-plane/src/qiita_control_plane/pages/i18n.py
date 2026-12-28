@@ -225,13 +225,26 @@ def gettext_noop(message: str) -> str:
     return message
 
 
-def english_gloss(term: str) -> Markup:
-    """The English name of a term, in parentheses and marked `lang="en"`, for a
-    translation that gives it beside the translated term; empty on an en-US page.
-    A message carries it as the `%(english_term)s` placeholder."""
-    if current_translations().language is SOURCE_LANGUAGE:
-        return Markup("")
-    return Markup(' <span lang="en">({})</span>').format(term)
+# The placeholder a message carries where its translation gives a term's English
+# name beside the translated term (`glossed_text`).
+GLOSS_VARIABLE = "english_term"
+
+
+def glossed_text(message: str, term: str) -> Markup:
+    """`page_text` for a message whose translation gives `term`'s English name
+    beside the translated term, at the `%(english_term)s` placeholder: in
+    parentheses and marked `lang="en"`. The en-US text names the term itself, so
+    wherever the en-US text is shown (on an en-US page, for a message the catalog
+    does not translate, or for a translation that fails to format) the placeholder
+    is filled with nothing. Templates call it as `_glossed`."""
+    translations, translated = _lookup(message)
+    if translated is not None:
+        gloss = Markup(' <span lang="en">({})</span>').format(term)
+        try:
+            return Markup(translated) % {GLOSS_VARIABLE: gloss}
+        except TRANSLATION_FORMAT_ERRORS as exc:
+            _log_format_failure(message, exc)
+    return Markup(_mark_source(message, translations)) % {GLOSS_VARIABLE: Markup("")}
 
 
 def attribute_text(message: str, **variables: object) -> str:
@@ -271,3 +284,4 @@ def install_page_gettext(environment: Environment) -> None:
     for name in ("gettext", "ngettext"):
         environment.globals[name] = _with_format_fallback(environment.globals[name])
     environment.globals["_attr"] = attribute_text
+    environment.globals["_glossed"] = glossed_text

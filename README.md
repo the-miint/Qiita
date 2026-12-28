@@ -113,7 +113,7 @@ make test-browser
 
 # The web pages on this machine with fake data, already signed in, at
 # http://localhost:8765/ (same Postgres requirement); `make demo-docker` runs it in
-# Docker, reachable from the same network (docs/testing.md)
+# Docker; either can be made reachable from a local network (docs/testing.md)
 make demo
 
 # Lint

@@ -46,6 +46,9 @@ from qiita_common.auth_constants import API_PREFIX
 # rather than a cross-cutting find/replace. A literal, not "localhost": on macOS
 # "localhost" can resolve to ::1, which does not reach an IPv4-bound socket.
 LOOPBACK_HOST = "127.0.0.1"
+# The names of this machine's loopback interface, as a URL or a `Host` header gives
+# them (IPv6 without its brackets): traffic to them does not leave the machine.
+LOOPBACK_HOST_NAMES = frozenset({"localhost", LOOPBACK_HOST, "::1"})
 
 # =============================================================================
 # /reference/*

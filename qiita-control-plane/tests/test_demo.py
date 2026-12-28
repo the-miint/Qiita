@@ -3,16 +3,17 @@ with the browser tier (`testing.local_stack`): the demo refuses to start where a
 deployed control plane's settings are present, its switcher and automatic session
 wrap the app without being part of it, it answers only the host names it is given,
 and its view links stay on this host. A local control plane drops and creates its
-database only on a local Postgres, inherits only the allowed variables, and its data
-plane address refuses connections."""
+database only on a local Postgres, inherits only the allowed variables, and nothing
+listens at its data plane address (`local_stack.reserve_closed_port`)."""
 
+import os
 import socket
 import subprocess
 import sys
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_AUTH_LOGIN
+from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.testing import demo
@@ -20,11 +21,11 @@ from qiita_control_plane.testing.demo import (
     DEMO_COOKIE,
     DEMO_PREFIX,
     DEMO_VIEW_PATH,
-    LOCAL_HOST_NAMES,
     PRODUCTION_VARIABLES,
     DemoApp,
     allowed_hosts,
     production_markers,
+    public_url,
 )
 from qiita_control_plane.testing.local_stack import (
     DEMO_COMPOSE_POSTGRES_HOST,
@@ -33,6 +34,7 @@ from qiita_control_plane.testing.local_stack import (
     closed_grpc_url,
     local_env,
     local_process_env,
+    postgres_hosts,
     refuse_remote_postgres,
     reserve_closed_port,
 )
@@ -70,12 +72,14 @@ def test_an_empty_or_blank_environment_lets_the_demo_start(tmp_path):
 
 
 def test_the_deployed_app_does_not_import_the_demo():
-    """Importing the deployed app, in a fresh interpreter, loads no demo module, and
-    its middleware holds no demo class."""
+    """Importing the deployed app, in a fresh interpreter, loads neither the demo nor
+    the local control plane's module, and its middleware holds no demo class."""
     probe = (
         "import sys\n"
         "from qiita_control_plane.main import app\n"
         "assert 'qiita_control_plane.testing.demo' not in sys.modules, 'demo imported'\n"
+        "assert 'qiita_control_plane.testing.local_stack' not in sys.modules,"
+        " 'local_stack imported'\n"
         "names = [m.cls.__module__ + '.' + m.cls.__qualname__ for m in app.user_middleware]\n"
         "assert names and not [n for n in names if 'demo' in n.lower()], names\n"
         "paths = [getattr(route, 'path', '') for route in app.routes]\n"
@@ -155,34 +159,140 @@ async def test_a_sign_in_link_to_another_host_switches_to_the_home_page():
     assert response.headers["location"] == f"{DEMO_VIEW_PATH}?as=user&lang=en-US&next=%2F"
 
 
-@pytest.mark.parametrize("host", ["localhost:8765", "127.0.0.1:8765", "localhost"])
+@pytest.mark.parametrize(
+    "host",
+    ["localhost:8765", "127.0.0.1:8765", "localhost", "[::1]:8765", "[::1]", "LOCALHOST:8765"],
+)
 async def test_the_local_host_names_are_answered(host):
-    async with _client(host=host) as client:
+    async with _client() as client:
         client.cookies.set(DEMO_COOKIE, "anonymous.en-US")
-        response = await client.get("/about")
+        response = await client.get("/about", headers={"host": host})
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "192.168.1.20:8765"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "evil.example",
+        "evil.example:8765",
+        "192.168.1.20:8765",
+        "localhost:1@evil.example",
+        "localhost@evil.example",
+        "localhost:port",
+        "[::1",
+        "::1",
+        "",
+    ],
+)
 async def test_another_host_name_is_refused(host):
-    async with _client(host=host) as client:
-        response = await client.get("/about")
-        view = await client.get(DEMO_VIEW_PATH, params={"as": "admin", "lang": "en-US"})
-    assert response.status_code == 400
+    async with _client() as client:
+        response = await client.get("/about", headers={"host": host})
+        view = await client.get(
+            DEMO_VIEW_PATH, params={"as": "admin", "lang": "en-US"}, headers={"host": host}
+        )
+    assert (response.status_code, response.text) == (400, "Invalid host header")
     assert view.status_code == 400
     assert "set-cookie" not in view.headers
 
 
-async def test_a_host_name_given_to_the_demo_is_answered():
-    async with _client(host="demo-box.lan:8765", extra_hosts="demo-box.lan, 192.168.1.20") as c:
+@pytest.mark.parametrize("host", ["demo-box.lan:8765", "Demo-Box.LAN", "[fd00::20]:8765"])
+async def test_a_host_name_given_to_the_demo_is_answered(host):
+    async with _client(extra_hosts="Demo-Box.lan, 192.168.1.20, [FD00::20]") as c:
         c.cookies.set(DEMO_COOKIE, "anonymous.en-US")
-        response = await c.get("/about")
+        response = await c.get("/about", headers={"host": host})
     assert response.status_code == 200
-    assert allowed_hosts("demo-box.lan, 192.168.1.20") == [
-        *LOCAL_HOST_NAMES,
+
+
+def test_the_allowed_hosts_are_the_loopback_names_then_the_given_ones():
+    assert allowed_hosts(" Demo-Box.lan, 192.168.1.20 ,, [FD00::20], localhost") == [
+        *sorted(LOOPBACK_HOST_NAMES),
         "demo-box.lan",
         "192.168.1.20",
+        "fd00::20",
     ]
+
+
+@pytest.mark.parametrize(
+    ("extra", "port", "url"),
+    [
+        ("", 8765, "http://localhost:8765"),
+        ("192.168.1.20, demo-box.lan", 9000, "http://192.168.1.20:9000"),
+        ("Demo-Box.lan", 8765, "http://demo-box.lan:8765"),
+        ("[fd00::20]", 8765, "http://[fd00::20]:8765"),
+        ("fd00::20", 8765, "http://[fd00::20]:8765"),
+    ],
+)
+def test_the_address_is_the_first_allowed_host_at_the_port_browsers_use(extra, port, url):
+    assert public_url(extra, port) == url
+
+
+def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_path):
+    """`main`, with the database preparation and the server stubbed: the control
+    plane's environment is the inherited allowlist plus the local settings, the
+    demo's address is the first allowed host at the public port, and the server
+    listens where `--bind-address` and `--port` say."""
+    import uvicorn
+
+    from qiita_control_plane.main import app
+
+    monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
+    for variable in PRODUCTION_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", "/home/demo-test")
+    monkeypatch.setenv("CONTENT_LANGUAGE", "es-MX")
+    monkeypatch.setenv("DUCKLAKE_CATALOG_CONNSTR", "postgres://elsewhere/x")
+    monkeypatch.setenv("DATA_PLANE_URL", "grpc://elsewhere:50051")
+
+    async def prepare(migrations_dir):
+        return "postgresql://qiita:qiita@localhost:5433/qiita_demo", {}
+
+    monkeypatch.setattr(demo, "_prepare", prepare)
+    monkeypatch.setattr(demo.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "scratch"))
+    ran: dict[str, object] = {}
+
+    def run(application, *, host, port, log_level):
+        ran.update(environ=dict(os.environ), host=host, port=port, app=application)
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    saved_environ = dict(os.environ)
+    saved_bibliography = getattr(app.state, "bibliography_path", None)
+    try:
+        demo.main(
+            [
+                "--port",
+                "8765",
+                "--public-port",
+                "9000",
+                "--allowed-hosts",
+                "Demo-Box.lan,192.168.1.20",
+            ]
+        )
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_environ)
+        app.state.bibliography_path = saved_bibliography
+    environ = ran["environ"]
+    assert isinstance(environ, dict)
+    assert set(environ) <= INHERITED_VARIABLES | {
+        "DATABASE_URL",
+        "FLIGHT_TICKET_SIGNING_KEY",
+        "LOGIN_COOKIE_SECRET_KEY",
+        "PATH_SCRATCH",
+        "PATH_INGEST_ROOTS",
+        "CONTACT_EMAIL",
+        "DATA_PLANE_URL",
+        "QIITA_ENDPOINT_URL",
+    }
+    assert environ["HOME"] == "/home/demo-test"
+    assert "CONTENT_LANGUAGE" not in environ
+    assert "DUCKLAKE_CATALOG_CONNSTR" not in environ
+    assert environ["DATA_PLANE_URL"].startswith(f"grpc://{LOOPBACK_HOST}:")
+    assert environ["DATABASE_URL"] == "postgresql://qiita:qiita@localhost:5433/qiita_demo"
+    assert environ["PATH_SCRATCH"] == str(tmp_path / "scratch")
+    assert environ["QIITA_ENDPOINT_URL"] == "http://demo-box.lan:9000"
+    assert (ran["host"], ran["port"]) == (LOOPBACK_HOST, 8765)
+    assert isinstance(ran["app"], DemoApp)
+    assert ran["app"].hosts == {*LOOPBACK_HOST_NAMES, "demo-box.lan", "192.168.1.20"}
 
 
 @pytest.mark.parametrize(
@@ -195,6 +305,37 @@ async def test_a_host_name_given_to_the_demo_is_answered():
 )
 def test_a_local_postgres_is_used(url):
     refuse_remote_postgres(url, {})
+
+
+@pytest.mark.parametrize(
+    ("url", "environ", "hosts"),
+    [
+        ("postgresql:///qiita_test?host=/tmp", {}, ["/tmp"]),
+        ("postgresql://qiita@/qiita_test?host=/var/run/postgresql", {}, ["/var/run/postgresql"]),
+        ("postgresql://%2Ftmp%2Fpg/qiita_test", {}, ["/tmp/pg"]),
+        ("postgresql:///qiita_test", {"PGHOST": "/tmp"}, ["/tmp"]),
+        ("postgresql:///qiita_test", {}, []),
+        ("postgresql://LocalHost:5433/qiita_test", {}, ["localhost"]),
+    ],
+)
+def test_a_local_socket_postgres_is_used(url, environ, hosts):
+    assert postgres_hosts(url, environ) == hosts
+    refuse_remote_postgres(url, environ)
+
+
+@pytest.mark.parametrize(
+    ("url", "environ", "named"),
+    [
+        ("postgresql:///qiita_test?host=/tmp,db.example.org", {}, "'db.example.org'"),
+        ("postgresql:///qiita_test", {"PGHOST": "db.example.org"}, "'db.example.org'"),
+        ("postgresql://localhost/qiita_test?host=10.0.0.5", {}, "'10.0.0.5'"),
+    ],
+)
+def test_a_remote_host_beside_a_socket_or_in_pghost_is_refused_by_name(url, environ, named):
+    with pytest.raises(RuntimeError, match="refusing to drop and create a database") as info:
+        refuse_remote_postgres(url, environ)
+    assert f"Postgres at {named} " in str(info.value)
+    assert "None" not in str(info.value)
 
 
 @pytest.mark.parametrize(

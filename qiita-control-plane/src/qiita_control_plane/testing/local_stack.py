@@ -7,7 +7,7 @@ Postgres that is not on this machine. `local_env` is the environment
 `Settings.from_env` needs, with generated keys, and `local_process_env` the whole
 environment such a control plane runs with: a few inherited variables and nothing
 else from the caller's. `reserve_closed_port` gives the data plane's address one
-that refuses every connection. `write_tls_files` writes a self-signed certificate
+that nothing listens on. `write_tls_files` writes a self-signed certificate
 for the given host names and addresses, so the pages' `Secure` cookies can be
 served over https.
 """
@@ -22,19 +22,17 @@ import secrets
 import socket
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
 import asyncpg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES
 
 from .postgres import resolve_postgres_url, run_migrations
 
-# The Postgres hosts `fresh_database` may drop and create a database on: this
-# machine's names.
-LOCAL_POSTGRES_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 # The demo's Postgres service in its compose file
 # (`qiita-control-plane/tests/_demo/docker-compose.yml`), a name only that compose
 # network resolves. It counts as local only where the demo's image sets
@@ -57,21 +55,47 @@ def database_url(name: str) -> str:
 
 
 def local_postgres_hosts(environ: Mapping[str, str]) -> frozenset[str]:
-    """`LOCAL_POSTGRES_HOSTS`, plus the demo's compose service inside its container."""
+    """The Postgres host names `fresh_database` may drop and create a database on:
+    `LOOPBACK_HOST_NAMES`, plus the demo's compose service inside its container."""
     if environ.get(DEMO_CONTAINER_VARIABLE) == "1":
-        return LOCAL_POSTGRES_HOSTS | {DEMO_COMPOSE_POSTGRES_HOST}
-    return LOCAL_POSTGRES_HOSTS
+        return LOOPBACK_HOST_NAMES | {DEMO_COMPOSE_POSTGRES_HOST}
+    return LOOPBACK_HOST_NAMES
+
+
+def postgres_hosts(url: str, environ: Mapping[str, str]) -> list[str]:
+    """The hosts a connection to `url` may use: the URL's own host, then each of its
+    `host` parameters (comma-separated); with none, `PGHOST`'s. A Unix-socket
+    directory is given as its path. Empty when neither names one: the client then
+    uses this machine's default socket directories or localhost."""
+    parsed = urlparse(url)
+    hosts: list[str] = []
+    netloc_host = unquote(parsed.netloc.rpartition("@")[2])
+    if netloc_host.startswith("/"):
+        hosts.append(netloc_host)
+    elif parsed.hostname:
+        hosts.append(parsed.hostname)
+    for value in parse_qs(parsed.query).get("host", []):
+        hosts.extend(host for host in value.split(",") if host)
+    if not hosts:
+        hosts.extend(host for host in environ.get("PGHOST", "").split(",") if host)
+    return hosts
 
 
 def refuse_remote_postgres(url: str, environ: Mapping[str, str]) -> None:
-    """Raise unless `url`'s host is one of `local_postgres_hosts`."""
-    host = urlparse(url).hostname
+    """Raise unless every host `url` may connect to (`postgres_hosts`) is a Unix
+    socket directory or one of `local_postgres_hosts`."""
     allowed = local_postgres_hosts(environ)
-    if host not in allowed:
+    remote = [
+        host
+        for host in postgres_hosts(url, environ)
+        if not host.startswith("/") and host.lower() not in allowed
+    ]
+    if remote:
         raise RuntimeError(
-            f"refusing to drop and create a database on the Postgres at {host!r}"
-            f" (QIITA_TEST_POSTGRES_URL): only a Postgres on this machine"
-            f" ({', '.join(sorted(allowed))}) is used for a local control plane"
+            f"refusing to drop and create a database on the Postgres at"
+            f" {', '.join(repr(host) for host in remote)} (QIITA_TEST_POSTGRES_URL):"
+            f" only a Postgres on this machine (a Unix socket, or"
+            f" {', '.join(sorted(allowed))}) is used for a local control plane"
         )
 
 
@@ -92,12 +116,12 @@ async def fresh_database(name: str, migrations_dir: Path) -> str:
 
 
 def reserve_closed_port() -> socket.socket:
-    """A TCP socket bound to a free port on 127.0.0.1 that never listens. While it
+    """A TCP socket bound to a free port on `LOOPBACK_HOST` that never listens. While it
     stays open, no other socket can bind the port, so nothing listens there and a
     connection to it fails (refused on Linux; on macOS it times out). The caller
     keeps it open for as long as the address is used."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
+    sock.bind((LOOPBACK_HOST, 0))
     return sock
 
 
@@ -264,7 +288,7 @@ def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
     parser = argparse.ArgumentParser(prog="python -m qiita_control_plane.testing.local_stack")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default=LOOPBACK_HOST)
     parser.add_argument("--port-file", type=Path, required=True)
     parser.add_argument("--nonce", required=True)
     parser.add_argument("--public-host", required=True)

@@ -3,8 +3,9 @@
 # QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1, this machine's browser only). Set it
 # to this machine's address on a local network for the other machines on that
 # network to reach the demo, and QIITA_DEMO_ALLOWED_HOSTS (comma-separated) to the
-# names or addresses they use: the demo answers only those, plus localhost and
-# 127.0.0.1.
+# names or addresses they use: the demo answers only those, plus localhost,
+# 127.0.0.1 and ::1, and the first one, at QIITA_DEMO_PORT, is its address
+# (QIITA_ENDPOINT_URL).
 #
 # Every visitor is signed in as a seeded user, admin view included. The data is fake.
 # Never run it on a deploy host.
@@ -31,6 +32,10 @@ services:
     environment:
       # The host is `testing.local_stack.DEMO_COMPOSE_POSTGRES_HOST`.
       QIITA_TEST_POSTGRES_URL: postgresql://qiita:qiita@demo-postgres:5432/qiita_test?sslmode=disable
-    command: ["--allowed-hosts", "${QIITA_DEMO_ALLOWED_HOSTS:-}"]
+    command:
+      - "--allowed-hosts"
+      - "${QIITA_DEMO_ALLOWED_HOSTS:-}"
+      - "--public-port"
+      - "${QIITA_DEMO_PORT:-8765}"
     ports:
       - "${QIITA_DEMO_PUBLISH_ADDRESS:-127.0.0.1}:${QIITA_DEMO_PORT:-8765}:8765"

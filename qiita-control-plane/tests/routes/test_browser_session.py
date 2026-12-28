@@ -705,6 +705,43 @@ async def test_a_browser_sign_in_that_cannot_be_trusted_offers_sign_in_without_a
     assert "next=" not in response.text
 
 
+@pytest.mark.parametrize("with_csrf", [False, True])
+@pytest.mark.parametrize("case", ["stale", "forged", "future_dated", "missing_n", "mismatched_n"])
+async def test_a_sign_in_problem_page_is_never_stored_and_sends_no_referrer(
+    client, jwks_harness, case, with_csrf
+):
+    """The problem pages answer at the handoff's address, which carries the JWT, as
+    the continue page does: `private, no-store` and `Referrer-Policy: no-referrer`,
+    each exactly once, also when the preferences cookie holds a CSRF value."""
+    cookie = _login_cookie(next_path="/study")
+    nonce: str | None = _NONCE
+    if case == "stale":
+        cookie = _login_cookie(age_ms=5 * 60 * 1000, next_path="/study")
+    elif case == "forged":
+        cookie = cookie.split(".")[0] + ".AAAA"
+    elif case == "future_dated":
+        cookie = _login_cookie(age_ms=-60_000, next_path="/study")
+    elif case == "missing_n":
+        nonce = None
+    else:
+        nonce = "another-n"
+    preferences = (
+        preferences_cookie_value(Preferences(csrf_value=new_csrf_value())) if with_csrf else None
+    )
+    response = await _handoff(
+        client,
+        jwks_harness,
+        cookie,
+        subject=f"problem-headers-{time.time_ns()}",
+        nonce=nonce,
+        preferences=preferences,
+    )
+    assert response.status_code == 401
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers.get_list("cache-control") == [SESSION_PAGE_CACHE_CONTROL]
+    assert response.headers.get_list(REFERRER_POLICY) == [REFERRER_POLICY_NO_REFERRER]
+
+
 async def test_a_stale_cli_sign_in_keeps_the_static_401(client, jwks_harness):
     response = await _handoff(
         client, jwks_harness, _login_cookie(age_ms=5 * 60 * 1000, cli=True), subject="stale-cli"

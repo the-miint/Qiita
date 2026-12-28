@@ -5,8 +5,7 @@ requires-python = ">=3.14"
 dependencies = [
     # Below 0.136: on fastapi 0.169.1 with starlette 1.11.2, `app.routes` holds
     # `fastapi.routing._IncludedRouter` objects, and the terms gate's route-coverage
-    # tests (`tests/auth/test_terms_route_coverage.py`) fail. The cap goes once the
-    # gate and those tests handle that route type.
+    # check fails. The cap goes once the gate and that check handle that route type.
     "fastapi>=0.115,<0.136",
     "uvicorn[standard]>=0.32",
     "qiita-common",

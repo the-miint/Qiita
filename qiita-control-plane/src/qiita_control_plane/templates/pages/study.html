@@ -54,13 +54,13 @@
 {% endif %}
 {% if full %}
 <section aria-labelledby="h-tk">
-  <h2 id="h-tk">{{ _("Traditional knowledge%(english_term)s", english_term=tk_term) }}</h2>
+  <h2 id="h-tk">{{ _glossed("Traditional knowledge%(english_term)s", tk_term) }}</h2>
   <p>{{ tk_answer }}{% if full.traditional_knowledge_answered_at %} · {{ tk.time(full.traditional_knowledge_answered_at) }}{% endif %}{% if tk_answered_by %} · <span translate="no">{{ tk_answered_by }}</span>{% endif %}</p>
   {% if tk_form %}
   <form method="post" action="{{ tk_path }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
     <fieldset>
-      <legend>{{ _("Was traditional knowledge%(english_term)s associated with this study's genetic resources used?", english_term=tk_term) }}</legend>
+      <legend>{{ _glossed("Was traditional knowledge%(english_term)s associated with this study's genetic resources used?", tk_term) }}</legend>
       <div class="radio-row">
         {% for answer, label in tk_choices %}
         <label><input type="radio" name="{{ field_answer }}" value="{{ answer.value }}"{% if answer == full.traditional_knowledge %} checked{% endif %} required> {{ label }}</label>

@@ -2,6 +2,7 @@
 sections, the anonymous list's paging, the three views of a study, and the access
 and traditional-knowledge forms with their refusals."""
 
+import dataclasses
 import re
 
 import pytest
@@ -18,7 +19,13 @@ from qiita_common.api_paths import (
     URL_WORK_TICKET_LIST,
 )
 from qiita_common.auth_constants import Scope, SystemRole
-from qiita_common.models import STUDY_LIST_MAX_LIMIT, StudyAccessVia, StudyRecordView, Tier
+from qiita_common.models import (
+    STUDY_LIST_MAX_LIMIT,
+    StudyAccessVia,
+    StudyRecordView,
+    Tier,
+    UiLanguage,
+)
 from qiita_common.page_paths import (
     PAGE_HOME,
     PAGE_STUDY,
@@ -28,6 +35,7 @@ from qiita_common.page_paths import (
 )
 
 from qiita_control_plane.auth import study_access_policy as policy
+from qiita_control_plane.pages import i18n
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.locations import terms_prompt_location
 from qiita_control_plane.pages.names import CSRF_FORM_FIELD
@@ -871,6 +879,100 @@ async def test_the_choose_refusal_gives_the_english_term_only_in_es_mx(
         assert "(traditional knowledge)" not in response.text
     else:
         assert f"Elige si se usaron conocimientos tradicionales {_TK_GLOSS}." in response.text
+
+
+# Each message that carries the traditional-knowledge gloss.
+_TK_MESSAGES = (
+    "Traditional knowledge%(english_term)s",
+    "Traditional knowledge was used%(english_term)s",
+    "Traditional knowledge was not used%(english_term)s",
+    "Was traditional knowledge%(english_term)s associated with this study's genetic"
+    " resources used?",
+    "Choose whether traditional knowledge%(english_term)s was used.",
+)
+
+
+class _Misspelled:
+    """A catalog whose traditional-knowledge translations name `%(english_terms)s`."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def gettext(self, message):
+        text = self._inner.gettext(message)
+        if message in _TK_MESSAGES:
+            return text.replace("%(english_term)s", "%(english_terms)s")
+        return text
+
+    def ngettext(self, singular, plural, n):
+        return self._inner.ngettext(singular, plural, n)
+
+
+@pytest.fixture
+def tk_catalog_broken(monkeypatch):
+    """Make the es-MX catalog lack (`absent`) or misspell (`misspelled`) the
+    traditional-knowledge translations; returns the setter."""
+    real = i18n.load_translations
+
+    def broken(case: str) -> None:
+        def load(language):
+            translations = real(language)
+            if language is not UiLanguage.ES_MX:
+                return translations
+            if case == "absent":
+                return dataclasses.replace(
+                    translations, translated=translations.translated - set(_TK_MESSAGES)
+                )
+            return dataclasses.replace(
+                translations, translations=_Misspelled(translations.translations)
+            )
+
+        monkeypatch.setattr(i18n, "load_translations", load)
+
+    return broken
+
+
+@pytest.mark.parametrize("case", ["absent", "misspelled"])
+async def test_an_untranslated_tk_message_on_an_es_mx_page_gives_no_gloss(
+    main_app, as_viewer, api_stub, tk_catalog_broken, case
+):
+    """Where the en-US text stands in for the translation, it names the term
+    itself: the gloss is not added beside it."""
+    for message in _TK_MESSAGES:
+        assert message in i18n.load_translations(UiLanguage.ES_MX).translated, message
+    tk_catalog_broken(case)
+    as_viewer(stub_session(profile={**_cli_profile(), "ui_language": "es-MX"}))
+    _stub_study(api_stub, full_record(tk="used"))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    assert "(traditional knowledge)" not in response.text
+    tk = _main(response.text).split('id="h-tk"')[1].split("</section>")[0]
+    assert '><span lang="en">Traditional knowledge</span></h2>' in tk
+    assert '<span lang="en">Traditional knowledge was used</span>' in tk
+    assert '<span lang="en">Traditional knowledge was not used</span>' in tk
+    assert '<legend><span lang="en">Was traditional knowledge associated' in tk
+
+
+@pytest.mark.parametrize("case", ["absent", "misspelled"])
+async def test_an_untranslated_choose_refusal_on_an_es_mx_page_gives_no_gloss(
+    main_app, as_viewer, api_stub, tk_catalog_broken, case
+):
+    tk_catalog_broken(case)
+    as_viewer(stub_session(profile={**_cli_profile(), "ui_language": "es-MX"}))
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("PUT", URL_STUDY_TRADITIONAL_KNOWLEDGE.format(study_idx=_STUDY_IDX))] = (
+        ApiAnswer(status_code=422, body={"detail": "answer must be used or not_used"})
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE),
+            {FIELD_ANSWER: "used"},
+        )
+    assert response.status_code == 422
+    assert "(traditional knowledge)" not in response.text
+    assert '<span lang="en">Choose whether traditional knowledge was used.</span>' in response.text
 
 
 # ---------- handles, record bodies and the reader's standing ----------

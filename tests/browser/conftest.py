@@ -9,8 +9,9 @@ the repo's JWKS harness, and its LoginRocket is the stand-in at https://127.0.0.
 context accepts (`ignore_https_errors`).
 
 The control plane inherits only `local_stack.INHERITED_VARIABLES` from this
-process's environment, and its data plane address refuses every connection, so the
-tickets the seed leaves in flight stay as seeded.
+process's environment, and its data plane address is one that nothing listens on
+(`local_stack.reserve_closed_port`), so the tickets the seed leaves in flight stay as
+seeded.
 
 A signed-in context carries a browser session's token in the session cookie, minted
 in the database as the sign-in handoff mints it (`testing.sessions.mint_browser_session`),

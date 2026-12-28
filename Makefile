@@ -163,7 +163,8 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 # switcher for who the page is viewed as and its language
 # (qiita_control_plane.testing.demo). Refuses to start where a deployed control
 # plane's settings are present. Brings Postgres up and down as the DB tier does;
-# DEMO_ARGS is passed to the demo (`--port N`, default 8765).
+# DEMO_ARGS is passed to the demo: `--port N` (default 8765), and `--bind-address` and
+# `--allowed-hosts` to make it reachable from a local network (docs/testing.md).
 demo: build-control-plane $(DBMATE_BIN)
 	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo --check-environment
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \

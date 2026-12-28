@@ -27,7 +27,7 @@ make test-workflows                # requires apptainer (Linux-only — macOS sk
 make test-browser                  # the web pages in Chromium, Firefox and WebKit (Playwright); Postgres as the DB tier; browsers via `make dev-setup`
 make browser-screenshots           # on demand: one HTML page of screenshots of every page, written to tests/browser/artifacts/
 make demo                          # the web pages on this machine with fake data, signed in, at http://localhost:8765/
-make demo-docker                   # the same in Docker with its own Postgres, reachable from the same network (docs/testing.md)
+make demo-docker                   # the same in Docker with its own Postgres; can be made reachable from a local network (docs/testing.md)
 
 # Lint
 make lint

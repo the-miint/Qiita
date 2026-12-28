@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import secrets
 import time
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import pytest
 from conftest import ENGINES
 from qiita_common.api_paths import URL_AUTH_HANDOFF, URL_AUTH_LOGIN
-from qiita_common.page_paths import PAGE_STUDY_LIST, PAGE_TERMS_ACCEPT
+from qiita_common.page_paths import PAGE_STUDY_LIST, PAGE_TERMS, PAGE_TERMS_ACCEPT
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
 from qiita_control_plane.auth.handoff import (
     LOGIN_COOKIE_NAME,
@@ -183,17 +183,36 @@ def test_the_return_address_keeps_n(stack, new_context, engine):
     assert quote(f"{URL_AUTH_HANDOFF}?{LOGIN_NONCE_KEY}=", safe="") in request
 
 
-def _handoff_with_login_cookie(stack, context, *, age_seconds: float, tamper: bool = False):
+def _handoff_with_login_cookie(
+    stack,
+    context,
+    *,
+    age_seconds: float,
+    tamper: bool = False,
+    wrong_n: bool = False,
+    requests: list | None = None,
+):
     """Start a sign-in, then age (or forge) its login cookie in the browser before
-    the return reaches the handoff; return the page the handoff answers."""
+    the return reaches the handoff, or give the return another `n`; return the page
+    the handoff answers. With `requests`, the page's requests are appended to it."""
     stack.stand_in.subject = _subject("chromium", "window")
     stack.stand_in.hold = True
     try:
         page = context.new_page()
+        if requests is not None:
+            page.on("request", requests.append)
         page.goto(stack.url(sign_in_location(RETURN_TO)))
         return_address = page.locator("body").inner_text().strip()
     finally:
         stack.stand_in.hold = False
+    if wrong_n:
+        parts = urlsplit(return_address)
+        query = [
+            (key, "another-n" if key == LOGIN_NONCE_KEY else value)
+            for key, value in parse_qsl(parts.query)
+        ]
+        assert any(key == LOGIN_NONCE_KEY for key, _ in query), return_address
+        return_address = urlunsplit(parts._replace(query=urlencode(query)))
     login = next(c for c in context.cookies() if c["name"] == LOGIN_COOKIE_NAME)
     secret = _login_secret(stack)
     payload = verify_login_cookie(login["value"], secret, max_age_seconds=300)
@@ -247,6 +266,39 @@ def test_an_untrusted_sign_in_shows_the_could_not_be_completed_page_without_a_pa
     heading = page.get_by_role("heading", level=1).inner_text()
     assert heading == "The sign-in could not be completed"
     assert page.get_by_role("link", name="Sign in again").get_attribute("href") == URL_AUTH_LOGIN
+
+
+@pytest.mark.parametrize("case", ["stale", "mismatched_n"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_no_request_after_a_refused_handoff_carries_its_address_as_referrer(
+    stack, new_context, engine, case
+):
+    """A refused handoff answers its problem page at the handoff's address, which
+    carries the JWT. Neither the page's own requests (stylesheet, icon), nor a link
+    followed from it, sends that address as Referer, and the next page's
+    `document.referrer` does not hold it."""
+    requests: list = []
+    page, response = _handoff_with_login_cookie(
+        stack,
+        new_context(engine),
+        age_seconds=120 if case == "stale" else 0,
+        wrong_n=case == "mismatched_n",
+        requests=requests,
+    )
+    assert response.status == 401
+    page.wait_for_load_state("load")
+    page.get_by_role("link", name="Terms of use").click()
+    page.wait_for_url(stack.url(PAGE_TERMS))
+    page.wait_for_load_state("load")
+    handoff = [i for i, r in enumerate(requests) if URL_AUTH_HANDOFF in r.url and "token=" in r.url]
+    assert handoff, [r.url for r in requests]
+    after = requests[handoff[-1] + 1 :]
+    assert any(r.url.endswith(".css") or ".css?" in r.url for r in after), [r.url for r in after]
+    assert any(r.url == stack.url(PAGE_TERMS) for r in after), [r.url for r in after]
+    referrers = {r.url: r.all_headers().get("referer") for r in after}
+    leaked = {url: ref for url, ref in referrers.items() if ref and "token=" in ref}
+    assert not leaked, leaked
+    assert "token=" not in page.evaluate("document.referrer")
 
 
 def test_a_return_without_the_login_cookie_mints_nothing_and_starts_over(stack, new_context):

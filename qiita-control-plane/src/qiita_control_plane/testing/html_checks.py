@@ -7,6 +7,8 @@ and script, so an HTML page or template under it carries neither.
 import html
 import re
 
+from markupsafe import escape
+
 from ..pages.names import FIELD_COLOR_SCHEME, FIELD_DENSITY, FIELD_LANGUAGE
 
 _EVENT_HANDLER_RE = re.compile(r"<[^>]*\son[a-z]+\s*=", re.IGNORECASE)
@@ -49,7 +51,7 @@ def sign_in_continues_to(response) -> str:
     200 page (`pages.sign_in.render_sign_in_continue`) whose meta refresh and link
     both name it."""
     assert response.status_code == 200, response.text
-    found = _REFRESH_RE.search(response.text)
-    assert found is not None, response.text
-    assert f'href="{found.group(1)}"' in response.text
-    return html.unescape(found.group(1))
+    location = meta_refresh_location(response.text)
+    assert location is not None, response.text
+    assert f'href="{escape(location)}"' in response.text
+    return location

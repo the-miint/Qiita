@@ -27,6 +27,12 @@ RUN uv sync --frozen \
 # `testing.local_stack.DEMO_CONTAINER_VARIABLE`: the compose file's Postgres service
 # counts as local.
 ENV QIITA_DEMO_CONTAINER=1 PYTHONUNBUFFERED=1
+# The demo runs as an unprivileged user that owns nothing in the image: it only reads
+# /src, and writes its scratch directories under /tmp (`tempfile.mkdtemp`). It starts
+# with the venv's own python: `uv run`, even with `--no-sync`, creates a cache
+# directory under the home, and this user has none.
+RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin demo
+USER demo
 EXPOSE 8765
-ENTRYPOINT ["uv", "run", "--no-sync", "python", "-m", "qiita_control_plane.testing.demo", \
+ENTRYPOINT ["/src/qiita-control-plane/.venv/bin/python", "-m", "qiita_control_plane.testing.demo", \
             "--bind-address", "0.0.0.0", "--port", "8765"]

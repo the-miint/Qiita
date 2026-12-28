@@ -15,6 +15,9 @@ two problem pages:
 
 A problem page for a request that also carries a live browser session is shown in
 that session's language and with its header (`rendering.render_without_page_handler`).
+
+Every page here is answered at the handoff's address, which carries the sign-in's
+JWT, so each goes through `_keep_the_handoff_address_private`.
 """
 
 from enum import StrEnum
@@ -28,6 +31,17 @@ from .locations import sign_in_location
 from .rendering import SESSION_PAGE_CACHE_CONTROL, render_without_page_handler
 from .security import REFERRER_POLICY, REFERRER_POLICY_NO_REFERRER
 from .session import set_anonymous_viewer
+
+
+def _keep_the_handoff_address_private(response: HTMLResponse) -> HTMLResponse:
+    """Mark a page answered at the handoff's address so that the address, which
+    carries the sign-in's JWT, leaves the browser only in the request itself: the
+    page sends no referrer, so neither its stylesheet and icon requests, nor its
+    links, nor a meta refresh carry the address, and neither the browser nor a
+    proxy stores the page."""
+    response.headers["Cache-Control"] = SESSION_PAGE_CACHE_CONTROL
+    response.headers[REFERRER_POLICY] = REFERRER_POLICY_NO_REFERRER
+    return response
 
 
 class SignInProblem(StrEnum):
@@ -72,8 +86,8 @@ async def render_sign_in_problem(
             "sign_in_again_href": sign_in_location(return_path),
         }
 
-    return await render_without_page_handler(
-        request, "sign_in_problem.html", context, status_code=401
+    return _keep_the_handoff_address_private(
+        await render_without_page_handler(request, "sign_in_problem.html", context, status_code=401)
     )
 
 
@@ -94,17 +108,13 @@ async def render_sign_in_continue(request: Request, location: str) -> HTMLRespon
 
     The page is rendered as anonymous, without the header's session controls: the
     request may still carry an earlier session's cookie, which is not verified and
-    whose user is not shown. The handoff's address carries the sign-in's JWT, so
-    the page sends no referrer: neither its stylesheet and icon requests nor the
-    meta refresh may carry that address. It carries the new session's cookie, so
-    neither the browser nor a proxy keeps it."""
+    whose user is not shown. It also carries the new session's cookie."""
     set_anonymous_viewer(request)
-    response = await render_without_page_handler(
-        request,
-        "sign_in_continue.html",
-        lambda: {"location": location, "show_session_controls": False},
-        status_code=200,
+    return _keep_the_handoff_address_private(
+        await render_without_page_handler(
+            request,
+            "sign_in_continue.html",
+            lambda: {"location": location, "show_session_controls": False},
+            status_code=200,
+        )
     )
-    response.headers["Cache-Control"] = SESSION_PAGE_CACHE_CONTROL
-    response.headers[REFERRER_POLICY] = REFERRER_POLICY_NO_REFERRER
-    return response

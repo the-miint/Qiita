@@ -61,7 +61,8 @@ log = logging.getLogger(__name__)
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 BABEL_CONFIG = PACKAGE_ROOT / "babel.cfg"
 # `pybabel extract`'s default keywords plus the pages' own: `i18n.page_text`,
-# `i18n.attribute_text`, which templates call as `_attr`, and `i18n.gettext_noop`.
+# `i18n.attribute_text`, which templates call as `_attr`, `i18n.glossed_text`, which
+# templates call as `_glossed`, and `i18n.gettext_noop`.
 EXTRACT_KEYWORDS = {
     "_": None,
     "gettext": None,
@@ -69,6 +70,8 @@ EXTRACT_KEYWORDS = {
     "page_text": None,
     "attribute_text": None,
     "_attr": None,
+    "glossed_text": None,
+    "_glossed": None,
     "gettext_noop": None,
 }
 

@@ -188,6 +188,26 @@ def test_a_dropped_repeat_of_a_placeholder_is_a_mismatch(tmp_path):
     assert (mismatch.reference_placeholders, mismatch.placeholders) == (["%s", "%s"], ["%s"])
 
 
+def test_a_translation_that_drops_the_gloss_placeholder_is_a_mismatch(tmp_path):
+    """A translation without `%(english_term)s` formats, and its page shows no
+    English gloss (`i18n.glossed_text`); the report lists it."""
+    msgid = "Traditional knowledge was used%(english_term)s"
+    _write(tmp_path, UiLanguage.EN_US, f'msgid "{msgid}"\nmsgstr ""\n', _EN_PLURAL)
+    _write(
+        tmp_path,
+        UiLanguage.ES_MX,
+        f'msgid "{msgid}"\nmsgstr "Se usaron conocimientos tradicionales"\n',
+        _ES_PLURAL,
+    )
+    (mismatch,) = translation_report(tmp_path).languages[0].placeholder_mismatches
+    assert (
+        mismatch.message.msgid,
+        mismatch.reference_placeholders,
+        mismatch.placeholders,
+        mismatch.format_error,
+    ) == (msgid, ["%(english_term)s"], [], None)
+
+
 def _single_mismatch(tmp_path, msgid: str, msgstr: str):
     _write(tmp_path, UiLanguage.EN_US, f'msgid "{msgid}"\nmsgstr ""\n', _EN_PLURAL)
     _write(tmp_path, UiLanguage.ES_MX, f'msgid "{msgid}"\nmsgstr "{msgstr}"\n', _ES_PLURAL)

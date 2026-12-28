@@ -44,6 +44,9 @@
   // succeeded meanwhile), the answer describes the session before that use, so
   // the check drops it.
   var generation = 0;
+  // A "Stay signed in" post is waiting for its answer; another submit (a second
+  // Escape, a held Escape's repeats, a second click) sends nothing until it ends.
+  var posting = false;
 
   // `from` is when the server last recorded the session's use, at the latest.
   function schedule(from) {
@@ -110,7 +113,7 @@
   function onKeydown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
-      form.requestSubmit();
+      if (!event.repeat) form.requestSubmit();
       return;
     }
     if (event.key !== "Tab") return;
@@ -199,7 +202,8 @@
   // once it has ended. On any other answer, or none, the session check decides.
   form.addEventListener("submit", function (event) {
     event.preventDefault();
-    if (ended) return;
+    if (ended || posting) return;
+    posting = true;
     var body = new URLSearchParams(new FormData(form));
     var headers = {};
     headers[csrfHeader] = csrfValue();
@@ -221,6 +225,9 @@
       })
       .catch(function () {
         checkSession();
+      })
+      .then(function () {
+        posting = false;
       });
   });
 

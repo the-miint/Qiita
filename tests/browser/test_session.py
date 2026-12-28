@@ -163,6 +163,65 @@ def test_escape_after_a_click_on_the_dialogs_text_keeps_the_session(stack, idle_
     assert _last_use_age(stack, session.token_idx) < timedelta(minutes=1)
 
 
+def test_escape_after_close_sends_nothing(stack, idle_page):
+    """Once "Close" has closed the warning, Escape no longer keeps the session."""
+    page, session = idle_page
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    _open_warning(page)
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    page.get_by_role("button", name="Close").click()
+    page.wait_for_function("() => document.getElementById('idle-warning').hidden")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.clock.run_for(2000)
+    # A request to this host after the presses: had either press posted, the post
+    # would have been sent before it.
+    assert page.evaluate("() => fetch('/healthz').then((r) => r.status)") == 200
+    assert posts == []
+    assert not _warning(page).is_visible()
+    assert _last_use_age(stack, session.token_idx) >= timedelta(minutes=9)
+
+
+def test_tab_and_shift_tab_after_a_click_on_the_dialogs_text_stay_in_the_dialog(idle_page):
+    page, _ = idle_page
+    _open_warning(page)
+    for key in ("Tab", "Shift+Tab"):
+        page.locator("#idle-warning-text").click()
+        assert page.evaluate("() => !document.activeElement.closest('#idle-warning')"), key
+        page.keyboard.press(key)
+        assert page.evaluate("() => document.activeElement.tagName") == "BUTTON", key
+        assert page.evaluate("() => !!document.activeElement.closest('#idle-warning')"), key
+
+
+def test_escape_pressed_again_while_the_answer_is_pending_posts_once(stack, idle_page):
+    """While a "Stay signed in" post waits for its answer, more Escapes (pressed
+    again or held) send nothing more."""
+    page, session = idle_page
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    _open_warning(page)
+    held = []
+    page.route("**/stay-signed-in", lambda route: held.append(route))
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    page.locator("#idle-warning-text").click()
+    for _ in range(5):
+        page.keyboard.press("Escape")
+    # A held key: the second keydown is a repeat.
+    page.keyboard.down("Escape")
+    page.keyboard.down("Escape")
+    page.keyboard.up("Escape")
+    assert page.evaluate("() => fetch('/healthz').then((r) => r.status)") == 200
+    assert len(posts) == 1, posts
+    assert len(held) == 1
+    with page.expect_response(lambda r: r.url.endswith("/stay-signed-in")) as answer:
+        held[0].continue_()
+    assert answer.value.status == 204
+    _closed_and_page_given_back(page)
+    assert len(posts) == 1, posts
+    assert _last_use_age(stack, session.token_idx) < timedelta(minutes=1)
+
+
 def test_stay_signed_in_keeps_the_session_and_closes_the_warning(stack, idle_page):
     page, session = idle_page
     _set_last_use(stack, session.token_idx, timedelta(minutes=10))

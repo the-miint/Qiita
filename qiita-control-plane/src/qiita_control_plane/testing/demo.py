@@ -5,8 +5,8 @@ the test Postgres up (`make demo` brings it up and down; `make demo-docker` runs
 in a container with a Postgres of its own). It recreates the database
 `DEMO_DATABASE` on the test Postgres, migrates and seeds it (`demo_seed`), and serves
 the deployed app (`qiita_control_plane.main.app`) wrapped in `DemoApp` at
-http://localhost:<port>/. It listens on `--bind-address` (this machine only by
-default) and answers only requests whose `Host` is one of `allowed_hosts`.
+`public_url`. It listens on `--bind-address` (this machine only by default) and
+answers only requests whose `Host` is one of `allowed_hosts`.
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
@@ -18,8 +18,9 @@ replaced by a new one on the next request.
 The demo refuses to start where a deployed control plane's settings are present
 (`production_markers`): it mints sessions without signing in, so it must never run
 against real users. The control plane it runs inherits only
-`local_stack.INHERITED_VARIABLES` from the environment, and its data plane address
-refuses every connection, so the tickets the seed leaves in flight stay as seeded.
+`local_stack.INHERITED_VARIABLES` from the environment, and its data plane address is
+one that nothing listens on (`local_stack.reserve_closed_port`), so the tickets the
+seed leaves in flight stay as seeded.
 """
 
 from __future__ import annotations
@@ -33,14 +34,13 @@ import tempfile
 from collections.abc import Mapping
 from http.cookies import SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 
-from qiita_common.api_paths import URL_AUTH_LOGIN
+from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
 from qiita_common.auth_constants import TokenOrigin
 from qiita_common.models.user import UiLanguage
 from qiita_common.page_paths import PAGE_LOGOUT
 from starlette.datastructures import MutableHeaders
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.handoff import LOGIN_RETURN_TO_KEY
@@ -71,9 +71,7 @@ PRODUCTION_ENV_FILE = Path("/etc/qiita/control-plane.env")
 DEMO_DATABASE = "qiita_demo"
 DEFAULT_PORT = 8765
 # Where the demo listens by default: this machine only.
-DEFAULT_BIND_ADDRESS = "127.0.0.1"
-# The `Host` names the demo always answers; `--allowed-hosts` adds others.
-LOCAL_HOST_NAMES = ("localhost", "127.0.0.1")
+DEFAULT_BIND_ADDRESS = LOOPBACK_HOST
 DEMO_CONTACT_EMAIL = "qiita-demo@example.org"
 
 # The demo's own paths and cookie, outside every path the app serves.
@@ -128,10 +126,44 @@ def _safe_next(value: str | None) -> str:
     return safe_return_path(value) or "/"
 
 
+def _extra_hosts(extra: str) -> list[str]:
+    """Each comma-separated name or address of `extra` (`--allowed-hosts`),
+    lowercased, an IPv6 address without brackets."""
+    names = (name.strip().lower() for name in extra.split(","))
+    return [name.removeprefix("[").removesuffix("]") for name in names if name]
+
+
 def allowed_hosts(extra: str) -> list[str]:
-    """`LOCAL_HOST_NAMES`, then each comma-separated name of `extra`."""
-    names = [name.strip() for name in extra.split(",") if name.strip()]
-    return list(dict.fromkeys([*LOCAL_HOST_NAMES, *names]))
+    """The host names the demo answers: `LOOPBACK_HOST_NAMES`, then those of `extra`
+    (`--allowed-hosts`, comma-separated), lowercased, an IPv6 address without
+    brackets."""
+    return list(dict.fromkeys([*sorted(LOOPBACK_HOST_NAMES), *_extra_hosts(extra)]))
+
+
+def public_url(extra: str, port: int) -> str:
+    """The demo's address, which it prints and sets as `QIITA_ENDPOINT_URL` (`GET
+    /api/v1/terms` gives it in `terms_url`): the first host of `extra`
+    (`--allowed-hosts`), else localhost, at `port`, the port browsers reach it on."""
+    names = _extra_hosts(extra)
+    host = names[0] if names else "localhost"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
+def request_host(scope: Scope) -> str | None:
+    """The host name of a request's `Host` header, lowercased, an IPv6 address
+    without brackets; None when there is none or it does not parse as a host and an
+    optional port."""
+    value = MutableHeaders(scope=scope).get("host", "")
+    try:
+        parts = urlsplit(f"//{value}")
+        parts.port  # noqa: B018 - raises ValueError for a port that is not a number
+    except ValueError:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    return parts.hostname or None
 
 
 def _read_view(cookie_header: str) -> tuple[str, str]:
@@ -168,9 +200,9 @@ def switcher_html(view: str, language: str, path: str) -> str:
 class DemoApp:
     """The app with the demo's switcher and automatic session. `principals` maps a
     view to the seeded user's principal_idx and role ceiling. A request whose
-    `Host` is not one of `hosts` is answered 400 (Starlette's
-    `TrustedHostMiddleware`): every visitor gets a seeded user's session, so a page
-    on another site that points its own name at this address must not reach it."""
+    `Host` (`request_host`) is not one of `hosts` is answered 400: every visitor
+    gets a seeded user's session, so a page on another site that points its own name
+    at this address must not reach it."""
 
     def __init__(
         self,
@@ -183,7 +215,7 @@ class DemoApp:
         self.principals = principals
         self.tokens: dict[str, str] = {}
         self.lock = asyncio.Lock()
-        self.checked = TrustedHostMiddleware(self._serve, allowed_hosts=hosts, www_redirect=False)
+        self.hosts = frozenset(hosts)
 
     async def _token_for(self, view: str) -> str:
         """A live browser token for `view`'s user, minted when it has none or its
@@ -205,7 +237,15 @@ class DemoApp:
             return minted.plaintext
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await self.checked(scope, receive, send)
+        if scope["type"] in ("http", "websocket") and request_host(scope) not in self.hosts:
+            if scope["type"] == "http":
+                await _respond(
+                    send, 400, [(b"content-type", b"text/plain")], b"Invalid host header"
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        await self._serve(scope, receive, send)
 
     async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -366,8 +406,15 @@ def main(argv: list[str] | None = None) -> None:
         default="",
         help=(
             "comma-separated host names or addresses that browsers reach the demo by,"
-            f" besides {' and '.join(LOCAL_HOST_NAMES)}"
+            f" besides {', '.join(sorted(LOOPBACK_HOST_NAMES))}; the first is the one"
+            " the demo's address"
         ),
+    )
+    parser.add_argument(
+        "--public-port",
+        type=int,
+        help="the port browsers reach the demo on, when it is not --port (a container's"
+        " published port)",
     )
     parser.add_argument("--migrations-dir", type=Path, default=Path("db/migrations"))
     parser.add_argument("--bibliography", type=Path, default=Path("../docs/web-ui-bibliography.md"))
@@ -388,7 +435,7 @@ def main(argv: list[str] | None = None) -> None:
     hosts = allowed_hosts(args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))
     scratch = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
-    # Kept open while the demo runs: the data plane's address refuses connections.
+    # Kept open while the demo runs (`local_stack.reserve_closed_port`).
     data_plane = reserve_closed_port()
     settings = local_env(
         database=url,
@@ -397,7 +444,8 @@ def main(argv: list[str] | None = None) -> None:
         data_plane_url=closed_grpc_url(data_plane),
     )
     # `GET /terms` names the page's address from it.
-    settings["QIITA_ENDPOINT_URL"] = f"http://localhost:{args.port}"
+    address = public_url(args.allowed_hosts, args.public_port or args.port)
+    settings["QIITA_ENDPOINT_URL"] = address
     environment = local_process_env(os.environ, settings)
     os.environ.clear()
     os.environ.update(environment)
@@ -409,8 +457,8 @@ def main(argv: list[str] | None = None) -> None:
     app.state.bibliography_path = args.bibliography
 
     print(
-        f"qiita-miint demo: http://localhost:{args.port}/  (listening on"
-        f" {args.bind_address}, answering {', '.join(hosts)}; Ctrl-C stops it)",
+        f"qiita-miint demo: {address}/  (listening on {args.bind_address}:{args.port},"
+        f" answering {', '.join(hosts)}; Ctrl-C stops it)",
         flush=True,
     )
     try:
