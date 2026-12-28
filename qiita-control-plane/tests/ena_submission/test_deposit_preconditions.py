@@ -25,6 +25,7 @@ from qiita_common.models import (
 import qiita_control_plane
 from qiita_control_plane.config import Settings
 from qiita_control_plane.ena_submission import catalog as catalog_module
+from qiita_control_plane.ena_submission import deposit as deposit_module
 from qiita_control_plane.ena_submission.catalog import EnaSubmissionCatalog
 from qiita_control_plane.ena_submission.deposit import (
     EnaDepositRefused,
@@ -471,3 +472,67 @@ async def test_a_study_idx_naming_no_study_raises(postgres_pool, graph, monkeypa
         await submit_project(catalog, _app(postgres_pool), study_idx=missing)
 
     assert _inserts(conn) == []
+
+
+# ---------------------------------------------------------------------------
+# The check's reads see one snapshot
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.db
+async def test_an_acceptance_committed_after_the_study_read_is_not_seen(
+    postgres_pool, graph, monkeypatch, password_file
+):
+    """The owner's acceptance, committed by another connection after the check has
+    read the study row and before it reads the acceptance, is not in the check's
+    snapshot: the deposit is refused for the acceptance. Under READ COMMITTED the
+    acceptance read would see it and the deposit would go through."""
+    await _answer(postgres_pool, graph)
+    real_state = deposit_module.terms_acceptance_state
+
+    async def accept_then_read(conn, terms, principal_idx):
+        await record_terms_acceptance(postgres_pool, graph.owner_idx)
+        return await real_state(conn, terms, principal_idx)
+
+    monkeypatch.setattr(deposit_module, "terms_acceptance_state", accept_then_read)
+    conn = _RecordingConn([("PRJEB1", "ERP1")])
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
+
+    assert str(excinfo.value) == _acceptance_refusal(graph.study_export_id)
+    assert _inserts(conn) == []
+
+
+@pytest.mark.db
+async def test_a_link_retired_after_the_acceptance_read_is_not_seen(
+    postgres_pool, graph, monkeypatch, password_file
+):
+    """The biosample's link to the study, retired and committed by another
+    connection after the check has read the study and the acceptance and before it
+    reads the links, is still live in the check's snapshot: the biosample passes."""
+    await record_terms_acceptance(postgres_pool, graph.owner_idx)
+    await _answer(postgres_pool, graph)
+    real_linked = deposit_module.fetch_linked_biosample_export_ids
+
+    async def retire_then_read(conn, **kwargs):
+        await retire_biosample_to_study_link(
+            postgres_pool,
+            biosample_idx=graph.biosample_idx,
+            study_idx=graph.study_idx,
+            retired_by_idx=graph.owner_idx,
+        )
+        return await real_linked(conn, **kwargs)
+
+    monkeypatch.setattr(deposit_module, "fetch_linked_biosample_export_ids", retire_then_read)
+    conn = _RecordingConn([(graph.biosample_export_id, "ERS1", "SAMEA1")])
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    assigned = await submit_samples(
+        catalog,
+        _app(postgres_pool),
+        study_idx=graph.study_idx,
+        samples=[_sample_source(graph.biosample_export_id)],
+    )
+
+    assert assigned == [("ERS1", "SAMEA1")]
+    assert _last_insert_parameters(conn)[0] == graph.biosample_export_id
