@@ -369,3 +369,18 @@ def test_every_user_command_with_a_reference_flag_is_a_reference_read_site():
     }
     assert with_flag
     assert with_flag <= {site.split(" --")[0] for site in _REFERENCE_READ_SITES}
+
+
+def test_every_user_json_flag_is_a_reference_read_site():
+    """A command gaining a `*-json` flag joins `_REFERENCE_READ_SITES` as
+    `<command> <flag>`: each such flag's object goes through
+    `resolve_context_references`, which may read the token."""
+    json_flags = {
+        f"{command} {option}"
+        for command, leaf in _leaf_parsers(_build_parser())
+        for action in leaf._actions
+        for option in action.option_strings
+        if option.endswith("-json")
+    }
+    assert json_flags
+    assert json_flags <= set(_REFERENCE_READ_SITES)
