@@ -13,7 +13,8 @@ submits.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import Callable, Sequence
 
 import asyncpg
 from fastapi import FastAPI
@@ -161,6 +162,21 @@ async def check_ena_deposit(
     return deposit_study
 
 
+async def _run_to_completion[T](fn: Callable[[], T]) -> T:
+    """Run `fn` in one worker-thread call and return its result.
+
+    `fn` maps the rows, then opens an ENA session, inserts and closes it, so none of
+    it runs on the event loop. Cancelling the caller does not stop the thread:
+    `asyncio.to_thread` hands the cancellation back at once, and the thread runs on to
+    the `finally` that closes its session (`EnaSubmissionCatalog._run_session`). A
+    call cancelled before a worker takes it up never starts, so it opens nothing.
+    Not `run_on_connection`: the connection exists only inside `fn`, so the loop has
+    none to interrupt.
+    """
+    result = await asyncio.to_thread(fn)
+    return result
+
+
 async def submit_project(
     catalog: EnaSubmissionCatalog,
     app: FastAPI,
@@ -172,18 +188,22 @@ async def submit_project(
     (prjeb_accession, erp_accession), or None under dry-run, where validation
     assigns none.
 
-    Holds `catalog` (`_submitting`) across the check, the map and the insert.
-    `check_ena_deposit` reads the study and refuses it first. Open, in the Qiita
-    issue on reading sample content in the check and closing the check-to-insert
-    window:
+    `check_ena_deposit` reads the study and refuses it first. One worker-thread call
+    then maps the row and inserts it in an ENA session of its own, which it opens
+    and closes. Not handled here; the Qiita issue on reading sample content in the
+    check and closing the check-to-insert window covers:
     - a change committed between the check's snapshot and the insert, such as a new
       owner, is not seen;
     - a submit cancelled during the insert leaves unknown whether ENA accepted it.
     """
-    async with catalog._submitting() as session:
-        study = await check_ena_deposit(app, study_idx=study_idx)
+    study = await check_ena_deposit(app, study_idx=study_idx)
+
+    def map_and_insert() -> tuple[str, str] | None:
         row = map_study_to_ena_project_row(study, project_type=project_type)
-        assigned = await session.insert_project(row)
+        assigned = catalog._submit_project_row(row)
+        return assigned
+
+    assigned = await _run_to_completion(map_and_insert)
     return assigned
 
 
@@ -198,21 +218,26 @@ async def submit_samples(
     `study_idx`, as one submission of `ena.samples` rows, and return each row's
     (ers_accession, samea_accession) in input order, or None per row under dry-run.
 
-    Holds `catalog` as `submit_project` does. `check_ena_deposit` reads the study
-    and each biosample's link to it, and refuses them first. Open, in the same issue
-    as `submit_project`'s two, which hold here too (a link retired after the check
-    is such a change):
+    `check_ena_deposit` reads the study and each biosample's link to it, and refuses
+    them first. One worker-thread call then maps the rows and inserts them, as in
+    `submit_project`. The two items `submit_project` lists hold here too; a link
+    retired after the check is one such change. Not handled here; the same issue
+    also covers:
     - a sample's checklist, requirements and metadata come from the caller; the
       check reads only its handle's link to the study;
     - a biosample withdrawn from use (`biosample.retired`) is not refused, only a
       retired link to the study.
     """
-    async with catalog._submitting() as session:
-        study = await check_ena_deposit(
-            app,
-            study_idx=study_idx,
-            biosample_export_ids=[sample.export_entity_id for sample in samples],
-        )
+    study = await check_ena_deposit(
+        app,
+        study_idx=study_idx,
+        biosample_export_ids=[sample.export_entity_id for sample in samples],
+    )
+
+    def map_and_insert() -> list[tuple[str, str] | None]:
         rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
-        assigned = await session.insert_samples(rows)
+        assigned = catalog._submit_sample_rows(rows)
+        return assigned
+
+    assigned = await _run_to_completion(map_and_insert)
     return assigned

@@ -53,7 +53,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 
-from .conftest import _catalog_over, _RecordingConn, _sample_source
+from .conftest import _catalog_over, _last_insert_parameters, _RecordingConn, _sample_source
 
 _CONTACT_EMAIL = "qiita-help@example.org"
 _SETTINGS = Settings(
@@ -130,16 +130,14 @@ def test_only_an_unanswered_study_is_refused_for_traditional_knowledge(answer):
 # The submits are the only way in, and take no study model
 # ---------------------------------------------------------------------------
 
-# What reaches ENA from outside catalog.py: the catalog's one way to its inserts, the
-# session it yields, the connection, and what builds or sends a statement. Each name
-# maps to the files besides catalog.py that may name it.
+# What reaches ENA from outside catalog.py: the catalog's two submits, the session
+# they run in, and what builds or sends a statement; and the mappers, whose rows
+# only the submits should send. Each name maps to the files besides catalog.py that
+# may name it.
 _SUBMIT_INTERNALS: dict[str, frozenset[str]] = {
-    "_submitting": frozenset({"deposit.py"}),
-    "insert_project": frozenset({"deposit.py"}),
-    "insert_samples": frozenset({"deposit.py"}),
-    "_SubmissionSession": frozenset(),
-    "_con": frozenset(),
-    "_require_connection": frozenset(),
+    "_submit_project_row": frozenset({"deposit.py"}),
+    "_submit_sample_rows": frozenset({"deposit.py"}),
+    "_run_session": frozenset(),
     "_open_ena_submission_session": frozenset(),
     "_close_session": frozenset(),
     "_insert_returning_rows": frozenset(),
@@ -147,8 +145,8 @@ _SUBMIT_INTERNALS: dict[str, frozenset[str]] = {
     "_bind_values": frozenset(),
     "_PROJECT_SPEC": frozenset(),
     "_SAMPLE_SPEC": frozenset(),
-    "map_study_to_ena_project_row": frozenset({"deposit.py", "mapping.py"}),
-    "map_biosample_to_ena_sample_row": frozenset({"deposit.py", "mapping.py"}),
+    "map_study_to_ena_project_row": frozenset({"deposit.py"}),
+    "map_biosample_to_ena_sample_row": frozenset({"deposit.py"}),
 }
 _ENA_SUBMISSION_DIR = Path(catalog_module.__file__).parent
 
@@ -301,9 +299,9 @@ async def test_a_stored_unanswered_study_is_refused(
     await record_terms_acceptance(postgres_pool, graph.owner_idx)
     conn = _RecordingConn([("PRJEB1", "ERP1")])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
 
     assert str(excinfo.value) == _traditional_knowledge_refusal(graph.study_export_id)
     assert _inserts(conn) == []
@@ -323,18 +321,18 @@ async def test_an_owner_on_an_older_terms_version_is_refused_and_on_the_current_
     conn = _RecordingConn([("PRJEB1", "ERP1")])
     app = _app(postgres_pool, terms)
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_project(catalog, app, study_idx=graph.study_idx)
-        assert str(excinfo.value) == _acceptance_refusal(graph.study_export_id)
-        assert _inserts(conn) == []
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_project(catalog, app, study_idx=graph.study_idx)
+    assert str(excinfo.value) == _acceptance_refusal(graph.study_export_id)
+    assert _inserts(conn) == []
 
-        await record_terms_acceptance(postgres_pool, graph.owner_idx)
-        assigned = await submit_project(catalog, app, study_idx=graph.study_idx)
+    await record_terms_acceptance(postgres_pool, graph.owner_idx)
+    assigned = await submit_project(catalog, app, study_idx=graph.study_idx)
 
-        assert assigned == ("PRJEB1", "ERP1")
-        assert len(_inserts(conn)) == 1
-        assert conn.parameters[-1] == [graph.study_export_id, "Penguins", None, None]
+    assert assigned == ("PRJEB1", "ERP1")
+    assert len(_inserts(conn)) == 1
+    assert _last_insert_parameters(conn) == [graph.study_export_id, "Penguins", None, None]
 
 
 @pytest.mark.db
@@ -343,9 +341,9 @@ async def test_a_study_failing_both_is_refused_with_both_acceptance_first(
 ):
     conn = _RecordingConn([])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
 
     export_id = graph.study_export_id
     assert str(excinfo.value) == (
@@ -363,11 +361,9 @@ async def test_unavailable_terms_refuse_with_the_help_address(
     unavailable = TermsUnavailable(TermsUnavailableCause.MISSING, "no such file", "/x/terms.md")
     conn = _RecordingConn([])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_project(
-                catalog, _app(postgres_pool, unavailable), study_idx=graph.study_idx
-            )
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_project(catalog, _app(postgres_pool, unavailable), study_idx=graph.study_idx)
 
     assert str(excinfo.value) == _unavailable_refusal(graph.study_export_id)
     assert _inserts(conn) == []
@@ -384,31 +380,31 @@ async def test_a_biosample_of_another_study_is_refused_by_its_handle(
     conn = _RecordingConn([(graph.biosample_export_id, "ERS1", "SAMEA1")])
     app = _app(postgres_pool)
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_samples(
-                catalog,
-                app,
-                study_idx=graph.study_idx,
-                samples=[
-                    _sample_source(graph.biosample_export_id),
-                    _sample_source(graph.other_biosample_export_id),
-                ],
-            )
-        assert str(excinfo.value) == (
-            f"biosample {graph.other_biosample_export_id} cannot be deposited to ENA with"
-            f" study {graph.study_export_id}, as it is not a biosample of that study"
-        )
-        assert _inserts(conn) == []
-
-        assigned = await submit_samples(
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_samples(
             catalog,
             app,
             study_idx=graph.study_idx,
-            samples=[_sample_source(graph.biosample_export_id)],
+            samples=[
+                _sample_source(graph.biosample_export_id),
+                _sample_source(graph.other_biosample_export_id),
+            ],
         )
-        # Read before the block exits, whose teardown statement would be last.
-        assert conn.parameters[-1][0] == graph.biosample_export_id
+    assert str(excinfo.value) == (
+        f"biosample {graph.other_biosample_export_id} cannot be deposited to ENA with"
+        f" study {graph.study_export_id}, as it is not a biosample of that study"
+    )
+    assert _inserts(conn) == []
+
+    assigned = await submit_samples(
+        catalog,
+        app,
+        study_idx=graph.study_idx,
+        samples=[_sample_source(graph.biosample_export_id)],
+    )
+    # Read before the block exits, whose teardown statement would be last.
+    assert _last_insert_parameters(conn)[0] == graph.biosample_export_id
 
     assert assigned == [("ERS1", "SAMEA1")]
 
@@ -427,14 +423,14 @@ async def test_a_biosample_whose_link_is_retired_is_refused(
     )
     conn = _RecordingConn([])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused, match=graph.biosample_export_id):
-            await submit_samples(
-                catalog,
-                _app(postgres_pool),
-                study_idx=graph.study_idx,
-                samples=[_sample_source(graph.biosample_export_id)],
-            )
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused, match=graph.biosample_export_id):
+        await submit_samples(
+            catalog,
+            _app(postgres_pool),
+            study_idx=graph.study_idx,
+            samples=[_sample_source(graph.biosample_export_id)],
+        )
 
     assert _inserts(conn) == []
 
@@ -447,14 +443,14 @@ async def test_a_samples_submit_refuses_an_unanswered_study(
     await record_terms_acceptance(postgres_pool, graph.owner_idx)
     conn = _RecordingConn([])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositRefused) as excinfo:
-            await submit_samples(
-                catalog,
-                _app(postgres_pool),
-                study_idx=graph.study_idx,
-                samples=[_sample_source(graph.biosample_export_id)],
-            )
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositRefused) as excinfo:
+        await submit_samples(
+            catalog,
+            _app(postgres_pool),
+            study_idx=graph.study_idx,
+            samples=[_sample_source(graph.biosample_export_id)],
+        )
 
     assert str(excinfo.value) == _traditional_knowledge_refusal(graph.study_export_id)
     assert _inserts(conn) == []
@@ -465,8 +461,8 @@ async def test_a_study_idx_naming_no_study_raises(postgres_pool, graph, monkeypa
     missing = await postgres_pool.fetchval("SELECT coalesce(max(idx), 0) + 1000 FROM qiita.study")
     conn = _RecordingConn([])
 
-    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        with pytest.raises(EnaDepositStudyNotFound):
-            await submit_project(catalog, _app(postgres_pool), study_idx=missing)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with pytest.raises(EnaDepositStudyNotFound):
+        await submit_project(catalog, _app(postgres_pool), study_idx=missing)
 
     assert _inserts(conn) == []

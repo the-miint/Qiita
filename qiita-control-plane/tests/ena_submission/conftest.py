@@ -123,7 +123,7 @@ class _RecordingConn:
     ) -> None:
         self.statements: list[str] = []
         self.parameters: list[list | None] = []
-        self.closed = False
+        self.close_count = 0
         self._returned_rows = [] if returned_rows is None else returned_rows
         self._failures = failures or {}
 
@@ -138,27 +138,27 @@ class _RecordingConn:
     def fetchall(self) -> list[tuple]:
         return self._returned_rows
 
+    @property
+    def closed(self) -> bool:
+        return self.close_count > 0
+
     def close(self) -> None:
-        self.closed = True
+        self.close_count += 1
 
 
 def _catalog_over(
     monkeypatch, password_file: Path, conn: _RecordingConn, *, dry_run: bool = False
 ) -> EnaSubmissionCatalog:
-    """A catalog whose session is `conn`; enter it (`async with`) to submit."""
+    """A catalog every one of whose sessions is `conn`."""
     monkeypatch.setattr(_OPEN_SESSION, lambda **kwargs: conn)
     return EnaSubmissionCatalog(**_valid_kwargs(password_file, dry_run=dry_run))
 
 
-async def _project_insert(catalog: EnaSubmissionCatalog, row: EnaProjectRow):
-    """Insert `row` through the open catalog's one way in, with no deposit check."""
-    async with catalog._submitting() as session:
-        assigned = await session.insert_project(row)
-    return assigned
-
-
-async def _samples_insert(catalog: EnaSubmissionCatalog, rows: list[EnaSampleRow]):
-    """Insert `rows` through the open catalog's one way in, with no deposit check."""
-    async with catalog._submitting() as session:
-        assigned = await session.insert_samples(rows)
-    return assigned
+def _last_insert_parameters(conn: _RecordingConn) -> list | None:
+    """The bind values of the last INSERT `conn` ran; its session's DETACH follows it."""
+    inserts = [
+        params
+        for sql, params in zip(conn.statements, conn.parameters, strict=True)
+        if sql.startswith("INSERT INTO ")
+    ]
+    return inserts[-1]

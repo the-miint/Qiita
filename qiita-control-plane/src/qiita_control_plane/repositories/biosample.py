@@ -311,7 +311,7 @@ async def fetch_linked_biosample_export_ids(
     conn: asyncpg.Connection, *, study_idx: int, export_entity_ids: Sequence[str]
 ) -> set[str]:
     """The members of `export_entity_ids` that name a biosample with an active
-    (unretired) link to study_idx. A retired link means the study has lost
+    (unretired) link to `study_idx`. A retired link means the study has lost
     permission to use the biosample. Takes a connection so it reads inside the
     caller's transaction.
     """
