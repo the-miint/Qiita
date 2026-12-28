@@ -751,6 +751,78 @@ async def test_a_submit_cancelled_mid_insert_still_closes_its_session(
     assert conn.threads["close"] != threading.get_ident()
 
 
+def _deposit_log(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == deposit_module.__name__]
+
+
+@pytest.mark.parametrize("path", ["project", "samples"])
+async def test_a_submit_cancelled_mid_insert_logs_what_ena_assigned(
+    monkeypatch, caplog, password_file: Path, path: str
+):
+    """Cancel the submit while its insert is blocked, then let the insert return:
+    the caller gets CancelledError, and the worker thread logs the alias with the
+    accessions ENA assigned."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    inserting, release, closed = threading.Event(), threading.Event(), threading.Event()
+    returned = [("PRJEB1", "ERP1")] if path == "project" else [("QB11", "ERS1", "SAMEA1")]
+
+    class _BlockingConn(_RecordingConn):
+        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+            if sql.startswith(_INSERT):
+                inserting.set()
+                release.wait(timeout=5)
+            return super().execute(sql, params)
+
+        def close(self) -> None:
+            super().close()
+            closed.set()
+
+    conn = _BlockingConn(returned)
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    submit = (
+        submit_project(catalog, None, study_idx=1)
+        if path == "project"
+        else submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
+    )
+    with caplog.at_level("INFO", logger=deposit_module.__name__):
+        task = asyncio.create_task(submit)
+        assert await asyncio.to_thread(inserting.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert _deposit_log(caplog) == []
+        release.set()
+        assert await asyncio.to_thread(closed.wait, 5)
+
+    expected = (
+        "ENA project submission returned: QS1: PRJEB1/ERP1"
+        if path == "project"
+        else "ENA sample submission returned: QB11: ERS1/SAMEA1"
+    )
+    assert _deposit_log(caplog) == [expected]
+
+
+async def test_a_dry_run_submit_logs_that_none_was_assigned(
+    monkeypatch, caplog, password_file: Path
+):
+    """Under dry-run the log names each alias and that ENA assigned it nothing."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn([]), dry_run=True)
+    with caplog.at_level("INFO", logger=deposit_module.__name__):
+        assert await submit_project(catalog, None, study_idx=3) is None
+        assert await submit_samples(
+            catalog,
+            None,
+            study_idx=3,
+            samples=[_sample_source("QB11"), _sample_source("QB12")],
+        ) == [None, None]
+    assert _deposit_log(caplog) == [
+        "ENA project submission returned: QS3: none assigned (dry-run)",
+        "ENA sample submission returned: QB11: none assigned (dry-run),"
+        " QB12: none assigned (dry-run)",
+    ]
+
+
 async def test_a_failed_insert_closes_its_session_and_raises_its_own_error(
     monkeypatch, password_file: Path
 ):
