@@ -2,14 +2,16 @@
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
 catalog attached, and tears both down again. Every statement sent to ENA lives
-here. The two submit methods are the only way in: each takes a study's identity,
-has `deposit.check_ena_deposit` read and check it, maps what the check read, and
-inserts the rows.
+here. `deposit.submit_project` and `deposit.submit_samples` check, map and submit
+through `EnaSubmissionCatalog._submitting`, the catalog's one way to its inserts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -17,20 +19,12 @@ from types import TracebackType
 from typing import NamedTuple
 
 import duckdb
-from fastapi import FastAPI
 from pydantic import BaseModel
 from qiita_common.sql import sql_string_literal
 
 from qiita_control_plane.miint import connect_with_miint_staged, run_on_connection
 
-from .deposit import check_ena_deposit
-from .mapping import (
-    EnaProjectRow,
-    EnaSampleRow,
-    EnaSampleSource,
-    map_biosample_to_ena_sample_row,
-    map_study_to_ena_project_row,
-)
+from .mapping import EnaProjectRow, EnaSampleRow
 
 # Fixed names, never caller input, so they interpolate into SQL unescaped.
 _SECRET_NAME = "qiita_ena_submission"
@@ -314,14 +308,113 @@ def _insert_one_returning(
     return returned_rows[0] if returned_rows else None
 
 
-class EnaSubmissionCatalog:
-    """One prepared ENA submission session, held for the life of a `with` block.
+def _close_session(con: duckdb.DuckDBPyConnection, error_leaving: bool) -> None:
+    """Detach the catalog and close `con`.
 
-    A DuckDB connection cannot be used from more than one thread at once, so a
-    caller awaits one submit before starting the next on a catalog, and submitting in
-    parallel gives each worker its own catalog; instances share no state and may be
-    opened concurrently. Parameters are validated before any
-    connection is opened.
+    Closes even if the detach fails, or a failed teardown leaks the connection. A
+    failed detach is raised only when `error_leaving` is False, so it does not
+    replace an error already leaving the block.
+    """
+    try:
+        con.execute(f"DETACH {_CATALOG_ALIAS}")
+    except duckdb.Error:
+        if not error_leaving:
+            raise
+    finally:
+        con.close()
+
+
+def _close_abandoned_session(opening: asyncio.Future[duckdb.DuckDBPyConnection]) -> None:
+    """Close, on a worker thread, the session an abandoned open went on to open.
+
+    Retrieving the failure of an open that raised keeps asyncio from logging it;
+    the caller already left with its CancelledError.
+    """
+    if opening.cancelled() or opening.exception() is not None:
+        return
+    asyncio.get_running_loop().run_in_executor(None, opening.result().close)
+
+
+class _SubmissionSession:
+    """The open session's two inserts, for the life of the `_submitting` block that
+    made it. Each insert is a round trip to ENA and runs on a worker thread
+    (`run_on_connection`)."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection, *, dry_run: bool) -> None:
+        self._con: duckdb.DuckDBPyConnection | None = con
+        self._dry_run = dry_run
+
+    def _end(self) -> None:
+        self._con = None
+
+    def _require_open(self) -> duckdb.DuckDBPyConnection:
+        if self._con is None:
+            raise EnaSubmissionError(
+                "submission session has ended; inserts run only inside the block that yielded it"
+            )
+        return self._con
+
+    async def insert_project(self, row: EnaProjectRow) -> tuple[str, str] | None:
+        """Insert one `ena.projects` row and return its (prjeb_accession,
+        erp_accession), or None under dry-run."""
+        con = self._require_open()
+        dry_run = self._dry_run
+
+        def insert() -> tuple[str, str] | None:
+            values = _bind_values(_PROJECT_SPEC, row)
+            assigned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
+            if assigned is None and not dry_run:
+                raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
+            return assigned
+
+        assigned = await run_on_connection(con, insert)
+        return assigned
+
+    async def insert_samples(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
+        """Insert every row as one submission and return each row's
+        (ers_accession, samea_accession) in input order, or None per row under
+        dry-run. Every alias must be distinct. `_insert_returning_rows` carries the
+        envelope's all-or-nothing contract.
+        """
+        con = self._require_open()
+        # An INSERT with no VALUES group is not valid SQL, so an empty list is
+        # a no-op rather than a statement.
+        if not rows:
+            return []
+        # Two rows sharing an alias collapse into one keyed result, which would
+        # hand both the same accessions instead of failing.
+        aliases = [row.alias for row in rows]
+        if len(set(aliases)) != len(aliases):
+            raise EnaSubmissionError(
+                "ENA sample submission needs a distinct alias per row; the list repeats one"
+            )
+
+        def insert() -> list[tuple]:
+            rows_values = [_bind_values(_SAMPLE_SPEC, row) for row in rows]
+            returned = _insert_returning_rows(
+                con, _SAMPLE_SPEC, rows_values, _SAMPLE_SPEC.returning_batch
+            )
+            return returned
+
+        returned_rows = await run_on_connection(con, insert)
+        # Key by the alias each row came back with: the return order is not promised
+        by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
+        missing = [alias for alias in aliases if alias not in by_alias]
+        if missing and not self._dry_run:
+            raise EnaSubmissionError(f"ENA returned no accessions for samples {missing!r}")
+        assigned = [by_alias.get(row.alias) for row in rows]
+        return assigned
+
+
+class EnaSubmissionCatalog:
+    """One prepared ENA submission session, held for the life of an `async with`
+    block.
+
+    Opening it (the extension LOAD, the secret, the ATTACH) and tearing it down run
+    on a worker thread. `deposit.submit_project` and `deposit.submit_samples` reach
+    ENA through `_submitting`, its one way to the inserts. Instances share no state
+    and may be opened concurrently. Parameters are validated before any connection
+    is opened.
     """
 
     def __init__(
@@ -342,17 +435,30 @@ class EnaSubmissionCatalog:
         self._endpoint = endpoint
         self._dry_run = dry_run
         self._con: duckdb.DuckDBPyConnection | None = None
+        self._lock = asyncio.Lock()
 
-    def __enter__(self) -> EnaSubmissionCatalog:
-        self._con = _open_ena_submission_session(
-            webin_user=self._webin_user,
-            webin_password_file=self._webin_password_file,
-            endpoint=self._endpoint,
-            dry_run=self._dry_run,
+    async def __aenter__(self) -> EnaSubmissionCatalog:
+        if self._con is not None:
+            raise EnaSubmissionError("submission catalog is already open")
+        # Shielded so that a cancellation leaves the open's result readable: the
+        # thread runs on regardless, and the session it opens is then closed.
+        opening = asyncio.ensure_future(
+            asyncio.to_thread(
+                _open_ena_submission_session,
+                webin_user=self._webin_user,
+                webin_password_file=self._webin_password_file,
+                endpoint=self._endpoint,
+                dry_run=self._dry_run,
+            )
         )
+        try:
+            self._con = await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            opening.add_done_callback(_close_abandoned_session)
+            raise
         return self
 
-    def __exit__(
+    async def __aexit__(
         self,
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
@@ -362,97 +468,38 @@ class EnaSubmissionCatalog:
         self._con = None
         if con is None:
             return
-        # Close even if the detach fails, or a failed teardown leaks the connection.
         try:
-            con.execute(f"DETACH {_CATALOG_ALIAS}")
-        except duckdb.Error:
-            # A failed detach must not replace an error already leaving the block
-            if exc is None:
-                raise
-        finally:
+            await run_on_connection(con, _close_session, con, exc is not None)
+        except asyncio.CancelledError:
+            # A teardown cancelled before its thread started never ran; after one
+            # that ran, closing again does nothing.
             con.close()
+            raise
 
     def _require_connection(self) -> duckdb.DuckDBPyConnection:
-        """The open session. Submitting outside the `with` block is a caller
+        """The open session. Submitting outside the `async with` block is a caller
         error, not a reason to open a second session."""
         if self._con is None:
             raise EnaSubmissionError(
-                "submission catalog is not open; enter it as a context manager before submitting"
+                "submission catalog is not open; enter it with `async with` before submitting"
             )
         return self._con
 
-    async def submit_project(
-        self, app: FastAPI, *, study_idx: int, project_type: str | None = None
-    ) -> tuple[str, str] | None:
-        """Deposit the study `study_idx` as one `ena.projects` row and return its
-        (prjeb_accession, erp_accession), or None under dry-run, where validation
-        assigns none.
+    @asynccontextmanager
+    async def _submitting(self) -> AsyncIterator[_SubmissionSession]:
+        """Hold the catalog for one submit and yield its session's inserts, which
+        end with the block.
 
-        `check_ena_deposit` reads the study and refuses it first. The insert, a
-        round trip to ENA, runs off the event loop (`run_on_connection`).
+        The catalog has one DuckDB connection. Two statements run on it at once
+        lose one result: on DuckDB 2.0.0 the second either raises
+        `ResourceInUseException`, or runs while the first's result is unread, and the
+        first then reads no rows. So a submit holds this lock across its check, map
+        and insert, and a second submit on the catalog waits for it.
         """
-        con = self._require_connection()
-        study = await check_ena_deposit(app, study_idx=study_idx)
-        row = map_study_to_ena_project_row(study, project_type=project_type)
-        assigned = await run_on_connection(con, self._insert_project, row)
-        return assigned
-
-    async def submit_samples(
-        self, app: FastAPI, *, study_idx: int, samples: list[EnaSampleSource]
-    ) -> list[tuple[str, str] | None]:
-        """Deposit every biosample in `samples`, each a biosample of the study
-        `study_idx`, as one submission of `ena.samples` rows, and return each row's
-        (ers_accession, samea_accession) in input order, or None per row under
-        dry-run.
-
-        `check_ena_deposit` reads the study and each biosample's link to it, and
-        refuses them first. The insert runs off the event loop, as
-        `submit_project`'s does.
-        """
-        con = self._require_connection()
-        study = await check_ena_deposit(
-            app,
-            study_idx=study_idx,
-            biosample_export_ids=[sample.export_entity_id for sample in samples],
-        )
-        rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
-        assigned = await run_on_connection(con, self._insert_samples, rows)
-        return assigned
-
-    def _insert_project(self, row: EnaProjectRow) -> tuple[str, str] | None:
-        """Insert one `ena.projects` row; `submit_project`'s insert."""
-        con = self._require_connection()
-        values = _bind_values(_PROJECT_SPEC, row)
-        assigned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
-        if assigned is None and not self._dry_run:
-            raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
-        return assigned
-
-    def _insert_samples(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
-        """Insert every row as one submission; `submit_samples`'s insert. Every
-        alias must be distinct. `_insert_returning_rows` carries the envelope's
-        all-or-nothing contract.
-        """
-        con = self._require_connection()
-        # An INSERT with no VALUES group is not valid SQL, so an empty list is
-        # a no-op rather than a statement.
-        if not rows:
-            return []
-        # Two rows sharing an alias collapse into one keyed result, which would
-        # hand both the same accessions instead of failing.
-        aliases = [row.alias for row in rows]
-        if len(set(aliases)) != len(aliases):
-            raise EnaSubmissionError(
-                "ENA sample submission needs a distinct alias per row; the list repeats one"
-            )
-        rows_values = [_bind_values(_SAMPLE_SPEC, row) for row in rows]
-        returned_rows = _insert_returning_rows(
-            con, _SAMPLE_SPEC, rows_values, _SAMPLE_SPEC.returning_batch
-        )
-        # Key by the alias each row came back with: the return order is not promised
-        by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
-        missing = [alias for alias in aliases if alias not in by_alias]
-        if missing and not self._dry_run:
-            raise EnaSubmissionError(f"ENA returned no accessions for samples {missing!r}")
-        assigned = [by_alias.get(row.alias) for row in rows]
-        return assigned
+        async with self._lock:
+            con = self._require_connection()
+            session = _SubmissionSession(con, dry_run=self._dry_run)
+            try:
+                yield session
+            finally:
+                session._end()

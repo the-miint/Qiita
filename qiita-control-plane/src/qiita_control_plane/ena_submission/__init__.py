@@ -9,7 +9,7 @@ from .catalog import (
     EnaSubmissionCatalog,
     EnaSubmissionError,
 )
-from .deposit import EnaDepositRefused, EnaDepositStudyNotFound
+from .deposit import EnaDepositRefused, EnaDepositStudyNotFound, submit_project, submit_samples
 from .mapping import (
     EnaDepositStudy,
     EnaProjectRow,
@@ -31,4 +31,6 @@ __all__ = [
     "EnaSampleSource",
     "EnaSubmissionCatalog",
     "EnaSubmissionError",
+    "submit_project",
+    "submit_samples",
 ]

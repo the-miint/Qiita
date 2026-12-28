@@ -1,8 +1,8 @@
 """Depositing a study to ENA waits for its owner's acceptance of the current terms
 version and their traditional-knowledge answer (section 15(b) of the terms of use),
 and deposits with it only its own biosamples. `deposit.check_ena_deposit` reads all of
-these from Postgres when `EnaSubmissionCatalog.submit_project` or `submit_samples` is
-called, and those two methods are the only way a row reaches ENA."""
+these from Postgres when `deposit.submit_project` or `submit_samples` is called, and
+those two are the only way a row reaches ENA."""
 
 import ast
 import inspect
@@ -18,10 +18,6 @@ from qiita_common.auth_constants import (
 )
 from qiita_common.models import (
     ANSWERED_TRADITIONAL_KNOWLEDGE,
-    BIOSAMPLE_FIELD_TAXON_ID,
-    FieldDataType,
-    MetadataChecklistRef,
-    TerminologyTermRef,
     TermsAcceptanceState,
     TraditionalKnowledgeAnswer,
 )
@@ -34,12 +30,9 @@ from qiita_control_plane.ena_submission.deposit import (
     EnaDepositRefused,
     EnaDepositStudyNotFound,
     acceptance_refusal,
+    submit_project,
+    submit_samples,
     traditional_knowledge_refusal,
-)
-from qiita_control_plane.ena_submission.mapping import EnaSampleSource
-from qiita_control_plane.repositories._sample_helpers import (
-    ChecklistRequirementRow,
-    GlobalMetadataRow,
 )
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.study import set_study_traditional_knowledge
@@ -60,7 +53,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 
-from .conftest import _catalog_over, _RecordingConn
+from .conftest import _catalog_over, _RecordingConn, _sample_source
 
 _CONTACT_EMAIL = "qiita-help@example.org"
 _SETTINGS = Settings(
@@ -134,66 +127,80 @@ def test_only_an_unanswered_study_is_refused_for_traditional_knowledge(answer):
 
 
 # ---------------------------------------------------------------------------
-# The submit methods are the only way in, and take no study model
+# The submits are the only way in, and take no study model
 # ---------------------------------------------------------------------------
 
-# What turns a row into a statement sent to ENA, or a study into a row. Each is
-# named outside catalog.py only where it is defined.
-_SUBMIT_INTERNALS = {
-    "_insert_project",
-    "_insert_samples",
-    "_insert_returning_rows",
-    "_insert_one_returning",
-    "map_study_to_ena_project_row",
-    "map_biosample_to_ena_sample_row",
+# What reaches ENA from outside catalog.py: the catalog's one way to its inserts, the
+# session it yields, the connection, and what builds or sends a statement. Each name
+# maps to the files besides catalog.py that may name it.
+_SUBMIT_INTERNALS: dict[str, frozenset[str]] = {
+    "_submitting": frozenset({"deposit.py"}),
+    "insert_project": frozenset({"deposit.py"}),
+    "insert_samples": frozenset({"deposit.py"}),
+    "_SubmissionSession": frozenset(),
+    "_con": frozenset(),
+    "_require_connection": frozenset(),
+    "_open_ena_submission_session": frozenset(),
+    "_close_session": frozenset(),
+    "_insert_returning_rows": frozenset(),
+    "_insert_one_returning": frozenset(),
+    "_bind_values": frozenset(),
+    "_PROJECT_SPEC": frozenset(),
+    "_SAMPLE_SPEC": frozenset(),
+    "map_study_to_ena_project_row": frozenset({"deposit.py", "mapping.py"}),
+    "map_biosample_to_ena_sample_row": frozenset({"deposit.py", "mapping.py"}),
 }
 _ENA_SUBMISSION_DIR = Path(catalog_module.__file__).parent
 
 
-def test_only_the_catalog_reaches_the_inserts_and_the_mappers():
+def _named(node: ast.AST) -> str | None:
+    """The name `node` spells, as an attribute, a bare name or an import."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.alias):
+        return node.name
+    return None
+
+
+def test_only_the_catalog_and_the_submits_reach_the_inserts():
+    """Catches accidental direct use: a module of the package that names one of these
+    outside the files allowed it. A name built at run time (`getattr` on a computed
+    string) or code outside `qiita_control_plane` passes unseen."""
     package_root = Path(qiita_control_plane.__file__).parent
     offenders = []
     for path in sorted(package_root.rglob("*.py")):
         if path == _ENA_SUBMISSION_DIR / "catalog.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        defined_here = {
-            node.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        }
-        for node in ast.walk(tree):
-            name = (
-                node.attr
-                if isinstance(node, ast.Attribute)
-                else node.id
-                if isinstance(node, ast.Name)
-                else node.name
-                if isinstance(node, ast.alias)
-                else None
-            )
-            if name in _SUBMIT_INTERNALS and name not in defined_here:
-                offenders.append(f"{path.relative_to(package_root)}:{node.lineno}: {name}")
+        allowed_here = path.parent == _ENA_SUBMISSION_DIR
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = _named(node)
+            if name not in _SUBMIT_INTERNALS:
+                continue
+            if allowed_here and path.name in _SUBMIT_INTERNALS[name]:
+                continue
+            offenders.append(f"{path.relative_to(package_root)}:{node.lineno}: {name}")
     assert offenders == []
 
 
-def test_the_catalog_writes_only_through_the_two_submit_methods():
-    """Its public surface is the context manager and the two submit methods, and
-    neither takes a study, a row, or a terms file: the check reads those itself."""
+def test_the_submits_take_no_study_model():
+    """Neither submit takes a study, a row, or a terms file: the check reads those
+    itself. The catalog has no public method that writes."""
     public = {
         name
         for name, _ in inspect.getmembers(EnaSubmissionCatalog, inspect.isfunction)
         if not name.startswith("_")
     }
-    assert public == {"submit_project", "submit_samples"}
-    assert list(inspect.signature(EnaSubmissionCatalog.submit_project).parameters) == [
-        "self",
+    assert public == set()
+    assert list(inspect.signature(submit_project).parameters) == [
+        "catalog",
         "app",
         "study_idx",
         "project_type",
     ]
-    assert list(inspect.signature(EnaSubmissionCatalog.submit_samples).parameters) == [
-        "self",
+    assert list(inspect.signature(submit_samples).parameters) == [
+        "catalog",
         "app",
         "study_idx",
         "samples",
@@ -203,35 +210,6 @@ def test_the_catalog_writes_only_through_the_two_submit_methods():
 # ---------------------------------------------------------------------------
 # The check reads Postgres at submission
 # ---------------------------------------------------------------------------
-
-_CHECKLIST = MetadataChecklistRef(idx=1, name="ERC000011")
-_COLLECTION_DATE = ChecklistRequirementRow(
-    checklist_field_name="collection date", internal_name="collection_date", unit=None
-)
-
-
-def _sample_source(export_entity_id: str) -> EnaSampleSource:
-    """A biosample that maps under `_CHECKLIST`."""
-    entries = [
-        (
-            BIOSAMPLE_FIELD_TAXON_ID,
-            TerminologyTermRef(idx=7, term_id="408170", label="human gut metagenome"),
-            FieldDataType.TERMINOLOGY,
-        ),
-        ("collection_date", "2026-03-11", FieldDataType.TEXT),
-    ]
-    metadata = {
-        name: GlobalMetadataRow(
-            display_name=name, description=None, data_type=kind, value=value, internal_name=name
-        )
-        for name, value, kind in entries
-    }
-    return EnaSampleSource(
-        export_entity_id=export_entity_id,
-        checklist=_CHECKLIST,
-        requirements=[_COLLECTION_DATE],
-        metadata=metadata,
-    )
 
 
 def _current_terms():
@@ -323,9 +301,9 @@ async def test_a_stored_unanswered_study_is_refused(
     await record_terms_acceptance(postgres_pool, graph.owner_idx)
     conn = _RecordingConn([("PRJEB1", "ERP1")])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_project(_app(postgres_pool), study_idx=graph.study_idx)
+            await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
 
     assert str(excinfo.value) == _traditional_knowledge_refusal(graph.study_export_id)
     assert _inserts(conn) == []
@@ -345,14 +323,14 @@ async def test_an_owner_on_an_older_terms_version_is_refused_and_on_the_current_
     conn = _RecordingConn([("PRJEB1", "ERP1")])
     app = _app(postgres_pool, terms)
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_project(app, study_idx=graph.study_idx)
+            await submit_project(catalog, app, study_idx=graph.study_idx)
         assert str(excinfo.value) == _acceptance_refusal(graph.study_export_id)
         assert _inserts(conn) == []
 
         await record_terms_acceptance(postgres_pool, graph.owner_idx)
-        assigned = await catalog.submit_project(app, study_idx=graph.study_idx)
+        assigned = await submit_project(catalog, app, study_idx=graph.study_idx)
 
         assert assigned == ("PRJEB1", "ERP1")
         assert len(_inserts(conn)) == 1
@@ -365,9 +343,9 @@ async def test_a_study_failing_both_is_refused_with_both_acceptance_first(
 ):
     conn = _RecordingConn([])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_project(_app(postgres_pool), study_idx=graph.study_idx)
+            await submit_project(catalog, _app(postgres_pool), study_idx=graph.study_idx)
 
     export_id = graph.study_export_id
     assert str(excinfo.value) == (
@@ -385,10 +363,10 @@ async def test_unavailable_terms_refuse_with_the_help_address(
     unavailable = TermsUnavailable(TermsUnavailableCause.MISSING, "no such file", "/x/terms.md")
     conn = _RecordingConn([])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_project(
-                _app(postgres_pool, unavailable), study_idx=graph.study_idx
+            await submit_project(
+                catalog, _app(postgres_pool, unavailable), study_idx=graph.study_idx
             )
 
     assert str(excinfo.value) == _unavailable_refusal(graph.study_export_id)
@@ -406,9 +384,10 @@ async def test_a_biosample_of_another_study_is_refused_by_its_handle(
     conn = _RecordingConn([(graph.biosample_export_id, "ERS1", "SAMEA1")])
     app = _app(postgres_pool)
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_samples(
+            await submit_samples(
+                catalog,
                 app,
                 study_idx=graph.study_idx,
                 samples=[
@@ -422,8 +401,11 @@ async def test_a_biosample_of_another_study_is_refused_by_its_handle(
         )
         assert _inserts(conn) == []
 
-        assigned = await catalog.submit_samples(
-            app, study_idx=graph.study_idx, samples=[_sample_source(graph.biosample_export_id)]
+        assigned = await submit_samples(
+            catalog,
+            app,
+            study_idx=graph.study_idx,
+            samples=[_sample_source(graph.biosample_export_id)],
         )
         # Read before the block exits, whose teardown statement would be last.
         assert conn.parameters[-1][0] == graph.biosample_export_id
@@ -445,9 +427,10 @@ async def test_a_biosample_whose_link_is_retired_is_refused(
     )
     conn = _RecordingConn([])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused, match=graph.biosample_export_id):
-            await catalog.submit_samples(
+            await submit_samples(
+                catalog,
                 _app(postgres_pool),
                 study_idx=graph.study_idx,
                 samples=[_sample_source(graph.biosample_export_id)],
@@ -464,9 +447,10 @@ async def test_a_samples_submit_refuses_an_unanswered_study(
     await record_terms_acceptance(postgres_pool, graph.owner_idx)
     conn = _RecordingConn([])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositRefused) as excinfo:
-            await catalog.submit_samples(
+            await submit_samples(
+                catalog,
                 _app(postgres_pool),
                 study_idx=graph.study_idx,
                 samples=[_sample_source(graph.biosample_export_id)],
@@ -481,8 +465,8 @@ async def test_a_study_idx_naming_no_study_raises(postgres_pool, graph, monkeypa
     missing = await postgres_pool.fetchval("SELECT coalesce(max(idx), 0) + 1000 FROM qiita.study")
     conn = _RecordingConn([])
 
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaDepositStudyNotFound):
-            await catalog.submit_project(_app(postgres_pool), study_idx=missing)
+            await submit_project(catalog, _app(postgres_pool), study_idx=missing)
 
     assert _inserts(conn) == []

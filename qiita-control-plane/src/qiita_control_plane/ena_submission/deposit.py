@@ -1,13 +1,14 @@
-"""The preconditions of depositing a study to ENA, checked against the database at
-the moment of submission.
+"""Depositing a study to ENA: its preconditions, checked against the database at
+the moment of submission, and the two submits that check them.
 
 Section 15(b) of the terms of use lets a study be deposited to ENA only once its
 owner has confirmed the statement in 15(a) and has answered the traditional-knowledge
 question. Qiita takes the confirmation as the owner's acceptance of the current terms
 version, which asks for it (section 16(a)). `check_ena_deposit` reads the study, that
 acceptance against the terms this process loaded, and, for samples, each biosample's
-link to the study, in one snapshot. `EnaSubmissionCatalog`'s two submit methods call
-it immediately before they map and insert, and nothing else submits.
+link to the study, in one snapshot. `submit_project` and `submit_samples` call it,
+map what it read, and insert through the catalog (`catalog.py`), and nothing else
+submits.
 """
 
 from __future__ import annotations
@@ -30,9 +31,16 @@ from qiita_common.models import (
 
 from qiita_control_plane.auth.terms_gate import terms_acceptance_state, terms_contact_clause
 from qiita_control_plane.config import Settings
+from qiita_control_plane.repositories.biosample import fetch_linked_biosample_export_ids
 from qiita_control_plane.terms import load_app_terms
 
-from .mapping import EnaDepositStudy
+from .catalog import EnaSubmissionCatalog
+from .mapping import (
+    EnaDepositStudy,
+    EnaSampleSource,
+    map_biosample_to_ena_sample_row,
+    map_study_to_ena_project_row,
+)
 
 
 class EnaDepositRefused(Exception):
@@ -41,7 +49,7 @@ class EnaDepositRefused(Exception):
 
 
 class EnaDepositStudyNotFound(LookupError):
-    """No study has the `study_idx` a submit method was given."""
+    """No study has the `study_idx` a submit was given."""
 
 
 def acceptance_refusal(
@@ -102,18 +110,6 @@ _STUDY_SQL = (
     " WHERE s.idx = $1"
 )
 
-# Each requested biosample handle that names a biosample with an active link to the
-# study. A retired link means the study has lost permission to use the biosample.
-_LINKED_BIOSAMPLES_SQL = (
-    "SELECT ee.export_entity_id"
-    "  FROM qiita.exported_entity ee"
-    "  JOIN qiita.biosample_to_study bts"
-    "    ON bts.biosample_idx = ee.biosample_idx"
-    "   AND bts.study_idx = $1"
-    "   AND NOT bts.retired"
-    " WHERE ee.export_entity_id = ANY($2::text[])"
-)
-
 
 async def check_ena_deposit(
     app: FastAPI, *, study_idx: int, biosample_export_ids: Sequence[str] = ()
@@ -125,8 +121,8 @@ async def check_ena_deposit(
     `app.state.pool`: the study row, its owner's acceptance of the terms version
     `app` loaded (`load_app_terms`), and which of `biosample_export_ids` are
     biosamples linked to the study. Raises EnaDepositRefused naming every unmet
-    precondition: the acceptance first, since until the owner accepts the terms gate
-    refuses the request that records the answer; then the traditional-knowledge
+    precondition: the acceptance first, because until the owner accepts, the terms
+    gate refuses the request that records the answer; then the traditional-knowledge
     answer; then each biosample that is not the study's. Raises
     EnaDepositStudyNotFound when no study has `study_idx`.
     """
@@ -137,15 +133,18 @@ async def check_ena_deposit(
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             study = await conn.fetchrow(_STUDY_SQL, study_idx)
             if study is None:
-                raise EnaDepositStudyNotFound(f"no study has study_idx {study_idx}")
+                raise EnaDepositStudyNotFound("the study does not exist")
             acceptance = await terms_acceptance_state(conn, terms, study["owner_idx"])
-            linked_rows = (
-                await conn.fetch(_LINKED_BIOSAMPLES_SQL, study_idx, requested) if requested else []
+            linked = (
+                await fetch_linked_biosample_export_ids(
+                    conn, study_idx=study_idx, export_entity_ids=requested
+                )
+                if requested
+                else set()
             )
 
     export_id: str = study["export_entity_id"]
     settings: Settings = app.state.settings
-    linked = {row["export_entity_id"] for row in linked_rows}
     refusals = [
         acceptance_refusal(export_id, acceptance, settings),
         traditional_knowledge_refusal(
@@ -160,3 +159,60 @@ async def check_ena_deposit(
         export_entity_id=export_id, title=study["title"], description=study["description"]
     )
     return deposit_study
+
+
+async def submit_project(
+    catalog: EnaSubmissionCatalog,
+    app: FastAPI,
+    *,
+    study_idx: int,
+    project_type: str | None = None,
+) -> tuple[str, str] | None:
+    """Deposit the study `study_idx` as one `ena.projects` row and return its
+    (prjeb_accession, erp_accession), or None under dry-run, where validation
+    assigns none.
+
+    Holds `catalog` (`_submitting`) across the check, the map and the insert.
+    `check_ena_deposit` reads the study and refuses it first. Open, in the Qiita
+    issue on reading sample content in the check and closing the check-to-insert
+    window:
+    - a change committed between the check's snapshot and the insert, such as a new
+      owner, is not seen;
+    - a submit cancelled during the insert leaves unknown whether ENA accepted it.
+    """
+    async with catalog._submitting() as session:
+        study = await check_ena_deposit(app, study_idx=study_idx)
+        row = map_study_to_ena_project_row(study, project_type=project_type)
+        assigned = await session.insert_project(row)
+    return assigned
+
+
+async def submit_samples(
+    catalog: EnaSubmissionCatalog,
+    app: FastAPI,
+    *,
+    study_idx: int,
+    samples: list[EnaSampleSource],
+) -> list[tuple[str, str] | None]:
+    """Deposit every biosample in `samples`, each a biosample of the study
+    `study_idx`, as one submission of `ena.samples` rows, and return each row's
+    (ers_accession, samea_accession) in input order, or None per row under dry-run.
+
+    Holds `catalog` as `submit_project` does. `check_ena_deposit` reads the study
+    and each biosample's link to it, and refuses them first. Open, in the same issue
+    as `submit_project`'s two, which hold here too (a link retired after the check
+    is such a change):
+    - a sample's checklist, requirements and metadata come from the caller; the
+      check reads only its handle's link to the study;
+    - a biosample withdrawn from use (`biosample.retired`) is not refused, only a
+      retired link to the study.
+    """
+    async with catalog._submitting() as session:
+        study = await check_ena_deposit(
+            app,
+            study_idx=study_idx,
+            biosample_export_ids=[sample.export_entity_id for sample in samples],
+        )
+        rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
+        assigned = await session.insert_samples(rows)
+    return assigned

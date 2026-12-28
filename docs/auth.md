@@ -498,10 +498,10 @@ and bumps `updated_at`; the response carries the new `ETag`. The full study
 record carries the three columns. No route refuses or permits anything by the
 answer. An ENA deposit of the study, its project and its biosamples, requires an
 answer and the owner's acceptance of the current terms, as section 15(b) of the
-terms of use requires. `EnaSubmissionCatalog.submit_project` and `submit_samples`
-read both from the database when called and refuse the deposit until both are
-met, and refuse a biosample that is not linked to the study
-(`ena_submission/deposit.py`). Nothing in Qiita calls them yet.
+terms of use requires. `submit_project` and `submit_samples`
+(`ena_submission/deposit.py`) read both from the database when called and refuse
+the deposit until both are met, and refuse a biosample that is not linked to the
+study. Nothing in Qiita calls them yet.
 CLI: `qiita study traditional-knowledge set`.
 
 ### Study access (`qiita.study_access`)

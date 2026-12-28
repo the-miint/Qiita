@@ -32,8 +32,10 @@ from .conftest import (
     _CHECKLIST_VALIDATION_DETAIL,
     _OPEN_SESSION,
     _already_exists_error,
+    _project_insert,
     _project_row,
     _sample_row,
+    _samples_insert,
     _valid_kwargs,
 )
 
@@ -219,82 +221,85 @@ def _sample_row_with_latitude(alias: str):
     return with_latitude
 
 
-def test_EnaSubmissionCatalog__insert_project(contract_catalog):
+async def test__SubmissionSession_insert_project(contract_catalog):
     """Tests the case where one project is submitted through real miint: the
     accessions in ENA's receipt come back as (prjeb, erp)."""
-    with contract_catalog() as catalog:
-        assigned = catalog._insert_project(_project_row())
+    async with contract_catalog() as catalog:
+        assigned = await _project_insert(catalog, _project_row())
 
     assert assigned == ("PRJEB1000", "ERP1000")
 
 
-def test_EnaSubmissionCatalog__insert_samples(contract_catalog):
+async def test__SubmissionSession_insert_samples(contract_catalog):
     """Tests the case where two samples carrying attributes and units are
     submitted through real miint: both maps bind, and each row gets the
     accessions ENA's receipt names for its alias."""
     rows = [_sample_row_with_latitude("QB11"), _sample_row_with_latitude("QB12")]
 
-    with contract_catalog() as catalog:
-        assigned = catalog._insert_samples(rows)
+    async with contract_catalog() as catalog:
+        assigned = await _samples_insert(catalog, rows)
 
     assert assigned == [("ERS1000", "SAMEA1000"), ("ERS1001", "SAMEA1001")]
 
 
-def test_EnaSubmissionCatalog__insert_samples_dry_run(contract_catalog):
+async def test__SubmissionSession_insert_samples_dry_run(contract_catalog):
     """Tests the case where samples are submitted under dry-run through real
     miint: validation assigns no accessions, so every row comes back None."""
     rows = [_sample_row("QB11"), _sample_row("QB12")]
 
-    with contract_catalog(dry_run=True) as catalog:
-        assigned = catalog._insert_samples(rows)
+    async with contract_catalog(dry_run=True) as catalog:
+        assigned = await _samples_insert(catalog, rows)
 
     assert assigned == [None, None]
 
 
-def test_EnaSubmissionCatalog__insert_samples_already_deposited(contract_catalog):
+async def test__SubmissionSession_insert_samples_already_deposited(contract_catalog):
     """Tests the case where ENA's receipt rejects a sample as already deposited:
     the error names the alias and the accession ENA reports for it."""
-    with contract_catalog() as catalog, pytest.raises(EnaAlreadySubmittedError) as raised:
-        catalog._insert_samples([_sample_row("QB21")])
+    async with contract_catalog() as catalog:
+        with pytest.raises(EnaAlreadySubmittedError) as raised:
+            await _samples_insert(catalog, [_sample_row("QB21")])
 
     expected = (EnaObjectKind.SAMPLE, (EnaExistingAccession("QB21", "ERS21"),))
     assert (raised.value.object_kind, raised.value.existing) == expected
 
 
-def test_EnaSubmissionCatalog__insert_samples_alias_check_blocked(contract_catalog):
+async def test__SubmissionSession_insert_samples_alias_check_blocked(contract_catalog):
     """Tests the case where miint's alias check finds the alias taken: the
     error names the alias."""
-    with contract_catalog() as catalog, pytest.raises(EnaAliasCheckBlockedError) as raised:
-        catalog._insert_samples([_sample_row("QB31")])
+    async with contract_catalog() as catalog:
+        with pytest.raises(EnaAliasCheckBlockedError) as raised:
+            await _samples_insert(catalog, [_sample_row("QB31")])
 
     expected = (EnaObjectKind.SAMPLE, ("QB31",))
     assert (raised.value.object_kind, raised.value.aliases) == expected
 
 
-def test_EnaSubmissionCatalog__insert_samples_checklist_validation(contract_catalog):
+async def test__SubmissionSession_insert_samples_checklist_validation(contract_catalog):
     """Tests the case where a sample lacks a field its checklist marks
     mandatory: miint's validator refuses it, and the error carries miint's
     detail for that sample."""
     row = _sample_row("QB11").model_copy(update={"attributes": {}})
 
-    with contract_catalog() as catalog, pytest.raises(EnaChecklistValidationError) as raised:
-        catalog._insert_samples([row])
+    async with contract_catalog() as catalog:
+        with pytest.raises(EnaChecklistValidationError) as raised:
+            await _samples_insert(catalog, [row])
 
     expected = (EnaObjectKind.SAMPLE, _CHECKLIST_VALIDATION_DETAIL)
     assert (raised.value.object_kind, raised.value.detail) == expected
 
 
-def test_EnaSubmissionCatalog__insert_after_earlier_failure(contract_catalog):
+async def test__SubmissionSession_insert_after_earlier_failure(contract_catalog):
     """Tests the case where an insert fails after an earlier insert in the same
     session already failed: the later failure is classified by its own cause,
     not by the earlier one."""
     deposited_project = _project_row().model_copy(update={"alias": "QS99"})
 
-    with contract_catalog() as catalog:
+    async with contract_catalog() as catalog:
         with pytest.raises(EnaAlreadySubmittedError):
-            catalog._insert_project(deposited_project)
+            await _project_insert(catalog, deposited_project)
         with pytest.raises(EnaAliasCheckBlockedError) as raised:
-            catalog._insert_samples([_sample_row("QB31")])
+            await _samples_insert(catalog, [_sample_row("QB31")])
 
     expected = (EnaObjectKind.SAMPLE, ("QB31",))
     assert (raised.value.object_kind, raised.value.aliases) == expected

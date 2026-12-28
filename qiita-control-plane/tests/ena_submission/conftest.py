@@ -6,12 +6,23 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from qiita_common.models import (
+    BIOSAMPLE_FIELD_TAXON_ID,
+    FieldDataType,
+    MetadataChecklistRef,
+    TerminologyTermRef,
+)
 
 from qiita_control_plane.ena_submission.catalog import EnaSubmissionCatalog
 from qiita_control_plane.ena_submission.mapping import (
     EnaDepositStudy,
     EnaProjectRow,
     EnaSampleRow,
+    EnaSampleSource,
+)
+from qiita_control_plane.repositories._sample_helpers import (
+    ChecklistRequirementRow,
+    GlobalMetadataRow,
 )
 
 _OPEN_SESSION = "qiita_control_plane.ena_submission.catalog._open_ena_submission_session"
@@ -73,6 +84,35 @@ def _deposit_study(*, description: str | None = None) -> EnaDepositStudy:
     )
 
 
+def _sample_source(export_entity_id: str) -> EnaSampleSource:
+    """A biosample that maps under `_CHECKLIST`, with the one attribute it marks
+    mandatory."""
+    entries = [
+        (
+            BIOSAMPLE_FIELD_TAXON_ID,
+            TerminologyTermRef(idx=7, term_id="408170", label="human gut metagenome"),
+            FieldDataType.TERMINOLOGY,
+        ),
+        ("collection_date", "2026-03-11", FieldDataType.TEXT),
+    ]
+    metadata = {
+        name: GlobalMetadataRow(
+            display_name=name, description=None, data_type=kind, value=value, internal_name=name
+        )
+        for name, value, kind in entries
+    }
+    return EnaSampleSource(
+        export_entity_id=export_entity_id,
+        checklist=MetadataChecklistRef(idx=1, name=_CHECKLIST),
+        requirements=[
+            ChecklistRequirementRow(
+                checklist_field_name="collection date", internal_name="collection_date", unit=None
+            )
+        ],
+        metadata=metadata,
+    )
+
+
 class _RecordingConn:
     """Stands in for a DuckDB connection, recording every statement executed
     and handing back a canned result set; a statement starting with a key of
@@ -105,6 +145,20 @@ class _RecordingConn:
 def _catalog_over(
     monkeypatch, password_file: Path, conn: _RecordingConn, *, dry_run: bool = False
 ) -> EnaSubmissionCatalog:
-    """A catalog whose session is `conn`; enter it to submit."""
+    """A catalog whose session is `conn`; enter it (`async with`) to submit."""
     monkeypatch.setattr(_OPEN_SESSION, lambda **kwargs: conn)
     return EnaSubmissionCatalog(**_valid_kwargs(password_file, dry_run=dry_run))
+
+
+async def _project_insert(catalog: EnaSubmissionCatalog, row: EnaProjectRow):
+    """Insert `row` through the open catalog's one way in, with no deposit check."""
+    async with catalog._submitting() as session:
+        assigned = await session.insert_project(row)
+    return assigned
+
+
+async def _samples_insert(catalog: EnaSubmissionCatalog, rows: list[EnaSampleRow]):
+    """Insert `rows` through the open catalog's one way in, with no deposit check."""
+    async with catalog._submitting() as session:
+        assigned = await session.insert_samples(rows)
+    return assigned

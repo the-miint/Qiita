@@ -5,21 +5,17 @@ recording connection, and the module-level `_open_ena_submission_session` is
 replaced by fully-qualified name.
 """
 
+import asyncio
 import threading
 from pathlib import Path
 
 import duckdb
 import pytest
 from pydantic import ValidationError
-from qiita_common.models import (
-    BIOSAMPLE_FIELD_TAXON_ID,
-    FieldDataType,
-    MetadataChecklistRef,
-    TerminologyTermRef,
-)
 
 from qiita_control_plane import miint as miint_module
 from qiita_control_plane.ena_submission import catalog as catalog_module
+from qiita_control_plane.ena_submission import deposit as deposit_module
 from qiita_control_plane.ena_submission.catalog import (
     EnaAliasCheckBlockedError,
     EnaAlreadySubmittedError,
@@ -30,11 +26,8 @@ from qiita_control_plane.ena_submission.catalog import (
     EnaSubmissionCatalog,
     EnaSubmissionError,
 )
-from qiita_control_plane.ena_submission.mapping import EnaProjectRow, EnaSampleRow, EnaSampleSource
-from qiita_control_plane.repositories._sample_helpers import (
-    ChecklistRequirementRow,
-    GlobalMetadataRow,
-)
+from qiita_control_plane.ena_submission.deposit import submit_project, submit_samples
+from qiita_control_plane.ena_submission.mapping import EnaDepositStudy, EnaProjectRow, EnaSampleRow
 
 from .conftest import (
     _CHECKLIST,
@@ -45,9 +38,12 @@ from .conftest import (
     _already_exists_error,
     _catalog_over,
     _deposit_study,
+    _project_insert,
     _project_row,
     _RecordingConn,
     _sample_row,
+    _sample_source,
+    _samples_insert,
     _valid_kwargs,
 )
 
@@ -225,7 +221,7 @@ def test_EnaSubmissionCatalog_invalid_configuration_raises(
 
 
 @pytest.mark.parametrize("body_raises", [False, True])
-def test_EnaSubmissionCatalog_detaches_and_closes(
+async def test_EnaSubmissionCatalog_detaches_and_closes(
     monkeypatch, password_file: Path, body_raises: bool
 ):
     """Tests the case where the block exits cleanly and the case where it exits
@@ -236,10 +232,11 @@ def test_EnaSubmissionCatalog_detaches_and_closes(
     catalog = EnaSubmissionCatalog(**_valid_kwargs(password_file))
 
     if body_raises:
-        with pytest.raises(ValueError, match="from the body"), catalog:
-            raise ValueError("from the body")
+        with pytest.raises(ValueError, match="from the body"):
+            async with catalog:
+                raise ValueError("from the body")
     else:
-        with catalog:
+        async with catalog:
             pass
 
     assert any(s.startswith("DETACH ") for s in conn.statements)
@@ -251,7 +248,7 @@ def test_EnaSubmissionCatalog_detaches_and_closes(
     [(False, duckdb.Error), (True, ValueError)],
     ids=["clean body", "raising body"],
 )
-def test_EnaSubmissionCatalog_detach_failure(
+async def test_EnaSubmissionCatalog_detach_failure(
     monkeypatch, password_file: Path, body_raises: bool, expected_error: type[Exception]
 ):
     """Tests the case where the detach fails after a clean block and the case
@@ -261,14 +258,15 @@ def test_EnaSubmissionCatalog_detach_failure(
     monkeypatch.setattr(_OPEN_SESSION, lambda **kwargs: conn)
     catalog = EnaSubmissionCatalog(**_valid_kwargs(password_file))
 
-    with pytest.raises(expected_error), catalog:
-        if body_raises:
-            raise ValueError("from the body")
+    with pytest.raises(expected_error):
+        async with catalog:
+            if body_raises:
+                raise ValueError("from the body")
 
     assert conn.closed is True
 
 
-def test_EnaSubmissionCatalog_instances_are_independent(monkeypatch, password_file: Path):
+async def test_EnaSubmissionCatalog_instances_are_independent(monkeypatch, password_file: Path):
     """Tests the case where two catalogs are open at once: each holds its own
     session, and closing one leaves the other's untouched."""
     first_conn, second_conn = _RecordingConn(), _RecordingConn()
@@ -276,8 +274,8 @@ def test_EnaSubmissionCatalog_instances_are_independent(monkeypatch, password_fi
     monkeypatch.setattr(_OPEN_SESSION, lambda **kwargs: next(handed))
     first = EnaSubmissionCatalog(**_valid_kwargs(password_file))
     second = EnaSubmissionCatalog(**_valid_kwargs(password_file))
-    with first:
-        with second:
+    async with first:
+        async with second:
             assert first._con is first_conn
             assert second._con is second_conn
         # The inner block's teardown must not have touched the outer session.
@@ -324,45 +322,47 @@ def test_EnaObjectSpec_returning_batch_leads_with_alias():
     assert spec.returning_batch == ("alias", "first_accession", "second_accession")
 
 
-def test__insert_project(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_project(monkeypatch, password_file: Path):
     """Tests the case where a project is submitted: one INSERT carries the
     spec's columns with a placeholder each, the row's values bind in column
     order, and ENA's assigned accessions come back as the spec's tuple."""
     conn = _RecordingConn([("PRJEB77", "ERP77")])
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        assigned = catalog._insert_project(_project_row())
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        assigned = await _project_insert(catalog, _project_row())
         # Read before the block exits, whose teardown statement would be last.
         assert conn.statements[-1] == _PROJECT_INSERT_SQL
         assert conn.parameters[-1] == ["QS7", "A study", None, "other"]
     assert assigned == ("PRJEB77", "ERP77")
 
 
-def test__insert_project_dry_run_returns_none(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_project_dry_run_returns_none(
+    monkeypatch, password_file: Path
+):
     """Tests the case where a validate-only session returns no row: the project
     submit reports no accession rather than failing on an empty result."""
     conn = _RecordingConn([])
-    with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
-        assigned = catalog._insert_project(_project_row())
+    async with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
+        assigned = await _project_insert(catalog, _project_row())
     assert assigned is None
 
 
-def test__insert_project_no_result_raises(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_project_no_result_raises(monkeypatch, password_file: Path):
     """Tests the case where a session that is not validate-only returns no row:
     the submit fails rather than reporting an accepted project as unassigned."""
     conn = _RecordingConn([])
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="QS7"):
-            catalog._insert_project(_project_row())
+            await _project_insert(catalog, _project_row())
 
 
-def test__insert_samples(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples(monkeypatch, password_file: Path):
     """Tests the case where several samples are submitted: a single INSERT
     carries one placeholder group per row, every row's values bind in column
     order, and the batch RETURNING asks for the alias alongside."""
     conn = _RecordingConn([("QB11", "ERS11", "SAMEA11"), ("QB12", "ERS12", "SAMEA12")])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        catalog._insert_samples(rows)
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        await _samples_insert(catalog, rows)
         # Read before the block exits, whose teardown statement would be last.
         assert conn.statements[-1] == _TWO_SAMPLE_INSERT_SQL
         assert conn.parameters[-1] == [
@@ -379,44 +379,52 @@ def test__insert_samples(monkeypatch, password_file: Path):
         ]
 
 
-def test__insert_samples_maps_results_by_alias(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples_maps_results_by_alias(
+    monkeypatch, password_file: Path
+):
     """Tests the case where the returned rows arrive in an order other than the
     one submitted: each row's accessions are matched to it by alias."""
     conn = _RecordingConn([("QB12", "ERS12", "SAMEA12"), ("QB11", "ERS11", "SAMEA11")])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        assigned = catalog._insert_samples(rows)
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        assigned = await _samples_insert(catalog, rows)
     assert assigned == [("ERS11", "SAMEA11"), ("ERS12", "SAMEA12")]
 
 
-def test__insert_samples_missing_alias_raises(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples_missing_alias_raises(
+    monkeypatch, password_file: Path
+):
     """Tests the case where a session that is not validate-only returns no row
     for one submitted alias: the submit fails naming it, rather than reporting
     an accepted sample as unassigned."""
     conn = _RecordingConn([("QB11", "ERS11", "SAMEA11")])
     rows = [_sample_row("QB11"), _sample_row("QB13")]
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="QB13"):
-            catalog._insert_samples(rows)
+            await _samples_insert(catalog, rows)
 
 
-def test__insert_samples_dry_run_returns_none_per_row(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples_dry_run_returns_none_per_row(
+    monkeypatch, password_file: Path
+):
     """Tests the case where a validate-only session returns no rows: every
     submitted sample reports no accession, one entry per input row."""
     conn = _RecordingConn([])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
-    with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
-        assigned = catalog._insert_samples(rows)
+    async with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
+        assigned = await _samples_insert(catalog, rows)
     assert assigned == [None, None]
 
 
-def test__insert_samples_empty_submits_nothing(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples_empty_submits_nothing(
+    monkeypatch, password_file: Path
+):
     """Tests the case where an empty list is submitted: no statement is sent,
     since an INSERT with no VALUES group is not valid SQL."""
     conn = _RecordingConn([])
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         before = list(conn.statements)
-        assigned = catalog._insert_samples([])
+        assigned = await _samples_insert(catalog, [])
         assert conn.statements == before
     assert assigned == []
 
@@ -428,31 +436,31 @@ async def test_submit_project_outside_the_block_raises(monkeypatch, password_fil
     conn = _RecordingConn([])
     catalog = _catalog_over(monkeypatch, password_file, conn)
     with pytest.raises(EnaSubmissionError, match="not open"):
-        await catalog.submit_project(None, study_idx=1)
+        await submit_project(catalog, None, study_idx=1)
 
 
-def test__insert_returning_rows_already_submitted(monkeypatch, password_file: Path):
+async def test__insert_returning_rows_already_submitted(monkeypatch, password_file: Path):
     """Tests the case where ENA's receipt reports the alias already deposited:
     the alias and the accession it names ride together on a distinguishable
     error, so a caller can record it rather than treat the submission as lost."""
     conn = _RecordingConn(failures={_INSERT: _RECEIPT_ALREADY_SUBMITTED})
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAlreadySubmittedError) as raised:
-            catalog._insert_project(_project_row())
+            await _project_insert(catalog, _project_row())
     assert (raised.value.object_kind, raised.value.existing) == (
         EnaObjectKind.PROJECT,
         (EnaExistingAccession("QS7", "PRJEB77"),),
     )
 
 
-def test__insert_returning_rows_alias_check_blocked(monkeypatch, password_file: Path):
+async def test__insert_returning_rows_alias_check_blocked(monkeypatch, password_file: Path):
     """Tests the case where miint's own pre-POST alias check refuses the insert:
     every colliding alias is carried, and the error says no accession is
     available from this path."""
     conn = _RecordingConn(failures={_INSERT: _MIINT_ALIAS_CHECK_BLOCKED})
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAliasCheckBlockedError) as raised:
-            catalog._insert_samples([_sample_row("QB11"), _sample_row("QB12")])
+            await _samples_insert(catalog, [_sample_row("QB11"), _sample_row("QB12")])
     assert (raised.value.object_kind, raised.value.aliases) == (
         EnaObjectKind.SAMPLE,
         ("QB11", "QB12"),
@@ -460,33 +468,33 @@ def test__insert_returning_rows_alias_check_blocked(monkeypatch, password_file: 
     assert "no accession" in str(raised.value)
 
 
-def test__insert_returning_rows_checklist_validation(monkeypatch, password_file: Path):
+async def test__insert_returning_rows_checklist_validation(monkeypatch, password_file: Path):
     """Tests the case where miint's checklist validator refuses the insert: the
     per-attribute detail is carried on its own error, since it means incomplete
     data rather than an object already deposited."""
     conn = _RecordingConn(failures={_INSERT: _MIINT_CHECKLIST_VALIDATION})
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaChecklistValidationError) as raised:
-            catalog._insert_samples([_sample_row("QB11")])
+            await _samples_insert(catalog, [_sample_row("QB11")])
     assert (raised.value.object_kind, raised.value.detail) == (
         EnaObjectKind.SAMPLE,
         _CHECKLIST_VALIDATION_DETAIL,
     )
 
 
-def test__insert_returning_rows_unclassified_failure(monkeypatch, password_file: Path):
+async def test__insert_returning_rows_unclassified_failure(monkeypatch, password_file: Path):
     """Tests the case where a failure matches none of the three known shapes:
     the base error carries the exception's text, so an unrecognized rejection
     is reported as itself rather than reshaped into one of them."""
     suspended = "INSERT INTO ena.samples failed: Webin account is suspended"
     conn = _RecordingConn(failures={_INSERT: suspended})
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="Webin account is suspended") as raised:
-            catalog._insert_samples([_sample_row("QB11")])
+            await _samples_insert(catalog, [_sample_row("QB11")])
     assert type(raised.value) is EnaSubmissionError
 
 
-def test__insert_returning_rows_already_submitted_names_every_collision(
+async def test__insert_returning_rows_already_submitted_names_every_collision(
     monkeypatch, password_file: Path
 ):
     """Tests the case where one envelope collides on several of its rows: every
@@ -499,9 +507,9 @@ def test__insert_returning_rows_already_submitted_names_every_collision(
     ]
     receipt = f"INSERT INTO ena.samples failed: {'; '.join(rejections)}"
     conn = _RecordingConn(failures={_INSERT: receipt})
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAlreadySubmittedError) as raised:
-            catalog._insert_samples([_sample_row("QB11"), _sample_row("QB12")])
+            await _samples_insert(catalog, [_sample_row("QB11"), _sample_row("QB12")])
     assert raised.value.existing == (
         EnaExistingAccession("QB11", "ERS11"),
         EnaExistingAccession("QB12", "ERS12"),
@@ -549,18 +557,20 @@ async def test_submit_samples_outside_the_block_raises(monkeypatch, password_fil
     conn = _RecordingConn([])
     catalog = _catalog_over(monkeypatch, password_file, conn)
     with pytest.raises(EnaSubmissionError, match="not open"):
-        await catalog.submit_samples(None, study_idx=1, samples=[])
+        await submit_samples(catalog, None, study_idx=1, samples=[])
 
 
-def test__insert_samples_duplicate_alias_raises(monkeypatch, password_file: Path):
+async def test__SubmissionSession_insert_samples_duplicate_alias_raises(
+    monkeypatch, password_file: Path
+):
     """Tests the case where two rows share an alias: the submission is refused
     before any statement is sent, since results are keyed by alias and the two
     would otherwise both be handed the same accessions."""
     conn = _RecordingConn([])
-    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
         before = list(conn.statements)
         with pytest.raises(EnaSubmissionError, match="distinct alias"):
-            catalog._insert_samples([_sample_row("QB11"), _sample_row("QB11")])
+            await _samples_insert(catalog, [_sample_row("QB11"), _sample_row("QB11")])
         assert conn.statements == before
 
 
@@ -598,57 +608,160 @@ def test_ena_row_alias_is_stripped(model: type, overrides: dict):
     assert row.alias == "QB11"
 
 
+class _ThreadRecordingConn(_RecordingConn):
+    """A recording connection that also records, per statement keyword and for
+    `close`, the first thread that ran it."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.threads: dict[str, int] = {}
+
+    def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+        self.threads.setdefault(sql.split()[0], threading.get_ident())
+        return super().execute(sql, params)
+
+    def close(self) -> None:
+        self.threads.setdefault("close", threading.get_ident())
+        super().close()
+
+
 @pytest.mark.parametrize("path", ["project", "samples"])
 async def test_a_submit_inserts_off_the_event_loop(monkeypatch, password_file: Path, path: str):
     """The insert is a round trip to ENA, so it runs on a worker thread, not the
     loop's. The deposit check is replaced here; its own tests are
     test_deposit_preconditions.py's."""
-    threads: list[int] = []
-
-    class _ThreadRecordingConn(_RecordingConn):
-        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
-            if sql.startswith(_INSERT):
-                threads.append(threading.get_ident())
-            return super().execute(sql, params)
 
     async def passing_check(app, *, study_idx, biosample_export_ids=()):
         return _deposit_study()
 
-    monkeypatch.setattr(catalog_module, "check_ena_deposit", passing_check)
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", passing_check)
     conn = _ThreadRecordingConn([("PRJEB77", "ERP77")] if path == "project" else [])
-    with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
+    async with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
         if path == "project":
-            await catalog.submit_project(None, study_idx=1)
+            await submit_project(catalog, None, study_idx=1)
         else:
-            source = EnaSampleSource(
-                export_entity_id="QB11",
-                checklist=MetadataChecklistRef(idx=1, name=_CHECKLIST),
-                requirements=[
-                    ChecklistRequirementRow(
-                        checklist_field_name="collection date",
-                        internal_name="collection_date",
-                        unit=None,
-                    )
-                ],
-                metadata={
-                    name: GlobalMetadataRow(
-                        display_name=name,
-                        description=None,
-                        data_type=kind,
-                        value=value,
-                        internal_name=name,
-                    )
-                    for name, value, kind in [
-                        (
-                            BIOSAMPLE_FIELD_TAXON_ID,
-                            TerminologyTermRef(idx=7, term_id="408170", label="gut metagenome"),
-                            FieldDataType.TERMINOLOGY,
-                        ),
-                        ("collection_date", "2026-03-11", FieldDataType.TEXT),
-                    ]
-                },
-            )
-            await catalog.submit_samples(None, study_idx=1, samples=[source])
+            await submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
 
-    assert len(threads) == 1
-    assert threads[0] != threading.get_ident()
+    assert "INSERT" in conn.threads
+    assert conn.threads["INSERT"] != threading.get_ident()
+
+
+async def test_a_catalog_opens_and_closes_off_the_event_loop(monkeypatch, password_file: Path):
+    """The open (extension LOAD, secret, ATTACH) and the teardown (DETACH, close)
+    run on worker threads, not the loop's."""
+    conn = _ThreadRecordingConn()
+    opened_on: list[int] = []
+
+    def open_session(**kwargs) -> _RecordingConn:
+        opened_on.append(threading.get_ident())
+        return conn
+
+    monkeypatch.setattr(_OPEN_SESSION, open_session)
+    async with EnaSubmissionCatalog(**_valid_kwargs(password_file)):
+        pass
+
+    loop_thread = threading.get_ident()
+    assert len(opened_on) == 1
+    assert opened_on[0] != loop_thread
+    assert set(conn.threads) == {"DETACH", "close"}
+    assert loop_thread not in conn.threads.values()
+
+
+async def test_an_open_cancelled_midway_closes_the_session_it_goes_on_to_open(
+    monkeypatch, password_file: Path
+):
+    """A cancellation does not stop the open's thread, so the session it opens
+    afterwards is closed rather than left open with nothing holding it."""
+    conn = _RecordingConn()
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_open(**kwargs) -> _RecordingConn:
+        entered.set()
+        release.wait(timeout=5)
+        return conn
+
+    monkeypatch.setattr(_OPEN_SESSION, slow_open)
+    catalog = EnaSubmissionCatalog(**_valid_kwargs(password_file))
+
+    async def enter() -> None:
+        async with catalog:
+            pytest.fail("a cancelled open must not enter the block")
+
+    task = asyncio.create_task(enter())
+    assert await asyncio.to_thread(entered.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.closed is False
+    release.set()
+    for _ in range(500):
+        if conn.closed:
+            break
+        await asyncio.sleep(0.01)
+
+    assert conn.closed is True
+    assert catalog._con is None
+
+
+async def test_two_submits_on_one_catalog_run_one_after_the_other(monkeypatch, password_file: Path):
+    """Two submits gathered on one catalog: the second's check starts only after
+    the first's insert has returned, so they never share the connection. The first
+    insert waits, up to a bound, for the second check to start, which it does at
+    once when the submits are not held apart."""
+    events: list[str] = []
+    second_checked = threading.Event()
+
+    class _OrderRecordingConn(_RecordingConn):
+        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+            if sql.startswith(_INSERT):
+                alias = params[0]
+                events.append(f"insert {alias} starts")
+                if alias == "QS1":
+                    second_checked.wait(timeout=0.5)
+                events.append(f"insert {alias} returns")
+            return super().execute(sql, params)
+
+    async def recording_check(app, *, study_idx, biosample_export_ids=()):
+        events.append(f"check {study_idx}")
+        if study_idx == 2:
+            second_checked.set()
+        return EnaDepositStudy(export_entity_id=f"QS{study_idx}", title="A study", description=None)
+
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", recording_check)
+    conn = _OrderRecordingConn([])
+    async with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
+        await asyncio.gather(
+            submit_project(catalog, None, study_idx=1),
+            submit_samples(catalog, None, study_idx=2, samples=[_sample_source("QB11")]),
+        )
+
+    assert events == [
+        "check 1",
+        "insert QS1 starts",
+        "insert QS1 returns",
+        "check 2",
+        "insert QB11 starts",
+        "insert QB11 returns",
+    ]
+
+
+async def test_a_session_refuses_after_its_block(monkeypatch, password_file: Path):
+    """A session kept past its `_submitting` block no longer holds the catalog, so
+    it refuses rather than insert beside another submit."""
+    conn = _RecordingConn([("PRJEB77", "ERP77")])
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        async with catalog._submitting() as session:
+            pass
+        with pytest.raises(EnaSubmissionError, match="session has ended"):
+            await session.insert_project(_project_row())
+    assert _INSERT not in " ".join(conn.statements)
+
+
+async def test_entering_an_open_catalog_raises(monkeypatch, password_file: Path):
+    """A second `async with` on an open catalog fails rather than replace, and
+    leak, the session it holds."""
+    conn = _RecordingConn()
+    async with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        with pytest.raises(EnaSubmissionError, match="already open"):
+            await catalog.__aenter__()
+        assert catalog._con is conn

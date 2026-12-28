@@ -62,8 +62,9 @@
   and `traditional_knowledge_answered_at`. An answered study cannot be set back to
   `unanswered`. As section 15(b) of the terms of use requires, an ENA deposit of
   the study (its project and its biosamples) requires an answer and the owner's
-  acceptance of the current terms; the ENA submission catalog reads both from the
-  database at submission and refuses until both are met. Nothing in Qiita deposits
+  acceptance of the current terms; the ENA submit functions
+  (`ena_submission/deposit.py`) read both from the database at submission and
+  refuse until both are met. Nothing in Qiita deposits
   to ENA yet, and no route refuses anything by the answer.
 - **A ticket's step attempts: `GET /work-ticket/{idx}/step` and `qiita ticket steps`
   (#1125).** Every recorded attempt of every step, with its state, and on a failed

@@ -2761,6 +2761,23 @@ def test_ticket_list_rejects_unknown_state(capsys):
 # ---------------------------------------------------------------------------
 
 
+def test_run_http_subcommand_without_a_token_exits_1_before_calling(monkeypatch, capsys):
+    """With no token found, run_http_subcommand prints read_token's error as one
+    stderr line and exits 1 without calling `fn`, so no request goes out."""
+
+    def no_token() -> str:
+        raise RuntimeError("no PAT found")
+
+    monkeypatch.setattr(cli_common, "read_token", no_token)
+
+    rc = cli_common.run_http_subcommand(lambda token: pytest.fail(f"fn called with {token!r}"))
+
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.err == "error: no PAT found\n"
+    assert captured.out == ""
+
+
 def test_http_error_response_prints_to_stderr_and_exits_1(monkeypatch, capsys):
     """A non-2xx response surfaces through run_http_subcommand: `call`'s
     raise_for_status() throws httpx.HTTPStatusError, the CLI prints

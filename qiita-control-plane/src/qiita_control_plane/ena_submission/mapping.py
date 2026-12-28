@@ -1,9 +1,9 @@
 """Row bodies for the ENA objects this package submits, and the mapping into them.
 
 One model per `ena` catalog table, each field named for the ENA column it
-populates. The mappers are pure: they read only their arguments, which
-`EnaSubmissionCatalog`'s submit methods take from what `deposit.check_ena_deposit`
-read at submission.
+populates. The mappers are pure: they read only their arguments. In
+`deposit.submit_project` and `deposit.submit_samples`, the study columns come from
+`deposit.check_ena_deposit`, and each sample's source comes from the caller.
 """
 
 from __future__ import annotations
@@ -60,8 +60,9 @@ class EnaSampleRow(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class EnaDepositStudy:
-    """The study columns the mappers read, as `deposit.check_ena_deposit` read them
-    from `qiita.study` and `qiita.exported_entity` at submission."""
+    """The study columns the mappers read: its public handle (the project row's
+    alias), its title (the project row's title, and the `project name` attribute
+    of a sample row whose checklist takes one) and its description."""
 
     export_entity_id: str
     title: str
