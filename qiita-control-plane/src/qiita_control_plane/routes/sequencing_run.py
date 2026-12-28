@@ -262,7 +262,7 @@ async def create_sequencing_run(
     submit-bcl-convert flow chains together). 409 when an existing row
     matches the instrument_run_id but a supplied non-None field disagrees
     with the stored value — detail names the conflicting field. 503 with
-    Retry-After when the run the create collided with is deleted before it is read
+    Retry-After when the run that the create collided with is deleted before it is read
     back.
     """
     async with tx() as conn:

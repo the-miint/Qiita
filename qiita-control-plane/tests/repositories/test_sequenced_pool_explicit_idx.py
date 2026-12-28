@@ -127,7 +127,7 @@ class _DeleteAfterInsert:
 async def test_insert_sequenced_pool_collided_row_deleted_before_read_raises_transient(
     postgres_pool, has_preflight
 ):
-    """The row the insert collided with is deleted before the follow-up read: a
+    """The row that the insert collided with is deleted before the follow-up read: a
     TransientWriteRaceError (the routes answer 503), and nothing is written."""
     run_idx, owner_idx = await _seed_run(postgres_pool)
     pool_idx = await free_reserved_pool_idx(postgres_pool)
@@ -162,7 +162,7 @@ async def test_insert_sequenced_pool_collided_row_deleted_before_read_raises_tra
 async def test_insert_sequencing_run_collided_row_deleted_before_read_raises_transient(
     postgres_pool,
 ):
-    """insert_sequencing_run, the same window: the run its insert collided with is
+    """insert_sequencing_run, the same window: the run that its insert collided with is
     deleted before the follow-up read, a TransientWriteRaceError (the route answers
     503)."""
     run_idx, owner_idx = await _seed_run(postgres_pool)
