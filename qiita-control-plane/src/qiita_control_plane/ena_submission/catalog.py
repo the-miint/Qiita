@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -50,11 +50,37 @@ class EnaObjectKind(StrEnum):
     """The ENA objects this package submits.
 
     Backed by no Postgres type: these values never reach Qiita's database. They
-    are the nouns that appear in this package's error messages.
+    are the nouns that appear in this package's error messages and log lines.
     """
 
     PROJECT = "project"
     SAMPLE = "sample"
+
+
+def _describe_assigned(aliases: Sequence[str], assigned: Sequence[tuple[str, str] | None]) -> str:
+    """Each alias with what ENA assigned it, `alias: acc1/acc2`, or that it assigned
+    none (dry-run), joined by commas."""
+    outcomes = ", ".join(
+        f"{alias}: none assigned (dry-run)"
+        if accessions is None
+        else f"{alias}: {'/'.join(accessions)}"
+        for alias, accessions in zip(aliases, assigned, strict=True)
+    )
+    return outcomes
+
+
+def log_assigned(
+    object_kind: EnaObjectKind,
+    aliases: Sequence[str],
+    assigned: Sequence[tuple[str, str] | None],
+) -> None:
+    """Log at INFO what ENA assigned each alias of one submission, or that it
+    assigned none (dry-run). Aliases and accessions are public ENA handles; neither
+    the Webin credentials nor the row bodies are logged. No aliases, no line.
+    """
+    if not aliases:
+        return
+    _log.info("ENA %s submission returned: %s", object_kind, _describe_assigned(aliases, assigned))
 
 
 class EnaExistingAccession(NamedTuple):
@@ -418,6 +444,14 @@ class EnaSubmissionCatalog:
         by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
         missing = [alias for alias in aliases if alias not in by_alias]
         if missing and not self._dry_run:
-            raise EnaSubmissionError(f"ENA returned no accessions for samples {missing!r}")
+            # Log what did come back before raising, so the accessions ENA assigned
+            # to the other aliases are not lost with the error.
+            returned = [alias for alias in aliases if alias in by_alias]
+            returned_accessions = [by_alias[alias] for alias in returned]
+            log_assigned(EnaObjectKind.SAMPLE, returned, returned_accessions)
+            raise EnaSubmissionError(
+                f"ENA returned no accessions for samples {missing!r}; for the others it"
+                f" returned: {_describe_assigned(returned, returned_accessions) or 'none'}"
+            )
         assigned = [by_alias.get(row.alias) for row in rows]
         return assigned

@@ -751,8 +751,8 @@ async def test_a_submit_cancelled_mid_insert_still_closes_its_session(
     assert conn.threads["close"] != threading.get_ident()
 
 
-def _deposit_log(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name == deposit_module.__name__]
+def _assigned_log(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == catalog_module.__name__]
 
 
 @pytest.mark.parametrize("path", ["project", "samples"])
@@ -784,13 +784,13 @@ async def test_a_submit_cancelled_mid_insert_logs_what_ena_assigned(
         if path == "project"
         else submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
     )
-    with caplog.at_level("INFO", logger=deposit_module.__name__):
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
         task = asyncio.create_task(submit)
         assert await asyncio.to_thread(inserting.wait, 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert _deposit_log(caplog) == []
+        assert _assigned_log(caplog) == []
         release.set()
         assert await asyncio.to_thread(closed.wait, 5)
 
@@ -799,7 +799,7 @@ async def test_a_submit_cancelled_mid_insert_logs_what_ena_assigned(
         if path == "project"
         else "ENA sample submission returned: QB11: ERS1/SAMEA1"
     )
-    assert _deposit_log(caplog) == [expected]
+    assert _assigned_log(caplog) == [expected]
 
 
 async def test_a_dry_run_submit_logs_that_none_was_assigned(
@@ -808,7 +808,7 @@ async def test_a_dry_run_submit_logs_that_none_was_assigned(
     """Under dry-run the log names each alias and that ENA assigned it nothing."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
     catalog = _catalog_over(monkeypatch, password_file, _RecordingConn([]), dry_run=True)
-    with caplog.at_level("INFO", logger=deposit_module.__name__):
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
         assert await submit_project(catalog, None, study_idx=3) is None
         assert await submit_samples(
             catalog,
@@ -816,11 +816,35 @@ async def test_a_dry_run_submit_logs_that_none_was_assigned(
             study_idx=3,
             samples=[_sample_source("QB11"), _sample_source("QB12")],
         ) == [None, None]
-    assert _deposit_log(caplog) == [
+    assert _assigned_log(caplog) == [
         "ENA project submission returned: QS3: none assigned (dry-run)",
         "ENA sample submission returned: QB11: none assigned (dry-run),"
         " QB12: none assigned (dry-run)",
     ]
+
+
+async def test_a_sample_answer_missing_an_alias_logs_and_names_what_ena_returned(
+    monkeypatch, caplog, password_file: Path
+):
+    """Two samples submitted, and ENA's answer carries accessions for one: the error
+    names the missing alias and what ENA returned for the other, and the log line
+    carries the returned accessions."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    conn = _RecordingConn([("QB11", "ERS1", "SAMEA1")])
+    catalog = _catalog_over(monkeypatch, password_file, conn)
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        with pytest.raises(EnaSubmissionError) as raised:
+            await submit_samples(
+                catalog,
+                None,
+                study_idx=1,
+                samples=[_sample_source("QB11"), _sample_source("QB12")],
+            )
+    assert str(raised.value) == (
+        "ENA returned no accessions for samples ['QB12']; for the others it returned:"
+        " QB11: ERS1/SAMEA1"
+    )
+    assert _assigned_log(caplog) == ["ENA sample submission returned: QB11: ERS1/SAMEA1"]
 
 
 async def test_a_failed_insert_closes_its_session_and_raises_its_own_error(

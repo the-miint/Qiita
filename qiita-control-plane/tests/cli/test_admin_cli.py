@@ -181,22 +181,38 @@ def test_token_revoke_all_refuses_without_exactly_one_known_selection(monkeypatc
     assert captured == {}
 
 
-def test_token_revoke_all_origin_against_server_without_route(monkeypatch, capsys):
-    """A server without `revoke-tokens` answers 404 `{"detail":"Not Found"}`:
-    the CLI exits 1, names the missing route and `--all`, and still shows the 404."""
+@pytest.mark.parametrize(
+    ("response", "shown"),
+    [
+        pytest.param(
+            httpx.Response(404, json={"detail": "Not Found"}),
+            'http error 404: {"detail":"Not Found"}',
+            id="json",
+        ),
+        pytest.param(
+            httpx.Response(404, content=b"<html><body>404 Not Found</body></html>"),
+            "http error 404: <html><body>404 Not Found</body></html>",
+            id="html",
+        ),
+    ],
+)
+def test_token_revoke_all_origin_against_server_without_route(
+    monkeypatch, capsys, response: httpx.Response, shown: str
+):
+    """A server without `revoke-tokens` answers 404, FastAPI's
+    `{"detail":"Not Found"}` or a proxy's HTML page: the CLI exits 1, names the
+    missing route and `--all`, and still shows the 404."""
     from qiita_control_plane.cli import admin as cli
 
     captured: dict = {}
-    _capture_revoke_request(
-        monkeypatch, captured, httpx.Response(404, json={"detail": "Not Found"})
-    )
+    _capture_revoke_request(monkeypatch, captured, response)
     rc = cli.main(_REVOKE_ARGV + ["--origin", "cli"])
     assert rc == 1
     err = capsys.readouterr().err
     assert f"the server has no POST {URL_ADMIN_PRINCIPAL_REVOKE_TOKENS}" in err
     assert "Nothing was revoked" in err
     assert "--all" in err
-    assert 'http error 404: {"detail":"Not Found"}' in err
+    assert shown in err
 
 
 def test_token_revoke_all_origin_unknown_principal_reports_only_the_404(monkeypatch, capsys):

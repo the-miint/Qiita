@@ -14,7 +14,6 @@ submits.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Sequence
 
 import asyncpg
@@ -36,15 +35,13 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.repositories.biosample import fetch_linked_biosample_export_ids
 from qiita_control_plane.terms import load_app_terms
 
-from .catalog import EnaObjectKind, EnaSubmissionCatalog
+from .catalog import EnaObjectKind, EnaSubmissionCatalog, log_assigned
 from .mapping import (
     EnaDepositStudy,
     EnaSampleSource,
     map_biosample_to_ena_sample_row,
     map_study_to_ena_project_row,
 )
-
-_log = logging.getLogger(__name__)
 
 
 class EnaDepositRefused(Exception):
@@ -179,31 +176,6 @@ async def _run_to_completion[T](fn: Callable[[], T]) -> T:
     return result
 
 
-def _log_assigned(
-    object_kind: EnaObjectKind,
-    aliases: Sequence[str],
-    assigned: Sequence[tuple[str, str] | None],
-) -> None:
-    """Log at INFO what ENA assigned each alias of one submission, or that it
-    assigned none (dry-run).
-
-    The submits call this in their worker thread once the insert returns, so the
-    outcome is logged even when the caller was cancelled during the insert and got
-    `CancelledError`. Aliases and accessions are public ENA handles; neither the
-    Webin credentials nor the row bodies are logged. A submission of no rows sends
-    nothing to ENA and logs nothing.
-    """
-    if not aliases:
-        return
-    outcomes = ", ".join(
-        f"{alias}: none assigned (dry-run)"
-        if accessions is None
-        else f"{alias}: {'/'.join(accessions)}"
-        for alias, accessions in zip(aliases, assigned, strict=True)
-    )
-    _log.info("ENA %s submission returned: %s", object_kind, outcomes)
-
-
 async def submit_project(
     catalog: EnaSubmissionCatalog,
     app: FastAPI,
@@ -217,7 +189,7 @@ async def submit_project(
 
     `check_ena_deposit` reads the study and refuses it first. One worker-thread call
     then maps the row, inserts it in an ENA session of its own, which it opens and
-    closes, and logs the alias with what ENA assigned (`_log_assigned`). A submit
+    closes, and logs the alias with what ENA assigned (`log_assigned`). A submit
     cancelled during the insert raises `CancelledError` to its caller, while the
     thread runs on and logs the outcome. Not handled here; the Qiita issue on
     reading sample content in the check and closing the check-to-insert window
@@ -229,7 +201,7 @@ async def submit_project(
     def map_and_insert() -> tuple[str, str] | None:
         row = map_study_to_ena_project_row(study, project_type=project_type)
         assigned = catalog._submit_project_row(row)
-        _log_assigned(EnaObjectKind.PROJECT, [row.alias], [assigned])
+        log_assigned(EnaObjectKind.PROJECT, [row.alias], [assigned])
         return assigned
 
     assigned = await _run_to_completion(map_and_insert)
@@ -249,8 +221,9 @@ async def submit_samples(
 
     `check_ena_deposit` reads the study and each biosample's link to it, and refuses
     them first. One worker-thread call then maps the rows, inserts them and logs
-    each alias with what ENA assigned, and a cancelled caller is handled, as in
-    `submit_project`. The change `submit_project` names holds here too; a link
+    each alias with what ENA assigned. A submit cancelled during the insert raises
+    `CancelledError` to its caller, while the thread runs on and logs the outcome.
+    The change `submit_project` names holds here too; a link
     retired after the check is one such change. Not handled here; the same issue
     also covers:
     - a sample's checklist, requirements and metadata come from the caller; the
@@ -267,7 +240,7 @@ async def submit_samples(
     def map_and_insert() -> list[tuple[str, str] | None]:
         rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
         assigned = catalog._submit_sample_rows(rows)
-        _log_assigned(EnaObjectKind.SAMPLE, [row.alias for row in rows], assigned)
+        log_assigned(EnaObjectKind.SAMPLE, [row.alias for row in rows], assigned)
         return assigned
 
     assigned = await _run_to_completion(map_and_insert)

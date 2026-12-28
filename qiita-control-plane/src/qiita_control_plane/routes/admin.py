@@ -448,7 +448,7 @@ async def _admin_revoke_principal_tokens(
     origin: TokenOrigin | None,
 ) -> RevokeAllTokensResponse:
     """Bulk-revoke the target principal's active tokens of `origin`, or of every
-    origin when `origin` is None, for the two admin revoke routes.
+    origin when `origin` is None.
 
     Scope policy: targeting a user-kind principal requires `admin:user`;
     targeting any other kind (a service account, or a principal that is
