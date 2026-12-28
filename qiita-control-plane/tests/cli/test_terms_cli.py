@@ -4,7 +4,7 @@ After `qiita login` (or `qiita-admin login`) saves a token, `finish_login` reads
 whoami; a human who has not accepted the current terms is shown the terms' link and
 the ABS statement, told that `qiita terms show` prints the full text, and asked, on
 an interactive stdin only. A whoami failure skips the
-offer. The faked `GET /terms` (`conftest.fake_terms`) answers `FAKE_TERMS`.
+offer. The faked `GET /api/v1/terms` (`conftest.fake_terms`) answers `FAKE_TERMS`.
 """
 
 import io
@@ -70,7 +70,7 @@ def login(monkeypatch, tmp_path):
 
 @pytest.fixture
 def terms_body(monkeypatch):
-    """Serve `GET /terms` through the real `fetch_terms`, answering 200 with the body
+    """Serve `GET /api/v1/terms` through the real `fetch_terms`, answering 200 with the body
     the test sets (bytes); returns a setter."""
     monkeypatch.setattr(_terms, "fetch_terms", real_fetch_terms)
 

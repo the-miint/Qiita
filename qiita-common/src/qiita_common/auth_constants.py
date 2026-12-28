@@ -324,6 +324,12 @@ TERMS_ACCEPT_COMMAND = "qiita terms accept"
 # The user-CLI command that prints the terms of use's full text.
 TERMS_SHOW_COMMAND = "qiita terms show"
 
+# The user-CLI command by which a study's owner answers the traditional-knowledge
+# question, and its two flags.
+STUDY_TRADITIONAL_KNOWLEDGE_SET_COMMAND = "qiita study traditional-knowledge set"
+STUDY_EXPORT_ID_FLAG = "--study-export-id"
+TRADITIONAL_KNOWLEDGE_ANSWER_FLAG = "--answer"
+
 
 # REST API path prefix. The control plane mounts every route under this prefix
 # via `APIRouter(prefix=API_PREFIX)`; the in-tree client and CLI build URLs

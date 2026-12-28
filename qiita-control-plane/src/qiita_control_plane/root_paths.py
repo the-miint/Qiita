@@ -4,7 +4,6 @@ routes under `API_PREFIX` are in `qiita_common.api_paths`.
 """
 
 LANDING_PATH = "/"
-# `GET /api/v1/terms` answers `terms_url` as QIITA_ENDPOINT_URL + this path.
 TERMS_PAGE_PATH = "/terms"
 DOCS_PATH = "/docs"
 DOCS_OAUTH2_REDIRECT_PATH = "/docs/oauth2-redirect"

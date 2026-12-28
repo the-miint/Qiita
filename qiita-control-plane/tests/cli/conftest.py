@@ -52,7 +52,7 @@ def no_ambient_token(monkeypatch, tmp_path):
     monkeypatch.setattr(_common, "TOKEN_FILE_DEFAULT", tmp_path / "no-token")
 
 
-# What the faked `GET /terms` answers.
+# What the faked `GET /api/v1/terms` answers.
 FAKE_TERMS = TermsResponse(
     version="test-1",
     terms_url="https://qiita.test/terms",

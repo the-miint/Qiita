@@ -613,7 +613,7 @@ async def test_masked_read_export_e2e_across_a_mask_group(
     assert sorted(p.name for p in out_dir.iterdir()) == sorted(
         [name_1, name_2, MANIFEST_NAME, NOTICE_FILENAME]
     )
-    # The notice comes from the control plane's terms file, through GET /terms.
+    # The notice comes from the control plane's terms file, through GET /api/v1/terms.
     packaged = load_terms(packaged_terms_file())
     assert (out_dir / NOTICE_FILENAME).read_text().startswith(packaged.data_user_notice)
 

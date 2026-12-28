@@ -1,4 +1,4 @@
-"""The miint ENA (Webin V2) submission catalog — this package's one I/O boundary.
+"""The miint ENA (Webin V2) submission catalog — this package's one I/O boundary to ENA.
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
 catalog attached, and tears both down again. Every statement this boundary needs
@@ -20,7 +20,7 @@ from qiita_common.sql import sql_string_literal
 
 from qiita_control_plane.miint import connect_with_miint_staged
 
-from .mapping import EnaProjectRow, EnaSampleRow
+from .mapping import EnaProjectDeposit, EnaSampleDeposit
 
 # Fixed names, never caller input, so they interpolate into SQL unescaped.
 _SECRET_NAME = "qiita_ena_submission"
@@ -216,6 +216,15 @@ def _open_ena_submission_session(
     return con
 
 
+def _require_deposit(deposit: object, kind: type) -> None:
+    """Refuse anything but a deposit of `kind`, such as a bare row."""
+    if not isinstance(deposit, kind):
+        raise TypeError(
+            f"expected a {kind.__name__} built by ena_submission.mapping, got"
+            f" {type(deposit).__name__}"
+        )
+
+
 def _bind_values(spec: EnaObjectSpec, row: BaseModel) -> tuple[object, ...]:
     """The bind values for one row, ordered to the spec's columns.
 
@@ -370,9 +379,15 @@ class EnaSubmissionCatalog:
             )
         return self._con
 
-    def submit_project(self, row: EnaProjectRow) -> tuple[str, str] | None:
+    def submit_project(self, deposit: EnaProjectDeposit) -> tuple[str, str] | None:
         """Register one `ena.projects` row and return its (prjeb_accession,
-        erp_accession), or None under dry-run, where validation assigns none."""
+        erp_accession), or None under dry-run, where validation assigns none.
+
+        Takes the row only inside the deposit `mapping` builds from a cleared study,
+        so the deposit preconditions (`mapping.clear_study_for_ena_deposit`) hold
+        for every row submitted here."""
+        _require_deposit(deposit, EnaProjectDeposit)
+        row = deposit.row
         con = self._require_connection()
         values = _bind_values(_PROJECT_SPEC, row)
         assigned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
@@ -380,14 +395,18 @@ class EnaSubmissionCatalog:
             raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
         return assigned
 
-    def submit_samples(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
-        """Register every `ena.samples` row as one submission and return each
-        row's (ers_accession, samea_accession) in input order, or None per row
+    def submit_samples(self, deposits: list[EnaSampleDeposit]) -> list[tuple[str, str] | None]:
+        """Register every deposit's `ena.samples` row as one submission and return
+        each row's (ers_accession, samea_accession) in input order, or None per row
         under dry-run.
 
-        Every alias must be distinct. `_insert_returning_rows` carries the
-        envelope's all-or-nothing contract.
+        Takes rows only inside deposits, as `submit_project` does. Every alias must
+        be distinct. `_insert_returning_rows` carries the envelope's all-or-nothing
+        contract.
         """
+        for deposit in deposits:
+            _require_deposit(deposit, EnaSampleDeposit)
+        rows = [deposit.row for deposit in deposits]
         con = self._require_connection()
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.

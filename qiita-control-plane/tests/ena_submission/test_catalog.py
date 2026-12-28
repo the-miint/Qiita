@@ -32,7 +32,9 @@ from .conftest import (
     _OPEN_SESSION,
     _WEBIN_USER,
     _already_exists_error,
+    _project_deposit,
     _project_row,
+    _sample_deposits,
     _sample_row,
     _valid_kwargs,
 )
@@ -353,7 +355,7 @@ def test_submit_project(monkeypatch, password_file: Path):
     order, and ENA's assigned accessions come back as the spec's tuple."""
     conn = _RecordingConn([("PRJEB77", "ERP77")])
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        assigned = catalog.submit_project(_project_row())
+        assigned = catalog.submit_project(_project_deposit())
         # Read before the block exits, whose teardown statement would be last.
         assert conn.statements[-1] == _PROJECT_INSERT_SQL
         assert conn.parameters[-1] == ["QS7", "A study", None, "other"]
@@ -365,7 +367,7 @@ def test_submit_project_dry_run_returns_none(monkeypatch, password_file: Path):
     submit reports no accession rather than failing on an empty result."""
     conn = _RecordingConn([])
     with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
-        assigned = catalog.submit_project(_project_row())
+        assigned = catalog.submit_project(_project_deposit())
     assert assigned is None
 
 
@@ -375,7 +377,7 @@ def test_submit_project_no_result_raises(monkeypatch, password_file: Path):
     conn = _RecordingConn([])
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="QS7"):
-            catalog.submit_project(_project_row())
+            catalog.submit_project(_project_deposit())
 
 
 def test_submit_samples(monkeypatch, password_file: Path):
@@ -385,7 +387,7 @@ def test_submit_samples(monkeypatch, password_file: Path):
     conn = _RecordingConn([("QB11", "ERS11", "SAMEA11"), ("QB12", "ERS12", "SAMEA12")])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        catalog.submit_samples(rows)
+        catalog.submit_samples(_sample_deposits(*rows))
         # Read before the block exits, whose teardown statement would be last.
         assert conn.statements[-1] == _TWO_SAMPLE_INSERT_SQL
         assert conn.parameters[-1] == [
@@ -408,7 +410,7 @@ def test_submit_samples_maps_results_by_alias(monkeypatch, password_file: Path):
     conn = _RecordingConn([("QB12", "ERS12", "SAMEA12"), ("QB11", "ERS11", "SAMEA11")])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
-        assigned = catalog.submit_samples(rows)
+        assigned = catalog.submit_samples(_sample_deposits(*rows))
     assert assigned == [("ERS11", "SAMEA11"), ("ERS12", "SAMEA12")]
 
 
@@ -420,7 +422,7 @@ def test_submit_samples_missing_alias_raises(monkeypatch, password_file: Path):
     rows = [_sample_row("QB11"), _sample_row("QB13")]
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="QB13"):
-            catalog.submit_samples(rows)
+            catalog.submit_samples(_sample_deposits(*rows))
 
 
 def test_submit_samples_dry_run_returns_none_per_row(monkeypatch, password_file: Path):
@@ -429,7 +431,7 @@ def test_submit_samples_dry_run_returns_none_per_row(monkeypatch, password_file:
     conn = _RecordingConn([])
     rows = [_sample_row("QB11"), _sample_row("QB12")]
     with _catalog_over(monkeypatch, password_file, conn, dry_run=True) as catalog:
-        assigned = catalog.submit_samples(rows)
+        assigned = catalog.submit_samples(_sample_deposits(*rows))
     assert assigned == [None, None]
 
 
@@ -450,7 +452,7 @@ def test_submit_project_outside_the_block_raises(monkeypatch, password_file: Pat
     conn = _RecordingConn([])
     catalog = _catalog_over(monkeypatch, password_file, conn)
     with pytest.raises(EnaSubmissionError, match="not open"):
-        catalog.submit_project(_project_row())
+        catalog.submit_project(_project_deposit())
 
 
 def test__insert_returning_rows_already_submitted(monkeypatch, password_file: Path):
@@ -460,7 +462,7 @@ def test__insert_returning_rows_already_submitted(monkeypatch, password_file: Pa
     conn = _RecordingConn(failures={_INSERT: _RECEIPT_ALREADY_SUBMITTED})
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAlreadySubmittedError) as raised:
-            catalog.submit_project(_project_row())
+            catalog.submit_project(_project_deposit())
     assert (raised.value.object_kind, raised.value.existing) == (
         EnaObjectKind.PROJECT,
         (EnaExistingAccession("QS7", "PRJEB77"),),
@@ -474,7 +476,7 @@ def test__insert_returning_rows_alias_check_blocked(monkeypatch, password_file: 
     conn = _RecordingConn(failures={_INSERT: _MIINT_ALIAS_CHECK_BLOCKED})
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAliasCheckBlockedError) as raised:
-            catalog.submit_samples([_sample_row("QB11"), _sample_row("QB12")])
+            catalog.submit_samples(_sample_deposits(_sample_row("QB11"), _sample_row("QB12")))
     assert (raised.value.object_kind, raised.value.aliases) == (
         EnaObjectKind.SAMPLE,
         ("QB11", "QB12"),
@@ -489,7 +491,7 @@ def test__insert_returning_rows_checklist_validation(monkeypatch, password_file:
     conn = _RecordingConn(failures={_INSERT: _MIINT_CHECKLIST_VALIDATION})
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaChecklistValidationError) as raised:
-            catalog.submit_samples([_sample_row("QB11")])
+            catalog.submit_samples(_sample_deposits(_sample_row("QB11")))
     assert (raised.value.object_kind, raised.value.detail) == (
         EnaObjectKind.SAMPLE,
         _CHECKLIST_VALIDATION_DETAIL,
@@ -504,7 +506,7 @@ def test__insert_returning_rows_unclassified_failure(monkeypatch, password_file:
     conn = _RecordingConn(failures={_INSERT: suspended})
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaSubmissionError, match="Webin account is suspended") as raised:
-            catalog.submit_samples([_sample_row("QB11")])
+            catalog.submit_samples(_sample_deposits(_sample_row("QB11")))
     assert type(raised.value) is EnaSubmissionError
 
 
@@ -523,7 +525,7 @@ def test__insert_returning_rows_already_submitted_names_every_collision(
     conn = _RecordingConn(failures={_INSERT: receipt})
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         with pytest.raises(EnaAlreadySubmittedError) as raised:
-            catalog.submit_samples([_sample_row("QB11"), _sample_row("QB12")])
+            catalog.submit_samples(_sample_deposits(_sample_row("QB11"), _sample_row("QB12")))
     assert raised.value.existing == (
         EnaExistingAccession("QB11", "ERS11"),
         EnaExistingAccession("QB12", "ERS12"),
@@ -582,7 +584,30 @@ def test_submit_samples_duplicate_alias_raises(monkeypatch, password_file: Path)
     with _catalog_over(monkeypatch, password_file, conn) as catalog:
         before = list(conn.statements)
         with pytest.raises(EnaSubmissionError, match="distinct alias"):
-            catalog.submit_samples([_sample_row("QB11"), _sample_row("QB11")])
+            catalog.submit_samples(_sample_deposits(_sample_row("QB11"), _sample_row("QB11")))
+        assert conn.statements == before
+
+
+def test_submit_project_refuses_a_bare_row(monkeypatch, password_file: Path):
+    """A row built by hand, outside a deposit, is refused before any statement is
+    sent: only a deposit carries a row of a study that met the deposit
+    preconditions."""
+    conn = _RecordingConn([("PRJEB77", "ERP77")])
+    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        before = list(conn.statements)
+        with pytest.raises(TypeError, match="EnaProjectDeposit"):
+            catalog.submit_project(_project_row())
+        assert conn.statements == before
+
+
+def test_submit_samples_refuses_a_bare_row(monkeypatch, password_file: Path):
+    """As for the project: a bare sample row among deposits fails the whole call
+    before any statement is sent."""
+    conn = _RecordingConn([])
+    with _catalog_over(monkeypatch, password_file, conn) as catalog:
+        before = list(conn.statements)
+        with pytest.raises(TypeError, match="EnaSampleDeposit"):
+            catalog.submit_samples([*_sample_deposits(_sample_row("QB11")), _sample_row("QB12")])
         assert conn.statements == before
 
 

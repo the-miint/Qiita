@@ -1,6 +1,6 @@
 """Tests for the study and biosample mapping into ENA row bodies."""
 
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -9,13 +9,11 @@ from qiita_common.models import (
     FieldDataType,
     MetadataChecklistRef,
     MissingReasonRef,
-    StudyResponse,
     TerminologyTermRef,
-    Tier,
-    TraditionalKnowledgeAnswer,
 )
 
 from qiita_control_plane.ena_submission.mapping import (
+    EnaDepositClearance,
     EnaMappingError,
     EnaProjectRow,
     EnaSampleRow,
@@ -27,11 +25,17 @@ from qiita_control_plane.repositories._sample_helpers import (
     GlobalMetadataRow,
 )
 
+from .conftest import _STUDY_EXPORT_ENTITY_ID, _STUDY_TITLE, _clear, _study
+
+
+@pytest.fixture
+async def clearance() -> EnaDepositClearance:
+    """A cleared study, for the tests whose subject is the mapping itself."""
+    return await _clear(_study(description=None))
+
+
 _HUMAN_GUT = MetadataChecklistRef(idx=4, name="ERC000015")
 _ENA_DEFAULT = MetadataChecklistRef(idx=1, name="ERC000011")
-_STUDY_TITLE = "Gut microbiome of resident penguins"
-# Unrelated to any idx, so an alias composed from an idx cannot match by accident.
-_STUDY_EXPORT_ENTITY_ID = "QS903"
 _BIOSAMPLE_EXPORT_ENTITY_ID = "QB812"
 _TAXON_ID = 408170
 
@@ -95,48 +99,13 @@ def _expected_sample(
     )
 
 
-def _study(
-    *,
-    description: str | None,
-    traditional_knowledge: TraditionalKnowledgeAnswer = TraditionalKnowledgeAnswer.NOT_USED,
-) -> StudyResponse:
-    """A study carrying the fields the project mapping reads; the rest are the
-    model's required columns, filled flatly."""
-    stamp = datetime(2026, 3, 11, tzinfo=UTC)
-    answered = traditional_knowledge != TraditionalKnowledgeAnswer.UNANSWERED
-    return StudyResponse(
-        study_idx=25001,
-        export_entity_id=_STUDY_EXPORT_ENTITY_ID,
-        owner_idx=1,
-        principal_investigator_idx=None,
-        title=_STUDY_TITLE,
-        alias=None,
-        description=description,
-        abstract=None,
-        funding=None,
-        ena_study_accession=None,
-        bioproject_accession=None,
-        notes=None,
-        last_submission_at=None,
-        submission_error=None,
-        extra_metadata=None,
-        default_tier=Tier.MEMBER,
-        traditional_knowledge=traditional_knowledge,
-        traditional_knowledge_answered_by_idx=1 if answered else None,
-        traditional_knowledge_answered_at=stamp if answered else None,
-        created_by_idx=1,
-        created_at=stamp,
-        updated_at=stamp,
-    )
-
-
-def test_map_study_to_ena_project_row():
+async def test_map_study_to_ena_project_row():
     """Tests the case where a study is mapped with no project type supplied:
     the alias is the study's export_entity_id and project_type stays unset
     rather than being given a placeholder."""
     study = _study(description="Resident colony, sampled monthly")
 
-    result = map_study_to_ena_project_row(study)
+    result = map_study_to_ena_project_row(await _clear(study))
 
     expected = EnaProjectRow(
         alias=_STUDY_EXPORT_ENTITY_ID,
@@ -144,37 +113,10 @@ def test_map_study_to_ena_project_row():
         description="Resident colony, sampled monthly",
         project_type=None,
     )
-    assert result == expected
+    assert result.row == expected
 
 
-@pytest.mark.parametrize(
-    "answer", [TraditionalKnowledgeAnswer.USED, TraditionalKnowledgeAnswer.NOT_USED]
-)
-def test_map_study_to_ena_project_row_maps_an_answered_study(answer):
-    study = _study(description=None, traditional_knowledge=answer)
-
-    assert map_study_to_ena_project_row(study).alias == _STUDY_EXPORT_ENTITY_ID
-
-
-def test_map_study_to_ena_project_row_refuses_an_unanswered_study():
-    """Section 15(b) of the terms of use: no ENA deposit before the owner answers
-    the traditional-knowledge question. The refusal names the study by its
-    export_entity_id and the command that answers."""
-    study = _study(description=None, traditional_knowledge=TraditionalKnowledgeAnswer.UNANSWERED)
-
-    with pytest.raises(EnaMappingError) as excinfo:
-        map_study_to_ena_project_row(study)
-
-    message = str(excinfo.value)
-    assert _STUDY_EXPORT_ENTITY_ID in message
-    assert str(study.study_idx) not in message
-    assert (
-        f"qiita study traditional-knowledge set --study-export-id {_STUDY_EXPORT_ENTITY_ID}"
-        in message
-    )
-
-
-def test_map_biosample_to_ena_sample_row():
+def test_map_biosample_to_ena_sample_row(clearance):
     """Tests the case where every required field is present and one carries a
     unit: the attributes are keyed by the checklist's own field names, only the
     unit-bearing field appears in attribute_units, and project name is drawn
@@ -191,11 +133,11 @@ def test_map_biosample_to_ena_sample_row():
     }
 
     result = map_biosample_to_ena_sample_row(
+        clearance,
         export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
         checklist=_HUMAN_GUT,
         requirements=requirements,
         metadata=metadata,
-        study_title=_STUDY_TITLE,
     )
 
     expected = _expected_sample(
@@ -207,10 +149,10 @@ def test_map_biosample_to_ena_sample_row():
         },
         attribute_units={"geographic location (latitude)": "DD"},
     )
-    assert result == expected
+    assert result.row == expected
 
 
-def test_map_biosample_to_ena_sample_row_root_checklist():
+def test_map_biosample_to_ena_sample_row_root_checklist(clearance):
     """Tests the case where the checklist is the one with no project name
     field: the attribute is withheld rather than sent and rejected."""
     requirements = [_COLLECTION_DATE]
@@ -219,21 +161,21 @@ def test_map_biosample_to_ena_sample_row_root_checklist():
     }
 
     result = map_biosample_to_ena_sample_row(
+        clearance,
         export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
         checklist=_ENA_DEFAULT,
         requirements=requirements,
         metadata=metadata,
-        study_title=_STUDY_TITLE,
     )
 
     expected = _expected_sample(
         checklist=_ENA_DEFAULT,
         attributes={"collection date": "2026-03-11"},
     )
-    assert result == expected
+    assert result.row == expected
 
 
-def test_map_biosample_to_ena_sample_row_missing_value():
+def test_map_biosample_to_ena_sample_row_missing_value(clearance):
     """Tests the case where a required field holds an intentionally-missing
     marker: it is submitted as the reason name, which is already the vocabulary
     ENA expects, rather than being dropped or rendered as a Python repr."""
@@ -247,21 +189,21 @@ def test_map_biosample_to_ena_sample_row_missing_value():
     }
 
     result = map_biosample_to_ena_sample_row(
+        clearance,
         export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
         checklist=_ENA_DEFAULT,
         requirements=requirements,
         metadata=metadata,
-        study_title=_STUDY_TITLE,
     )
 
     expected = _expected_sample(
         checklist=_ENA_DEFAULT,
         attributes={"collection date": "not collected"},
     )
-    assert result == expected
+    assert result.row == expected
 
 
-def test_map_biosample_to_ena_sample_row_small_numeric():
+def test_map_biosample_to_ena_sample_row_small_numeric(clearance):
     """Tests the case where a numeric value is small enough that Decimal itself
     renders it in exponent notation: it is submitted in plain decimal. The
     value is below the magnitude where that switchover happens, so a rendering
@@ -272,11 +214,11 @@ def test_map_biosample_to_ena_sample_row_small_numeric():
     }
 
     result = map_biosample_to_ena_sample_row(
+        clearance,
         export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
         checklist=_ENA_DEFAULT,
         requirements=requirements,
         metadata=metadata,
-        study_title=_STUDY_TITLE,
     )
 
     expected = _expected_sample(
@@ -284,10 +226,10 @@ def test_map_biosample_to_ena_sample_row_small_numeric():
         attributes={"depth": "0.0000001"},
         attribute_units={"depth": "m"},
     )
-    assert result == expected
+    assert result.row == expected
 
 
-def test_map_biosample_to_ena_sample_row_date_value():
+def test_map_biosample_to_ena_sample_row_date_value(clearance):
     """Tests the case where a required field holds a typed date: it is
     submitted in ISO 8601 rather than a locale-dependent rendering."""
     requirements = [_COLLECTION_DATE]
@@ -296,48 +238,48 @@ def test_map_biosample_to_ena_sample_row_date_value():
     }
 
     result = map_biosample_to_ena_sample_row(
+        clearance,
         export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
         checklist=_ENA_DEFAULT,
         requirements=requirements,
         metadata=metadata,
-        study_title=_STUDY_TITLE,
     )
 
     expected = _expected_sample(
         checklist=_ENA_DEFAULT,
         attributes={"collection date": "2026-03-11"},
     )
-    assert result == expected
+    assert result.row == expected
 
 
-def test_map_biosample_to_ena_sample_row_no_checklist():
+def test_map_biosample_to_ena_sample_row_no_checklist(clearance):
     """Tests the case where the biosample claims no checklist: mapping raises
     rather than passing an empty checklist."""
     with pytest.raises(EnaMappingError, match="claims no metadata checklist"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=None,
             requirements=[],
             metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
         )
 
 
-def test_map_biosample_to_ena_sample_row_no_requirements():
+def test_map_biosample_to_ena_sample_row_no_requirements(clearance):
     """Tests the case where the checklist exists but nothing is seeded for it:
     mapping raises, since a biosample submitted under a real checklist carrying no
     attributes is a gap in the seed rather than a biosample with nothing to say."""
     with pytest.raises(EnaMappingError, match="no seeded requirements"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=_HUMAN_GUT,
             requirements=[],
             metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
         )
 
 
-def test_map_biosample_to_ena_sample_row_missing_required_field():
+def test_map_biosample_to_ena_sample_row_missing_required_field(clearance):
     """Tests the case where the biosample lacks a field its checklist requires:
     mapping raises naming the field, rather than submitting an envelope that
     fails validation for every biosample in it."""
@@ -345,19 +287,20 @@ def test_map_biosample_to_ena_sample_row_missing_required_field():
 
     with pytest.raises(EnaMappingError, match="collection_date"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=_ENA_DEFAULT,
             requirements=requirements,
             metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
         )
 
 
-def test_map_biosample_to_ena_sample_row_no_taxon():
+def test_map_biosample_to_ena_sample_row_no_taxon(clearance):
     """Tests the case where the biosample has no taxon id: mapping raises,
     because ena.samples requires one of every sample whatever its checklist."""
     with pytest.raises(EnaMappingError, match="no taxon id"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=_ENA_DEFAULT,
             requirements=[_COLLECTION_DATE],
@@ -366,11 +309,10 @@ def test_map_biosample_to_ena_sample_row_no_taxon():
                     "collection_date", "2026-03-11", FieldDataType.TEXT
                 )
             },
-            study_title=_STUDY_TITLE,
         )
 
 
-def test_map_biosample_to_ena_sample_row_taxon_not_resolved():
+def test_map_biosample_to_ena_sample_row_taxon_not_resolved(clearance):
     """Tests the case where the taxon id carries a missing-reason marker rather
     than a resolved term: mapping raises, because a marker names no taxon and
     ena.samples needs the id itself. A populated missing reason supersedes the
@@ -386,15 +328,15 @@ def test_map_biosample_to_ena_sample_row_taxon_not_resolved():
 
     with pytest.raises(EnaMappingError, match="not a resolved terminology term"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=_ENA_DEFAULT,
             requirements=[_COLLECTION_DATE],
             metadata=metadata,
-            study_title=_STUDY_TITLE,
         )
 
 
-def test_map_biosample_to_ena_sample_row_unrenderable_value():
+def test_map_biosample_to_ena_sample_row_unrenderable_value(clearance):
     """Tests the case where a required field holds a kind with no ENA
     rendering: mapping raises rather than guessing."""
     requirements = [_COLLECTION_DATE]
@@ -404,9 +346,9 @@ def test_map_biosample_to_ena_sample_row_unrenderable_value():
 
     with pytest.raises(EnaMappingError, match="no ENA rendering"):
         map_biosample_to_ena_sample_row(
+            clearance,
             export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
             checklist=_ENA_DEFAULT,
             requirements=requirements,
             metadata=metadata,
-            study_title=_STUDY_TITLE,
         )

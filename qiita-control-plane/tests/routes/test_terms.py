@@ -1,6 +1,6 @@
 """The terms routes, and the terms gate's answer to a human who has not accepted.
 
-`GET /terms` answers anyone; `POST /terms/acceptance` records the caller's
+`GET /api/v1/terms` answers anyone; `POST /terms/acceptance` records the caller's
 acceptance of the current version with its `terms_accept` audit event. Until a human
 has accepted, every route refuses them except the ones `auth.terms_gate` lists,
 which answer as the caller (whoami, acceptance, the token list and revocation) or as
@@ -128,7 +128,7 @@ async def anonymous_client(postgres_pool, terms_settings):
 
 
 # ---------------------------------------------------------------------------
-# GET /terms
+# GET /api/v1/terms
 # ---------------------------------------------------------------------------
 
 

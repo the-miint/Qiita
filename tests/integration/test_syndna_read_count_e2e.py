@@ -195,7 +195,7 @@ async def test_a_viewer_exports_the_table_in_both_formats_and_namings(
     ]
 
     # Each table has a sidecar citing the mask by its public handle, and the notice
-    # for data users from the control plane's terms file, through GET /terms.
+    # for data users from the control plane's terms file, through GET /api/v1/terms.
     from qiita_control_plane.cli.user.mask import syndna_notice_path, syndna_sidecar_path
 
     handle = await postgres_pool.fetchval(

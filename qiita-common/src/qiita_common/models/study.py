@@ -142,6 +142,12 @@ class TraditionalKnowledgeAnswer(StrEnum):
     NOT_USED = "not_used"
 
 
+# The answers an owner can give; `unanswered` is only the state before they do.
+ANSWERED_TRADITIONAL_KNOWLEDGE: tuple[TraditionalKnowledgeAnswer, ...] = tuple(
+    a for a in TraditionalKnowledgeAnswer if a is not TraditionalKnowledgeAnswer.UNANSWERED
+)
+
+
 class TraditionalKnowledgeUpdate(BaseModel):
     """Body for PUT /api/v1/study/{study_idx}/traditional-knowledge. It never
     accepts `unanswered` (422, on any study, answered or not). A separate rule,

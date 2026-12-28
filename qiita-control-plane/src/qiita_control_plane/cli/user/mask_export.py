@@ -490,7 +490,7 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
     it records them in the output directory's manifest (`MANIFEST_NAME`): file name →
     the prep_sample's `QM` and `QL`, biosample accession, mask handle.
 
-    The notice for data users from `GET /terms`, read before the roster (a failed read
+    The notice for data users from `GET /api/v1/terms`, read before the roster (a failed read
     exits 1, exporting nothing), is written to `_terms.NOTICE_FILENAME` in the output
     directory once the first prep_sample's ticket is granted, before any of its files
     is written or found up to date, replacing an earlier export's

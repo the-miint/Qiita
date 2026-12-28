@@ -1,23 +1,33 @@
 """`routes.work_ticket` refuses to import while `_STUDY_ARM_BY_TARGET_KIND` lacks a
 `ScopeTargetKind`.
 
-Each test executes the module's source as a fresh module object, which is not put in
-`sys.modules`, so the imported module the app uses is left as it was.
+The module and everything it imports are imported once at the top of this file, so
+each test's execution of the module's source finds its dependencies already loaded
+and imports nothing new. That execution makes a fresh module object, which is not put
+in `sys.modules`, so the imported module the app uses is left as it was;
+`_execute_fresh` checks that `sys.modules` is unchanged.
 """
 
 import importlib.util
+import sys
 from enum import StrEnum
 
 import pytest
 import qiita_common.models as models
 
+import qiita_control_plane.routes.work_ticket  # noqa: F401
+
 _MODULE = "qiita_control_plane.routes.work_ticket"
 
 
 def _execute_fresh() -> None:
-    spec = importlib.util.find_spec(_MODULE)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    before = set(sys.modules)
+    try:
+        spec = importlib.util.find_spec(_MODULE)
+        assert spec is not None and spec.loader is not None
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    finally:
+        assert set(sys.modules) == before
 
 
 def test_the_module_imports_with_every_kind_mapped():

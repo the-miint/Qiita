@@ -60,6 +60,8 @@ async def test_the_page_shows_the_version_and_each_section(app):
 
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"].startswith("text/html")
+    assert "<title>Qiita terms of use</title>" in resp.text
+    assert "<h1>Qiita terms of use</h1>" in resp.text
     assert f"Version: {terms.version}" in resp.text
     for section in (terms.body, terms.abs_statement, terms.data_user_notice):
         assert str(escape(section)) in resp.text

@@ -14,12 +14,13 @@
   the token the command itself sends, so run `qiita login` afterwards.
 - **Terms of use and ENA's access-and-benefit-sharing (ABS) statement, which every
   human accepts before using the API (#1125).** The terms (version `2027-01-01`)
-  ship with the control plane. `GET /terms` serves them without a token:
+  ship with the control plane. `GET /api/v1/terms` serves them without a token:
   `{version, terms_url, terms, abs_statement, data_user_notice}`, where `terms`
   is the full text of the terms and `terms_url` is `QIITA_ENDPOINT_URL` +
   `/terms`. The control plane serves that page, outside `/api/v1` and without a
   token: the version line, the terms, the ABS statement and the notice for data
-  users as plain text, or 503 while the terms file is unavailable.
+  users as preformatted text in an HTML page, or 503 while the terms file is
+  unavailable.
   `POST /terms/acceptance` with `{version}` records the acceptance, which also
   confirms the ABS statement; it answers 409, naming the current version, for any
   other version. Until a human accepts the current version, every route that
@@ -46,12 +47,12 @@
   `qiita feature-table select` write `<stem>.notice.txt` beside the table, `qiita
   mask syndna-read-count` writes `<output>.notice.txt` beside its table and
   sidecar, and `qiita assembly export` and `qiita mask export` write `notice.txt`
-  in the output directory, with the notice from `GET /terms`, the terms' link and
+  in the output directory, with the notice from `GET /api/v1/terms`, the terms' link and
   version, and `qiita terms show`, which prints their full text. `qiita mask
   export` writes the notice before the first prep_sample whose ticket is granted,
   replacing the notice an earlier export into the same directory wrote, so an
   export whose every ticket is refused writes none, and one that fails after that
-  keeps it. These commands read `GET /terms` before they start,
+  keeps it. These commands read `GET /api/v1/terms` before they start,
   and stop when it fails.
 - **Each study records its owner's traditional-knowledge answer (#1125).** `PUT
   /study/{study_idx}/traditional-knowledge` with `{answer: used|not_used}`
@@ -59,8 +60,9 @@
   under `study:write`. The full study record carries `traditional_knowledge`
   (`unanswered` until the owner answers), `traditional_knowledge_answered_by_idx`
   and `traditional_knowledge_answered_at`. An answered study cannot be set back to
-  `unanswered`. The mapping of a study into an ENA project row refuses a study
-  that is still `unanswered`, as section 15(b) of the terms of use requires; no
+  `unanswered`. As section 15(b) of the terms of use requires, an ENA deposit of
+  the study (its project and its biosamples) requires an answer and the owner's
+  acceptance of the current terms. Nothing in Qiita deposits to ENA yet, and no
   route refuses anything by the answer.
 - **A ticket's step attempts: `GET /work-ticket/{idx}/step` and `qiita ticket steps`
   (#1125).** Every recorded attempt of every step, with its state, and on a failed
@@ -131,7 +133,7 @@
   `qiita-admin ticket cancel` (`canceled 1/2 ticket(s).`), the summary line of
   `qiita-admin alignment abandon-plan` (`held ticket(s) canceled`), the verdict
   line of `qiita pool-completion` (`2 canceled,`), and the help of `qiita-admin
-  ticket cancel`, `qiita pool-completion` and `qiita ticket dismiss`. The
+  ticket cancel` and `qiita pool-completion`. The
   per-ticket lines of `qiita-admin ticket cancel` still print the state as the
   wire value (`processing -> cancelled`), and the wire value `cancelled`, the JSON
   keys that carry it (`cancelled_work_ticket_idx`, `ingest_cancelled`, …) and
@@ -149,7 +151,7 @@
   the principal; it drops `PATCH /user/me` fields it does not know, so `qiita
   profile set --language` and the other Settings flags change nothing, without an
   error; and the commands that write the data-user notice stop, because the server
-  has no `GET /terms`. An older CLI against this server: its user is refused with
+  has no `GET /api/v1/terms`. An older CLI against this server: its user is refused with
   403 naming `qiita terms accept`, a command it does not have.
 
 ### Fixed

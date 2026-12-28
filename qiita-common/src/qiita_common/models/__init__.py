@@ -486,6 +486,7 @@ from qiita_common.models.step import (
     StepSubmitRequest,
 )
 from qiita_common.models.study import (
+    ANSWERED_TRADITIONAL_KNOWLEDGE,
     LEGACY_IDX_RESERVED_CEILING,
     StudyAccessGrant,
     StudyAccessionField,
@@ -981,6 +982,7 @@ __all__ = [
     "TermsAcceptanceResponse",
     "TermsAcceptanceState",
     "TermsResponse",
+    "ANSWERED_TRADITIONAL_KNOWLEDGE",
     "TraditionalKnowledgeAnswer",
     "TraditionalKnowledgeUpdate",
     "StudyAccessGrant",

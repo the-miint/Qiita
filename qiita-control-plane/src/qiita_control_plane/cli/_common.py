@@ -57,6 +57,7 @@ from qiita_common.auth_constants import (
     API_PREFIX,
     BEARER_PREFIX,
     STALE_TOKEN_SCOPE_HEADER,
+    STUDY_EXPORT_ID_FLAG,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.loopback_http import LoopbackHTTPServer
@@ -127,8 +128,6 @@ BULK_READ_FLOOR_BYTES_PER_SECOND = 100_000
 # Grace period before the rate floor above is applied at all. A small body can
 # arrive entirely within one slow round trip, whose average rate says nothing.
 BULK_READ_TRANSFER_SLACK_SECONDS = 10
-
-STUDY_EXPORT_ID_FLAG = "--study-export-id"
 
 # HTML rendered to the browser at the loopback after the handoff redirect
 # delivers the ot_code. Friendly "you can close this tab now" message. The

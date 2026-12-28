@@ -1469,7 +1469,7 @@ def test_mask_export_an_empty_or_new_directory_needs_no_flag(monkeypatch, tmp_pa
 
 
 def test_mask_export_writes_the_notice_and_replaces_an_earlier_one(monkeypatch, tmp_path, capsys):
-    """The notice for data users from `GET /terms` lands beside the files, and an
+    """The notice for data users from `GET /api/v1/terms` lands beside the files, and an
     export into a directory an earlier export wrote replaces its notice, also when the
     prep_sample's parquet is found up to date."""
     from qiita_control_plane.cli import user as cli

@@ -106,6 +106,17 @@ async def test_the_originator_dismisses_a_failed_retriable_ticket(ticket_env):
     assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
 
 
+async def test_the_originator_dismisses_with_a_token_carrying_no_scope(ticket_env):
+    """No scope is required, as for `/run`: being the originator is the check."""
+    user = await ticket_env.caller(scopes=[])
+    idx = await ticket_env.ticket(user.principal_idx, state=_FAILED, failure_type=_RETRIABLE)
+
+    resp = await _dismiss(user.client, idx)
+
+    assert resp.status_code == 200, resp.text
+    assert await _dismissals(ticket_env.pool, idx) == {_FAILED: user.principal_idx}
+
+
 async def test_the_originator_dismisses_a_completed_ticket_with_a_follow_on_error(ticket_env):
     user = await ticket_env.caller()
     idx = await ticket_env.ticket(user.principal_idx, follow_on_error="refused: no access")

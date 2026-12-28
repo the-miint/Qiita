@@ -498,7 +498,7 @@ def cp_server(tmp_path, signing_key):
         "PATH_SCRATCH": str(tmp_path / "scratch"),
         "PATH_INGEST_ROOTS": str(tmp_path),
         "CONTACT_EMAIL": "qiita-test@example.org",
-        # GET /terms builds its link from it, and the exports that write the
+        # GET /api/v1/terms builds its link from it, and the exports that write the
         # data-user notice read that route.
         "QIITA_ENDPOINT_URL": f"http://127.0.0.1:{port}",
     }

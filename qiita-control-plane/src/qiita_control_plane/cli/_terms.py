@@ -1,4 +1,4 @@
-"""How the CLIs show and accept Qiita's terms of use: `GET /terms` (no token), the
+"""How the CLIs show and accept Qiita's terms of use: `GET /api/v1/terms` (no token), the
 acceptance (`POST /terms/acceptance`), the offer after a login, and the notice file
 an export writes beside its output.
 
@@ -28,7 +28,7 @@ NOTICE_SUFFIX = "." + NOTICE_FILENAME
 
 
 def fetch_terms(base_url: str) -> TermsResponse:
-    """GET /terms: the terms' link, version, body, ABS statement and data-user notice.
+    """GET /api/v1/terms: the terms' link, version, body, ABS statement and data-user notice.
     Anonymous, so no token is sent. Raises httpx.HTTPStatusError on a non-2xx, and
     ValidationError on a body that is not JSON or not a `TermsResponse`."""
     resp = httpx.get(
@@ -128,7 +128,7 @@ def data_user_notice_text(terms: TermsResponse) -> str:
 
 
 def fetch_data_user_notice(base_url: str) -> str:
-    """`GET /terms`, answered as the notice file's text (`data_user_notice_text`).
+    """`GET /api/v1/terms`, answered as the notice file's text (`data_user_notice_text`).
     Raises as `fetch_terms` does."""
     return data_user_notice_text(fetch_terms(base_url))
 

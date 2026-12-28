@@ -232,7 +232,7 @@ async def test_a_viewer_exports_each_runs_genomes_once(
         "genomes.tsv",
         "notice.txt",
     ]
-    # The notice comes from the control plane's terms file, through GET /terms.
+    # The notice comes from the control plane's terms file, through GET /api/v1/terms.
     packaged = load_terms(packaged_terms_file())
     assert (p_out / "notice.txt").read_text().startswith(packaged.data_user_notice)
     # Longest first: the MAG member (5,000 bp), then the shared contig (4,500 bp).

@@ -45,9 +45,10 @@ from qiita_common.api_paths import (
     PATH_STUDY_PREFIX,
     PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
-from qiita_common.auth_constants import TokenOrigin
+from qiita_common.auth_constants import TRADITIONAL_KNOWLEDGE_ANSWER_FLAG, TokenOrigin
 from qiita_common.insdc_accession import RUN_ACCESSION_FORM
 from qiita_common.models import (
+    ANSWERED_TRADITIONAL_KNOWLEDGE,
     BIOSAMPLE_ATTRIBUTE_FIELDS,
     BIOSAMPLE_EXPORT_PREFIX,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
@@ -77,7 +78,6 @@ from qiita_common.models import (
     StudyAccessTierUpdate,
     StudyPatchRequest,
     Tier,
-    TraditionalKnowledgeAnswer,
     TraditionalKnowledgeUpdate,
     UiColorScheme,
     UiDensity,
@@ -629,7 +629,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "show",
         help="Print the terms' link and version, their full text, the"
         " access-and-benefit-sharing statement that accepting them confirms, and the"
-        " notice for data users (GET /terms; no token)",
+        " notice for data users (GET /api/v1/terms; no token)",
     )
     p_terms_show.set_defaults(handler=_handle_terms_show)
     p_terms_accept = p_terms_sub.add_parser(
@@ -885,19 +885,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "set",
         help="Answer whether traditional knowledge associated with the study's genetic"
         " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
-        " Qiita records the answer and returns it in the study record, and refuses to"
-        " deposit the study to ENA until it is answered"
-        " (PUT /study/{S}/traditional-knowledge)",
+        " Qiita records the answer and returns it in the study record, and an ENA"
+        " deposit of the study requires an answer (and the owner's acceptance of the"
+        " current terms) (PUT /study/{S}/traditional-knowledge)",
     )
     _add_study_arg(p_study_tk_set)
     p_study_tk_set.add_argument(
-        "--answer",
+        TRADITIONAL_KNOWLEDGE_ANSWER_FLAG,
         required=True,
-        choices=[
-            a.value
-            for a in TraditionalKnowledgeAnswer
-            if a is not TraditionalKnowledgeAnswer.UNANSWERED
-        ],
+        choices=[a.value for a in ANSWERED_TRADITIONAL_KNOWLEDGE],
     )
     p_study_tk_set.set_defaults(
         handler=_handle_study_scoped_call,
@@ -1733,7 +1729,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " sample_id's mask handle (QP<n>), the left-out prep_samples by biosample"
             " accession with state and reason, and whether the mask read was deprecated"
             " (BIOM output cannot carry sample metadata), and <output>.notice.txt carries"
-            " the notice for data users from Qiita's terms of use (GET /terms). The"
+            " the notice for data users from Qiita's terms of use (GET /api/v1/terms). The"
             " Parquet table also has a mask_export_processing_id column."
         ),
     )
@@ -1866,7 +1862,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " parents, if missing; files are mode 0600), plus"
             " masked-read-export.manifest.json mapping each file to the prep_sample's"
             " and the mask's public handles, and notice.txt, the notice for data users"
-            " from Qiita's terms of use (GET /terms), written before the first"
+            " from Qiita's terms of use (GET /api/v1/terms), written before the first"
             " prep_sample whose ticket is granted and replacing an earlier export's;"
             " an export whose every ticket is refused writes none."
             " An export that would write a file that"

@@ -16,7 +16,7 @@ Output, under `--output-dir`:
   is in neither sum; `contigs.tsv` shows which), and the CheckM columns;
 * `contigs.tsv` — one row per record: its header, genome, length and the assembler's
   report, including `raw_name`, the assembler's own contig name;
-* `notice.txt` — the notice for data users from Qiita's terms of use (`GET /terms`).
+* `notice.txt` — the notice for data users from Qiita's terms of use (`GET /api/v1/terms`).
 
 No internal identifier is written into any of them. The set is committed
 all-or-nothing, and nothing is overwritten.
