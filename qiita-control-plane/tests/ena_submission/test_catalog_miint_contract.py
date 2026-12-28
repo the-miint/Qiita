@@ -228,6 +228,15 @@ def test__submit_project_row(contract_catalog):
     assert assigned == ("PRJEB1000", "ERP1000")
 
 
+def test__submit_project_row_dry_run(contract_catalog):
+    """Tests the case where one project is submitted under dry-run through real
+    miint: validation assigns no accessions, so it comes back None."""
+    catalog = contract_catalog(dry_run=True)
+    assigned = catalog._submit_project_row(_project_row())
+
+    assert assigned is None
+
+
 def test__submit_sample_rows(contract_catalog):
     """Tests the case where two samples carrying attributes and units are
     submitted through real miint: both maps bind, and each row gets the
