@@ -92,9 +92,9 @@ msgstr[0] ""
 msgstr[1] ""
 
 msgid ""
-"A step ran out of memory or time at the most this workflow allows. Rerunning as is "
-"will repeat this failure. An operator can raise the limit, or the work can be "
-"submitted again with a smaller input."
+"A step ran out of memory or time. Rerunning as is will repeat this failure. An "
+"operator can raise the limit, or the work can be submitted again with a smaller "
+"input."
 msgstr ""
 
 msgid ""
@@ -203,7 +203,7 @@ msgid "An account without an email"
 msgstr ""
 
 msgid ""
-"An operator canceled this ticket. Rerunning it undoes that cancel and starts the "
+"An operator canceled this ticket. Rerunning it undoes that step and starts the "
 "ticket again."
 msgstr ""
 
@@ -323,8 +323,8 @@ msgid "Dismiss"
 msgstr ""
 
 msgid ""
-"Dismissing takes this ticket off \"Needs your attention\" on Home. This page still "
-"shows its error."
+"Dismissing takes this ticket off \"Needs your attention\". This page still shows "
+"its error."
 msgstr ""
 
 msgid "Documentation"

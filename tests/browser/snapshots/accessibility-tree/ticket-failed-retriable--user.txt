@@ -77,7 +77,7 @@
     - paragraph:
       - link "Rerun this ticket…":
         - /url: /ticket/6/rerun
-  - paragraph: Dismissing takes this ticket off "Needs your attention" on Home. This page still shows its error.
+  - paragraph: Dismissing takes this ticket off "Needs your attention". This page still shows its error.
   - button "Dismiss"
   - heading "Steps" [level=2]
   - list:

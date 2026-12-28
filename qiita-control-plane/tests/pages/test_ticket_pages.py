@@ -667,7 +667,7 @@ async def test_a_retriable_failure_is_held_for_a_rerun_without_the_help_address(
             "step OOM-killed at the action memory ceiling (32 GB); memory escalation exhausted,"
             " not retrying. Raise the action memory ceiling or shrink the input. Original: oom",
             "oom_killed",
-            "at the most this workflow allows",
+            "An operator can raise the limit",
             True,
         ),
         ("exit code 2", "exit_nonzero", "Rerunning as is will repeat this failure.", True),
@@ -953,7 +953,7 @@ async def test_an_action_list_body_the_page_cannot_use_leaves_rerun_shown(
     ("state", "phrase"),
     [
         ("failed", "logs of every failed attempt will no longer be shown"),
-        ("cancelled", "undoes that cancel"),
+        ("cancelled", "undoes that step"),
         ("pending", "without waiting for its turn"),
     ],
 )

@@ -71,7 +71,7 @@
 {% if dismiss %}
 <form method="post" action="{{ dismiss_path }}" class="inline-form">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
-  <p class="muted">{{ _('Dismissing takes this ticket off "Needs your attention" on Home. This page still shows its error.') }}</p>
+  <p class="muted">{{ _('Dismissing takes this ticket off "Needs your attention". This page still shows its error.') }}</p>
   <button type="submit" class="btn">{{ _("Dismiss") }}</button>
 </form>
 {% endif %}

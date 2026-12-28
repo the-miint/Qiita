@@ -220,7 +220,7 @@ def test_every_runnable_state_has_confirmation_text(state):
 
 def test_the_cancel_confirmation_says_it_undoes_the_operators_cancel():
     text = _confirmation(state="cancelled")
-    assert "undoes that cancel" in text and "canceled attempt" in text
+    assert "undoes that step" in text and "canceled attempt" in text
 
 
 @pytest.mark.parametrize(

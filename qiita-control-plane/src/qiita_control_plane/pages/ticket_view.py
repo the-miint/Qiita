@@ -199,9 +199,9 @@ def failure_guidance(case: FailureCase, failed_kind: str | None) -> FailureGuida
         case FailureCase.RESOURCE_CEILING_EXHAUSTED:
             return FailureGuidance(
                 page_text(
-                    "A step ran out of memory or time at the most this workflow allows."
-                    " Rerunning as is will repeat this failure. An operator can raise the"
-                    " limit, or the work can be submitted again with a smaller input."
+                    "A step ran out of memory or time. Rerunning as is will repeat this"
+                    " failure. An operator can raise the limit, or the work can be"
+                    " submitted again with a smaller input."
                 ),
                 help_address=True,
             )
@@ -298,7 +298,7 @@ def rerun_confirmation_text(ticket: WorkTicket) -> list[Markup]:
         case WorkTicketState.CANCELLED:
             return [
                 page_text(
-                    "An operator canceled this ticket. Rerunning it undoes that cancel and"
+                    "An operator canceled this ticket. Rerunning it undoes that step and"
                     " starts the ticket again."
                 ),
                 page_text("The logs of the canceled attempt will no longer be shown."),
