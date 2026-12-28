@@ -175,8 +175,8 @@ async def _run_to_completion[T](
     re-raised. The record holds `object_kind`, `aliases`, the exception's type and
     its full text as the exception renders it. That text can span several lines
     and can quote values from the submitted rows; a checklist refusal carries
-    miint's validator text (`EnaChecklistValidationError`). Where the Webin
-    password comes from: `catalog._close_session`.
+    miint's validator text (`EnaChecklistValidationError`). Whether that text can
+    hold the Webin password: see `catalog._close_session`.
 
     Cancelling the caller does not stop the thread: `asyncio.to_thread` hands the
     cancellation back at once, and `fn` runs on to its end, its `finally` blocks
