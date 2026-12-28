@@ -978,13 +978,14 @@ async def test_auth_login_cli_mode_redirects_with_cookie(auth_client):
     assert resp.status_code == 302
 
 
-async def test_handoff_browser_flow_sets_a_session_cookie_and_redirects(
+async def test_handoff_browser_flow_sets_a_session_cookie_on_a_page_that_moves_on(
     auth_client, postgres_pool, jwks_harness
 ):
     """Browser flow: cookie set by /auth/login, JWT delivered by AuthRocket; the
     handoff mints a browser session token, sets it in the session cookie, clears
-    the login cookie and redirects. A first sign-in has not accepted the terms, so
-    the redirect is to the prompt. No token is shown."""
+    the login cookie, and answers a page that moves on to the next page. A first
+    sign-in has not accepted the terms, so the next page is the prompt. No token is
+    shown."""
     from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
     from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
     from qiita_control_plane.main import app

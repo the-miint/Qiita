@@ -145,6 +145,13 @@ async def load_page_viewer(request: Request) -> PageViewer:
     return viewer
 
 
+def set_anonymous_viewer(request: Request) -> None:
+    """Make the request's viewer anonymous without reading its session cookie: the
+    session cookie is not verified (so no use is recorded) and the user's profile
+    is not read."""
+    setattr(request.state, _STATE_VIEWER, ANONYMOUS_VIEWER)
+
+
 def cached_viewer(request: Request) -> PageViewer:
     """The viewer `load_page_viewer` kept on the request; anonymous when it was not
     loaded (a failure before the page route ran)."""

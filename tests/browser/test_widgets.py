@@ -6,13 +6,14 @@ toggle and the idle warning are in `test_ticket_refresh.py` and `test_session.py
 from __future__ import annotations
 
 from checks import run_axe
+from qiita_common.models import WorkTicketState
 from qiita_common.page_paths import PAGE_REFERENCE, PAGE_TICKET
 from qiita_control_plane.testing.sessions import mint_browser_session
 
 
-def test_a_summary_opens_and_closes_with_enter_and_space(stack, new_context, sessions):
-    ticket = stack.new_ticket("completed", action_context='{"reference": "GTDB"}')
-    page = new_context(session=sessions("user")).new_page()
+def test_a_summary_opens_and_closes_with_enter_and_space(stack, new_context):
+    ticket = stack.new_ticket(WorkTicketState.COMPLETED, action_context='{"reference": "GTDB"}')
+    page = new_context(session=stack.ticket_owner).new_page()
     page.goto(stack.url(PAGE_TICKET.format(n=ticket)))
     summary = page.locator("[data-part=context] summary")
     details = page.locator("[data-part=context] details")

@@ -295,11 +295,15 @@ msgstr "Cancelado"
 msgid "Change"
 msgstr "Cambiar"
 
-msgid "Choose whether traditional knowledge was used."
-msgstr "Elige si se usaron conocimientos tradicionales (traditional knowledge)."
+#, python-format
+msgid "Choose whether traditional knowledge%(english_term)s was used."
+msgstr "Elige si se usaron conocimientos tradicionales%(english_term)s."
 
 msgid "Classic"
 msgstr "Clásico"
+
+msgid "Close"
+msgstr "Cerrar"
 
 msgid "Color scheme"
 msgstr "Esquema de colores"
@@ -1215,14 +1219,17 @@ msgstr "Límites de tiempo con la sesión iniciada"
 msgid "Title"
 msgstr "Título"
 
-msgid "Traditional knowledge"
-msgstr "Conocimientos tradicionales (traditional knowledge)"
+#, python-format
+msgid "Traditional knowledge%(english_term)s"
+msgstr "Conocimientos tradicionales%(english_term)s"
 
-msgid "Traditional knowledge was not used"
-msgstr "No se usaron conocimientos tradicionales (traditional knowledge)"
+#, python-format
+msgid "Traditional knowledge was not used%(english_term)s"
+msgstr "No se usaron conocimientos tradicionales%(english_term)s"
 
-msgid "Traditional knowledge was used"
-msgstr "Se usaron conocimientos tradicionales (traditional knowledge)"
+#, python-format
+msgid "Traditional knowledge was used%(english_term)s"
+msgstr "Se usaron conocimientos tradicionales%(english_term)s"
 
 msgid "Version"
 msgstr "Versión"
@@ -1244,9 +1251,12 @@ msgstr "En espera"
 msgid "Waiting since %(since)s. This is not a failure."
 msgstr "En espera desde el %(since)s. No es un fallo."
 
-msgid "Was traditional knowledge associated with this study's genetic resources used?"
+#, python-format
+msgid ""
+"Was traditional knowledge%(english_term)s associated with this study's genetic "
+"resources used?"
 msgstr ""
-"¿Se usaron conocimientos tradicionales (traditional knowledge) asociados a los "
+"¿Se usaron conocimientos tradicionales%(english_term)s asociados a los "
 "recursos genéticos de este estudio?"
 
 msgid "What can I run"

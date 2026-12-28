@@ -23,6 +23,7 @@
   --bad: #951409; --bad-bg: #fbe3e0;
   --none: #474f5a; --none-bg: #eceef1;
   --code-bg: #f0f2f5;
+  --scrim: #000000; --scrim-opacity: .5;
 }
 :root[data-scheme="dark"] {
   --bg: #15181c; --bg-alt: #1d2126; --surface: #1d2126; --border: #3a414b; --control-border: #8a939e;
@@ -35,6 +36,7 @@
   --bad: #ffb4ab; --bad-bg: #4a1d18;
   --none: #c2c8d0; --none-bg: #2a2f36;
   --code-bg: #262b31;
+  --scrim: #000000; --scrim-opacity: .6;
 }
 /* Match my device: the dark tokens when the device asks for dark
    (Media Queries 5 prefers-color-scheme), else the light ones above. */
@@ -47,6 +49,7 @@
     --ok: #8fd19e; --ok-bg: #173322; --run: #a8c7fa; --run-bg: #1b2b46;
     --wait: #f2cc61; --wait-bg: #3a300f; --bad: #ffb4ab; --bad-bg: #4a1d18;
     --none: #c2c8d0; --none-bg: #2a2f36; --code-bg: #262b31;
+    --scrim: #000000; --scrim-opacity: .6;
   }
 }
 /* High contrast: black on white; every state also carries an icon and a word. */
@@ -58,6 +61,7 @@
   --ok: #000000; --ok-bg: #ffffff; --run: #000000; --run-bg: #ffffff;
   --wait: #000000; --wait-bg: #ffffff; --bad: #000000; --bad-bg: #ffffff;
   --none: #000000; --none-bg: #ffffff; --code-bg: #ffffff;
+  --scrim: #000000; --scrim-opacity: .5;
 }
 :root[data-scheme="high_contrast"] .badge { border-width: 2px; font-weight: 700; }
 :root[data-scheme="high_contrast"] a { text-decoration-thickness: 2px; }
@@ -74,6 +78,7 @@
   --bad: #843534; --bad-bg: #f2dede;
   --none: #555555; --none-bg: #eeeeee;
   --code-bg: #f5f5f5;
+  --scrim: #000000; --scrim-opacity: .5;
 }
 
 /* ---------- density ---------- */
@@ -177,7 +182,12 @@ legend { font-weight: 700; padding: 0 var(--space-2); }
 .idle-warning { position: sticky; top: 0; z-index: 5; border-left: 4px solid var(--wait); background: var(--wait-bg);
   color: var(--text); padding: var(--space-3) var(--space-4); }
 .idle-warning h2 { margin-top: 0; }
-.idle-warning form { margin: 0; }
+.idle-warning form { margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* The idle warning as a modal dialog: a border all round, and the page behind it
+   dimmed while it shows. */
+.idle-warning[role="alertdialog"] { border: 2px solid var(--wait); border-left-width: 4px; }
+body:has(> .idle-warning[role="alertdialog"]:not([hidden]))::after { content: ""; position: fixed; inset: 0;
+  z-index: 4; background: var(--scrim); opacity: var(--scrim-opacity); }
 .terms-text { max-width: 72ch; }
 .terms-section { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3);
   margin: var(--space-3) 0; max-width: 72ch; }

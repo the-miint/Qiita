@@ -6,7 +6,9 @@ stand-in on https://127.0.0.1 (another site), and comes back to `/auth/handoff`
 with a JWT signed by the JWKS harness, so the handoff is reached by a cross-site
 navigation as it is from AuthRocket. The session cookie is `__Host-` and
 SameSite=Strict; each engine must accept it and send it on the page the sign-in
-lands on (`pages.sign_in.render_sign_in_continue`).
+lands on (`pages.sign_in.render_sign_in_continue`). The same response answered as
+a 303 instead (`local_stack.HANDOFF_AS_REDIRECT_PATH`) shows why it is a page: on
+that redirect, Firefox and WebKit do not send the cookie.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from qiita_control_plane.auth.handoff import (
 )
 from qiita_control_plane.pages.locations import sign_in_location
 from qiita_control_plane.testing.db_seeds import current_terms_version
+from qiita_control_plane.testing.local_stack import HANDOFF_AS_REDIRECT_PATH
 
 RETURN_TO = PAGE_STUDY_LIST + "?q=soil"
 
@@ -59,20 +62,24 @@ def _principal_of(stack, subject: str) -> int:
     )
 
 
+def _accepted_subject(stack, new_context, engine: str, what: str) -> str:
+    """A user who has signed in once (which provisions them) and accepted the terms."""
+    subject = _subject(engine, what)
+    _sign_in(stack, new_context(engine), subject)
+    stack.execute(
+        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)",
+        _principal_of(stack, subject),
+        current_terms_version(),
+    )
+    return subject
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_sign_in_with_an_acceptance_lands_on_the_return_page_signed_in(stack, new_context, engine):
     """handoff → return-to, for a user who has accepted the terms. The engine
     accepts the `__Host-` SameSite=Strict cookie and sends it on the page the
     handoff moves on to."""
-    subject = _subject(engine, "accepted")
-    # The first sign-in provisions the user; accept for them, then sign in again.
-    _sign_in(stack, new_context(engine), subject)
-    pidx = _principal_of(stack, subject)
-    stack.execute(
-        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)",
-        pidx,
-        current_terms_version(),
-    )
+    subject = _accepted_subject(stack, new_context, engine, "accepted")
     context = new_context(engine)
     page = _sign_in(stack, context, subject)
     assert page.url == stack.url(RETURN_TO)
@@ -91,6 +98,63 @@ def test_sign_in_with_an_acceptance_lands_on_the_return_page_signed_in(stack, ne
     baseline = context.new_page()
     baseline.goto(stack.url(PAGE_STUDY_LIST))
     assert page.evaluate("history.length") == baseline.evaluate("history.length")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_no_request_after_the_handoff_carries_its_address_as_referrer(stack, new_context, engine):
+    """The handoff's address carries the JWT. Neither the page's own requests
+    (stylesheet, icon) nor the meta refresh to the return page, nor any request
+    after it, sends it as Referer, and the landing page's `document.referrer` does
+    not hold it."""
+    subject = _accepted_subject(stack, new_context, engine, "referrer")
+    context = new_context(engine)
+    stack.stand_in.subject = subject
+    page = context.new_page()
+    requests = []
+    page.on("request", requests.append)
+    page.goto(stack.url(sign_in_location(RETURN_TO)))
+    page.wait_for_url(stack.url(RETURN_TO))
+    page.wait_for_load_state("load")
+    handoff = [i for i, r in enumerate(requests) if URL_AUTH_HANDOFF in r.url]
+    assert handoff, [r.url for r in requests]
+    after = requests[handoff[0] + 1 :]
+    assert after, "no request followed the handoff"
+    referrers = {r.url: r.all_headers().get("referer") for r in after}
+    leaked = {url: ref for url, ref in referrers.items() if ref and "token=" in ref}
+    assert not leaked, leaked
+    assert "token=" not in page.evaluate("document.referrer")
+    assert page.locator("form.sign-out").count() == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_handoffs_response_as_a_303_loses_the_session_in_firefox_and_webkit(
+    stack, new_context, engine
+):
+    """Why the handoff ends on a page: the same response answered as a 303. Firefox
+    and WebKit do not send the SameSite=Strict cookie that the response sets on its
+    own redirect after a cross-site arrival, so the return page is not signed in;
+    Chromium sends it. The cookie is stored all the same."""
+    subject = _accepted_subject(stack, new_context, engine, "redirect")
+    context = new_context(engine)
+    stack.stand_in.return_path = HANDOFF_AS_REDIRECT_PATH
+    try:
+        page = _sign_in(stack, context, subject)
+    finally:
+        stack.stand_in.return_path = None
+    assert page.url == stack.url(RETURN_TO)
+    _session_cookie(context)
+    signed_in = page.locator("form.sign-out").count() == 1
+    if engine == "chromium":
+        assert signed_in, (
+            "Chromium no longer sends the SameSite=Strict session cookie on the redirect"
+            " that the handoff's own response gives after a cross-site arrival"
+        )
+    else:
+        assert not signed_in, (
+            f"{engine} now sends the SameSite=Strict session cookie on the redirect that"
+            " the handoff's own response gives after a cross-site arrival: the handoff"
+            " could answer a redirect again (pages.sign_in.render_sign_in_continue)"
+        )
 
 
 @pytest.mark.parametrize("engine", ENGINES)

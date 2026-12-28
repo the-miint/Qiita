@@ -8,9 +8,12 @@
   //
   // The warning is a modal alert dialog (W3C APG, "Alert and Message Dialogs
   // Pattern" and "Dialog (Modal) Pattern"): while it shows, the rest of the page
-  // is inert, Tab and Shift+Tab stay inside it, and Escape closes it. Closing it
-  // does not keep the session: it stays closed until the session check at the
-  // limit, and the focus goes back to where it was.
+  // is inert and dimmed (app.css), and Tab and Shift+Tab stay inside it. Escape
+  // does what "Stay signed in" does. "Close" closes it without keeping the
+  // session: it stays closed until the session check at the limit. When it
+  // closes, the focus goes back to where it was. The keys are read on the
+  // document while it shows, so they work wherever the focus is (a click on the
+  // dialog's text moves it to the body).
   var script = document.currentScript;
   var limit = Number(script.getAttribute("data-idle-limit-seconds")) * 1000;
   var slack = Number(script.getAttribute("data-idle-slack-seconds")) * 1000;
@@ -22,12 +25,13 @@
   var warning = document.getElementById("idle-warning");
   var expired = document.getElementById("idle-expired");
   var form = document.getElementById("idle-warning-form");
-  if (!warning || !expired || !form || !(limit > 0)) return;
+  var close = document.getElementById("idle-warning-close");
+  if (!warning || !expired || !form || !close || !(limit > 0)) return;
 
   var warnAt = 0;
   var expireAt = 0;
   var checking = false;
-  // Escape closed the warning; it is not shown again before the session check.
+  // "Close" closed the warning; it is not shown again before the session check.
   var dismissed = false;
   // What had the focus when the warning opened, and the elements it made inert.
   var returnFocus = null;
@@ -70,7 +74,8 @@
       madeInert.push(element);
     }
     warning.hidden = false;
-    var button = form.querySelector("button");
+    document.addEventListener("keydown", onKeydown, true);
+    var button = form.querySelector("button[type=submit]");
     if (button) button.focus();
   }
 
@@ -78,6 +83,7 @@
   function closeWarning() {
     if (warning.hidden) return;
     warning.hidden = true;
+    document.removeEventListener("keydown", onKeydown, true);
     madeInert.forEach(function (element) {
       element.inert = false;
     });
@@ -101,11 +107,10 @@
     );
   }
 
-  warning.addEventListener("keydown", function (event) {
+  function onKeydown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
-      dismissed = true;
-      closeWarning();
+      form.requestSubmit();
       return;
     }
     if (event.key !== "Tab") return;
@@ -113,13 +118,19 @@
     if (stops.length === 0) return;
     var first = stops[0];
     var last = stops[stops.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    var inside = warning.contains(document.activeElement);
+    if (event.shiftKey && (!inside || document.activeElement === first)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
       event.preventDefault();
       first.focus();
     }
+  }
+
+  close.addEventListener("click", function () {
+    dismissed = true;
+    closeWarning();
   });
 
   function csrfValue() {

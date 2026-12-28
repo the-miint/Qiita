@@ -251,6 +251,8 @@ def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, obj
     and the idle limit for `session.js`, from the constants the server enforces."""
     session = viewer.session
     return {
+        # The header's sign-in link or sign-out form; a page may leave them out.
+        "show_session_controls": True,
         "session_active": session is not None,
         "signed_in": viewer.signed_in,
         "sign_in_href": sign_in_location(return_to),

@@ -105,6 +105,7 @@ from .study_view import (
     study_section,
     tier_label,
     tier_option,
+    traditional_knowledge_gloss,
     traditional_knowledge_label,
     traditional_knowledge_refusal,
 )
@@ -566,6 +567,7 @@ async def _study_page(request: Request, handle: str) -> StudyPage | Response:
                 else None
             ),
             "tk_form": owner,
+            "tk_term": traditional_knowledge_gloss(),
             "tk_path": PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=public_handle),
             "tk_choices": [
                 (answer, traditional_knowledge_label(answer))

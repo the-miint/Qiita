@@ -21,7 +21,7 @@ from qiita_common.models import (
 )
 
 from .api_client import ApiAnswer
-from .i18n import attribute_text, gettext_noop, page_text
+from .i18n import attribute_text, english_gloss, gettext_noop, page_text
 from .refusal import Refusal, server_text
 from .ticket_view import LIST_LIMIT
 
@@ -58,14 +58,29 @@ def min_tier_option(tier: Tier) -> str:
     assert_never(tier)
 
 
+# The English term the es-MX text gives beside "conocimientos tradicionales".
+TRADITIONAL_KNOWLEDGE_TERM = "traditional knowledge"
+
+
+def traditional_knowledge_gloss() -> Markup:
+    """The `english_term` of each message about traditional knowledge."""
+    return english_gloss(TRADITIONAL_KNOWLEDGE_TERM)
+
+
 def traditional_knowledge_label(answer: TraditionalKnowledgeAnswer) -> Markup:
     match answer:
         case TraditionalKnowledgeAnswer.UNANSWERED:
             return page_text("Not answered yet")
         case TraditionalKnowledgeAnswer.USED:
-            return page_text("Traditional knowledge was used")
+            return page_text(
+                "Traditional knowledge was used%(english_term)s",
+                english_term=traditional_knowledge_gloss(),
+            )
         case TraditionalKnowledgeAnswer.NOT_USED:
-            return page_text("Traditional knowledge was not used")
+            return page_text(
+                "Traditional knowledge was not used%(english_term)s",
+                english_term=traditional_knowledge_gloss(),
+            )
     assert_never(answer)
 
 
@@ -243,7 +258,10 @@ def traditional_knowledge_refusal(answer: ApiAnswer, server: str | None) -> Refu
     elif status == 404:
         message = page_text("This study does not exist, or you cannot see it.")
     elif status == 422:
-        message = page_text("Choose whether traditional knowledge was used.")
+        message = page_text(
+            "Choose whether traditional knowledge%(english_term)s was used.",
+            english_term=traditional_knowledge_gloss(),
+        )
     else:
         message = page_text(
             "The server answered with status %(status)s and did not record the answer.",

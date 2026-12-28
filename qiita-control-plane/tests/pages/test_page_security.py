@@ -18,6 +18,8 @@ from qiita_control_plane.pages.security import (
     CONTENT_SECURITY_POLICY,
     CSP_EXEMPT_PATHS,
     PAGE_SECURITY_HEADERS,
+    REFERRER_POLICY,
+    REFERRER_POLICY_NO_REFERRER,
 )
 from qiita_control_plane.root_paths import (
     DOCS_OAUTH2_REDIRECT_PATH,
@@ -148,3 +150,22 @@ async def test_any_html_response_gets_the_headers_and_json_does_not(page_app):
         assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
         assert response.headers["x-content-type-options"] == "nosniff"
     assert "content-security-policy" not in json.headers
+
+
+async def test_a_response_keeps_its_own_no_referrer_and_any_other_value_is_replaced(page_app):
+    app = page_app.build()
+
+    @app.get("/probe-no-referrer")
+    async def no_referrer(request: Request) -> HTMLResponse:
+        return HTMLResponse("<p>x</p>", headers={REFERRER_POLICY: REFERRER_POLICY_NO_REFERRER})
+
+    @app.get("/probe-unsafe-url")
+    async def unsafe_url(request: Request) -> HTMLResponse:
+        return HTMLResponse("<p>x</p>", headers={REFERRER_POLICY: "unsafe-url"})
+
+    default = dict(PAGE_SECURITY_HEADERS)[REFERRER_POLICY]
+    async with client_for(app) as client:
+        kept = await client.get("/probe-no-referrer")
+        replaced = await client.get("/probe-unsafe-url")
+    assert kept.headers.get_list(REFERRER_POLICY) == [REFERRER_POLICY_NO_REFERRER]
+    assert replaced.headers.get_list(REFERRER_POLICY) == [default]

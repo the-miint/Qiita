@@ -2,10 +2,14 @@
 Postgres, for `make demo` and the browser tier.
 
 `fresh_database` drops and recreates a named database next to the test database
-(`postgres.resolve_postgres_url`) and runs the migrations into it. `local_env` is
-the environment `Settings.from_env` needs, with generated keys. `write_tls_files`
-writes a self-signed certificate for the given host names and addresses, so the
-pages' `Secure` cookies can be served over https.
+(`postgres.resolve_postgres_url`) and runs the migrations into it; it refuses a
+Postgres that is not on this machine. `local_env` is the environment
+`Settings.from_env` needs, with generated keys, and `local_process_env` the whole
+environment such a control plane runs with: a few inherited variables and nothing
+else from the caller's. `reserve_closed_port` gives the data plane's address one
+that refuses every connection. `write_tls_files` writes a self-signed certificate
+for the given host names and addresses, so the pages' `Secure` cookies can be
+served over https.
 """
 
 from __future__ import annotations
@@ -13,7 +17,10 @@ from __future__ import annotations
 import base64
 import datetime
 import ipaddress
+import os
 import secrets
+import socket
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -25,6 +32,23 @@ from cryptography.x509.oid import NameOID
 
 from .postgres import resolve_postgres_url, run_migrations
 
+# The Postgres hosts `fresh_database` may drop and create a database on: this
+# machine's names.
+LOCAL_POSTGRES_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+# The demo's Postgres service in its compose file
+# (`qiita-control-plane/tests/_demo/docker-compose.yml`), a name only that compose
+# network resolves. It counts as local only where the demo's image sets
+# `DEMO_CONTAINER_VARIABLE` to "1".
+DEMO_COMPOSE_POSTGRES_HOST = "demo-postgres"
+DEMO_CONTAINER_VARIABLE = "QIITA_DEMO_CONTAINER"
+
+# What a local control plane inherits from the environment of the process that
+# starts it; every other variable it runs with is set by `local_env` and the
+# caller. An inherited `DATA_PLANE_URL`, `COMPUTE_ORCHESTRATOR_URL` or
+# `CONTENT_LANGUAGE` would connect it to a service of the developer's or change
+# what the pages show.
+INHERITED_VARIABLES = frozenset({"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"})
+
 
 def database_url(name: str) -> str:
     """The URL of database `name` on the test Postgres."""
@@ -32,10 +56,30 @@ def database_url(name: str) -> str:
     return urlunparse(parsed._replace(path=f"/{name}"))
 
 
+def local_postgres_hosts(environ: Mapping[str, str]) -> frozenset[str]:
+    """`LOCAL_POSTGRES_HOSTS`, plus the demo's compose service inside its container."""
+    if environ.get(DEMO_CONTAINER_VARIABLE) == "1":
+        return LOCAL_POSTGRES_HOSTS | {DEMO_COMPOSE_POSTGRES_HOST}
+    return LOCAL_POSTGRES_HOSTS
+
+
+def refuse_remote_postgres(url: str, environ: Mapping[str, str]) -> None:
+    """Raise unless `url`'s host is one of `local_postgres_hosts`."""
+    host = urlparse(url).hostname
+    allowed = local_postgres_hosts(environ)
+    if host not in allowed:
+        raise RuntimeError(
+            f"refusing to drop and create a database on the Postgres at {host!r}"
+            f" (QIITA_TEST_POSTGRES_URL): only a Postgres on this machine"
+            f" ({', '.join(sorted(allowed))}) is used for a local control plane"
+        )
+
+
 async def fresh_database(name: str, migrations_dir: Path) -> str:
     """Drop and recreate database `name` on the test Postgres, migrate it, and return
-    its URL."""
+    its URL. Refuses a Postgres that is not local (`refuse_remote_postgres`)."""
     url = database_url(name)
+    refuse_remote_postgres(url, os.environ)
     admin_url = urlunparse(urlparse(url)._replace(path="/postgres"))
     conn = await asyncpg.connect(admin_url)
     try:
@@ -47,9 +91,29 @@ async def fresh_database(name: str, migrations_dir: Path) -> str:
     return url
 
 
-def local_env(*, database: str, scratch: Path, contact_email: str) -> dict[str, str]:
+def reserve_closed_port() -> socket.socket:
+    """A TCP socket bound to a free port on 127.0.0.1 that never listens. While it
+    stays open, no other socket can bind the port, so nothing listens there and a
+    connection to it fails (refused on Linux; on macOS it times out). The caller
+    keeps it open for as long as the address is used."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    return sock
+
+
+def closed_grpc_url(sock: socket.socket) -> str:
+    """The `grpc://` address of a socket from `reserve_closed_port`."""
+    host, port = sock.getsockname()
+    return f"grpc://{host}:{port}"
+
+
+def local_env(
+    *, database: str, scratch: Path, contact_email: str, data_plane_url: str
+) -> dict[str, str]:
     """The variables `Settings.from_env` requires, with fresh random keys, for a
-    control plane with no orchestrator, data plane or mail relay."""
+    control plane with no orchestrator or mail relay, whose data plane is at
+    `data_plane_url` (`closed_grpc_url`, so that the tickets a seed leaves in
+    flight are never resumed)."""
     scratch.mkdir(parents=True, exist_ok=True)
     return {
         "DATABASE_URL": database,
@@ -58,7 +122,16 @@ def local_env(*, database: str, scratch: Path, contact_email: str) -> dict[str, 
         "PATH_SCRATCH": str(scratch),
         "PATH_INGEST_ROOTS": str(scratch),
         "CONTACT_EMAIL": contact_email,
+        "DATA_PLANE_URL": data_plane_url,
     }
+
+
+def local_process_env(inherited: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
+    """The environment of a local control plane: the `INHERITED_VARIABLES` that
+    `inherited` sets, then `settings`."""
+    env = {name: value for name, value in inherited.items() if name in INHERITED_VARIABLES}
+    env.update(settings)
+    return env
 
 
 def write_tls_files(directory: Path, *, hosts: list[str]) -> tuple[Path, Path]:
@@ -101,33 +174,123 @@ def write_tls_files(directory: Path, *, hosts: list[str]) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
+# The header `main` adds to each `/healthz` answer, holding its `--nonce`, so the
+# process that started it can tell that it reached this server.
+NONCE_HEADER = "x-local-stack-nonce"
+
+
+def _with_nonce(app, nonce: str):
+    """`app`, with `NONCE_HEADER: nonce` on each `/healthz` answer."""
+    from starlette.datastructures import MutableHeaders
+
+    from ..root_paths import HEALTHZ_PATH
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != HEALTHZ_PATH:
+            await app(scope, receive, send)
+            return
+
+        async def send_with_nonce(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)[NONCE_HEADER] = nonce
+            await send(message)
+
+        await app(scope, receive, send_with_nonce)
+
+    return wrapped
+
+
+# A path `main`'s server answers as `/auth/handoff`, except that the page a
+# successful browser sign-in ends on (`pages.sign_in.render_sign_in_continue`)
+# becomes a 303 to the page it moves on to, with the same other headers, the session
+# cookie included. The browser tier uses it to show why the handoff answers that
+# page rather than a redirect.
+HANDOFF_AS_REDIRECT_PATH = "/_local-stack/handoff-as-303"
+
+
+def _with_handoff_as_redirect(app):
+    """`app`, answering `HANDOFF_AS_REDIRECT_PATH` as described there."""
+    from qiita_common.api_paths import URL_AUTH_HANDOFF
+
+    from .html_checks import meta_refresh_location
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != HANDOFF_AS_REDIRECT_PATH:
+            await app(scope, receive, send)
+            return
+        scope = {**scope, "path": URL_AUTH_HANDOFF, "raw_path": URL_AUTH_HANDOFF.encode()}
+        start: dict = {}
+        chunks: list[bytes] = []
+
+        async def as_redirect(message):
+            if message["type"] == "http.response.start":
+                start.update(message)
+                return
+            chunks.append(message.get("body", b""))
+            if message.get("more_body", False):
+                return
+            body = b"".join(chunks)
+            location = (
+                meta_refresh_location(body.decode("utf-8")) if start["status"] == 200 else None
+            )
+            if location is None:
+                await send(start)
+                await send({"type": "http.response.body", "body": body})
+                return
+            headers = [
+                (name, value)
+                for name, value in start["headers"]
+                if name.lower() not in (b"content-length", b"content-type")
+            ]
+            headers += [(b"location", location.encode()), (b"content-length", b"0")]
+            await send({"type": "http.response.start", "status": 303, "headers": headers})
+            await send({"type": "http.response.body", "body": b""})
+
+        await app(scope, receive, as_redirect)
+
+    return wrapped
+
+
 def main(argv: list[str] | None = None) -> None:
     """Serve the deployed app (`qiita_control_plane.main.app`) over https with the
     environment this process was given, reading the About page's references from
-    `--bibliography`. The browser tier starts it as a subprocess."""
+    `--bibliography`. It binds a free port on `--host` and writes the port's number
+    to `--port-file` once bound; `/healthz` answers carry `--nonce` in
+    `NONCE_HEADER`. The address the pages name (`QIITA_ENDPOINT_URL`) is
+    `https://<--public-host>:<port>`. It also answers `HANDOFF_AS_REDIRECT_PATH`.
+    The browser tier starts it as a subprocess."""
     import argparse
 
     import uvicorn
 
     parser = argparse.ArgumentParser(prog="python -m qiita_control_plane.testing.local_stack")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--port-file", type=Path, required=True)
+    parser.add_argument("--nonce", required=True)
+    parser.add_argument("--public-host", required=True)
     parser.add_argument("--certfile", type=Path, required=True)
     parser.add_argument("--keyfile", type=Path, required=True)
     parser.add_argument("--bibliography", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind((args.host, 0))
+    port = sock.getsockname()[1]
+    os.environ["QIITA_ENDPOINT_URL"] = f"https://{args.public_host}:{port}"
+
     from qiita_control_plane.main import app
 
     app.state.bibliography_path = args.bibliography
-    uvicorn.run(
-        app,
-        host=args.host,
-        port=args.port,
+    config = uvicorn.Config(
+        _with_nonce(_with_handoff_as_redirect(app), args.nonce),
         ssl_certfile=str(args.certfile),
         ssl_keyfile=str(args.keyfile),
         log_level="warning",
     )
+    partial = args.port_file.with_name(args.port_file.name + ".partial")
+    partial.write_text(str(port))
+    partial.replace(args.port_file)
+    uvicorn.Server(config).run(sockets=[sock])
 
 
 if __name__ == "__main__":

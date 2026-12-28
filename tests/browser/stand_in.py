@@ -15,7 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from qiita_control_plane.testing.jwks import JwksHarness
 
@@ -30,6 +30,9 @@ class LoginRocketStandIn:
         # instead of redirecting to it, so a test can change the browser's cookies
         # before it goes back to the handoff.
         self.hold = False
+        # When set, the return goes to this path on the control plane instead of
+        # the one `/auth/login` named, with the same query.
+        self.return_path: str | None = None
         self.requests: list[str] = []
         stand_in = self
 
@@ -42,6 +45,10 @@ class LoginRocketStandIn:
                 if parts.path != "/login" or redirect_uri is None or stand_in.subject is None:
                     self.send_error(404)
                     return
+                if stand_in.return_path is not None:
+                    redirect_uri = urlunsplit(
+                        urlsplit(redirect_uri)._replace(path=stand_in.return_path)
+                    )
                 separator = "&" if "?" in redirect_uri else "?"
                 location = f"{redirect_uri}{separator}token={stand_in.token()}"
                 if stand_in.hold:

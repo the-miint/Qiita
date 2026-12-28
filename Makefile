@@ -1,4 +1,4 @@
-.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser demo lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
+.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser browser-screenshots demo demo-docker lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
 .PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows
 .PHONY: test-common test-control-plane-without-db test-control-plane-with-db test-data-plane test-compute-orchestrator
 .PHONY: lint-common lint-control-plane lint-data-plane lint-compute-orchestrator lint-repo-python
@@ -136,12 +136,26 @@ test-data-plane:
 # Firefox and WebKit by Playwright, from the control plane's venv with its `browser`
 # dependency group. Brings up Postgres as the DB tier does (or uses a host Postgres
 # with QIITA_USE_HOST_POSTGRES=1) and needs Playwright's browsers, which `make
-# dev-setup` says how to install. Writes the screenshot page and the es-MX report
-# to tests/browser/artifacts/, or to QIITA_BROWSER_ARTIFACTS. BROWSER_ARGS is passed
-# to pytest (`--update-snapshots` rewrites the stored Tab orders and trees).
+# dev-setup` says how to install. Writes the es-MX report and the control plane's
+# log to tests/browser/artifacts/, or to QIITA_BROWSER_ARTIFACTS. BROWSER_ARGS is
+# passed to pytest (`--update-snapshots` rewrites the stored Tab orders and trees).
+# BROWSER_TESTS, relative to qiita-control-plane/, picks the tests (default: all of
+# them; a list of files runs those, in that order).
+BROWSER_PYTEST := cd qiita-control-plane && uv run --group browser pytest -c ../tests/browser/pytest.ini
+BROWSER_TESTS ?= ../tests/browser
 test-browser: build-control-plane $(DBMATE_BIN)
 	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
-	  ((cd qiita-control-plane && uv run --group browser pytest -c ../tests/browser/pytest.ini ../tests/browser $(BROWSER_ARGS)); PY_EC=$$?; \
+	  (($(BROWSER_PYTEST) $(BROWSER_TESTS) $(BROWSER_ARGS)); PY_EC=$$?; \
+	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
+	   exit $$PY_EC)
+
+# On demand, not in `make test-browser` or CI: the browser tier's screenshot page,
+# one self-contained HTML file with every page in each view, language and light or
+# dark scheme, written to tests/browser/artifacts/screenshots.html (or
+# QIITA_BROWSER_ARTIFACTS).
+browser-screenshots: build-control-plane $(DBMATE_BIN)
+	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
+	  (($(BROWSER_PYTEST) --screenshots ../tests/browser/test_screenshots.py $(BROWSER_ARGS)); PY_EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$PY_EC)
 
@@ -156,6 +170,19 @@ demo: build-control-plane $(DBMATE_BIN)
 	  ((cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo $(DEMO_ARGS)); EC=$$?; \
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$EC)
+
+# The demo in a container with a Postgres of its own (qiita-control-plane/tests/_demo/),
+# published on port QIITA_DEMO_PORT (default 8765) of QIITA_DEMO_PUBLISH_ADDRESS
+# (default 127.0.0.1; this machine's address on a local network lets that network
+# reach it, with QIITA_DEMO_ALLOWED_HOSTS naming the host names or addresses used).
+# Every visitor is signed in as a seeded user. The same refusal as `make demo` runs
+# here first, then again inside the container.
+DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
+demo-docker: build-control-plane
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo --check-environment
+	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \
+	  (cd $(DEMO_COMPOSE_DIR) && docker compose down); \
+	  exit $$EC
 
 test-compute-orchestrator: build-compute-orchestrator
 	cd qiita-compute-orchestrator && uv run pytest -n auto --dist worksteal

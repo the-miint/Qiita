@@ -1,7 +1,7 @@
 """A signed-in page's session in the browser: the no-JavaScript message (Chromium,
 Firefox and WebKit), and the idle warning (Chromium): when it comes, its modal
-alert-dialog behavior (W3C APG), "Stay signed in", and the page once the session
-has ended.
+alert-dialog behavior (W3C APG), "Stay signed in", Escape (which does the same),
+"Close", and the page once the session has ended.
 
 The idle limit is the server's 30 minutes: the tests move the page's clock
 (Playwright's `page.clock`) and the token's `last_used_at` in the database, and
@@ -84,6 +84,29 @@ def _warning(page):
     return page.locator("#idle-warning")
 
 
+def _open_warning(page) -> None:
+    """Focus the header's "Work tickets" link, then move the clock to just past the
+    moment the warning shows."""
+    page.get_by_role("link", name="Work tickets").focus()
+    page.clock.run_for(int(LIMIT_MS - SLACK_MS - LEAD_MS + 1000))
+    assert _warning(page).is_visible()
+
+
+def _closed_and_page_given_back(page) -> None:
+    """The warning is hidden, nothing is inert or dimmed, and the focus is back on
+    the link that had it."""
+    page.wait_for_function("() => document.getElementById('idle-warning').hidden")
+    assert page.evaluate("() => document.querySelectorAll('[inert]').length") == 0
+    assert page.evaluate("() => getComputedStyle(document.body, '::after').content") == "none"
+    assert page.evaluate("() => document.activeElement.textContent.trim()") == "Work tickets"
+
+
+def _last_use_age(stack, token_idx: int) -> timedelta:
+    return stack.fetchval(
+        "SELECT now() - last_used_at FROM qiita.api_token WHERE token_idx = $1", token_idx
+    )
+
+
 def test_the_idle_warning_comes_before_the_limit_as_a_modal_alert_dialog(idle_page):
     page, _ = idle_page
     link = page.get_by_role("link", name="Work tickets")
@@ -94,37 +117,61 @@ def test_the_idle_warning_comes_before_the_limit_as_a_modal_alert_dialog(idle_pa
     warning = page.get_by_role("alertdialog", name="Are you still there?")
     assert warning.is_visible()
     assert warning.get_attribute("aria-modal") == "true"
-    stay = page.get_by_role("button", name="Stay signed in")
     assert page.evaluate("() => document.activeElement.textContent.trim()") == "Stay signed in"
-    # The rest of the page is inert: Tab and Shift+Tab stay inside the dialog.
+    # The rest of the page is inert and dimmed: Tab and Shift+Tab stay inside the
+    # dialog, which has two buttons.
     assert page.evaluate("() => document.getElementById('main').inert")
+    assert page.evaluate("() => getComputedStyle(document.body, '::after').content") != "none"
+    seen = []
     for key in ("Tab", "Shift+Tab", "Tab", "Tab"):
         page.keyboard.press(key)
         assert page.evaluate("() => !!document.activeElement.closest('#idle-warning')"), key
-    stay.focus()
+        seen.append(page.evaluate("() => document.activeElement.textContent.trim()"))
+    assert seen == ["Close", "Stay signed in", "Close", "Stay signed in"]
     assert not run_axe(page)
-    # Escape closes it, gives the focus back, and it stays closed.
-    page.keyboard.press("Escape")
-    assert not _warning(page).is_visible()
-    assert not page.evaluate("() => document.getElementById('main').inert")
-    assert page.evaluate("() => document.activeElement.textContent.trim()") == "Work tickets"
+
+
+def test_close_closes_the_warning_without_keeping_the_session(stack, idle_page):
+    page, session = idle_page
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    _open_warning(page)
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    close = page.get_by_role("button", name="Close")
+    close.focus()
+    page.keyboard.press("Enter")
+    _closed_and_page_given_back(page)
+    # It stays closed until the session check at the limit.
     page.clock.run_for(5000)
     assert not _warning(page).is_visible()
+    assert posts == []
+    assert _last_use_age(stack, session.token_idx) >= timedelta(minutes=9)
+
+
+def test_escape_after_a_click_on_the_dialogs_text_keeps_the_session(stack, idle_page):
+    """Escape does what "Stay signed in" does, also once a click on the dialog's
+    text has moved the focus out of its buttons."""
+    page, session = idle_page
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    _open_warning(page)
+    page.locator("#idle-warning-text").click()
+    assert page.evaluate("() => !document.activeElement.closest('#idle-warning')")
+    with page.expect_response(lambda r: r.url.endswith("/stay-signed-in")) as answer:
+        page.keyboard.press("Escape")
+    assert answer.value.status == 204
+    _closed_and_page_given_back(page)
+    assert _last_use_age(stack, session.token_idx) < timedelta(minutes=1)
 
 
 def test_stay_signed_in_keeps_the_session_and_closes_the_warning(stack, idle_page):
     page, session = idle_page
     _set_last_use(stack, session.token_idx, timedelta(minutes=10))
-    page.clock.run_for(int(LIMIT_MS - SLACK_MS - LEAD_MS + 1000))
-    assert _warning(page).is_visible()
+    _open_warning(page)
     with page.expect_response(lambda r: r.url.endswith("/stay-signed-in")) as answer:
         page.get_by_role("button", name="Stay signed in").click()
     assert answer.value.status == 204
-    page.wait_for_function("() => document.getElementById('idle-warning').hidden")
-    last_use = stack.fetchval(
-        "SELECT now() - last_used_at FROM qiita.api_token WHERE token_idx = $1", session.token_idx
-    )
-    assert last_use < timedelta(minutes=1)
+    _closed_and_page_given_back(page)
+    assert _last_use_age(stack, session.token_idx) < timedelta(minutes=1)
 
 
 def test_at_the_limit_the_page_says_the_session_ended(stack, idle_page):

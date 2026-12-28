@@ -18,12 +18,23 @@ plane starts. Each study gets its public handle from the database's own trigger
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 import asyncpg
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
-from qiita_common.models import Tier
+from qiita_common.backend_failure import FailureKind
+from qiita_common.models import (
+    ComputeTarget,
+    FailureType,
+    ReferenceStatus,
+    ScopeTargetKind,
+    StepProgressState,
+    Tier,
+    WorkTicketFailureStage,
+    WorkTicketState,
+)
 
 from .db_seeds import record_terms_acceptance
 
@@ -136,9 +147,10 @@ async def _insert_study(
     )
     await conn.execute(
         "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, 'admin', $2)",
+        " VALUES ($1, $2, $3::qiita.tier, $2)",
         row["idx"],
         owner_idx,
+        Tier.ADMIN,
     )
     handle = await _study_handle(conn, row["idx"])
     return DemoStudy(row["idx"], handle, title)
@@ -165,19 +177,21 @@ async def seed_public_studies(conn: asyncpg.Connection, *, owner_idx: int, count
         "   'Samples of ' || ($2::text[])[1 + n % cardinality($2::text[])]"
         "     || ' collected in ' || ($3::text[])[1 + (n / 7) % cardinality($3::text[])]"
         "     || ', sequenced by shotgun metagenomics.',"
-        "   'public'"
+        "   $5::qiita.tier"
         " FROM generate_series(1, $4::int) AS n"
         " RETURNING idx",
         owner_idx,
         habitats,
         places,
         count,
+        Tier.PUBLIC,
     )
     await conn.execute(
         "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " SELECT idx, $1, 'admin', $1 FROM unnest($2::bigint[]) AS idx",
+        " SELECT idx, $1, $3::qiita.tier, $1 FROM unnest($2::bigint[]) AS idx",
         owner_idx,
         [row["idx"] for row in inserted],
+        Tier.ADMIN,
     )
     return len(inserted)
 
@@ -187,49 +201,60 @@ async def _insert_action(conn: asyncpg.Connection, action_id: str, version: str,
         "INSERT INTO qiita.action"
         " (action_id, version, target_kind, description, scopes, audience, steps,"
         "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling)"
-        " VALUES ($1, $2, 'reference', $3, '{}'::text[], $4::jsonb, '[]'::jsonb,"
-        "         4, 16, '4 hours')",
+        " VALUES ($1, $2, $5::qiita.scope_target_kind, $3, '{}'::text[], $4::jsonb,"
+        "         '[]'::jsonb, 4, 16, '4 hours')",
         action_id,
         version,
         text,
-        '{"service": false, "human_roles": ["user", "wet_lab_admin", "system_admin"]}',
+        json.dumps({"service": False, "human_roles": [str(role) for role in DEMO_ROLES.values()]}),
+        ScopeTargetKind.REFERENCE,
     )
 
 
 # Each ticket case: (state, failure type, follow-on error, dismissed, extra columns).
 # The ages are how long before the seed each ticket was created.
 _TICKET_CASES: dict[str, dict[str, object]] = {
-    "pending_held": {"state": "pending", "dispatch_held": True, "age": timedelta(minutes=3)},
-    "queued": {"state": "queued", "age": timedelta(minutes=8)},
-    "processing": {"state": "processing", "started": True, "age": timedelta(minutes=1)},
-    "completed": {"state": "completed", "age": timedelta(days=2)},
+    "pending_held": {
+        "state": WorkTicketState.PENDING,
+        "dispatch_held": True,
+        "age": timedelta(minutes=3),
+    },
+    "queued": {"state": WorkTicketState.QUEUED, "age": timedelta(minutes=8)},
+    "processing": {
+        "state": WorkTicketState.PROCESSING,
+        "started": True,
+        "age": timedelta(minutes=1),
+    },
+    "completed": {"state": WorkTicketState.COMPLETED, "age": timedelta(days=2)},
     "completed_follow_on_error": {
-        "state": "completed",
+        "state": WorkTicketState.COMPLETED,
         "follow_on_error": "the follow-on action reference-load 2026.1 is not enabled",
         "age": timedelta(days=1),
     },
     "failed_retriable": {
-        "state": "failed",
-        "failure_type": "retriable",
+        "state": WorkTicketState.FAILED,
+        "failure_type": FailureType.RETRIABLE,
         "failure_reason": "the compute node ran out of memory",
         "age": timedelta(hours=5),
     },
     "failed_retriable_dismissed": {
-        "state": "failed",
-        "failure_type": "retriable",
+        "state": WorkTicketState.FAILED,
+        "failure_type": FailureType.RETRIABLE,
         "failure_reason": "the SLURM job was preempted",
         "dismissed": True,
         "age": timedelta(days=3),
     },
     "failed_permanent": {
-        "state": "failed",
-        "failure_type": "permanent",
+        "state": WorkTicketState.FAILED,
+        "failure_type": FailureType.PERMANENT,
         "failure_reason": "the reference has no sequences",
         "age": timedelta(days=4),
     },
-    "no_data": {"state": "no_data", "age": timedelta(days=6)},
-    "cancelled": {"state": "cancelled", "age": timedelta(days=7)},
+    "no_data": {"state": WorkTicketState.NO_DATA, "age": timedelta(days=6)},
+    "cancelled": {"state": WorkTicketState.CANCELLED, "age": timedelta(days=7)},
 }
+# The states a ticket has not started running in: it has no step rows and no start.
+_NOT_STARTED = frozenset({WorkTicketState.PENDING, WorkTicketState.QUEUED})
 
 
 async def _insert_ticket(
@@ -237,7 +262,7 @@ async def _insert_ticket(
 ) -> int:
     action_id, version, _ = _DEMO_ACTIONS[0]
     state = case["state"]
-    failed = state == "failed"
+    failed = state is WorkTicketState.FAILED
     on_success = None
     if case.get("follow_on_error"):
         follow_on_id, follow_on_version, _ = _DEMO_ACTIONS[1]
@@ -248,7 +273,7 @@ async def _insert_ticket(
         "  reference_idx, state, failure_type, failure_stage, failure_step_name,"
         "  failure_reason, dispatch_held, on_success, follow_on_error, created_at,"
         "  started_at)"
-        " VALUES ($1, $2, $3, 'reference', $4, $5::qiita.work_ticket_state,"
+        " VALUES ($1, $2, $3, $15::qiita.scope_target_kind, $4, $5::qiita.work_ticket_state,"
         "         $6::qiita.failure_type, $7::qiita.work_ticket_failure_stage, $8, $9,"
         "         $10, $11::jsonb, $12, now() - $13::interval,"
         "         CASE WHEN $14 THEN now() - $13::interval END)"
@@ -259,14 +284,15 @@ async def _insert_ticket(
         reference_idx,
         state,
         case.get("failure_type"),
-        "step_run" if failed else None,
+        WorkTicketFailureStage.STEP_RUN if failed else None,
         _STEPS[1] if failed else None,
         case.get("failure_reason"),
         bool(case.get("dispatch_held", False)),
         on_success,
         case.get("follow_on_error"),
         case["age"],
-        bool(case.get("started", False)) or state not in ("pending", "queued"),
+        bool(case.get("started", False)) or state not in _NOT_STARTED,
+        ScopeTargetKind.REFERENCE,
     )
     await _insert_steps(conn, idx, state)
     if case.get("dismissed"):
@@ -280,33 +306,36 @@ async def _insert_ticket(
     return idx
 
 
-async def _insert_steps(conn: asyncpg.Connection, work_ticket_idx: int, state: str) -> None:
-    """The step rows a ticket in `state` has: none before it runs; every step
-    completed once it completed; the first done and the second running or failed
-    otherwise."""
-    if state in ("pending", "queued", "cancelled"):
+async def _insert_steps(
+    conn: asyncpg.Connection, work_ticket_idx: int, state: WorkTicketState
+) -> None:
+    """The step rows a ticket in `state` has: none before it runs (or when it was
+    cancelled before); every step completed once it completed; the first done and
+    the second running or failed otherwise."""
+    if state in _NOT_STARTED or state is WorkTicketState.CANCELLED:
         return
-    if state in ("completed", "no_data"):
-        rows = [(i, "completed") for i in range(len(_STEPS))]
-    elif state == "failed":
-        rows = [(0, "completed"), (1, "failed")]
+    if state in (WorkTicketState.COMPLETED, WorkTicketState.NO_DATA):
+        rows = [(i, StepProgressState.COMPLETED) for i in range(len(_STEPS))]
+    elif state is WorkTicketState.FAILED:
+        rows = [(0, StepProgressState.COMPLETED), (1, StepProgressState.FAILED)]
     else:
-        rows = [(0, "completed"), (1, "running")]
+        rows = [(0, StepProgressState.COMPLETED), (1, StepProgressState.RUNNING)]
     for index, step_state in rows:
-        failed = step_state == "failed"
+        failed = step_state is StepProgressState.FAILED
         await conn.execute(
             "INSERT INTO qiita.work_ticket_step"
             " (work_ticket_idx, step_index, step_name, compute_target, state,"
             "  slurm_job_id, job_name, failure_kind, failure_reason)"
-            " VALUES ($1, $2, $3, 'slurm', $4, $5, $6, $7, $8)",
+            " VALUES ($1, $2, $3, $9, $4, $5, $6, $7, $8)",
             work_ticket_idx,
             index,
             _STEPS[index],
             step_state,
             900000 + work_ticket_idx * 10 + index,
             f"qiita-{work_ticket_idx}-{index}",
-            "oom" if failed else None,
+            FailureKind.OOM_KILLED if failed else None,
             "the compute node ran out of memory" if failed else None,
+            ComputeTarget.SLURM,
         )
 
 
@@ -351,10 +380,11 @@ async def seed_demo(pool: asyncpg.Pool) -> DemoSeed:
             await conn.execute(
                 "INSERT INTO qiita.study_access"
                 " (study_idx, principal_idx, access_tier, granted_by_idx)"
-                " VALUES ($1, $2, 'viewer', $3)",
+                " VALUES ($1, $2, $4::qiita.tier, $3)",
                 shared.study_idx,
                 me,
                 other,
+                Tier.VIEWER,
             )
             private = await _insert_study(
                 conn,
@@ -374,10 +404,10 @@ async def seed_demo(pool: asyncpg.Pool) -> DemoSeed:
 
             reference_idxs = []
             for name, version, kind, status in (
-                ("GTDB", "r220", "sequence_reference", "active"),
-                ("WoL", "3", "sequence_reference", "active"),
-                ("human-host", "GRCh38", "sequence_reference", "loading"),
-                ("NCBI taxonomy", "2026-12", "taxonomy_authority", "active"),
+                ("GTDB", "r220", "sequence_reference", ReferenceStatus.ACTIVE),
+                ("WoL", "3", "sequence_reference", ReferenceStatus.ACTIVE),
+                ("human-host", "GRCh38", "sequence_reference", ReferenceStatus.LOADING),
+                ("NCBI taxonomy", "2026-12", "taxonomy_authority", ReferenceStatus.ACTIVE),
             ):
                 reference_idxs.append(
                     await conn.fetchval(

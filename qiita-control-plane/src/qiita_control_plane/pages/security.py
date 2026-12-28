@@ -5,6 +5,9 @@
 an HTML answer under `/api/v1` cannot miss them. The named exceptions are the
 API documentation pages, which FastAPI writes with inline scripts and styles that
 this policy refuses.
+
+A response that sets `Referrer-Policy: no-referrer` itself keeps it: that policy is
+stricter than the default one here, and the response that sets it says why.
 """
 
 from starlette.datastructures import MutableHeaders
@@ -27,10 +30,15 @@ CONTENT_SECURITY_POLICY = "; ".join(
     )
 )
 
+REFERRER_POLICY = "Referrer-Policy"
+# The policy a response sets for itself when no request it causes may carry its
+# address (`PageHeadersMiddleware` keeps it).
+REFERRER_POLICY_NO_REFERRER = "no-referrer"
+
 PAGE_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("Content-Security-Policy", CONTENT_SECURITY_POLICY),
     ("X-Content-Type-Options", "nosniff"),
-    ("Referrer-Policy", "same-origin"),
+    (REFERRER_POLICY, "same-origin"),
 )
 
 # HTML responses that keep FastAPI's own pages, inline script and style included.
@@ -51,6 +59,11 @@ class PageHeadersMiddleware:
                 headers = MutableHeaders(scope=message)
                 if headers.get("content-type", "").lower().startswith("text/html"):
                     for name, value in PAGE_SECURITY_HEADERS:
+                        if (
+                            name == REFERRER_POLICY
+                            and headers.get(name) == REFERRER_POLICY_NO_REFERRER
+                        ):
+                            continue
                         headers[name] = value
             await send(message)
 

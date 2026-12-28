@@ -37,6 +37,13 @@ def shown_settings(html: str) -> dict[str, str]:
 _REFRESH_RE = re.compile(r'<meta http-equiv="refresh" content="0; url=([^"]*)">')
 
 
+def meta_refresh_location(document: str) -> str | None:
+    """Where `document`'s meta refresh moves on to, as the browser reads it; None
+    without one."""
+    found = _REFRESH_RE.search(document)
+    return html.unescape(found.group(1)) if found else None
+
+
 def sign_in_continues_to(response) -> str:
     """The page a successful browser sign-in's answer moves on to: the answer is a
     200 page (`pages.sign_in.render_sign_in_continue`) whose meta refresh and link
@@ -44,6 +51,5 @@ def sign_in_continues_to(response) -> str:
     assert response.status_code == 200, response.text
     found = _REFRESH_RE.search(response.text)
     assert found is not None, response.text
-    location = html.unescape(found.group(1))
     assert f'href="{found.group(1)}"' in response.text
-    return location
+    return html.unescape(found.group(1))

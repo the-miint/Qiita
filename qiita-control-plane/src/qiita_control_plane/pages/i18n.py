@@ -225,6 +225,15 @@ def gettext_noop(message: str) -> str:
     return message
 
 
+def english_gloss(term: str) -> Markup:
+    """The English name of a term, in parentheses and marked `lang="en"`, for a
+    translation that gives it beside the translated term; empty on an en-US page.
+    A message carries it as the `%(english_term)s` placeholder."""
+    if current_translations().language is SOURCE_LANGUAGE:
+        return Markup("")
+    return Markup(' <span lang="en">({})</span>').format(term)
+
+
 def attribute_text(message: str, **variables: object) -> str:
     """A translated string for a place markup cannot go: an attribute value, the
     `<title>`, an `<option>`. Untranslated text is not marked; the result is plain

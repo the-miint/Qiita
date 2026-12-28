@@ -64,7 +64,13 @@ from qiita_control_plane.pages.names import (
     FIELD_SHOW_CLI_COMMANDS,
     PREFERENCES_COOKIE_NAME,
 )
+from qiita_control_plane.pages.preferences import (
+    Preferences,
+    new_csrf_value,
+    preferences_cookie_value,
+)
 from qiita_control_plane.pages.rendering import SESSION_PAGE_CACHE_CONTROL
+from qiita_control_plane.pages.security import REFERRER_POLICY, REFERRER_POLICY_NO_REFERRER
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
 from qiita_control_plane.testing.db_seeds import current_terms_version
 from qiita_control_plane.testing.db_teardown import teardown_principals
@@ -154,6 +160,7 @@ async def _handoff(
     subject: str,
     nonce: str | None = _NONCE,
     preferences: str | None = None,
+    session_token: str | None = None,
 ):
     token = jwks_harness.sign(
         {
@@ -170,6 +177,8 @@ async def _handoff(
     cookies = {LOGIN_COOKIE_NAME: cookie}
     if preferences is not None:
         cookies[PREFERENCES_COOKIE_NAME] = preferences
+    if session_token is not None:
+        cookies[SESSION_COOKIE_NAME] = session_token
     return await client.get(
         URL_AUTH_HANDOFF,
         params=params,
@@ -263,6 +272,65 @@ _MERGED_PROFILE = {"ui_language": "es-MX", "ui_color_scheme": "dark", "ui_densit
 async def _stamp(pool, pidx: int):
     return await pool.fetchval(
         "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1", pidx
+    )
+
+
+@pytest.mark.parametrize("with_csrf", [False, True])
+async def test_the_sign_in_page_is_never_stored_and_sends_no_referrer(
+    client, postgres_pool, jwks_harness, with_csrf
+):
+    """`private, no-store` and `Referrer-Policy: no-referrer`, also when the
+    preferences cookie holds a CSRF value (which makes an anonymous page plain
+    `no-store`)."""
+    subject = f"browser-signin-cache-{int(with_csrf)}-{time.time_ns()}"
+    preferences = (
+        preferences_cookie_value(Preferences(csrf_value=new_csrf_value())) if with_csrf else None
+    )
+    response = await _handoff(
+        client, jwks_harness, _login_cookie(), subject=subject, preferences=preferences
+    )
+    await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    sign_in_continues_to(response)
+    assert response.headers.get_list("cache-control") == [SESSION_PAGE_CACHE_CONTROL]
+    assert response.headers.get_list(REFERRER_POLICY) == [REFERRER_POLICY_NO_REFERRER]
+
+
+async def test_the_sign_in_page_ignores_an_earlier_session_in_the_browser(
+    client, postgres_pool, jwks_harness
+):
+    """A sign-in from a browser that still holds another user's live session: the
+    page is anonymous and has no sign-in or sign-out control. The earlier session
+    is not verified (its last use stays where it was) and its user is not named."""
+    earlier = await _session(client, postgres_pool, prefix="browser-earlier")
+    await postgres_pool.execute(
+        "UPDATE qiita.api_token SET last_used_at = now() - interval '10 minutes'"
+        " WHERE token_idx = $1",
+        earlier.token_idx,
+    )
+    last_use = await postgres_pool.fetchval(
+        "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", earlier.token_idx
+    )
+    email = await postgres_pool.fetchval(
+        "SELECT email FROM qiita.user WHERE principal_idx = $1", earlier.principal_idx
+    )
+    subject = f"browser-signin-over-{time.time_ns()}"
+    response = await _handoff(
+        client, jwks_harness, _login_cookie(), subject=subject, session_token=earlier.token
+    )
+    await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    sign_in_continues_to(response)
+    assert _session_token(response) != earlier.token
+    body = response.text
+    assert 'class="session-controls"' not in body
+    assert PAGE_LOGOUT not in body
+    assert URL_AUTH_LOGIN not in body
+    assert 'id="idle-warning"' not in body and "session.js" not in body
+    assert email not in body
+    assert (
+        await postgres_pool.fetchval(
+            "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1", earlier.token_idx
+        )
+        == last_use
     )
 
 

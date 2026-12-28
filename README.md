@@ -107,11 +107,13 @@ make test-control-plane-with-db
 make test-integration
 
 # The web pages in Chromium, Firefox and WebKit (same Postgres requirement, plus
-# Playwright's browsers); writes a screenshot page to tests/browser/artifacts/
+# Playwright's browsers); `make browser-screenshots` writes a page of screenshots
+# to tests/browser/artifacts/
 make test-browser
 
 # The web pages on this machine with fake data, already signed in, at
-# http://localhost:8765/ (same Postgres requirement)
+# http://localhost:8765/ (same Postgres requirement); `make demo-docker` runs it in
+# Docker, reachable from the same network (docs/testing.md)
 make demo
 
 # Lint

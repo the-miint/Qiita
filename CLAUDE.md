@@ -25,7 +25,9 @@ make test-integration              # cross-component tests; requires Docker (or 
 make test-system                   # real GG2 backbone data; slow (~10 min); needs localdocs/scratch/
 make test-workflows                # requires apptainer (Linux-only — macOS skips gracefully); CI runs this on ubuntu only
 make test-browser                  # the web pages in Chromium, Firefox and WebKit (Playwright); Postgres as the DB tier; browsers via `make dev-setup`
+make browser-screenshots           # on demand: one HTML page of screenshots of every page, written to tests/browser/artifacts/
 make demo                          # the web pages on this machine with fake data, signed in, at http://localhost:8765/
+make demo-docker                   # the same in Docker with its own Postgres, reachable from the same network (docs/testing.md)
 
 # Lint
 make lint

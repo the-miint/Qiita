@@ -256,10 +256,13 @@ jobs:
   # a macOS copy would take one of the five macOS slots (see config). Postgres comes
   # from Docker, as in the DB tier. The browsers are cached under the lock's hash,
   # which pins Playwright; `--with-deps` installs their system libraries on every
-  # run, since those are not cached. The screenshot page and the es-MX report are
-  # uploaded whether or not the tests pass, so a reviewer can look at the pages.
+  # run, since those are not cached. The es-MX report and the control plane's log
+  # are uploaded whether or not the tests pass.
   test-browser:
     runs-on: ubuntu-latest
+    # Bounds the whole job (the browsers' install and the tier); pytest-timeout
+    # bounds each test.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -278,12 +281,14 @@ jobs:
       - run: make test-browser
         env:
           QIITA_BROWSER_ARTIFACTS: ${{ runner.temp }}/browser-pages
+      # A run that fails before the tier starts has written nothing; that is a
+      # warning here, so the first failure stays the one reported.
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: browser-pages
           path: ${{ runner.temp }}/browser-pages/
-          if-no-files-found: error
+          if-no-files-found: warn
 
   # Enforces the DEPLOY_CHECKLIST.md "## Pending deploy" fold (CLAUDE.md "Operator-facing
   # changes"). If a PR touches an operator-impacting surface but never edits

@@ -93,7 +93,7 @@
       - list:
         - listitem:
           - text: Attempt 1 Failed
-          - code: oom
+          - code: oom_killed
           - text: the compute node ran out of memory
   - region "Log of step 2":
     - heading "Log of step 2" [level=2]

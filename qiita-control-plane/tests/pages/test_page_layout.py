@@ -195,6 +195,39 @@ def test_every_scheme_meets_aa_contrast(scheme):
     assert not failures, failures
 
 
+def _scrim_opacity(selector: str) -> float:
+    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", _CSS)
+    assert match, selector
+    found = re.search(r"--scrim-opacity:\s*([0-9.]+)", match.group(1))
+    assert found, selector
+    return float(found.group(1))
+
+
+def _over(color: str, opacity: float, background: str) -> str:
+    """`color` at `opacity` laid over `background`."""
+    channels = [
+        round(opacity * int(color[i : i + 2], 16) + (1 - opacity) * int(background[i : i + 2], 16))
+        for i in (1, 3, 5)
+    ]
+    return "#" + "".join(f"{c:02x}" for c in channels)
+
+
+@pytest.mark.parametrize("scheme", sorted(_SCHEMES))
+def test_the_idle_dialog_stands_out_from_the_page_it_dims(scheme):
+    """WCAG 1.4.11: against the page dimmed by the scrim, the idle dialog's background
+    or its border (`--wait`) has at least 3:1 contrast, over each background the page
+    shows."""
+    tokens = _block(_SCHEMES[scheme])
+    opacity = _scrim_opacity(_SCHEMES[scheme])
+    failures = []
+    for background in ("bg", "bg-alt", "topbar-bg"):
+        dimmed = _over(tokens["scrim"], opacity, tokens[background])
+        best = max(_ratio(tokens["wait-bg"], dimmed), _ratio(tokens["wait"], dimmed))
+        if best < 3.0:
+            failures.append(f"over --{background}: {best:.2f}")
+    assert not failures, failures
+
+
 def test_every_scheme_sets_every_token():
     names = [set(_block(selector)) for selector in _SCHEMES.values()]
     assert all(n == names[0] for n in names), [sorted(n ^ names[0]) for n in names]

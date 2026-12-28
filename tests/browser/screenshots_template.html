@@ -26,12 +26,15 @@ img {{ max-width: 100%; border: 1px solid #ccd; background: #fff; }}
 </header>
 <main><img id="shot" alt=""><p id="missing" class="missing" hidden>This page is not visited with this view.</p></main>
 <script>
+// `shots` maps "page|view|language|scheme" to an index into `images`: a screenshot
+// that several combinations share is stored once.
+const images = {images};
 const shots = {shots};
 const urls = {urls};
 const ids = ["page", "view", "language", "scheme"];
 function show() {{
   const key = ids.map(id => document.getElementById(id).value).join("|");
-  const shot = shots[key];
+  const shot = key in shots ? images[shots[key]] : null;
   const img = document.getElementById("shot");
   document.getElementById("missing").hidden = !!shot;
   img.hidden = !shot;

@@ -48,6 +48,7 @@
     {% endfor %}
   </form>
   {% endif %}
+  {% if show_session_controls %}
   <div class="session-controls">
     {% if session_active %}
     {% if not signed_in %}
@@ -61,6 +62,7 @@
     <a class="btn" href="{{ sign_in_href }}">{{ _("Sign in") }}</a>
     {% endif %}
   </div>
+  {% endif %}
 </header>
 {% if session_active %}
 <div id="idle-warning" class="idle-warning" role="alertdialog" aria-modal="true" aria-labelledby="idle-warning-title" aria-describedby="idle-warning-text" hidden>
@@ -70,6 +72,7 @@
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
     <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">
     <button type="submit" class="btn btn-primary">{{ _("Stay signed in") }}</button>
+    <button type="button" class="btn" id="idle-warning-close">{{ _("Close") }}</button>
   </form>
 </div>
 <div id="idle-expired" class="idle-warning" role="alert" hidden>

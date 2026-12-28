@@ -13,8 +13,8 @@ two problem pages:
     or dated in the future, or a return address whose `n` is missing or not the
     cookie's. Nothing in it is trusted, so "Sign in again" carries no return page.
 
-A request that also carries a live browser session gets the page in that session's
-language and with its header (`rendering.render_without_page_handler`).
+A problem page for a request that also carries a live browser session is shown in
+that session's language and with its header (`rendering.render_without_page_handler`).
 """
 
 from enum import StrEnum
@@ -26,6 +26,8 @@ from starlette.responses import HTMLResponse
 from .i18n import page_text
 from .locations import sign_in_location
 from .rendering import SESSION_PAGE_CACHE_CONTROL, render_without_page_handler
+from .security import REFERRER_POLICY, REFERRER_POLICY_NO_REFERRER
+from .session import set_anonymous_viewer
 
 
 class SignInProblem(StrEnum):
@@ -78,22 +80,31 @@ async def render_sign_in_problem(
 async def render_sign_in_continue(request: Request, location: str) -> HTMLResponse:
     """The page a successful browser sign-in ends on, status 200: it moves on to
     `location` (a path on this host, already checked) at once by a meta refresh,
-    which takes the handoff's address (it carries the sign-in's JWT) out of the
-    history, with a link to it for a browser that does not follow one. The caller
-    sets the session cookie on it.
+    which takes the handoff's address out of the history, with a link to it for a
+    browser that does not follow one. The caller sets the session cookie on it.
 
-    The handoff does not redirect there instead: the handoff is reached by a
-    cross-site navigation (from LoginRocket), and Firefox 162 and WebKit 27.2 do not
-    send the SameSite=Strict session cookie that the handoff's response sets on that
-    response's own redirect, so the page would see no session. They send it on a
-    navigation the page starts (a meta refresh, a script, a click), as Chromium 161
-    does on both. Measured with Playwright 1.66.1; `tests/browser/test_sign_in.py`
-    pins it in the three engines."""
-    return await render_without_page_handler(
+    The handoff does not redirect there instead. It is reached by a cross-site
+    navigation (from LoginRocket), and on a redirect that the handoff's own
+    response gives, Firefox and WebKit do not send the SameSite=Strict session
+    cookie that the same response sets, so the next page would see no session.
+    They send it on a navigation that the page starts (a meta refresh, a script, a
+    click). Chromium sends it in both cases. The browser tier runs the same
+    response once as this page and once as a 303 in the three engines, and fails
+    when an engine stops behaving this way.
+
+    The page is rendered as anonymous, without the header's session controls: the
+    request may still carry an earlier session's cookie, which is not verified and
+    whose user is not shown. The handoff's address carries the sign-in's JWT, so
+    the page sends no referrer: neither its stylesheet and icon requests nor the
+    meta refresh may carry that address. It carries the new session's cookie, so
+    neither the browser nor a proxy keeps it."""
+    set_anonymous_viewer(request)
+    response = await render_without_page_handler(
         request,
         "sign_in_continue.html",
-        lambda: {"location": location},
+        lambda: {"location": location, "show_session_controls": False},
         status_code=200,
-        # It carries the new session's cookie, as a session's page does.
-        headers={"Cache-Control": SESSION_PAGE_CACHE_CONTROL},
     )
+    response.headers["Cache-Control"] = SESSION_PAGE_CACHE_CONTROL
+    response.headers[REFERRER_POLICY] = REFERRER_POLICY_NO_REFERRER
+    return response

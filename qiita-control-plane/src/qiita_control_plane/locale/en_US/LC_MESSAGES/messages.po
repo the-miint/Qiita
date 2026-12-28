@@ -253,10 +253,14 @@ msgstr ""
 msgid "Change"
 msgstr ""
 
-msgid "Choose whether traditional knowledge was used."
+#, python-format
+msgid "Choose whether traditional knowledge%(english_term)s was used."
 msgstr ""
 
 msgid "Classic"
+msgstr ""
+
+msgid "Close"
 msgstr ""
 
 msgid "Color scheme"
@@ -1094,13 +1098,16 @@ msgstr ""
 msgid "Title"
 msgstr ""
 
-msgid "Traditional knowledge"
+#, python-format
+msgid "Traditional knowledge%(english_term)s"
 msgstr ""
 
-msgid "Traditional knowledge was not used"
+#, python-format
+msgid "Traditional knowledge was not used%(english_term)s"
 msgstr ""
 
-msgid "Traditional knowledge was used"
+#, python-format
+msgid "Traditional knowledge was used%(english_term)s"
 msgstr ""
 
 msgid "Version"
@@ -1123,7 +1130,10 @@ msgstr ""
 msgid "Waiting since %(since)s. This is not a failure."
 msgstr ""
 
-msgid "Was traditional knowledge associated with this study's genetic resources used?"
+#, python-format
+msgid ""
+"Was traditional knowledge%(english_term)s associated with this study's genetic "
+"resources used?"
 msgstr ""
 
 msgid "What can I run"

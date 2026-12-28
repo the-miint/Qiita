@@ -823,6 +823,56 @@ async def test_a_refused_answer_shows_why(main_app, as_viewer, api_stub):
     _no_idx(response.text)
 
 
+_TK_GLOSS = '<span lang="en">(traditional knowledge)</span>'
+
+
+@pytest.mark.parametrize("language", ["en-US", "es-MX"])
+async def test_the_es_mx_text_gives_the_english_term_marked_as_english(
+    main_app, as_viewer, api_stub, language
+):
+    """The es-MX heading, answer, choices and question give "(traditional
+    knowledge)" beside the Spanish term, marked `lang="en"`; an en-US page does not
+    show it."""
+    as_viewer(stub_session(profile={**_cli_profile(), "ui_language": language}))
+    _stub_study(api_stub, full_record(tk="used"))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY.format(handle=_HANDLE))
+    assert response.status_code == 200, response.text
+    tk = _main(response.text).split('id="h-tk"')[1].split("</section>")[0]
+    if language == "en-US":
+        assert "(traditional knowledge)" not in response.text
+        assert ">Traditional knowledge</h2>" in tk
+        return
+    assert f">Conocimientos tradicionales {_TK_GLOSS}</h2>" in tk
+    assert f"<p>Se usaron conocimientos tradicionales {_TK_GLOSS}" in tk
+    assert f"> Se usaron conocimientos tradicionales {_TK_GLOSS}</label>" in tk
+    assert f"> No se usaron conocimientos tradicionales {_TK_GLOSS}</label>" in tk
+    assert f"<legend>¿Se usaron conocimientos tradicionales {_TK_GLOSS} asociados" in tk
+
+
+@pytest.mark.parametrize("language", ["en-US", "es-MX"])
+async def test_the_choose_refusal_gives_the_english_term_only_in_es_mx(
+    main_app, as_viewer, api_stub, language
+):
+    as_viewer(stub_session(profile={**_cli_profile(), "ui_language": language}))
+    _stub_study(api_stub, full_record())
+    api_stub.answers[("PUT", URL_STUDY_TRADITIONAL_KNOWLEDGE.format(study_idx=_STUDY_IDX))] = (
+        ApiAnswer(status_code=422, body={"detail": "answer must be used or not_used"})
+    )
+    async with client_for(main_app) as client:
+        response = await _post(
+            client,
+            PAGE_STUDY_TRADITIONAL_KNOWLEDGE.format(handle=_HANDLE),
+            {FIELD_ANSWER: "used"},
+        )
+    assert response.status_code == 422
+    if language == "en-US":
+        assert "Choose whether traditional knowledge was used." in response.text
+        assert "(traditional knowledge)" not in response.text
+    else:
+        assert f"Elige si se usaron conocimientos tradicionales {_TK_GLOSS}." in response.text
+
+
 # ---------- handles, record bodies and the reader's standing ----------
 
 

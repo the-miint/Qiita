@@ -8,16 +8,26 @@ the repo's JWKS harness, and its LoginRocket is the stand-in at https://127.0.0.
 (`stand_in.py`), a different site. Both use one self-signed certificate, which each
 context accepts (`ignore_https_errors`).
 
+The control plane inherits only `local_stack.INHERITED_VARIABLES` from this
+process's environment, and its data plane address refuses every connection, so the
+tickets the seed leaves in flight stay as seeded.
+
 A signed-in context carries a browser session's token in the session cookie, minted
 in the database as the sign-in handoff mints it (`testing.sessions.mint_browser_session`),
 for a seeded user who has accepted the terms (the prompt's own tests use the one who
 has not). Nothing here calls AuthRocket.
+
+A test that changes a ticket gets one of its own (`Stack.new_ticket`), owned by a
+user of the tier's own rather than a seeded one, and the ticket and its reference are
+deleted after the test: the stored snapshots of the seeded user's pages hold the
+seed's rows only, whatever order the tests run in.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -32,10 +42,20 @@ import httpx
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Playwright
 from qiita_common.auth_constants import SystemRole
+from qiita_common.models import ReferenceStatus, ScopeTargetKind, WorkTicketState
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
+from qiita_control_plane.root_paths import HEALTHZ_PATH
 from qiita_control_plane.testing.demo_seed import DEMO_ROLES, DemoSeed, seed_demo
 from qiita_control_plane.testing.jwks import JwksHarness
-from qiita_control_plane.testing.local_stack import fresh_database, local_env, write_tls_files
+from qiita_control_plane.testing.local_stack import (
+    NONCE_HEADER,
+    closed_grpc_url,
+    fresh_database,
+    local_env,
+    local_process_env,
+    reserve_closed_port,
+    write_tls_files,
+)
 from qiita_control_plane.testing.sessions import BrowserSessionFixture, mint_browser_session
 from stand_in import LoginRocketStandIn
 
@@ -55,12 +75,32 @@ ARTIFACTS_DIR = Path(
 ENGINES = ("chromium", "firefox", "webkit")
 
 
+# How long the control plane may take to start.
+STARTUP_TIMEOUT_S = 60
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--update-snapshots",
         action="store_true",
         help="rewrite the stored Tab orders and accessibility-tree snapshots",
     )
+    parser.addoption(
+        "--screenshots",
+        action="store_true",
+        help="write the screenshot page (`make browser-screenshots`); left out otherwise",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Leave out the `screenshots` tests unless `--screenshots` is given."""
+    if config.getoption("--screenshots"):
+        return
+    kept = [item for item in items if item.get_closest_marker("screenshots") is None]
+    left_out = [item for item in items if item.get_closest_marker("screenshots") is not None]
+    if left_out:
+        config.hook.pytest_deselected(items=left_out)
+        items[:] = kept
 
 
 _DB_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser-tier-db")
@@ -92,6 +132,11 @@ class Stack:
     # The control plane's environment (its keys included), for a test that signs
     # a login cookie as the server does.
     env: dict[str, str]
+    # The user who owns the tickets `new_ticket` makes, and a session of theirs.
+    ticket_owner: BrowserSessionFixture
+    # The (work_ticket_idx, reference_idx) pairs `new_ticket` made in the current
+    # test, deleted after it (`_delete_new_tickets`).
+    made: list[tuple[int, int]]
 
     def db(self, coro_fn: Callable[[asyncpg.Connection], Any]) -> Any:
         return run(coro_fn, self.database_url)
@@ -116,52 +161,108 @@ class Stack:
     def url(self, path: str) -> str:
         return self.base_url + path
 
+    def owner_session(self) -> BrowserSessionFixture:
+        """A new browser session for `ticket_owner`'s user."""
+        return self.db(
+            lambda conn: mint_browser_session(conn, principal_idx=self.ticket_owner.principal_idx)
+        )
+
     def new_ticket(
         self,
-        state: str,
+        state: WorkTicketState,
         *,
         started: bool = False,
         action_context: str = "{}",
         dispatch_held: bool = False,
     ) -> int:
-        """A new ticket of the seeded user's in `state`, on a reference of its own (a
-        reference holds one in-flight ticket per action), for a test that changes it.
-        With `started`, it started running now (the fast refresh rate)."""
+        """A new ticket of `ticket_owner`'s in `state`, on a reference of its own (a
+        reference holds one in-flight ticket per action), for a test that changes it;
+        both are deleted after the test. With `started`, it started running now (the
+        fast refresh rate)."""
         seed = self.seed
 
         async def insert(conn):
             reference_idx = await conn.fetchval(
                 "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
                 " VALUES ('test-reference-' || gen_random_uuid(), '1', 'sequence_reference',"
-                " 'active', $1) RETURNING reference_idx",
+                " $1, $2) RETURNING reference_idx",
+                ReferenceStatus.ACTIVE,
                 seed.users["admin"].principal_idx,
             )
-            return await conn.fetchval(
+            ticket_idx = await conn.fetchval(
                 "INSERT INTO qiita.work_ticket (action_id, action_version,"
                 " originator_principal_idx, scope_target_kind, reference_idx, state,"
                 " action_context, dispatch_held, started_at)"
-                " SELECT action_id, action_version, originator_principal_idx,"
-                "   'reference', $2, $3::qiita.work_ticket_state, $4::jsonb, $5,"
-                "   CASE WHEN $6 THEN now() END"
+                " SELECT action_id, action_version, $2, $3::qiita.scope_target_kind, $4,"
+                "   $5::qiita.work_ticket_state, $6::jsonb, $7, CASE WHEN $8 THEN now() END"
                 " FROM qiita.work_ticket WHERE work_ticket_idx = $1"
                 " RETURNING work_ticket_idx",
                 seed.tickets["processing"],
+                self.ticket_owner.principal_idx,
+                ScopeTargetKind.REFERENCE,
                 reference_idx,
                 state,
                 action_context,
                 dispatch_held,
                 started,
             )
+            return ticket_idx, reference_idx
 
-        return self.db(insert)
+        ticket_idx, reference_idx = self.db(insert)
+        self.made.append((ticket_idx, reference_idx))
+        return ticket_idx
+
+    def delete_new_tickets(self) -> None:
+        """Delete what `new_ticket` made since the last call; a ticket's step and
+        dismissal rows go with it (ON DELETE CASCADE)."""
+        made, self.made[:] = list(self.made), []
+        if not made:
+            return
+
+        async def delete(conn):
+            async with conn.transaction():
+                await conn.execute(
+                    "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])",
+                    [ticket for ticket, _ in made],
+                )
+                await conn.execute(
+                    "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])",
+                    [reference for _, reference in made],
+                )
+
+        self.db(delete)
 
 
-def _free_port() -> int:
-    import socket
+def _wait_for_port(port_file: Path, proc: subprocess.Popen, log_path: Path) -> int:
+    """The port the control plane wrote to `port_file` once bound."""
+    deadline = time.monotonic() + STARTUP_TIMEOUT_S
+    while not port_file.exists():
+        if proc.poll() is not None:
+            raise RuntimeError(f"control plane exited at startup; see {log_path}")
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"control plane bound no port within {STARTUP_TIMEOUT_S} s")
+        time.sleep(0.1)
+    return int(port_file.read_text())
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+
+def _wait_until_serving(base_url: str, nonce: str, proc: subprocess.Popen, log_path: Path) -> None:
+    """Return once `/healthz` at `base_url` answers 200 with `nonce`, so the server
+    that answered is the one this run started."""
+    deadline = time.monotonic() + STARTUP_TIMEOUT_S
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"control plane exited at startup; see {log_path}")
+        try:
+            response = httpx.get(f"{base_url}{HEALTHZ_PATH}", verify=False, timeout=1)
+            if response.status_code == 200:
+                if response.headers.get(NONCE_HEADER) != nonce:
+                    raise RuntimeError(f"{base_url} is served by another process than this run's")
+                return
+        except httpx.HTTPError:
+            pass
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"control plane not up within {STARTUP_TIMEOUT_S} s; see {log_path}")
+        time.sleep(0.25)
 
 
 @pytest.fixture(scope="session")
@@ -171,38 +272,77 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
         asyncio.run, fresh_database(BROWSER_DATABASE, MIGRATIONS_DIR)
     ).result()
     seed = run(lambda conn: _seed(conn, database_url), database_url)
+    ticket_owner = run(
+        lambda conn: mint_browser_session(conn, prefix="browser-tickets"), database_url
+    )
     cert, key = write_tls_files(work / "tls", hosts=[APP_HOST, "127.0.0.1"])
     harness = JwksHarness()
     stand_in = LoginRocketStandIn(harness, certfile=cert, keyfile=key)
-    port = _free_port()
-    base_url = f"https://{APP_HOST}:{port}"
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith(("AUTHROCKET_", "QIITA_", "SMTP_", "BUILD_"))
-    }
-    env.update(
-        local_env(database=database_url, scratch=work / "scratch", contact_email=CONTACT_EMAIL)
+    data_plane = reserve_closed_port()
+    settings = local_env(
+        database=database_url,
+        scratch=work / "scratch",
+        contact_email=CONTACT_EMAIL,
+        data_plane_url=closed_grpc_url(data_plane),
     )
-    env.update(
+    settings.update(
         {
             "AUTHROCKET_ISSUER": harness.issuer,
             "AUTHROCKET_JWKS_URL": harness.jwks_url,
             "AUTHROCKET_LOGINROCKET_URL": stand_in.url,
-            "QIITA_ENDPOINT_URL": base_url,
             "LOG_LEVEL": "INFO",
         }
     )
+    port_file = work / "port"
+    nonce = secrets.token_hex(16)
     log_path = ARTIFACTS_DIR / "control-plane.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = log_path.open("w")
-    proc = subprocess.Popen(
+    proc: subprocess.Popen | None = None
+    try:
+        env = local_process_env(os.environ, settings)
+        proc = _start(env, port_file, nonce, cert, key, log)
+        port = _wait_for_port(port_file, proc, log_path)
+        base_url = f"https://{APP_HOST}:{port}"
+        _wait_until_serving(base_url, nonce, proc, log_path)
+        yield Stack(
+            base_url,
+            database_url,
+            seed,
+            stand_in,
+            harness,
+            log_path,
+            env,
+            ticket_owner,
+            [],
+        )
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        log.close()
+        data_plane.close()
+        stand_in.shutdown()
+        harness.shutdown()
+
+
+def _start(
+    env: dict[str, str], port_file: Path, nonce: str, cert: Path, key: Path, log
+) -> subprocess.Popen:
+    return subprocess.Popen(
         [
             sys.executable,
             "-m",
             "qiita_control_plane.testing.local_stack",
-            "--port",
-            str(port),
+            "--port-file",
+            str(port_file),
+            "--nonce",
+            nonce,
+            "--public-host",
+            APP_HOST,
             "--certfile",
             str(cert),
             "--keyfile",
@@ -214,29 +354,14 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
         stdout=log,
         stderr=subprocess.STDOUT,
     )
-    try:
-        deadline = time.monotonic() + 60
-        while True:
-            if proc.poll() is not None:
-                raise RuntimeError(f"control plane exited at startup; see {log_path}")
-            try:
-                if httpx.get(f"{base_url}/healthz", verify=False, timeout=1).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                pass
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"control plane not up within 60 s; see {log_path}")
-            time.sleep(0.25)
-        yield Stack(base_url, database_url, seed, stand_in, harness, log_path, env)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        log.close()
-        stand_in.shutdown()
-        harness.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _delete_new_tickets(request: pytest.FixtureRequest) -> Iterator[None]:
+    """After each test that uses the stack, delete the tickets it made."""
+    yield
+    if "stack" in request.fixturenames:
+        request.getfixturevalue("stack").delete_new_tickets()
 
 
 async def _seed(conn: asyncpg.Connection, database_url: str) -> DemoSeed:

@@ -1,0 +1,36 @@
+# `make demo-docker` (docs/testing.md): the demo with a Postgres of its own, published
+# on port QIITA_DEMO_PORT (default 8765) of this machine's address
+# QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1, this machine's browser only). Set it
+# to this machine's address on a local network for the other machines on that
+# network to reach the demo, and QIITA_DEMO_ALLOWED_HOSTS (comma-separated) to the
+# names or addresses they use: the demo answers only those, plus localhost and
+# 127.0.0.1.
+#
+# Every visitor is signed in as a seeded user, admin view included. The data is fake.
+# Never run it on a deploy host.
+name: qiita-demo
+services:
+  demo-postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: qiita
+      POSTGRES_PASSWORD: qiita
+      POSTGRES_DB: qiita_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qiita"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  demo:
+    build:
+      context: ../../..
+      dockerfile: qiita-control-plane/tests/_demo/Dockerfile
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+    environment:
+      # The host is `testing.local_stack.DEMO_COMPOSE_POSTGRES_HOST`.
+      QIITA_TEST_POSTGRES_URL: postgresql://qiita:qiita@demo-postgres:5432/qiita_test?sslmode=disable
+    command: ["--allowed-hosts", "${QIITA_DEMO_ALLOWED_HOSTS:-}"]
+    ports:
+      - "${QIITA_DEMO_PUBLISH_ADDRESS:-127.0.0.1}:${QIITA_DEMO_PORT:-8765}:8765"

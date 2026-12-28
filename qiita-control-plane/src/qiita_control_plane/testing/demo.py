@@ -1,10 +1,12 @@
 """`make demo`: the web pages on this machine, with fake data, already signed in.
 
 Run as `python -m qiita_control_plane.testing.demo` from `qiita-control-plane/`, with
-the test Postgres up (`make demo` brings it up and down). It recreates the database
+the test Postgres up (`make demo` brings it up and down; `make demo-docker` runs it
+in a container with a Postgres of its own). It recreates the database
 `DEMO_DATABASE` on the test Postgres, migrates and seeds it (`demo_seed`), and serves
 the deployed app (`qiita_control_plane.main.app`) wrapped in `DemoApp` at
-http://localhost:<port>/.
+http://localhost:<port>/. It listens on `--bind-address` (this machine only by
+default) and answers only requests whose `Host` is one of `allowed_hosts`.
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
@@ -15,7 +17,9 @@ replaced by a new one on the next request.
 
 The demo refuses to start where a deployed control plane's settings are present
 (`production_markers`): it mints sessions without signing in, so it must never run
-against real users.
+against real users. The control plane it runs inherits only
+`local_stack.INHERITED_VARIABLES` from the environment, and its data plane address
+refuses every connection, so the tickets the seed leaves in flight stay as seeded.
 """
 
 from __future__ import annotations
@@ -36,14 +40,18 @@ from qiita_common.auth_constants import TokenOrigin
 from qiita_common.models.user import UiLanguage
 from qiita_common.page_paths import PAGE_LOGOUT
 from starlette.datastructures import MutableHeaders
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.handoff import LOGIN_RETURN_TO_KEY
+from ..pages.return_path import safe_return_path
 
-# The environment variables a deployed control plane has and a local one does not:
-# its required secrets and database (`Settings.from_env`), its sign-in provider,
-# public address, orchestrator and mail relay, and the build stamp the deploy
-# writes (`deploy/systemd/qiita-control-plane.service`'s `build.env`).
+# The environment variables a deployed control plane has and a local one does not,
+# each read by `Settings.from_env`: its secrets and database, its sign-in provider,
+# public address, orchestrator and mail relay, and the build stamp the deploy writes
+# (`deploy/systemd/qiita-control-plane.service`'s `build.env`). The other variables
+# `from_env` requires (the scratch and ingest paths and the contact address) are not
+# in the list: a development machine may set them too.
 PRODUCTION_VARIABLES = (
     "DATABASE_URL",
     "FLIGHT_TICKET_SIGNING_KEY",
@@ -62,6 +70,10 @@ PRODUCTION_ENV_FILE = Path("/etc/qiita/control-plane.env")
 
 DEMO_DATABASE = "qiita_demo"
 DEFAULT_PORT = 8765
+# Where the demo listens by default: this machine only.
+DEFAULT_BIND_ADDRESS = "127.0.0.1"
+# The `Host` names the demo always answers; `--allowed-hosts` adds others.
+LOCAL_HOST_NAMES = ("localhost", "127.0.0.1")
 DEMO_CONTACT_EMAIL = "qiita-demo@example.org"
 
 # The demo's own paths and cookie, outside every path the app serves.
@@ -112,9 +124,14 @@ def refuse_if_production(environ: Mapping[str, str], env_file: Path | None = Non
 
 
 def _safe_next(value: str | None) -> str:
-    if value and value.startswith("/") and not value.startswith("//") and "\\" not in value:
-        return value
-    return "/"
+    """`value` when it is a page path on this host (`safe_return_path`), else `/`."""
+    return safe_return_path(value) or "/"
+
+
+def allowed_hosts(extra: str) -> list[str]:
+    """`LOCAL_HOST_NAMES`, then each comma-separated name of `extra`."""
+    names = [name.strip() for name in extra.split(",") if name.strip()]
+    return list(dict.fromkeys([*LOCAL_HOST_NAMES, *names]))
 
 
 def _read_view(cookie_header: str) -> tuple[str, str]:
@@ -149,14 +166,24 @@ def switcher_html(view: str, language: str, path: str) -> str:
 
 
 class DemoApp:
-    """The app with the demo's switcher and automatic session. `sessions` maps a
-    view to the seeded user's principal_idx and role ceiling."""
+    """The app with the demo's switcher and automatic session. `principals` maps a
+    view to the seeded user's principal_idx and role ceiling. A request whose
+    `Host` is not one of `hosts` is answered 400 (Starlette's
+    `TrustedHostMiddleware`): every visitor gets a seeded user's session, so a page
+    on another site that points its own name at this address must not reach it."""
 
-    def __init__(self, app: ASGIApp, *, principals: dict[str, tuple[int, list[str]]]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        principals: dict[str, tuple[int, list[str]]],
+        hosts: list[str],
+    ) -> None:
         self.app = app
         self.principals = principals
         self.tokens: dict[str, str] = {}
         self.lock = asyncio.Lock()
+        self.checked = TrustedHostMiddleware(self._serve, allowed_hosts=hosts, www_redirect=False)
 
     async def _token_for(self, view: str) -> str:
         """A live browser token for `view`'s user, minted when it has none or its
@@ -178,6 +205,9 @@ class DemoApp:
             return minted.plaintext
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await self.checked(scope, receive, send)
+
+    async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -326,6 +356,19 @@ async def _prepare(migrations_dir: Path) -> tuple[str, dict[str, tuple[int, list
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="make demo", description=__doc__.split("\n\n")[0])
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--bind-address",
+        default=DEFAULT_BIND_ADDRESS,
+        help=f"the address to listen on (default {DEFAULT_BIND_ADDRESS}, this machine only)",
+    )
+    parser.add_argument(
+        "--allowed-hosts",
+        default="",
+        help=(
+            "comma-separated host names or addresses that browsers reach the demo by,"
+            f" besides {' and '.join(LOCAL_HOST_NAMES)}"
+        ),
+    )
     parser.add_argument("--migrations-dir", type=Path, default=Path("db/migrations"))
     parser.add_argument("--bibliography", type=Path, default=Path("../docs/web-ui-bibliography.md"))
     parser.add_argument(
@@ -340,13 +383,24 @@ def main(argv: list[str] | None = None) -> None:
 
     import uvicorn
 
-    from .local_stack import local_env
+    from .local_stack import closed_grpc_url, local_env, local_process_env, reserve_closed_port
 
+    hosts = allowed_hosts(args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))
     scratch = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
-    os.environ.update(local_env(database=url, scratch=scratch, contact_email=DEMO_CONTACT_EMAIL))
+    # Kept open while the demo runs: the data plane's address refuses connections.
+    data_plane = reserve_closed_port()
+    settings = local_env(
+        database=url,
+        scratch=scratch,
+        contact_email=DEMO_CONTACT_EMAIL,
+        data_plane_url=closed_grpc_url(data_plane),
+    )
     # `GET /terms` names the page's address from it.
-    os.environ["QIITA_ENDPOINT_URL"] = f"http://localhost:{args.port}"
+    settings["QIITA_ENDPOINT_URL"] = f"http://localhost:{args.port}"
+    environment = local_process_env(os.environ, settings)
+    os.environ.clear()
+    os.environ.update(environment)
 
     from qiita_control_plane.main import app
 
@@ -354,13 +408,20 @@ def main(argv: list[str] | None = None) -> None:
     # where the deploy puts them).
     app.state.bibliography_path = args.bibliography
 
-    print(f"qiita-miint demo: http://localhost:{args.port}/  (Ctrl-C stops it)", flush=True)
-    uvicorn.run(
-        DemoApp(app, principals=principals),
-        host="127.0.0.1",
-        port=args.port,
-        log_level="warning",
+    print(
+        f"qiita-miint demo: http://localhost:{args.port}/  (listening on"
+        f" {args.bind_address}, answering {', '.join(hosts)}; Ctrl-C stops it)",
+        flush=True,
     )
+    try:
+        uvicorn.run(
+            DemoApp(app, principals=principals, hosts=hosts),
+            host=args.bind_address,
+            port=args.port,
+            log_level="warning",
+        )
+    finally:
+        data_plane.close()
 
 
 if __name__ == "__main__":
