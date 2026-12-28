@@ -88,11 +88,9 @@ def _log_returned(
     one submission, in the order returned, or, under dry-run when none came back,
     each submitted alias with `none assigned (dry-run)`.
 
-    Each row in `returned_rows` is led by an alias. A sample row is the RETURNING
-    tuple as ENA returned it, alias included. A project's RETURNING carries no
-    alias, so each of its rows is the submitted alias followed by one returned
-    accession pair. Aliases and accessions are public ENA handles; neither the
-    Webin credentials nor the row bodies are logged.
+    Each row in `returned_rows` is led by an alias. Aliases and accessions are
+    public ENA handles; neither the Webin credentials nor the row bodies are
+    logged.
     """
     if dry_run and not returned_rows:
         described = ", ".join(f"{alias}: none assigned (dry-run)" for alias in aliases)
@@ -411,14 +409,16 @@ class EnaSubmissionCatalog:
         (prjeb_accession, erp_accession), or None under dry-run.
 
         Every row ENA returned is logged (`_log_returned`) as soon as the insert
-        returns, before it is checked: no row (outside dry-run), more than one row,
-        or a NULL accession (outside dry-run) fails the submit, and the accessions
-        ENA assigned stay in the log.
+        returns, before it is checked. Identical repeated rows are one answer. No
+        row (outside dry-run), rows with different accessions, or a NULL accession
+        fails the submit, and the accessions ENA assigned stay in the log.
         """
 
         def insert(con: duckdb.DuckDBPyConnection) -> list[tuple]:
             values = _bind_values(_PROJECT_SPEC, row)
             returned = _insert_returning_rows(con, _PROJECT_SPEC, [values], _PROJECT_SPEC.returning)
+            # A project's RETURNING carries no alias, so each returned accession
+            # pair is led by the submitted alias.
             returned_rows = [(row.alias, *accessions) for accessions in returned]
             _log_returned(EnaObjectKind.PROJECT, [row.alias], returned_rows, dry_run=self._dry_run)
             return returned_rows
@@ -427,9 +427,9 @@ class EnaSubmissionCatalog:
         if not returned_rows and not self._dry_run:
             raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
         problems = []
-        if len(returned_rows) > 1:
-            problems.append("more than one row")
-        if not self._dry_run and any(_has_null_accession(r) for r in returned_rows):
+        if len(set(returned_rows)) > 1:
+            problems.append("rows with different accessions")
+        if any(_has_null_accession(r) for r in returned_rows):
             problems.append("a NULL accession")
         if problems:
             raise EnaSubmissionError(
@@ -451,8 +451,8 @@ class EnaSubmissionCatalog:
         returns, before the answer is checked against the aliases sent. Rows that
         repeat an alias with the same accessions are one answer for it. A submitted
         alias with no row (outside dry-run), an alias whose rows carry different
-        accessions, an alias not submitted, or a row with a NULL accession (outside
-        dry-run) fails the submit, and the accessions ENA assigned stay in the log.
+        accessions, an alias not submitted, or a row with a NULL accession fails the
+        submit, and the accessions ENA assigned stay in the log.
         """
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.
@@ -494,7 +494,7 @@ class EnaSubmissionCatalog:
         if stray:
             problems.append(f"rows for ENA sample aliases not submitted {stray!r}")
         with_null = list(dict.fromkeys(r[0] for r in returned_rows if _has_null_accession(r)))
-        if with_null and not self._dry_run:
+        if with_null:
             problems.append(f"a NULL accession for ENA samples {with_null!r}")
         if problems:
             raise EnaSubmissionError(
