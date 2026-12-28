@@ -78,7 +78,6 @@ from .auth import (
     _handle_login,
     _handle_token_revoke_all,
     _handle_whoami,
-    _token_revoke_all,
 )
 from .backfill_assembly_gene_call import add_assembly_gene_call_parser
 from .backfill_assembly_placement import add_assembly_placement_parser
@@ -1152,7 +1151,6 @@ __all__ = [
     "_principal_set_role",
     "_set_system_role",
     "_sync_actions",
-    "_token_revoke_all",
     "_validate_force_fail_args",
     "_write_owner_biosample_id_tsv",
     "main",
