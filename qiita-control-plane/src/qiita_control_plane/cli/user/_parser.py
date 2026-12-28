@@ -887,7 +887,8 @@ def _build_parser() -> argparse.ArgumentParser:
         " resources was used (CBD Decision 16/2, paragraph 10(c)); the study's owner only."
         " Qiita records the answer and returns it in the study record, and an ENA"
         " deposit of the study requires an answer and the owner's acceptance of the"
-        " current terms (PUT /study/{S}/traditional-knowledge)",
+        " current terms; Qiita does not deposit to ENA yet"
+        " (PUT /study/{S}/traditional-knowledge)",
     )
     _add_study_arg(p_study_tk_set)
     p_study_tk_set.add_argument(
