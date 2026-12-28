@@ -9,7 +9,8 @@
   `extra_metadata` is not compared). A pool at that idx on another run, with a
   pre-flight, or with different `extra_metadata` is a 409. `qiita sequenced-pool create`
   gains `--sequenced-pool-idx`.
-- **A pool deleted while a create collides with it is a 503, not a 500 (#1130).** When
-  the row a `POST /sequencing-run/{R}/sequenced-pool` collided with is deleted before it
-  is read back, with or without a pre-flight, the route answers 503 with `Retry-After`
-  (the slot is free again; resend the same body) instead of an unmapped 500.
+- **A create whose colliding pool is deleted before it is read back answers 503, not
+  500 (#1130).** When the row a `POST /sequencing-run/{R}/sequenced-pool` collided with
+  is deleted before it is read back, with or without a pre-flight, the route answers 503
+  with `Retry-After` (the slot is free again; resend the same body) instead of an
+  unmapped 500.

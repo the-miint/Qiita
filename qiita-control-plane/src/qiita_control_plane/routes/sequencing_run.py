@@ -379,9 +379,8 @@ async def create_sequenced_pool(
     stored one (a body without extra_metadata is not compared); a pool at that idx
     on another run, with a preflight, or with different extra_metadata is a 409.
 
-    A pool deleted between the insert's collision and the read of the row it collided
-    with answers 503 with Retry-After: the slot is free again and the same body can be
-    resent.
+    A create whose colliding pool is deleted before it is read back answers 503 with
+    Retry-After: the slot is free again and the same body can be resent.
     """
     if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):
         raise HTTPException(status_code=403, detail=_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN)
