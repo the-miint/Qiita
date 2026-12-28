@@ -216,7 +216,7 @@ def _open_ena_submission_session(
         if dry_run:
             con.execute("SET miint_ena_validate_only = true")
     except BaseException:
-        con.close()
+        _close_session(con)
         raise
     return con
 
@@ -310,15 +310,15 @@ def _insert_one_returning(
 
 
 def _close_session(con: duckdb.DuckDBPyConnection) -> None:
-    """Close `con`, logging a failure instead of raising it.
+    """Close `con`, logging a DuckDB error from the close instead of raising it.
 
     No DETACH first: the session is its own in-memory database, so closing it
-    discards the attached catalog and the secret, and the one state miint names for
-    DETACH, the catalog's in-memory `submission_log`, is never read here
-    (https://the-miint.github.io/duckdb-miint/insdc_ena/#audit-log).
+    discards the attached catalog and the secret
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#alias-lookup says what a
+    DETACH would empty, the catalog's `submission_log`, which nothing here reads).
 
-    A raised close error would replace whatever the session's insert produced: the
-    accessions ENA assigned to a deposit it accepted, or the insert's own error.
+    A raised close error would replace whatever came before it: the accessions ENA
+    assigned to a deposit it accepted, the insert's own error, or a failed setup's.
     The log carries the error's type and text; the Webin password is never in this
     module's SQL, since miint reads it from `PASSWORD_FILE`.
     """

@@ -199,6 +199,33 @@ def test__open_ena_submission_session_interrupted_setup_closes(monkeypatch, pass
     assert conn.close_count == 1
 
 
+def test__open_ena_submission_session_failed_setup_keeps_its_error_when_close_fails(
+    monkeypatch, password_file: Path, caplog
+):
+    """Tests the case where setup fails and the close then fails too: the setup's
+    error is the one that propagates, and the close failure is logged."""
+
+    class _FailingConn(_RecordingConn):
+        def execute(self, sql: str, params: list | None = None) -> _RecordingConn:
+            if sql.startswith(_ATTACH):
+                raise duckdb.Error("attach refused")
+            return super().execute(sql, params)
+
+    conn = _FailingConn(close_failure=_CLOSE_FAILURE)
+    monkeypatch.setattr(catalog_module, "connect_with_miint_staged", lambda: conn)
+
+    with caplog.at_level("WARNING", logger=catalog_module.__name__):
+        with pytest.raises(duckdb.Error, match="attach refused"):
+            catalog_module._open_ena_submission_session(
+                **_valid_kwargs(password_file, dry_run=False)
+            )
+
+    assert conn.close_count == 1
+    assert [
+        record.getMessage() for record in caplog.records if record.name == catalog_module.__name__
+    ] == [f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"]
+
+
 def test__open_ena_submission_session_emits_no_install(monkeypatch, password_file: Path):
     """Tests the case where a session is opened: no extension statement is
     issued, since the staged connect helper already loads miint and httpfs."""
@@ -289,9 +316,9 @@ def test__run_session_close_failure(monkeypatch, caplog, password_file: Path, in
             assert catalog._run_session(insert) == "inserted"
 
     assert conn.close_count == 1
-    assert [record.getMessage() for record in caplog.records] == [
-        f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"
-    ]
+    assert [
+        record.getMessage() for record in caplog.records if record.name == catalog_module.__name__
+    ] == [f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"]
 
 
 def test_each_submit_opens_and_closes_a_session_of_its_own(monkeypatch, password_file: Path):
@@ -752,9 +779,9 @@ async def test_a_close_failure_after_an_accepted_insert_keeps_its_accessions(
     with caplog.at_level("WARNING", logger=catalog_module.__name__):
         assert await submit_project(catalog, None, study_idx=1) == ("PRJEB1", "ERP1")
     assert conn.close_count == 1
-    assert [record.getMessage() for record in caplog.records] == [
-        f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"
-    ]
+    assert [
+        record.getMessage() for record in caplog.records if record.name == catalog_module.__name__
+    ] == [f"ENA submission session failed to close: Error: {_CLOSE_FAILURE}"]
 
 
 async def test_a_refused_check_opens_no_session(monkeypatch, password_file: Path):
