@@ -48,6 +48,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from qiita_common.api_paths import (
     LOOPBACK_HOST,
+    LOOPBACK_HOST_NAMES,
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_STUDY_LOOKUP,
@@ -197,13 +198,6 @@ def add_token_file_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
-# Hostnames where plain http:// is considered safe — traffic does not leave
-# the host. ::1 is the IPv6 loopback; 127.0.0.0/8 collapses to 127.0.0.1 in
-# practice (the kernel routes the whole /8 to lo), but operators do sometimes
-# bind to 127.0.0.2 etc. to dodge port collisions, so accept the broader form.
-_LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
 def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Refuse plain http:// to non-localhost hosts unless --insecure was
     passed. Call after parse_args(); errors via parser.error (exit 2)."""
@@ -211,8 +205,11 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if parsed.scheme != "http":
         return
     hostname = (parsed.hostname or "").lower()
-    if hostname in _LOOPBACK_HOSTNAMES:
+    # Plain http:// to these stays on this machine.
+    if hostname in LOOPBACK_HOST_NAMES:
         return
+    # The kernel routes all of 127.0.0.0/8 to the loopback interface, and operators
+    # sometimes bind 127.0.0.2 etc. to dodge port collisions.
     if hostname.startswith("127."):
         return
     if args.insecure:
