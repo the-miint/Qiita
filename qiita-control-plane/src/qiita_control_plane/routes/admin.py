@@ -19,6 +19,7 @@ from qiita_common.api_paths import (
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_ADMIN_PRINCIPAL_RETIRED,
     PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     PATH_ADMIN_SERVICE_ACCOUNT,
     PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
@@ -435,21 +436,19 @@ async def get_audit_log(
 
 # ---------------------------------------------------------------------------
 # POST /admin/principal/{idx}/revoke-all-tokens
+# POST /admin/principal/{idx}/revoke-tokens?origin=
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
-async def revoke_all_principal_tokens(
+async def _admin_revoke_principal_tokens(
+    tx: TxConnFactory,
+    *,
     principal_idx: int,
-    tx: TxConnFactory = Depends(get_tx_conn_factory),
-    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
-    origin: TokenOrigin | None = Query(
-        default=None,
-        description="Revoke only the tokens of this origin; omitted, every token.",
-    ),
+    actor: HumanUser,
+    origin: TokenOrigin | None,
 ) -> RevokeAllTokensResponse:
-    """Bulk-revoke the target principal's active tokens: every one, or with
-    `?origin=` only those of that origin.
+    """Bulk-revoke the target principal's active tokens of `origin`, or of every
+    origin when `origin` is None, for the two admin revoke routes.
 
     Scope policy: targeting a user-kind principal requires `admin:user`;
     targeting any other kind (a service account, or a principal that is
@@ -499,6 +498,40 @@ async def revoke_all_principal_tokens(
             actor_principal_idx=actor.principal_idx,
             reason=TokenRevokeReason.ADMIN_BULK,
         )
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
+async def revoke_all_principal_tokens(
+    principal_idx: int,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke every active token belonging to the target principal, of every
+    origin. Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=None
+    )
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS, responses=error_responses(404))
+async def revoke_principal_tokens_of_origin(
+    principal_idx: int,
+    origin: Annotated[
+        TokenOrigin,
+        Query(description="The origin of the tokens to revoke. Required."),
+    ],
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke the target principal's active tokens whose `origin` is
+    `origin`. `origin` is required: a request without it is refused with 422
+    rather than revoking every token, which is what `revoke-all-tokens` does.
+    Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=origin
+    )
 
 
 # ---------------------------------------------------------------------------

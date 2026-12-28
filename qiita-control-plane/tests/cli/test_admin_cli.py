@@ -18,11 +18,12 @@ import pytest
 from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    URL_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
     URL_AUTH_WHOAMI,
 )
-from qiita_common.auth_constants import BEARER_PREFIX
+from qiita_common.auth_constants import BEARER_PREFIX, MSG_PRINCIPAL_NOT_FOUND
 from qiita_common.models import (
     DeprecationRefusal,
 )
@@ -103,23 +104,23 @@ def test_whoami_calls_correct_url(monkeypatch):
     assert body == {"kind": "human", "principal_idx": 7}
 
 
-@pytest.mark.parametrize(
-    ("argv_origin", "expected_params"),
-    [([], {}), (["--origin", "browser"], {"origin": "browser"})],
-)
-def test_token_revoke_all_calls_correct_url(monkeypatch, argv_origin, expected_params):
-    """`--origin` reaches the route as `?origin=`; without it no `origin` is
-    sent, so the route revokes every token."""
+def _capture_revoke_request(monkeypatch, captured: dict, response: httpx.Response | None = None):
+    """Patch httpx.request to record the call into `captured` and answer
+    `response`, or a 200 revoke body when it is None."""
     from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import admin as cli
-
-    captured = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
         captured["method"] = method
         captured["url"] = url
         captured["auth"] = headers["Authorization"]
         captured["params"] = params
+        if response is not None:
+            return httpx.Response(
+                response.status_code,
+                content=response.content,
+                headers=response.headers,
+                request=httpx.Request(method, url),
+            )
         return httpx.Response(
             200,
             json={"revoked_token_idxs": [1, 2], "already_revoked_count": 0},
@@ -128,25 +129,90 @@ def test_token_revoke_all_calls_correct_url(monkeypatch, argv_origin, expected_p
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
-    rc = cli.main(
-        ["--base-url", "http://localhost:8080", "token", "revoke-all", "--principal-idx", "42"]
-        + argv_origin
-    )
+
+
+_REVOKE_ARGV = [
+    "--base-url",
+    "http://localhost:8080",
+    "token",
+    "revoke-all",
+    "--principal-idx",
+    "42",
+]
+
+
+@pytest.mark.parametrize(
+    ("argv_which", "expected_url", "expected_params"),
+    [
+        (["--all"], URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, None),
+        (["--origin", "browser"], URL_ADMIN_PRINCIPAL_REVOKE_TOKENS, {"origin": "browser"}),
+    ],
+)
+def test_token_revoke_all_routes_by_flag(monkeypatch, argv_which, expected_url, expected_params):
+    """`--all` calls `revoke-all-tokens` with no query; `--origin O` calls
+    `revoke-tokens?origin=O`."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(monkeypatch, captured)
+    rc = cli.main(_REVOKE_ARGV + argv_which)
     assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == (
-        f"http://localhost:8080{URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=42)}"
-    )
+    assert captured["url"] == f"http://localhost:8080{expected_url.format(principal_idx=42)}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_admin"
     assert captured["params"] == expected_params
 
 
-def test_token_revoke_all_refuses_unknown_origin():
+@pytest.mark.parametrize(
+    "argv_which",
+    [[], ["--all", "--origin", "cli"], ["--origin", "pat"]],
+    ids=["neither", "both", "unknown-origin"],
+)
+def test_token_revoke_all_refuses_without_exactly_one_known_selection(monkeypatch, argv_which):
+    """argparse refuses a bare `revoke-all`, `--all` with `--origin`, and an
+    unknown origin, before any request is sent."""
     from qiita_control_plane.cli import admin as cli
 
+    captured: dict = {}
+    _capture_revoke_request(monkeypatch, captured)
     with pytest.raises(SystemExit) as exc:
-        cli.main(["token", "revoke-all", "--principal-idx", "42", "--origin", "pat"])
+        cli.main(_REVOKE_ARGV + argv_which)
     assert exc.value.code == 2
+    assert captured == {}
+
+
+def test_token_revoke_all_origin_against_server_without_route(monkeypatch, capsys):
+    """A server without `revoke-tokens` answers 404 `{"detail":"Not Found"}`:
+    the CLI exits 1, names the missing route and `--all`, and still shows the 404."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(
+        monkeypatch, captured, httpx.Response(404, json={"detail": "Not Found"})
+    )
+    rc = cli.main(_REVOKE_ARGV + ["--origin", "cli"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert f"the server has no POST {URL_ADMIN_PRINCIPAL_REVOKE_TOKENS}" in err
+    assert "Nothing was revoked" in err
+    assert "--all" in err
+    assert 'http error 404: {"detail":"Not Found"}' in err
+
+
+def test_token_revoke_all_origin_unknown_principal_reports_only_the_404(monkeypatch, capsys):
+    """The route's own 404 for an unknown principal is reported as it is, without
+    the missing-route line."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(
+        monkeypatch, captured, httpx.Response(404, json={"detail": MSG_PRINCIPAL_NOT_FOUND})
+    )
+    rc = cli.main(_REVOKE_ARGV + ["--origin", "cli"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "the server has no POST" not in err
+    assert f'http error 404: {{"detail":"{MSG_PRINCIPAL_NOT_FOUND}"}}' in err
 
 
 def _fake_lookup_then_patch(calls, *, system_role="user", disabled=False, retired=False):

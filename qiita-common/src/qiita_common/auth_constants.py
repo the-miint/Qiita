@@ -244,8 +244,9 @@ class TokenOrigin(StrEnum):
     """Which mint path produced an `api_token` row: `qiita.api_token.origin`.
 
     The column is TEXT with the CHECK `api_token_origin_check`, which lists
-    these values. `?origin=` on the revoke-all routes selects on it, so a
-    caller can revoke the tokens of one mint path and keep the others.
+    these values. `?origin=` on POST /auth/token/revoke-all and POST
+    /admin/principal/{idx}/revoke-tokens selects on it, so a caller can revoke
+    the tokens of one mint path and keep the others.
     """
 
     # Minted for a token file a command-line client reads: `qiita login` /
@@ -268,7 +269,7 @@ class TokenRevokeReason(StrEnum):
 
     # DELETE /auth/token/{idx}: the holder revokes one of its own tokens.
     SELF_REVOKE = "self_revoke"
-    # POST /admin/principal/{idx}/revoke-all-tokens.
+    # POST /admin/principal/{idx}/revoke-all-tokens and .../revoke-tokens.
     ADMIN_BULK = "admin_bulk"
     # POST /auth/token/revoke-all.
     SELF_BULK = "self_bulk"

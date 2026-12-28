@@ -74,7 +74,13 @@ from ._helpers import (
 )
 from .actions_sync import _handle_actions_sync, _sync_actions
 from .alignment import add_alignment_parser
-from .auth import _handle_login, _handle_token_revoke_all, _handle_whoami, _token_revoke_all
+from .auth import (
+    _handle_login,
+    _handle_token_revoke_all,
+    _handle_whoami,
+    _token_revoke_all,
+    _token_revoke_of_origin,
+)
 from .backfill_assembly_gene_call import add_assembly_gene_call_parser
 from .backfill_assembly_placement import add_assembly_placement_parser
 from .backfill_lake_genome import add_lake_genome_parser
@@ -171,18 +177,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
     p_revoke = p_token_sub.add_parser(
         "revoke-all",
-        help="Bulk-revoke a principal's tokens: every one, or with --origin those of one origin",
+        help="Bulk-revoke a principal's tokens: those of one origin (--origin) or every"
+        " one (--all); one of the two is required",
     )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
-    p_revoke.add_argument(
+    p_revoke_which = p_revoke.add_mutually_exclusive_group(required=True)
+    p_revoke_which.add_argument(
         "--origin",
         type=TokenOrigin,
         choices=list(TokenOrigin),
-        help="Revoke only these tokens; omit to revoke every token. cli: the tokens"
-        " `qiita login` / `qiita-admin login` saved, the token the web sign-in page"
-        " shows to save to ~/.qiita/token, and any minted by POST /auth/pat;"
-        " browser: browser sessions (the token the web sign-in page shows to save"
-        " is a cli token, not one of these); service: a service account's tokens",
+        help="Revoke only the principal's tokens of this origin (POST"
+        " /admin/principal/{idx}/revoke-tokens). cli: the tokens `qiita login` /"
+        " `qiita-admin login` saved, the token the web sign-in page shows to save to"
+        " ~/.qiita/token, and any minted by POST /auth/pat; browser: browser sessions"
+        " (the token the web sign-in page shows to save is a cli token, not one of"
+        " these); service: a service account's tokens",
+    )
+    p_revoke_which.add_argument(
+        "--all",
+        action="store_true",
+        help="Revoke every token of the principal, of every origin (POST"
+        " /admin/principal/{idx}/revoke-all-tokens)",
     )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 
@@ -1139,6 +1154,7 @@ __all__ = [
     "_set_system_role",
     "_sync_actions",
     "_token_revoke_all",
+    "_token_revoke_of_origin",
     "_validate_force_fail_args",
     "_write_owner_biosample_id_tsv",
     "main",

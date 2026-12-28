@@ -11,6 +11,7 @@ from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_RETIRED,
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    URL_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     URL_ADMIN_SERVICE_ACCOUNT,
 )
@@ -835,11 +836,22 @@ async def test_get_audit_log_filters(admin_client, postgres_pool):
 
 
 # ---------------------------------------------------------------------------
-# POST /admin/principals/{idx}/revoke-all-tokens
+# POST /admin/principal/{idx}/revoke-all-tokens
+# POST /admin/principal/{idx}/revoke-tokens?origin=
 # ---------------------------------------------------------------------------
 
+# Both admin revoke routes, with the query each needs, for the checks they share
+# (role, scope policy, 404, rollback).
+_ADMIN_REVOKE_ROUTES = [
+    pytest.param(URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, None, id="revoke-all-tokens"),
+    pytest.param(
+        URL_ADMIN_PRINCIPAL_REVOKE_TOKENS, {"origin": TokenOrigin.CLI}, id="revoke-tokens"
+    ),
+]
 
-async def test_revoke_all_tokens_admin_only(admin_client, postgres_pool):
+
+@pytest.mark.parametrize(("url", "params"), _ADMIN_REVOKE_ROUTES)
+async def test_revoke_all_tokens_admin_only(admin_client, postgres_pool, url, params):
     from qiita_control_plane.auth.token import mint_api_token
 
     pidx = await _seed_human(postgres_pool, email="revoke-blocked@example.com")
@@ -854,14 +866,16 @@ async def test_revoke_all_tokens_admin_only(admin_client, postgres_pool):
     target = await _seed_human(postgres_pool, email="rt-target@example.com")
     _track(admin_client, target)
     resp = await admin_client.post(
-        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+        url.format(principal_idx=target),
+        params=params,
         headers={"Authorization": f"Bearer {plaintext}"},
     )
     assert resp.status_code == 403
 
 
+@pytest.mark.parametrize(("url", "params"), _ADMIN_REVOKE_ROUTES)
 async def test_revoke_all_tokens_requires_admin_service_accounts_for_service_target(
-    admin_client, postgres_pool
+    admin_client, postgres_pool, url, params
 ):
     """An admin token with admin:users but NOT admin:service_accounts
     cannot bulk-revoke tokens for a service-account-kind target."""
@@ -895,14 +909,18 @@ async def test_revoke_all_tokens_requires_admin_service_accounts_for_service_tar
     _track(admin_client, svc_idx)
 
     resp = await admin_client.post(
-        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=svc_idx),
+        url.format(principal_idx=svc_idx),
+        params=params,
         headers={"Authorization": f"Bearer {narrow_token}"},
     )
     assert resp.status_code == 403
     assert Scope.ADMIN_SERVICE_ACCOUNT in resp.json()["detail"]
 
 
-async def test_revoke_all_tokens_requires_admin_users_for_user_target(admin_client, postgres_pool):
+@pytest.mark.parametrize(("url", "params"), _ADMIN_REVOKE_ROUTES)
+async def test_revoke_all_tokens_requires_admin_users_for_user_target(
+    admin_client, postgres_pool, url, params
+):
     """Symmetric: admin:service_accounts alone is not enough for a user target."""
     from qiita_control_plane.auth.token import mint_api_token
 
@@ -933,11 +951,29 @@ async def test_revoke_all_tokens_requires_admin_users_for_user_target(admin_clie
     _track(admin_client, user_target)
 
     resp = await admin_client.post(
-        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=user_target),
+        url.format(principal_idx=user_target),
+        params=params,
         headers={"Authorization": f"Bearer {narrow_token}"},
     )
     assert resp.status_code == 403
     assert Scope.ADMIN_USER in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(("url", "params"), _ADMIN_REVOKE_ROUTES)
+async def test_revoke_all_tokens_unknown_principal_404(admin_client, postgres_pool, url, params):
+    """A principal_idx with no principal row answers 404 and records no event."""
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    missing = await postgres_pool.fetchval(
+        "SELECT coalesce(max(idx), 0) + 1000 FROM qiita.principal"
+    )
+    resp = await admin_client.post(
+        url.format(principal_idx=missing),
+        params=params,
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == MSG_PRINCIPAL_NOT_FOUND
+    assert await _revoke_events(postgres_pool, missing) == []
 
 
 async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_client, postgres_pool):
@@ -991,10 +1027,10 @@ async def test_revoke_all_tokens_revokes_all_active_and_skips_revoked(admin_clie
 
 
 @pytest.mark.parametrize("origin", list(TokenOrigin))
-async def test_revoke_all_tokens_with_origin_revokes_only_that_origin(
+async def test_revoke_tokens_with_origin_revokes_only_that_origin(
     admin_client, postgres_pool, origin
 ):
-    """`?origin=` revokes only the target's active tokens of that origin, and
+    """`revoke-tokens?origin=` revokes only the target's active tokens of that origin, and
     `already_revoked_count` counts only that origin's earlier revocations. The
     request goes to both the user (holding `cli` and `browser` tokens) and the
     service account (holding `service` ones); the one that holds no token of
@@ -1024,7 +1060,7 @@ async def test_revoke_all_tokens_with_origin_revokes_only_that_origin(
         holds_origin = holder[origin] == target
         expected = [active[origin]] if holds_origin else []
         resp = await admin_client.post(
-            URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+            URL_ADMIN_PRINCIPAL_REVOKE_TOKENS.format(principal_idx=target),
             params={"origin": origin},
             headers={"Authorization": f"Bearer {admin_token}"},
         )
@@ -1041,19 +1077,44 @@ async def test_revoke_all_tokens_with_origin_revokes_only_that_origin(
         ]
 
 
-async def test_revoke_all_tokens_refuses_unknown_origin(admin_client, postgres_pool):
+@pytest.mark.parametrize(
+    "params", [{}, {"origin": "pat"}], ids=["origin-missing", "origin-unknown"]
+)
+async def test_revoke_tokens_refuses_without_a_known_origin(admin_client, postgres_pool, params):
+    """`revoke-tokens` without `origin`, or with one that is not a TokenOrigin,
+    answers 422 and revokes nothing."""
     admin_token, _ = await _admin_token(postgres_pool, admin_client)
-    target = await _seed_human(postgres_pool, email="origin-unknown@example.com")
+    target = await _seed_human(postgres_pool, email="origin-refused@example.com")
     _track(admin_client, target)
     await _mint_one_of_each_origin(postgres_pool, admin_client, target)
 
     resp = await admin_client.post(
-        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
-        params={"origin": "pat"},
+        URL_ADMIN_PRINCIPAL_REVOKE_TOKENS.format(principal_idx=target),
+        params=params,
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 422
     assert await _revoked_token_idxs(postgres_pool, target) == set()
+    assert await _revoke_events(postgres_pool, target) == []
+
+
+async def test_revoke_all_tokens_takes_no_origin(admin_client, postgres_pool):
+    """`revoke-all-tokens` has no `origin` parameter: a request that sends one
+    still revokes every token of the target."""
+    admin_token, _ = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(postgres_pool, email="all-ignores-origin@example.com")
+    _track(admin_client, target)
+    active, holder = await _mint_one_of_each_origin(postgres_pool, admin_client, target)
+    on_target = {active[o] for o in TokenOrigin if holder[o] == target}
+
+    resp = await admin_client.post(
+        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+        params={"origin": TokenOrigin.BROWSER},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert set(resp.json()["revoked_token_idxs"]) == on_target
+    assert await _revoked_token_idxs(postgres_pool, target) == on_target
 
 
 # ---------------------------------------------------------------------------
@@ -1175,8 +1236,9 @@ async def test_patch_principal_system_role_rolls_back_when_audit_fails(
     assert actual == expected
 
 
+@pytest.mark.parametrize(("url", "params"), _ADMIN_REVOKE_ROUTES)
 async def test_revoke_all_tokens_rolls_back_when_audit_fails(
-    admin_client, postgres_pool, monkeypatch, audit_failure, fail_safe_client
+    admin_client, postgres_pool, monkeypatch, audit_failure, fail_safe_client, url, params
 ):
     """If the bulk audit insert fails, the token revocations must roll back."""
     from qiita_control_plane.auth.token import mint_api_token
@@ -1196,7 +1258,8 @@ async def test_revoke_all_tokens_rolls_back_when_audit_fails(
     monkeypatch.setattr("qiita_control_plane.auth.token.record_event_bulk", audit_failure)
 
     resp = await fail_safe_client.post(
-        URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=target),
+        url.format(principal_idx=target),
+        params=params,
         headers={"Authorization": f"Bearer {admin_token}"},
     )
 

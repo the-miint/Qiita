@@ -5,9 +5,10 @@
   `qiita-admin`, or `POST /auth/pat`), `browser` (a browser session) or `service` (a
   service account's token); `GET /auth/token` lists it, and the `token_mint` audit
   event carries it. The tokens that existed before are `cli` for a user and
-  `service` for a service account. `POST /admin/principal/{idx}/revoke-all-tokens`
-  takes `?origin=` to revoke only that origin's tokens (`qiita-admin token
-  revoke-all --origin`); without it, every token is revoked, as before.
+  `service` for a service account. The new `POST
+  /admin/principal/{idx}/revoke-tokens?origin=` revokes only that origin's tokens
+  and answers 422 without `origin`; `POST /admin/principal/{idx}/revoke-all-tokens`
+  still revokes every token.
 - **`qiita token revoke-all --origin cli|browser`: a user revokes their own tokens
   of one origin (#1125).** It calls the new `POST /auth/token/revoke-all?origin=`
   (scope `self:token`), which answers 422 without `origin`. `--origin cli` revokes
@@ -115,6 +116,12 @@
 
 ### Changed
 
+- **`qiita-admin token revoke-all` requires `--origin O` or `--all` (#1125).**
+  `--origin O` calls the new `revoke-tokens?origin=O`; `--all` calls
+  `revoke-all-tokens`, which revokes every token, as the command did before
+  without a flag. With neither, argparse refuses the command (exit 2). Against a
+  server without `revoke-tokens`, `--origin` exits 1, revokes nothing, and says the
+  server has no such route.
 - **Every route that resolves a principal answers a human who has not accepted the
   current terms of use 403 (#1125),** admins included, with a detail naming `qiita
   terms accept`. Under Added, the terms entry lists the routes that still answer
@@ -149,8 +156,7 @@
 - **Upgrade the server and the CLIs together (#1125).** A new CLI against an older
   server: the server ignores query parameters it does not know, so
   `qiita ticket list --study`, `--follow-on-error` and `--dismissed` list
-  unfiltered, and `qiita-admin token revoke-all --origin` revokes every token of
-  the principal; it drops `PATCH /user/me` fields it does not know, so `qiita
+  unfiltered; it drops `PATCH /user/me` fields it does not know, so `qiita
   profile set --language` and the other Settings flags change nothing, without an
   error; and the commands that write the data-user notice stop, because the server
   has no `GET /api/v1/terms`. An older CLI against this server: its user is refused with

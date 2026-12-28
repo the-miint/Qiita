@@ -150,7 +150,7 @@ token file.
 5. **Revoke the old token**:
 
    ```bash
-   qiita-admin token revoke-all --principal-idx <OLD_PRINCIPAL_IDX>
+   qiita-admin token revoke-all --principal-idx <OLD_PRINCIPAL_IDX> --all
    ```
 
    The audit log captures the rotation event automatically.
