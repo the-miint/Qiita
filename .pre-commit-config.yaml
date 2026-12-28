@@ -14,8 +14,11 @@ repos:
       #    end-of-file-fixer WOULD append the trailing newline PacBio's published
       #    file lacks — silently changing the md5 and breaking the pin. Keeping it
       #    byte-exact also lets anyone verify it against the upstream artifact.
+      #  - axe-core and its license files, which the browser tier injects into
+      #    the pages (tests/browser/vendor/README.md). Minified and over 500 KB;
+      #    kept byte-exact so its sha256 matches the published package.
       - id: trailing-whitespace
-        exclude: &vendored_verbatim ^(qiita-control-plane/src/qiita_control_plane/static/(swagger-ui-bundle\.js|swagger-ui\.css|redoc\.standalone\.js)|workflows/read-mask/twist_adapters_231010\.fasta)$
+        exclude: &vendored_verbatim ^(qiita-control-plane/src/qiita_control_plane/static/(swagger-ui-bundle\.js|swagger-ui\.css|redoc\.standalone\.js)|workflows/read-mask/twist_adapters_231010\.fasta|tests/browser/vendor/(axe\.min\.js|axe-core-LICENSE(-3RD-PARTY)?\.txt))$
       - id: end-of-file-fixer
         exclude: *vendored_verbatim
       - id: check-yaml

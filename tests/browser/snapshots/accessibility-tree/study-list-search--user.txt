@@ -1,0 +1,134 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita miint":
+    - /url: /
+    - img "Qiita"
+    - text: miint
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "English (United States)" [pressed]
+    - button "Español (México)"
+  - button "Sign out"
+- main:
+  - heading "Studies" [level=1]
+  - search:
+    - text: Search studies
+    - searchbox "Search studies": soil
+    - text: Your access
+    - combobox "Your access":
+      - option "Any access" [selected]
+      - option "Viewer or higher"
+      - option "Member or higher"
+      - option "Admin"
+    - button "Search"
+  - paragraph: Finds whole English words, so soil also finds soils, in each study's title, alias and accessions, and in its abstract, description, funding and notes where you can read them.
+  - region "Your own and shared studies":
+    - heading "Your own and shared studies" [level=2]
+    - table "1 study":
+      - caption: 1 study
+      - rowgroup:
+        - row "Study Title Your access Accession Last change":
+          - columnheader "Study"
+          - columnheader "Title"
+          - columnheader "Your access"
+          - columnheader "Accession"
+          - columnheader "Last change"
+      - rowgroup:
+        - row "QS1 Soil microbiome of coastal sage scrub (sage-scrub) Admin — <date>, <time> UTC":
+          - cell "QS1":
+            - link "QS1":
+              - /url: /study/QS1
+              - code: QS1
+          - cell "Soil microbiome of coastal sage scrub (sage-scrub)"
+          - cell "Admin"
+          - cell "—"
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+  - region "Public studies":
+    - heading "Public studies" [level=2]
+    - table "666 studies":
+      - caption: 666 studies
+      - rowgroup:
+        - row "Study Title Your access Accession Last change":
+          - columnheader "Study"
+          - columnheader "Title"
+          - columnheader "Your access"
+          - columnheader "Accession"
+          - columnheader "Last change"
+      - rowgroup:
+        - row "QS4000 Soil microbiome survey 3996, San Diego (survey-3996) Public — —":
+          - cell "QS4000":
+            - link "QS4000":
+              - /url: /study/QS4000
+              - code: QS4000
+          - cell "Soil microbiome survey 3996, San Diego (survey-3996)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS3994 Soil microbiome survey 3990, San Diego (survey-3990) Public — —":
+          - cell "QS3994":
+            - link "QS3994":
+              - /url: /study/QS3994
+              - code: QS3994
+          - cell "Soil microbiome survey 3990, San Diego (survey-3990)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS3988 Soil microbiome survey 3984, San Diego (survey-3984) Public — —":
+          - cell "QS3988":
+            - link "QS3988":
+              - /url: /study/QS3988
+              - code: QS3988
+          - cell "Soil microbiome survey 3984, San Diego (survey-3984)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS3982 Soil microbiome survey 3978, San Diego (survey-3978) Public — —":
+          - cell "QS3982":
+            - link "QS3982":
+              - /url: /study/QS3982
+              - code: QS3982
+          - cell "Soil microbiome survey 3978, San Diego (survey-3978)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS3976 Soil microbiome survey 3972, San Diego (survey-3972) Public — —":
+          - cell "QS3976":
+            - link "QS3976":
+              - /url: /study/QS3976
+              - code: QS3976
+          - cell "Soil microbiome survey 3972, San Diego (survey-3972)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - (661 more rows)
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help

@@ -58,6 +58,15 @@ dev = [
     "httpx>=0.28",
     "ruff>=0.15",
 ]
+# The browser tier (`make test-browser`, tests/browser) only; not a default group,
+# so `make test` and the deploy do not install it. It shares this project's lock, so
+# the tier runs the control plane on the same FastAPI, Starlette and other versions
+# as the other tiers and the deploy.
+browser = [
+    "playwright==1.66.1",
+    "pytest-playwright==0.10.0",
+    "pytest-timeout>=2",
+]
 
 [tool.uv.sources]
 qiita-common = { path = "../qiita-common" }

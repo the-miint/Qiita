@@ -1,0 +1,47 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita miint":
+    - /url: /
+    - img "Qiita"
+    - text: miint
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "English (United States)" [pressed]
+    - button "Español (México)"
+  - button "Sign out"
+- main:
+  - heading "Page not found" [level=1]
+  - paragraph: There is no page at this address. Check the address, or start again from the home page.
+  - paragraph:
+    - link "Go to the home page":
+      - /url: /
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help

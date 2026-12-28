@@ -34,6 +34,7 @@ from qiita_common.page_paths import PAGE_TERMS_ACCEPT
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.html_checks import sign_in_continues_to
 from qiita_control_plane.testing.sessions import mint_token_of_origin
 
 pytestmark = pytest.mark.db
@@ -1008,8 +1009,7 @@ async def test_handoff_browser_flow_sets_a_session_cookie_and_redirects(
         )
         assert pidx is not None
         _track(auth_client, pidx)
-        assert resp.status_code == 303, resp.text
-        assert resp.headers["location"] == PAGE_TERMS_ACCEPT
+        assert sign_in_continues_to(resp) == PAGE_TERMS_ACCEPT
         assert "qk_" not in resp.text
         set_cookies = resp.headers.get_list("set-cookie")
         session = [c for c in set_cookies if c.startswith(f"{SESSION_COOKIE_NAME}=")]
@@ -1756,7 +1756,7 @@ async def test_handoff_accepts_the_nonce_from_its_own_login(
             subject,
         )
         _track(auth_client, pidx)
-        assert resp.status_code == (302 if cli else 303), resp.text
+        assert resp.status_code == (302 if cli else 200), resp.text
         n_tokens = await postgres_pool.fetchval(
             "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
         )

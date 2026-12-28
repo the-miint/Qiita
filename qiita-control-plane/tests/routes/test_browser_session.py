@@ -64,10 +64,11 @@ from qiita_control_plane.pages.names import (
     FIELD_SHOW_CLI_COMMANDS,
     PREFERENCES_COOKIE_NAME,
 )
+from qiita_control_plane.pages.rendering import SESSION_PAGE_CACHE_CONTROL
 from qiita_control_plane.pages.session import SESSION_COOKIE_MAX_AGE_SECONDS
 from qiita_control_plane.testing.db_seeds import current_terms_version
 from qiita_control_plane.testing.db_teardown import teardown_principals
-from qiita_control_plane.testing.html_checks import shown_settings
+from qiita_control_plane.testing.html_checks import shown_settings, sign_in_continues_to
 from qiita_control_plane.testing.sessions import mint_browser_session
 
 pytestmark = pytest.mark.db
@@ -215,9 +216,10 @@ async def test_browser_sign_in_sets_the_session_cookie_and_goes_to_the_return_pa
         client, jwks_harness, _login_cookie(next_path="/study?after=QS3"), subject=subject
     )
     pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
-    assert response.status_code == 303
     expected = "/study?after=QS3" if accepted else terms_prompt_location("/study?after=QS3")
-    assert response.headers["location"] == expected
+    assert sign_in_continues_to(response) == expected
+    assert response.headers["cache-control"] == SESSION_PAGE_CACHE_CONTROL
+    assert "content-security-policy" in response.headers
     cookies = _cookies(response)
     attributes = _attributes(cookies[SESSION_COOKIE_NAME])
     assert {"httponly", "secure"} <= set(attributes)
@@ -283,7 +285,7 @@ async def test_a_cli_accepted_users_first_browser_page_fills_the_profile_once(
     handoff = await _handoff(
         client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
     )
-    assert (handoff.status_code, handoff.headers["location"]) == (303, PAGE_HOME)
+    assert sign_in_continues_to(handoff) == PAGE_HOME
     assert await _profile(postgres_pool, pidx) == _EMPTY_PROFILE
     assert await _stamp(postgres_pool, pidx) is None
     client.cookies.set(SESSION_COOKIE_NAME, _session_token(handoff))
@@ -311,7 +313,7 @@ async def test_a_browser_sign_in_before_acceptance_writes_nothing_to_the_profile
         client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
     )
     pidx = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
-    assert response.headers["location"] == PAGE_TERMS_ACCEPT
+    assert sign_in_continues_to(response) == PAGE_TERMS_ACCEPT
     client.cookies.set(SESSION_COOKIE_NAME, _session_token(response))
     client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
     assert (await client.get(PAGE_HOME)).status_code == 200
@@ -337,7 +339,7 @@ async def test_terms_unavailable_at_sign_in_then_available_merges_at_the_first_a
         handoff = await _handoff(
             client, jwks_harness, _login_cookie(), subject=subject, preferences=_COOKIE_PREFERENCES
         )
-        assert handoff.headers["location"] == PAGE_TERMS_ACCEPT
+        assert sign_in_continues_to(handoff) == PAGE_TERMS_ACCEPT
         client.cookies.set(SESSION_COOKIE_NAME, _session_token(handoff))
         client.cookies.set(PREFERENCES_COOKIE_NAME, _COOKIE_PREFERENCES)
         await client.get(PAGE_HOME)
@@ -558,7 +560,7 @@ async def test_a_return_page_that_leaves_the_site_is_dropped_at_sign_in_and_at_t
     response = await _handoff(
         client, jwks_harness, _login_cookie(next_path=unsafe), subject=subject
     )
-    assert response.headers["location"] == PAGE_HOME
+    assert sign_in_continues_to(response) == PAGE_HOME
 
 
 async def test_sign_in_carries_a_page_path_in_the_login_cookie(client):

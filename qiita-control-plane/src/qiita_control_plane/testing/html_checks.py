@@ -4,6 +4,7 @@ The pages' Content-Security-Policy (`pages/security.py`) refuses inline style
 and script, so an HTML page or template under it carries neither.
 """
 
+import html
 import re
 
 from ..pages.names import FIELD_COLOR_SCHEME, FIELD_DENSITY, FIELD_LANGUAGE
@@ -31,3 +32,18 @@ def shown_settings(html: str) -> dict[str, str]:
         for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
         for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
     }
+
+
+_REFRESH_RE = re.compile(r'<meta http-equiv="refresh" content="0; url=([^"]*)">')
+
+
+def sign_in_continues_to(response) -> str:
+    """The page a successful browser sign-in's answer moves on to: the answer is a
+    200 page (`pages.sign_in.render_sign_in_continue`) whose meta refresh and link
+    both name it."""
+    assert response.status_code == 200, response.text
+    found = _REFRESH_RE.search(response.text)
+    assert found is not None, response.text
+    location = html.unescape(found.group(1))
+    assert f'href="{found.group(1)}"' in response.text
+    return location

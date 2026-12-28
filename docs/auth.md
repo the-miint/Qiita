@@ -310,8 +310,10 @@ Qiita's login flow uses AuthRocket's LoginRocket Web hosted-redirect path. The u
                        │        upsert principal/user/identity,
                        │        mint a token
                        ▼
-   browser flow:  set __Host-qiita_session, 303 to the cookie's `next` (or /),
-                  or to /terms/accept?next=<path> before the terms are accepted
+   browser flow:  set __Host-qiita_session on a 200 page that moves on (meta
+                  refresh) to the cookie's `next` (or /), or to
+                  /terms/accept?next=<path> before the terms are accepted; why not
+                  a redirect: `pages.sign_in.render_sign_in_continue`
    CLI flow:      302 to http://127.0.0.1:<port>/?ot_code=<plaintext>
                   (CLI's loopback captures it; POSTs to /auth/cli-exchange)
 ```

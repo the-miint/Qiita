@@ -115,7 +115,7 @@ from ..error_responses import error_responses, unprocessable_or
 from ..pages.locations import terms_prompt_location
 from ..pages.return_path import safe_return_path
 from ..pages.session import set_session_cookie
-from ..pages.sign_in import SignInProblem, render_sign_in_problem
+from ..pages.sign_in import SignInProblem, render_sign_in_continue, render_sign_in_problem
 from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
@@ -622,10 +622,11 @@ async def handoff(
       POSTs it back to /auth/cli-exchange.
     - **Browser flow** (cookie present, no `cli`): mint a browser session token
       (`auth.token.mint_browser_token`), set it in the session cookie, scrub the
-      login cookie, and 303 to the page the cookie carried (checked again as a
-      path on this host; `/` when none) or, when the user has not accepted the
-      current terms (or they are unavailable), to the terms prompt with that page
-      as its `next`.
+      login cookie, and answer a page that moves on to the page the cookie
+      carried (checked again as a path on this host; `/` when none) or, when the
+      user has not accepted the current terms (or they are unavailable), to the
+      terms prompt with that page as its `next` (`pages.sign_in.render_sign_in_continue`
+      says why a page and not a redirect).
     - **Invitation flow** (cookie absent): AuthRocket's invitation-acceptance
       redirect sends the user here directly without ever traversing
       `/auth/login`, so there is no cookie and thus no freshness anchor.
@@ -780,8 +781,8 @@ async def _handoff_browser(
     scopes: list[str],
     cookie_payload: dict,
 ) -> Response:
-    """The browser branch: a session token in the session cookie, and a 303 to the
-    page the sign-in carried, or to the terms prompt first."""
+    """The browser branch: a session token in the session cookie, on a page that
+    moves on to the page the sign-in carried, or to the terms prompt first."""
     async with pool.acquire() as conn:
         async with conn.transaction():
             minted = await mint_browser_token(
@@ -806,7 +807,7 @@ async def _handoff_browser(
     else:
         # Not yet accepted, or the terms are unavailable: the prompt says which.
         location = terms_prompt_location(return_path)
-    response = RedirectResponse(location, status_code=303)
+    response = await render_sign_in_continue(request, location)
     set_session_cookie(response, minted)
     _scrub_login_cookie(response)
     return response

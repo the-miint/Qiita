@@ -250,10 +250,11 @@
       });
   }
 
+  // A toggle button (W3C APG, "Button Pattern"): its label stays "Pause updates"
+  // and `aria-pressed` says whether updates are paused.
   pause.addEventListener("click", function () {
     paused = !paused;
     pause.setAttribute("aria-pressed", paused ? "true" : "false");
-    pause.textContent = pause.getAttribute(paused ? "data-label-resume" : "data-label-pause");
     if (paused) {
       window.clearTimeout(timer);
     } else {

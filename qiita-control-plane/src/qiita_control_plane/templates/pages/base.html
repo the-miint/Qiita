@@ -8,6 +8,7 @@
 <link rel="icon" href="{{ asset_url('pages/favicon.ico') }}">
 <link rel="stylesheet" href="{{ asset_url('pages/app.css') }}">
 <noscript><link rel="stylesheet" href="{{ asset_url('pages/noscript.css') }}"></noscript>
+{% block head %}{% endblock %}
 </head>
 <body{% if requires_js %} data-requires-js{% endif %}>
 <a class="skip" href="#main">{{ _("Skip to main content") }}</a>
@@ -62,7 +63,7 @@
   </div>
 </header>
 {% if session_active %}
-<div id="idle-warning" class="idle-warning" role="alertdialog" aria-labelledby="idle-warning-title" aria-describedby="idle-warning-text" hidden>
+<div id="idle-warning" class="idle-warning" role="alertdialog" aria-modal="true" aria-labelledby="idle-warning-title" aria-describedby="idle-warning-text" hidden>
   <h2 id="idle-warning-title">{{ _("Are you still there?") }}</h2>
   <p id="idle-warning-text">{{ ngettext("After %(num)s minute without activity you are signed out. To keep working, choose Stay signed in.", "After %(num)s minutes without activity you are signed out. To keep working, choose Stay signed in.", idle_limit_seconds // 60) }}</p>
   <form id="idle-warning-form" method="post" action="{{ paths.PAGE_STAY_SIGNED_IN }}">

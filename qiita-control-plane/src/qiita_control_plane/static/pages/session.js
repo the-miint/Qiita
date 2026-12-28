@@ -5,6 +5,12 @@
   // earliest the server can refuse is (page render - slack + limit), and the
   // warning comes `lead` seconds before that. The three values come from the
   // server's constants, on this script's tag (pages/rendering.py).
+  //
+  // The warning is a modal alert dialog (W3C APG, "Alert and Message Dialogs
+  // Pattern" and "Dialog (Modal) Pattern"): while it shows, the rest of the page
+  // is inert, Tab and Shift+Tab stay inside it, and Escape closes it. Closing it
+  // does not keep the session: it stays closed until the session check at the
+  // limit, and the focus goes back to where it was.
   var script = document.currentScript;
   var limit = Number(script.getAttribute("data-idle-limit-seconds")) * 1000;
   var slack = Number(script.getAttribute("data-idle-slack-seconds")) * 1000;
@@ -21,6 +27,11 @@
   var warnAt = 0;
   var expireAt = 0;
   var checking = false;
+  // Escape closed the warning; it is not shown again before the session check.
+  var dismissed = false;
+  // What had the focus when the warning opened, and the elements it made inert.
+  var returnFocus = null;
+  var madeInert = [];
   // Once the page shows the session as ended it stays so: an answer that arrives
   // later (an in-flight check, a "Stay signed in" post) changes nothing.
   var ended = false;
@@ -36,22 +47,80 @@
     generation += 1;
     expireAt = from - slack + limit;
     warnAt = expireAt - lead;
-    warning.hidden = true;
+    dismissed = false;
+    closeWarning();
   }
 
   function showExpired() {
     ended = true;
-    warning.hidden = true;
+    closeWarning();
     expired.hidden = false;
     window.clearInterval(timer);
   }
 
   function showWarning() {
-    if (ended || !warning.hidden) return;
+    if (ended || dismissed || !warning.hidden) return;
+    returnFocus = document.activeElement;
+    madeInert = [];
+    var siblings = document.body.children;
+    for (var i = 0; i < siblings.length; i++) {
+      var element = siblings[i];
+      if (element === warning || element.tagName === "SCRIPT" || element.inert) continue;
+      element.inert = true;
+      madeInert.push(element);
+    }
     warning.hidden = false;
     var button = form.querySelector("button");
     if (button) button.focus();
   }
+
+  // Hides the warning, if it shows, and gives the page back its focus.
+  function closeWarning() {
+    if (warning.hidden) return;
+    warning.hidden = true;
+    madeInert.forEach(function (element) {
+      element.inert = false;
+    });
+    madeInert = [];
+    var back = returnFocus;
+    returnFocus = null;
+    if (back && back !== document.body && document.contains(back)) {
+      back.focus();
+    } else {
+      var main = document.getElementById("main");
+      if (main) main.focus();
+    }
+  }
+
+  function tabbables() {
+    return Array.prototype.filter.call(
+      warning.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea"),
+      function (element) {
+        return !element.disabled;
+      }
+    );
+  }
+
+  warning.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismissed = true;
+      closeWarning();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    var stops = tabbables();
+    if (stops.length === 0) return;
+    var first = stops[0];
+    var last = stops[stops.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
 
   function csrfValue() {
     return form.querySelector("input[type=hidden]").value;
@@ -60,6 +129,7 @@
   function checkAgainLater() {
     if (ended) return;
     expireAt = Date.now() + slack;
+    dismissed = false;
     showWarning();
   }
 

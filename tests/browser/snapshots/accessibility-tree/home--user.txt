@@ -1,0 +1,156 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita miint":
+    - /url: /
+    - img "Qiita"
+    - text: miint
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "English (United States)" [pressed]
+    - button "Español (México)"
+  - button "Sign out"
+- main:
+  - heading "Your work at a glance" [level=1]
+  - region "Needs your attention":
+    - heading "Needs your attention" [level=2]
+    - list:
+      - listitem:
+        - paragraph:
+          - text: Failed
+          - link "Ticket 6":
+            - /url: /ticket/6
+          - code: reference-index-build
+          - text: ·
+          - code: reference
+          - code: reference
+          - code: WoL 3
+        - paragraph: Held for a rerun after a transient error.
+        - text: the compute node ran out of memory
+        - button "Dismiss ticket 6"
+      - listitem:
+        - paragraph:
+          - text: Completed
+          - link "Ticket 5":
+            - /url: /ticket/5
+          - code: reference-index-build
+          - text: ·
+          - code: reference
+          - code: reference
+          - code: GTDB r220
+        - paragraph: The follow-on ticket was not created
+        - text: the follow-on action reference-load 2026.1 is not enabled
+        - button "Dismiss ticket 5"
+  - region "Running now":
+    - heading "Running now" [level=2]
+    - table "3 tickets":
+      - caption: 3 tickets
+      - rowgroup:
+        - row "Ticket Workflow State Current step Target Last change":
+          - columnheader "Ticket"
+          - columnheader "Workflow"
+          - columnheader "State"
+          - columnheader "Current step"
+          - columnheader "Target"
+          - columnheader "Last change"
+      - rowgroup:
+        - 'row "3 reference-index-build Processing Step 2: build index reference reference human-host GRCh38 <date>, <time> UTC"':
+          - cell "3":
+            - link "3":
+              - /url: /ticket/3
+              - code: "3"
+          - cell "reference-index-build":
+            - code: reference-index-build
+          - cell "Processing"
+          - 'cell "Step 2: build index"':
+            - text: "Step 2:"
+            - code: build index
+          - cell "reference reference human-host GRCh38":
+            - code: reference
+            - code: reference
+            - code: human-host GRCh38
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+        - row "2 reference-index-build Queued — reference reference WoL 3 <date>, <time> UTC":
+          - cell "2":
+            - link "2":
+              - /url: /ticket/2
+              - code: "2"
+          - cell "reference-index-build":
+            - code: reference-index-build
+          - cell "Queued"
+          - cell "—"
+          - cell "reference reference WoL 3":
+            - code: reference
+            - code: reference
+            - code: WoL 3
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+        - row "1 reference-index-build Pending — reference reference GTDB r220 <date>, <time> UTC":
+          - cell "1":
+            - link "1":
+              - /url: /ticket/1
+              - code: "1"
+          - cell "reference-index-build":
+            - code: reference-index-build
+          - cell "Pending"
+          - cell "—"
+          - cell "reference reference GTDB r220":
+            - code: reference
+            - code: reference
+            - code: GTDB r220
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+  - region "Your tickets by state":
+    - heading "Your tickets by state" [level=2]
+    - list:
+      - listitem:
+        - link "Pending 1":
+          - /url: /ticket?state=pending
+      - listitem:
+        - link "Queued 1":
+          - /url: /ticket?state=queued
+      - listitem:
+        - link "Processing 1":
+          - /url: /ticket?state=processing
+      - listitem:
+        - link "Completed 2":
+          - /url: /ticket?state=completed
+      - listitem:
+        - link "No data 1":
+          - /url: /ticket?state=no_data
+      - listitem:
+        - link "Failed 3":
+          - /url: /ticket?state=failed
+      - listitem:
+        - link "Canceled 1":
+          - /url: /ticket?state=cancelled
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help

@@ -283,6 +283,9 @@ msgstr ""
 msgid "Confirmation"
 msgstr ""
 
+msgid "Continue"
+msgstr ""
+
 msgid "Control plane"
 msgstr ""
 
@@ -706,9 +709,6 @@ msgid ""
 msgstr ""
 
 msgid "Rerunning starts this ticket again. Steps that already completed are not run again."
-msgstr ""
-
-msgid "Resume updates"
 msgstr ""
 
 msgid "Retriable"

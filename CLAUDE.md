@@ -24,6 +24,8 @@ make test-control-plane-with-db    # full control-plane suite incl. DB-bound (-m
 make test-integration              # cross-component tests; requires Docker (or QIITA_USE_HOST_POSTGRES=1 with libpq env vars to use a host postgres); runs Python + Rust integration suites against postgres on :5433; excludes -m system
 make test-system                   # real GG2 backbone data; slow (~10 min); needs localdocs/scratch/
 make test-workflows                # requires apptainer (Linux-only — macOS skips gracefully); CI runs this on ubuntu only
+make test-browser                  # the web pages in Chromium, Firefox and WebKit (Playwright); Postgres as the DB tier; browsers via `make dev-setup`
+make demo                          # the web pages on this machine with fake data, signed in, at http://localhost:8765/
 
 # Lint
 make lint
@@ -309,7 +311,7 @@ every file; grep it, then read the one file it names.
 | system diagram, components, ports, identifier hierarchy, Flight ops, orchestrator, runner | [`docs/architecture.md`](docs/architecture.md) — index over `docs/architecture/` |
 | how a `container:` filename resolves to a SIF, the generic builder, spec forms, idempotency | [`docs/container-images.md`](docs/container-images.md) |
 | deploy invariants and the operator helper scripts | [`docs/deployments.md`](docs/deployments.md) |
-| the three test tiers and what infrastructure each needs | [`docs/testing.md`](docs/testing.md) |
+| the four test tiers and what infrastructure each needs | [`docs/testing.md`](docs/testing.md) |
 | how reference databases are ingested | [`docs/reference-data-staging.md`](docs/reference-data-staging.md) |
 | the auth surface — principals, OIDC, scopes, admin endpoints | [`docs/auth.md`](docs/auth.md) |
 | the duckdb-miint SQL extension | [`docs/duckdb-miint.md`](docs/duckdb-miint.md) |
@@ -338,7 +340,8 @@ The checked-in `.claude/settings.json` sets `PYTEST_ADDOPTS`, `CARGO_TERM_QUIET`
 
 ### Test layout and tiers
 
-Three tiers by the infrastructure each needs: `make test` (pure-unit, no infrastructure),
+Four tiers by the infrastructure each needs: `make test` (pure-unit, no infrastructure),
 `make test-control-plane-with-db` (adds the `db`-marked tests), `make test-integration`
-(cross-component, Docker). Details, markers, the Postgres harness, and the DuckLake catalog
+(cross-component, Docker), `make test-browser` (the web pages in real browsers, Docker plus
+Playwright's browsers). Details, markers, the Postgres harness, and the DuckLake catalog
 reset are in [`docs/testing.md`](docs/testing.md).

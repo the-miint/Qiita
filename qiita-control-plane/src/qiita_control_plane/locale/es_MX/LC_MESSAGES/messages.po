@@ -325,6 +325,9 @@ msgstr "Para aceptar, confirma la declaración de acceso y participación en los
 msgid "Confirmation"
 msgstr "Confirmación"
 
+msgid "Continue"
+msgstr "Continuar"
+
 msgid "Control plane"
 msgstr "Plano de control"
 
@@ -783,9 +786,6 @@ msgid "Rerunning starts this ticket again. Steps that already completed are not 
 msgstr ""
 "Volver a ejecutarlo inicia este ticket de nuevo. Los pasos que ya se completaron no "
 "se vuelven a ejecutar."
-
-msgid "Resume updates"
-msgstr "Reanudar actualizaciones"
 
 msgid "Retriable"
 msgstr "Reintentable"

@@ -1,6 +1,10 @@
-"""The two pages a browser sign-in can end on instead of a session, answered by
-`/auth/handoff` (`routes.auth`) under the API's path but rendered as pages: the
-page language, layout, Content-Security-Policy and headers.
+"""The pages a browser sign-in ends on, answered by `/auth/handoff` (`routes.auth`)
+under the API's path but rendered as pages: the page language, layout,
+Content-Security-Policy and headers.
+
+A sign-in that succeeds ends on `render_sign_in_continue`, which sets the session
+cookie and moves on to the page the sign-in returns to. It ends instead on one of
+two problem pages:
 
   - The sign-in took too long: a genuine login cookie past the sign-in window
     (`AUTH_HANDOFF_FRESHNESS_SECONDS`). "Sign in again" keeps the page the sign-in
@@ -21,7 +25,7 @@ from starlette.responses import HTMLResponse
 
 from .i18n import page_text
 from .locations import sign_in_location
-from .rendering import render_without_page_handler
+from .rendering import SESSION_PAGE_CACHE_CONTROL, render_without_page_handler
 
 
 class SignInProblem(StrEnum):
@@ -68,4 +72,28 @@ async def render_sign_in_problem(
 
     return await render_without_page_handler(
         request, "sign_in_problem.html", context, status_code=401
+    )
+
+
+async def render_sign_in_continue(request: Request, location: str) -> HTMLResponse:
+    """The page a successful browser sign-in ends on, status 200: it moves on to
+    `location` (a path on this host, already checked) at once by a meta refresh,
+    which takes the handoff's address (it carries the sign-in's JWT) out of the
+    history, with a link to it for a browser that does not follow one. The caller
+    sets the session cookie on it.
+
+    The handoff does not redirect there instead: the handoff is reached by a
+    cross-site navigation (from LoginRocket), and Firefox 162 and WebKit 27.2 do not
+    send the SameSite=Strict session cookie that the handoff's response sets on that
+    response's own redirect, so the page would see no session. They send it on a
+    navigation the page starts (a meta refresh, a script, a click), as Chromium 161
+    does on both. Measured with Playwright 1.66.1; `tests/browser/test_sign_in.py`
+    pins it in the three engines."""
+    return await render_without_page_handler(
+        request,
+        "sign_in_continue.html",
+        lambda: {"location": location},
+        status_code=200,
+        # It carries the new session's cookie, as a session's page does.
+        headers={"Cache-Control": SESSION_PAGE_CACHE_CONTROL},
     )

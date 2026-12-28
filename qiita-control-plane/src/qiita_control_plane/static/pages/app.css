@@ -142,6 +142,8 @@ textarea { min-height: var(--control-h); font: inherit; border: 1px solid var(--
 .btn { cursor: pointer; display: inline-flex; align-items: center; gap: var(--space-2); text-decoration: none; }
 .btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .btn-small { min-height: 28px; padding: 0 var(--space-2); font-size: .9rem; }
+/* A toggle button whose label stays the same: its pressed state shows by fill. */
+.btn[aria-pressed="true"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
 
 .callout { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3); margin: var(--space-3) 0; }
 .callout.bad { border-left-color: var(--bad); }
