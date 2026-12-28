@@ -5,7 +5,8 @@
 # network to reach the demo, and QIITA_DEMO_ALLOWED_HOSTS (comma-separated) to the
 # names or addresses they use: the demo answers only those, plus localhost,
 # 127.0.0.1 and ::1, and the first one, at QIITA_DEMO_PORT, is its address
-# (QIITA_ENDPOINT_URL).
+# (QIITA_ENDPOINT_URL). It serves https only, with a self-signed certificate for those
+# names that it writes at each start (`testing.demo.write_certificate`).
 #
 # Every visitor is signed in as a seeded user, admin view included. The data is fake.
 # Never run it on a deploy host.
@@ -39,3 +40,6 @@ services:
       - "${QIITA_DEMO_PORT:-8765}"
     ports:
       - "${QIITA_DEMO_PUBLISH_ADDRESS:-127.0.0.1}:${QIITA_DEMO_PORT:-8765}:8765"
+    # Where the demo writes its scratch and its certificate and key (Dockerfile).
+    tmpfs:
+      - /tmp

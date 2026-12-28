@@ -8,6 +8,14 @@ the deployed app (`qiita_control_plane.main.app`) wrapped in `DemoApp` at
 `public_url`. It listens on `--bind-address` (this machine only by default) and
 answers only requests whose `Host` is one of `allowed_hosts`.
 
+It serves https only, with a self-signed certificate for `allowed_hosts` that it
+writes at start into a temporary directory of its own (`write_certificate`); a
+visitor accepts the browser's certificate warning once. The app's cookies are
+`Secure` and their names carry the `__Host-` prefix, and a browser stores neither
+from a plain-http page at a network address (nor, in WebKit, a `__Host-` one from
+http://localhost), so over http an anonymous form post would be refused for want of
+its CSRF cookie and the preferences would not be kept.
+
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
 wet_lab_admin or admin) and its language, and it puts that user's browser session
@@ -27,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import html
 import os
 import sys
@@ -73,6 +82,9 @@ DEFAULT_PORT = 8765
 # Where the demo listens by default: this machine only.
 DEFAULT_BIND_ADDRESS = LOOPBACK_HOST
 DEMO_CONTACT_EMAIL = "qiita-demo@example.org"
+# How long the demo's certificate is valid; the demo writes a new one each time it
+# starts.
+CERTIFICATE_VALIDITY = datetime.timedelta(days=30)
 
 # The demo's own paths and cookie, outside every path the app serves.
 DEMO_PREFIX = "/_demo/"
@@ -140,15 +152,31 @@ def allowed_hosts(extra: str) -> list[str]:
     return list(dict.fromkeys([*sorted(LOOPBACK_HOST_NAMES), *_extra_hosts(extra)]))
 
 
+def public_host(extra: str) -> str:
+    """The host name of the demo's address: the first host of `extra`
+    (`--allowed-hosts`), else localhost."""
+    names = _extra_hosts(extra)
+    return names[0] if names else "localhost"
+
+
 def public_url(extra: str, port: int) -> str:
     """The demo's address, which it prints and sets as `QIITA_ENDPOINT_URL` (`GET
-    /api/v1/terms` gives it in `terms_url`): the first host of `extra`
-    (`--allowed-hosts`), else localhost, at `port`, the port browsers reach it on."""
-    names = _extra_hosts(extra)
-    host = names[0] if names else "localhost"
+    /api/v1/terms` gives it in `terms_url`): https at `public_host`, at `port`, the
+    port browsers reach it on."""
+    host = public_host(extra)
     if ":" in host:
         host = f"[{host}]"
-    return f"http://{host}:{port}"
+    return f"https://{host}:{port}"
+
+
+def write_certificate(directory: Path, extra: str) -> tuple[Path, Path]:
+    """Write the demo's self-signed certificate and key into `directory`
+    (`local_stack.write_tls_files`), naming `public_host` (its common name) and
+    every one of `allowed_hosts`; return (certificate, key) paths."""
+    from .local_stack import write_tls_files
+
+    hosts = list(dict.fromkeys([public_host(extra), *allowed_hosts(extra)]))
+    return write_tls_files(directory, hosts=hosts, valid_for=CERTIFICATE_VALIDITY)
 
 
 def request_host(scope: Scope) -> str | None:
@@ -406,8 +434,8 @@ def main(argv: list[str] | None = None) -> None:
         default="",
         help=(
             "comma-separated host names or addresses that browsers reach the demo by,"
-            f" besides {', '.join(sorted(LOOPBACK_HOST_NAMES))}; the first is the one"
-            " the demo's address"
+            f" besides {', '.join(sorted(LOOPBACK_HOST_NAMES))}; the first is the"
+            " demo's address, and the certificate names them all"
         ),
     )
     parser.add_argument(
@@ -434,7 +462,11 @@ def main(argv: list[str] | None = None) -> None:
 
     hosts = allowed_hosts(args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))
-    scratch = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
+    # The control plane's scratch (also its ingest root) and the certificate's
+    # directory sit side by side, so the key is under neither of the app's paths.
+    work = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
+    scratch = work / "scratch"
+    certfile, keyfile = write_certificate(work / "tls", args.allowed_hosts)
     # Kept open while the demo runs (`local_stack.reserve_closed_port`).
     data_plane = reserve_closed_port()
     settings = local_env(
@@ -457,8 +489,10 @@ def main(argv: list[str] | None = None) -> None:
     app.state.bibliography_path = args.bibliography
 
     print(
-        f"qiita-miint demo: {address}/  (listening on {args.bind_address}:{args.port},"
-        f" answering {', '.join(hosts)}; Ctrl-C stops it)",
+        f"qiita-miint demo: {address}/  (https only, with a self-signed certificate:"
+        " the browser warns about it once; listening on"
+        f" {args.bind_address}:{args.port}, answering {', '.join(hosts)}; Ctrl-C stops"
+        " it)",
         flush=True,
     )
     try:
@@ -466,6 +500,8 @@ def main(argv: list[str] | None = None) -> None:
             DemoApp(app, principals=principals, hosts=hosts),
             host=args.bind_address,
             port=args.port,
+            ssl_certfile=str(certfile),
+            ssl_keyfile=str(keyfile),
             log_level="warning",
         )
     finally:

@@ -112,8 +112,9 @@ make test-integration
 make test-browser
 
 # The web pages on this machine with fake data, already signed in, at
-# http://localhost:8765/ (same Postgres requirement); `make demo-docker` runs it in
-# Docker; either can be made reachable from a local network (docs/testing.md)
+# https://localhost:8765/ (same Postgres requirement; a self-signed certificate, so
+# the browser warns once, for the app's Secure cookies); `make demo-docker` runs it
+# in Docker; either can be made reachable from a local network (docs/testing.md)
 make demo
 
 # Lint

@@ -161,7 +161,8 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 
 # The web pages on this machine with fake data, signed in as a seeded user, with a
 # switcher for who the page is viewed as and its language
-# (qiita_control_plane.testing.demo). Refuses to start where a deployed control
+# (qiita_control_plane.testing.demo), over https with a self-signed certificate it
+# writes at start. Refuses to start where a deployed control
 # plane's settings are present. Brings Postgres up and down as the DB tier does;
 # DEMO_ARGS is passed to the demo: `--port N` (default 8765), and `--bind-address` and
 # `--allowed-hosts` to make it reachable from a local network (docs/testing.md).

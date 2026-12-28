@@ -6,12 +6,16 @@ and its view links stay on this host. A local control plane drops and creates it
 database only on a local Postgres, inherits only the allowed variables, and nothing
 listens at its data plane address (`local_stack.reserve_closed_port`)."""
 
+import datetime
 import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.x509.oid import NameOID
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
 from starlette.responses import HTMLResponse
@@ -26,6 +30,7 @@ from qiita_control_plane.testing.demo import (
     allowed_hosts,
     production_markers,
     public_url,
+    write_certificate,
 )
 from qiita_control_plane.testing.local_stack import (
     DEMO_COMPOSE_POSTGRES_HOST,
@@ -215,15 +220,51 @@ def test_the_allowed_hosts_are_the_loopback_names_then_the_given_ones():
 @pytest.mark.parametrize(
     ("extra", "port", "url"),
     [
-        ("", 8765, "http://localhost:8765"),
-        ("192.168.1.20, demo-box.lan", 9000, "http://192.168.1.20:9000"),
-        ("Demo-Box.lan", 8765, "http://demo-box.lan:8765"),
-        ("[fd00::20]", 8765, "http://[fd00::20]:8765"),
-        ("fd00::20", 8765, "http://[fd00::20]:8765"),
+        ("", 8765, "https://localhost:8765"),
+        ("192.168.1.20, demo-box.lan", 9000, "https://192.168.1.20:9000"),
+        ("Demo-Box.lan", 8765, "https://demo-box.lan:8765"),
+        ("[fd00::20]", 8765, "https://[fd00::20]:8765"),
+        ("fd00::20", 8765, "https://[fd00::20]:8765"),
     ],
 )
-def test_the_address_is_the_first_allowed_host_at_the_port_browsers_use(extra, port, url):
+def test_the_address_is_https_at_the_first_allowed_host_and_the_port_browsers_use(extra, port, url):
     assert public_url(extra, port) == url
+
+
+def _certificate_names(path: Path) -> tuple[set[str], set[str]]:
+    """The DNS names and the IP addresses (as text) of the certificate at `path`."""
+    cert = x509.load_pem_x509_certificate(path.read_bytes())
+    names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    return (
+        set(names.get_values_for_type(x509.DNSName)),
+        {str(address) for address in names.get_values_for_type(x509.IPAddress)},
+    )
+
+
+def test_the_certificate_names_every_allowed_host(tmp_path):
+    """Each allowed host is a subject alternative name: a name as a DNS name, an
+    address (IPv6 given with or without brackets) as an IP address. The first given
+    host is the common name, and the certificate is valid from now for
+    `CERTIFICATE_VALIDITY`."""
+    certfile, keyfile = write_certificate(tmp_path, "Demo-Box.lan, 192.168.1.20, [FD00::20]")
+    assert _certificate_names(certfile) == (
+        {"localhost", "demo-box.lan"},
+        {"127.0.0.1", "::1", "192.168.1.20", "fd00::20"},
+    )
+    cert = x509.load_pem_x509_certificate(certfile.read_bytes())
+    assert cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "demo-box.lan"
+    lifetime = cert.not_valid_after_utc - cert.not_valid_before_utc
+    assert (
+        demo.CERTIFICATE_VALIDITY
+        <= lifetime
+        <= demo.CERTIFICATE_VALIDITY + (datetime.timedelta(minutes=10))
+    )
+    assert keyfile.stat().st_mode & 0o777 == 0o600
+
+
+def test_without_allowed_hosts_the_certificate_names_the_loopback_hosts(tmp_path):
+    certfile, _ = write_certificate(tmp_path, "")
+    assert _certificate_names(certfile) == ({"localhost"}, {"127.0.0.1", "::1"})
 
 
 def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_path):
@@ -250,8 +291,15 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
     monkeypatch.setattr(demo.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "scratch"))
     ran: dict[str, object] = {}
 
-    def run(application, *, host, port, log_level):
-        ran.update(environ=dict(os.environ), host=host, port=port, app=application)
+    def run(application, *, host, port, ssl_certfile, ssl_keyfile, log_level):
+        ran.update(
+            environ=dict(os.environ),
+            host=host,
+            port=port,
+            app=application,
+            certfile=Path(ssl_certfile),
+            keyfile=Path(ssl_keyfile),
+        )
 
     monkeypatch.setattr(uvicorn, "run", run)
     saved_environ = dict(os.environ)
@@ -288,8 +336,18 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
     assert "DUCKLAKE_CATALOG_CONNSTR" not in environ
     assert environ["DATA_PLANE_URL"].startswith(f"grpc://{LOOPBACK_HOST}:")
     assert environ["DATABASE_URL"] == "postgresql://qiita:qiita@localhost:5433/qiita_demo"
-    assert environ["PATH_SCRATCH"] == str(tmp_path / "scratch")
-    assert environ["QIITA_ENDPOINT_URL"] == "http://demo-box.lan:9000"
+    assert environ["PATH_SCRATCH"] == str(tmp_path / "scratch" / "scratch")
+    assert environ["QIITA_ENDPOINT_URL"] == "https://demo-box.lan:9000"
+    # The certificate and key the server is given sit outside the app's scratch and
+    # ingest root, and the key is readable by its owner only.
+    for path in (ran["certfile"], ran["keyfile"]):
+        assert isinstance(path, Path)
+        assert path.parent == tmp_path / "scratch" / "tls"
+    assert ran["keyfile"].stat().st_mode & 0o777 == 0o600
+    assert _certificate_names(ran["certfile"]) == (
+        {"localhost", "demo-box.lan"},
+        {"127.0.0.1", "::1", "192.168.1.20"},
+    )
     assert (ran["host"], ran["port"]) == (LOOPBACK_HOST, 8765)
     assert isinstance(ran["app"], DemoApp)
     assert ran["app"].hosts == {*LOOPBACK_HOST_NAMES, "demo-box.lan", "192.168.1.20"}

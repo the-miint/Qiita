@@ -1,5 +1,6 @@
 # The demo (`make demo-docker`, docs/testing.md): the web pages with fake data, every
-# visitor signed in as a seeded user, admin view included. Built from the repo root.
+# visitor signed in as a seeded user, admin view included, served over https only.
+# Built from the repo root.
 # The demo refuses to start when its environment has a deployed control plane's
 # settings (`qiita_control_plane.testing.demo.production_markers`); here that is the
 # container's environment, which the compose file sets.
@@ -28,7 +29,9 @@ RUN uv sync --frozen \
 # counts as local.
 ENV QIITA_DEMO_CONTAINER=1 PYTHONUNBUFFERED=1
 # The demo runs as an unprivileged user that owns nothing in the image: it only reads
-# /src, and writes its scratch directories under /tmp (`tempfile.mkdtemp`). It starts
+# /src, and writes its scratch directories and its self-signed certificate and key
+# under /tmp (`tempfile.mkdtemp`), at each start; the compose file mounts a tmpfs
+# there, so neither is in an image layer or the container's own. It starts
 # with the venv's own python: `uv run`, even with `--no-sync`, creates a cache
 # directory under the home, and this user has none.
 RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin demo

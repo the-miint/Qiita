@@ -158,10 +158,18 @@ def local_process_env(inherited: Mapping[str, str], settings: Mapping[str, str])
     return env
 
 
-def write_tls_files(directory: Path, *, hosts: list[str]) -> tuple[Path, Path]:
+def write_tls_files(
+    directory: Path,
+    *,
+    hosts: list[str],
+    valid_for: datetime.timedelta = datetime.timedelta(days=2),
+) -> tuple[Path, Path]:
     """Write a self-signed certificate and its key for `hosts` (names or IP
-    addresses) into `directory`; return (certificate, key) paths. Browsers are
-    told to accept it (Playwright's `ignore_https_errors`)."""
+    addresses, each an IP or DNS subject alternative name as it parses; the first is
+    the subject's common name), valid for `valid_for` from now, into `directory`;
+    return (certificate, key) paths. The browser tier tells browsers to accept it
+    (Playwright's `ignore_https_errors`); a visitor of the demo accepts it at the
+    browser's warning."""
     key = ec.generate_private_key(ec.SECP256R1())
     names: list[x509.GeneralName] = []
     for host in hosts:
@@ -178,7 +186,7 @@ def write_tls_files(directory: Path, *, hosts: list[str]) -> tuple[Path, Path]:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
-        .not_valid_after(now + datetime.timedelta(days=2))
+        .not_valid_after(now + valid_for)
         .add_extension(x509.SubjectAlternativeName(names), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
