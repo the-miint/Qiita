@@ -436,10 +436,8 @@ def _handle_ticket_redrive(args: argparse.Namespace, parser: argparse.ArgumentPa
         parser.error(f"--max-inflight must be >= 1, got {args.max_inflight}")
     if args.poll_seconds <= 0:
         parser.error(f"--poll-seconds must be > 0, got {args.poll_seconds}")
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
     try:
         report, complete = _redrive(args, token)

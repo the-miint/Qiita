@@ -238,10 +238,8 @@ def _handle_submit_ena_import(args: argparse.Namespace, parser: argparse.Argumen
         except InvalidInsdcAccessionError as exc:
             parser.error(str(exc))
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     submitted_idx: list[int] = []

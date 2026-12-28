@@ -2821,10 +2821,8 @@ def _handle_feature_table_build(args: argparse.Namespace, parser: argparse.Argum
 
     from ...miint import connect_with_miint  # noqa: PLC0415
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     try:

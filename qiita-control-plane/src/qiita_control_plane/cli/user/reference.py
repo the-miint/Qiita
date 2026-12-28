@@ -176,10 +176,8 @@ def _handle_reference_load(args: argparse.Namespace, parser: argparse.ArgumentPa
     import httpx as _httpx
     import pyarrow.flight as _flight
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
     try:
         result = asyncio.run(
@@ -492,10 +490,8 @@ def _handle_reference_genome_export(
 
     from ...miint import connect_with_miint
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     try:

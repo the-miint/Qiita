@@ -518,10 +518,8 @@ def _handle_mask_export(args: argparse.Namespace, parser: argparse.ArgumentParse
         print(f"error: could not create output directory {output_dir}: {exc}", file=sys.stderr)
         return 2
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     # Refusals that read only the output directory come before the roster read,

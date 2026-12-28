@@ -116,10 +116,8 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
     except ValueError as exc:
         print(f"error: --cap-fraction: {exc}", file=sys.stderr)
         return EXIT_PRECONDITION_FAILED
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
     path = PATH_REFERENCE_PREFIX + PATH_REFERENCE_PLACEMENT_RUN_CURRENT.format(
         reference_idx=args.reference_idx

@@ -486,10 +486,8 @@ def _handle_assembly_export(args: argparse.Namespace, parser: argparse.ArgumentP
     if (args.min_bp is not None and args.max_bp is not None) and args.min_bp > args.max_bp:
         parser.error("--min-bp is greater than --max-bp")
     args.kind = tuple(dict.fromkeys(args.kind or DEFAULT_EXPORT_KINDS))
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
     try:
         with (
