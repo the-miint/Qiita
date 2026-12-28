@@ -826,11 +826,12 @@ async def test_a_dry_run_submit_logs_that_none_was_assigned(
 async def test_a_sample_answer_missing_an_alias_logs_and_names_what_ena_returned(
     monkeypatch, caplog, password_file: Path
 ):
-    """Two samples submitted, and ENA's answer carries accessions for one: the error
-    names the missing alias and what ENA returned for the other, and the log line
-    carries the returned accessions."""
+    """Three samples submitted, and ENA's answer carries rows for the first and the
+    last, in the other order: the error names the missing alias and what ENA
+    returned, and the log line carries each returned alias with its own
+    accessions."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
-    conn = _RecordingConn([("QB11", "ERS1", "SAMEA1")])
+    conn = _RecordingConn([("QB13", "ERS3", "SAMEA3"), ("QB11", "ERS1", "SAMEA1")])
     catalog = _catalog_over(monkeypatch, password_file, conn)
     with caplog.at_level("INFO", logger=catalog_module.__name__):
         with pytest.raises(EnaSubmissionError) as raised:
@@ -838,13 +839,91 @@ async def test_a_sample_answer_missing_an_alias_logs_and_names_what_ena_returned
                 catalog,
                 None,
                 study_idx=1,
-                samples=[_sample_source("QB11"), _sample_source("QB12")],
+                samples=[_sample_source("QB11"), _sample_source("QB12"), _sample_source("QB13")],
             )
     assert str(raised.value) == (
-        "ENA returned no accessions for samples ['QB12']; for the others it returned:"
-        " QB11: ERS1/SAMEA1"
+        "ENA's answer to the sample submission has no row for samples ['QB12'];"
+        " it returned: QB13: ERS3/SAMEA3, QB11: ERS1/SAMEA1"
     )
-    assert _assigned_log(caplog) == ["ENA sample submission returned: QB11: ERS1/SAMEA1"]
+    assert _assigned_log(caplog) == [
+        "ENA sample submission returned: QB13: ERS3/SAMEA3, QB11: ERS1/SAMEA1"
+    ]
+
+
+@pytest.mark.parametrize("path", ["project", "samples"])
+async def test_an_answer_with_no_rows_outside_dry_run_logs_nothing_returned_and_raises(
+    monkeypatch, caplog, password_file: Path, path: str
+):
+    """ENA's answer carries no row at all outside dry-run: the log line says nothing
+    came back, and the error names every alias submitted."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn([]))
+    submit = (
+        submit_project(catalog, None, study_idx=1)
+        if path == "project"
+        else submit_samples(
+            catalog, None, study_idx=1, samples=[_sample_source("QB11"), _sample_source("QB12")]
+        )
+    )
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        with pytest.raises(EnaSubmissionError) as raised:
+            await submit
+    expected_error, expected_log = (
+        (
+            "ENA returned no accessions for project 'QS1'",
+            "ENA project submission returned: nothing",
+        )
+        if path == "project"
+        else (
+            "ENA's answer to the sample submission has no row for samples"
+            " ['QB11', 'QB12']; it returned: nothing",
+            "ENA sample submission returned: nothing",
+        )
+    )
+    assert str(raised.value) == expected_error
+    assert _assigned_log(caplog) == [expected_log]
+
+
+@pytest.mark.parametrize(
+    ("returned", "expected_problem", "expected_returned"),
+    [
+        pytest.param(
+            [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", "SAMEA2"), ("QB11", "ERS9", "SAMEA9")],
+            "more than one row for samples ['QB11']",
+            "QB11: ERS1/SAMEA1, QB12: ERS2/SAMEA2, QB11: ERS9/SAMEA9",
+            id="repeated",
+        ),
+        pytest.param(
+            [("QB11", "ERS1", "SAMEA1"), ("QB12", "ERS2", "SAMEA2"), ("QB19", "ERS9", "SAMEA9")],
+            "rows for aliases not submitted ['QB19']",
+            "QB11: ERS1/SAMEA1, QB12: ERS2/SAMEA2, QB19: ERS9/SAMEA9",
+            id="stray",
+        ),
+    ],
+)
+async def test_a_sample_answer_with_an_unexpected_row_logs_every_row_and_raises(
+    monkeypatch,
+    caplog,
+    password_file: Path,
+    returned: list[tuple],
+    expected_problem: str,
+    expected_returned: str,
+):
+    """ENA's answer repeats a submitted alias with other accessions, or carries an
+    alias that was not submitted: the submit fails naming it, and the log line
+    carries every row as ENA returned it."""
+    monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
+    catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned))
+    with caplog.at_level("INFO", logger=catalog_module.__name__):
+        with pytest.raises(EnaSubmissionError) as raised:
+            await submit_samples(
+                catalog, None, study_idx=1, samples=[_sample_source("QB11"), _sample_source("QB12")]
+            )
+    assert str(raised.value) == (
+        f"ENA's answer to the sample submission has {expected_problem};"
+        f" it returned: {expected_returned}"
+    )
+    assert _assigned_log(caplog) == [f"ENA sample submission returned: {expected_returned}"]
 
 
 async def test_a_failed_insert_closes_its_session_and_raises_its_own_error(

@@ -35,7 +35,7 @@ from qiita_control_plane.config import Settings
 from qiita_control_plane.repositories.biosample import fetch_linked_biosample_export_ids
 from qiita_control_plane.terms import load_app_terms
 
-from .catalog import EnaObjectKind, EnaSubmissionCatalog, log_assigned
+from .catalog import EnaSubmissionCatalog
 from .mapping import (
     EnaDepositStudy,
     EnaSampleSource,
@@ -189,9 +189,9 @@ async def submit_project(
 
     `check_ena_deposit` reads the study and refuses it first. One worker-thread call
     then maps the row, inserts it in an ENA session of its own, which it opens and
-    closes, and logs the alias with what ENA assigned (`log_assigned`). A submit
-    cancelled during the insert raises `CancelledError` to its caller, while the
-    thread runs on and logs the outcome. Not handled here; the Qiita issue on
+    closes; the catalog logs what ENA returned (`EnaSubmissionCatalog._submit_project_row`).
+    A submit cancelled during the insert raises `CancelledError` to its caller, while
+    the thread runs on and logs the outcome. Not handled here; the Qiita issue on
     reading sample content in the check and closing the check-to-insert window
     covers a change committed between the check's snapshot and the insert, such as
     a new owner, which is not seen.
@@ -201,7 +201,6 @@ async def submit_project(
     def map_and_insert() -> tuple[str, str] | None:
         row = map_study_to_ena_project_row(study, project_type=project_type)
         assigned = catalog._submit_project_row(row)
-        log_assigned(EnaObjectKind.PROJECT, [row.alias], [assigned])
         return assigned
 
     assigned = await _run_to_completion(map_and_insert)
@@ -220,12 +219,11 @@ async def submit_samples(
     (ers_accession, samea_accession) in input order, or None per row under dry-run.
 
     `check_ena_deposit` reads the study and each biosample's link to it, and refuses
-    them first. One worker-thread call then maps the rows, inserts them and logs
-    each alias with what ENA assigned. A submit cancelled during the insert raises
-    `CancelledError` to its caller, while the thread runs on and logs the outcome.
-    The change `submit_project` names holds here too; a link
-    retired after the check is one such change. Not handled here; the same issue
-    also covers:
+    them first. One worker-thread call then maps the rows and inserts them; the
+    catalog logs every row ENA returned (`EnaSubmissionCatalog._submit_sample_rows`).
+    Cancellation behaves as in `submit_project`. The change `submit_project` names
+    holds here too; a link retired after the check is one such change. Not handled
+    here; the same issue also covers:
     - a sample's checklist, requirements and metadata come from the caller; the
       check reads only its handle's link to the study;
     - a biosample withdrawn from use (`biosample.retired`) is not refused, only a
@@ -240,7 +238,6 @@ async def submit_samples(
     def map_and_insert() -> list[tuple[str, str] | None]:
         rows = [map_biosample_to_ena_sample_row(study, sample) for sample in samples]
         assigned = catalog._submit_sample_rows(rows)
-        log_assigned(EnaObjectKind.SAMPLE, [row.alias for row in rows], assigned)
         return assigned
 
     assigned = await _run_to_completion(map_and_insert)

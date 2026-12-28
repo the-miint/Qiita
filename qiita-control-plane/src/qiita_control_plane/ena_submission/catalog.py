@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -57,30 +58,32 @@ class EnaObjectKind(StrEnum):
     SAMPLE = "sample"
 
 
-def _describe_assigned(aliases: Sequence[str], assigned: Sequence[tuple[str, str] | None]) -> str:
-    """Each alias with what ENA assigned it, `alias: acc1/acc2`, or that it assigned
-    none (dry-run), joined by commas."""
-    outcomes = ", ".join(
-        f"{alias}: none assigned (dry-run)"
-        if accessions is None
-        else f"{alias}: {'/'.join(accessions)}"
-        for alias, accessions in zip(aliases, assigned, strict=True)
+def _describe_returned(returned_rows: Sequence[tuple]) -> str:
+    """Each row ENA returned, `alias: acc1/acc2`, in the order returned and joined
+    by commas, or `nothing` when no row came back."""
+    described = ", ".join(
+        f"{alias}: {'/'.join(accessions)}" for alias, *accessions in returned_rows
     )
-    return outcomes
+    return described or "nothing"
 
 
-def log_assigned(
+def _log_returned(
     object_kind: EnaObjectKind,
     aliases: Sequence[str],
-    assigned: Sequence[tuple[str, str] | None],
+    returned_rows: Sequence[tuple],
+    *,
+    dry_run: bool,
 ) -> None:
-    """Log at INFO what ENA assigned each alias of one submission, or that it
-    assigned none (dry-run). Aliases and accessions are public ENA handles; neither
-    the Webin credentials nor the row bodies are logged. No aliases, no line.
+    """Log at INFO every row ENA returned for one submission, as it returned them
+    (`_describe_returned`), or, under dry-run when none came back, each submitted
+    alias with `none assigned (dry-run)`. Aliases and accessions are public ENA
+    handles; neither the Webin credentials nor the row bodies are logged.
     """
-    if not aliases:
-        return
-    _log.info("ENA %s submission returned: %s", object_kind, _describe_assigned(aliases, assigned))
+    if dry_run and not returned_rows:
+        described = ", ".join(f"{alias}: none assigned (dry-run)" for alias in aliases)
+    else:
+        described = _describe_returned(returned_rows)
+    _log.info("ENA %s submission returned: %s", object_kind, described)
 
 
 class EnaExistingAccession(NamedTuple):
@@ -402,11 +405,15 @@ class EnaSubmissionCatalog:
 
     def _submit_project_row(self, row: EnaProjectRow) -> tuple[str, str] | None:
         """Insert one `ena.projects` row in a session of its own and return its
-        (prjeb_accession, erp_accession), or None under dry-run."""
+        (prjeb_accession, erp_accession), or None under dry-run. What ENA returned
+        is logged (`_log_returned`) before it is checked, as in
+        `_submit_sample_rows`."""
 
         def insert(con: duckdb.DuckDBPyConnection) -> tuple[str, str] | None:
             values = _bind_values(_PROJECT_SPEC, row)
             returned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
+            returned_rows = [] if returned is None else [(row.alias, *returned)]
+            _log_returned(EnaObjectKind.PROJECT, [row.alias], returned_rows, dry_run=self._dry_run)
             return returned
 
         assigned = self._run_session(insert)
@@ -419,6 +426,12 @@ class EnaSubmissionCatalog:
         each row's (ers_accession, samea_accession) in input order, or None per row
         under dry-run. Every alias must be distinct. `_insert_returning_rows` carries
         the envelope's all-or-nothing contract.
+
+        Every row ENA returned is logged (`_log_returned`) as soon as the insert
+        returns, before the answer is checked against the aliases sent: a submitted
+        alias with no row (outside dry-run), an alias returned more than once, or one
+        not submitted fails the submit, and the accessions ENA assigned stay in the
+        log.
         """
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.
@@ -437,21 +450,29 @@ class EnaSubmissionCatalog:
             returned = _insert_returning_rows(
                 con, _SAMPLE_SPEC, rows_values, _SAMPLE_SPEC.returning_batch
             )
+            _log_returned(EnaObjectKind.SAMPLE, aliases, returned, dry_run=self._dry_run)
             return returned
 
         returned_rows = self._run_session(insert)
-        # Key by the alias each row came back with: the return order is not promised
-        by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
-        missing = [alias for alias in aliases if alias not in by_alias]
+        # Matched by the alias each row came back with: the return order is not
+        # promised.
+        returned_counts = Counter(returned[0] for returned in returned_rows)
+        submitted = set(aliases)
+        problems = []
+        missing = [alias for alias in aliases if alias not in returned_counts]
         if missing and not self._dry_run:
-            # Log what did come back before raising, so the accessions ENA assigned
-            # to the other aliases are not lost with the error.
-            returned = [alias for alias in aliases if alias in by_alias]
-            returned_accessions = [by_alias[alias] for alias in returned]
-            log_assigned(EnaObjectKind.SAMPLE, returned, returned_accessions)
+            problems.append(f"no row for samples {missing!r}")
+        repeated = [alias for alias, count in returned_counts.items() if count > 1]
+        if repeated:
+            problems.append(f"more than one row for samples {repeated!r}")
+        stray = [alias for alias in returned_counts if alias not in submitted]
+        if stray:
+            problems.append(f"rows for aliases not submitted {stray!r}")
+        if problems:
             raise EnaSubmissionError(
-                f"ENA returned no accessions for samples {missing!r}; for the others it"
-                f" returned: {_describe_assigned(returned, returned_accessions) or 'none'}"
+                f"ENA's answer to the sample submission has {'; '.join(problems)};"
+                f" it returned: {_describe_returned(returned_rows)}"
             )
-        assigned = [by_alias.get(row.alias) for row in rows]
+        by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
+        assigned = [by_alias.get(alias) for alias in aliases]
         return assigned
