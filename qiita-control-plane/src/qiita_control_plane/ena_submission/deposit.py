@@ -184,8 +184,7 @@ async def submit_project(
     project_type: str | None = None,
 ) -> tuple[str, str] | None:
     """Deposit the study `study_idx` as one `ena.projects` row and return its
-    (prjeb_accession, erp_accession), or None under dry-run, where validation
-    assigns none.
+    (prjeb_accession, erp_accession), or None under dry-run.
 
     `check_ena_deposit` reads the study and refuses it first. One worker-thread call
     then maps the row, inserts it in an ENA session of its own, which it opens and

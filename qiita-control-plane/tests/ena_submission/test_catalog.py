@@ -1008,38 +1008,50 @@ async def test_a_project_answer_repeating_an_identical_row_is_one_answer(
     ]
 
 
-@pytest.mark.parametrize("path", ["project", "samples"])
-async def test_a_dry_run_answer_with_a_null_accession_logs_and_raises(
-    monkeypatch, caplog, password_file: Path, path: str
+@pytest.mark.parametrize(
+    ("path", "returned", "expected_returned"),
+    [
+        pytest.param("project", [("PRJEB1", "ERP1")], "QS1: PRJEB1/ERP1", id="project-accessioned"),
+        pytest.param("project", [("PRJEB1", None)], "QS1: PRJEB1/NULL", id="project-null"),
+        pytest.param(
+            "samples", [("QB11", "ERS1", "SAMEA1")], "QB11: ERS1/SAMEA1", id="samples-accessioned"
+        ),
+        pytest.param("samples", [("QB11", "ERS1", None)], "QB11: ERS1/NULL", id="samples-null"),
+    ],
+)
+async def test_a_dry_run_answer_with_any_row_logs_and_raises(
+    monkeypatch,
+    caplog,
+    password_file: Path,
+    path: str,
+    returned: list[tuple],
+    expected_returned: str,
 ):
-    """Under dry-run a returned row with a NULL accession fails the submit as it
-    does outside dry-run, and the log line carries the row with `NULL`."""
+    """Under dry-run a returned row fails the submit, whether it carries accessions
+    or a NULL, and the log line carries the row as ENA returned it. The sample
+    answer covers one of the two aliases submitted."""
     monkeypatch.setattr(deposit_module, "check_ena_deposit", _passing_check)
-    returned = [("PRJEB1", None)] if path == "project" else [("QB11", "ERS1", None)]
     catalog = _catalog_over(monkeypatch, password_file, _RecordingConn(returned), dry_run=True)
     submit = (
         submit_project(catalog, None, study_idx=1)
         if path == "project"
-        else submit_samples(catalog, None, study_idx=1, samples=[_sample_source("QB11")])
+        else submit_samples(
+            catalog, None, study_idx=1, samples=[_sample_source("QB11"), _sample_source("QB12")]
+        )
     )
     with caplog.at_level("INFO", logger=catalog_module.__name__):
         with pytest.raises(EnaSubmissionError) as raised:
             await submit
-    expected_error, expected_log = (
-        (
-            "ENA's answer to the submission of project 'QS1' has a NULL accession;"
-            " it returned: QS1: PRJEB1/NULL",
-            "ENA project submission returned: QS1: PRJEB1/NULL",
-        )
+    kind, submission = (
+        ("project", "submission of project 'QS1'")
         if path == "project"
-        else (
-            "ENA's answer to the sample submission has a NULL accession for ENA samples"
-            " ['QB11']; it returned: QB11: ERS1/NULL",
-            "ENA sample submission returned: QB11: ERS1/NULL",
-        )
+        else ("sample", "sample submission")
     )
-    assert str(raised.value) == expected_error
-    assert _assigned_log(caplog) == [expected_log]
+    assert str(raised.value) == (
+        f"ENA's answer to the dry-run {submission} has rows, where a validate-only"
+        f" session returns none; it returned: {expected_returned}"
+    )
+    assert _assigned_log(caplog) == [f"ENA {kind} submission returned: {expected_returned}"]
 
 
 @pytest.mark.parametrize("path", ["project", "samples"])
