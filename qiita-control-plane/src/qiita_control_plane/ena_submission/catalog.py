@@ -103,8 +103,7 @@ def _log_returned(
     each submitted alias with `none assigned (dry-run)`.
 
     Each row in `returned_rows` is led by an alias. Aliases and accessions are
-    public ENA handles, and this line logs no other value. What a failed
-    submission logs is `deposit._run_to_completion`'s.
+    public ENA handles, and this line logs no other value.
     """
     if dry_run and not returned_rows:
         described = ", ".join(f"{alias}: none assigned (dry-run)" for alias in aliases)
