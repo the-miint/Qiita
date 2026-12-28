@@ -110,8 +110,8 @@ def lookup_reference_idx(base_url: str, token: str, name: str, version: str) -> 
 
 
 def _token_or_exit() -> str:
-    """`read_token_or_report`'s token; with no token found, exits 1 after the error
-    line it printed."""
+    """`read_token_or_report`'s token; with no token found, exits 1 once
+    `read_token_or_report` has printed the error line."""
     token = _common.read_token_or_report()
     if token is None:
         sys.exit(1)
