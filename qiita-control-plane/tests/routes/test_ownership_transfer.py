@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
+    URL_ADMIN_AUDIT,
     URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     URL_BIOSAMPLE_BULK_BY_STUDY,
@@ -480,6 +481,20 @@ async def test_a_transfer_sent_again_moves_nothing_twice(env, listed, again):
     if not listed:
         assert (answers[1].json()["studies"], answers[1].json()["biosample_count"]) == ([], 0)
     assert len(await _events(env, AuthEventType.OWNERSHIP_TRANSFER)) == 1
+
+
+async def test_the_audit_query_finds_the_transfer_and_needs_its_scope(env):
+    """The query that `qiita-admin` prints when a transfer's outcome is unknown."""
+    await _study(env, env.old)
+    assert (await _transfer(env)).status_code == 200
+    query = {"event_type": AuthEventType.OWNERSHIP_TRANSFER, "principal_idx": env.old}
+    answers = {}
+    for scope in (Scope.ADMIN_USER, Scope.ADMIN_AUDIT_READ):
+        headers = {"Authorization": f"Bearer {await _token(env, env.admin, scope)}"}
+        answers[scope] = await env.client.get(URL_ADMIN_AUDIT, params=query, headers=headers)
+    refused, found = answers.values()
+    assert (refused.status_code, Scope.ADMIN_AUDIT_READ in refused.text) == (403, True)
+    assert [e["detail"]["to_principal_idx"] for e in found.json()] == [env.new]
 
 
 async def test_an_admin_can_transfer_their_own(env):
