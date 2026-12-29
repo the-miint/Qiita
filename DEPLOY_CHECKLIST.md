@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-_None yet._
+- `[admin]` (#TBD) fastq-to-parquet's `interleaved` reads through miint's `read_fastx(interleaved_shuffled)`, so the staged miint must descend from duckdb-miint#602's merge commit `6eadd0f2d3`; no readiness row checks that. Print the staged build: `sudo -u qiita-orch bash -c 'set -a; source /etc/qiita/compute-orchestrator.env; set +a; exec /opt/qiita/compute-orchestrator/.venv/bin/python -c "import duckdb; from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql; c = duckdb.connect(config=miint_connect_config()); c.execute(miint_load_sql()); print(c.execute(\"SELECT miint_version()\").fetchone()[0])"'`, then, from any machine with `gh`, `gh api repos/the-miint/duckdb-miint/compare/6eadd0f2d3...<that sha> --jq .status` must print `ahead` or `identical`. If it prints `behind` or `diverged`, run the redeploy again with `FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)) once the mirror serves a build with #602. Until then a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets are unaffected.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-_None yet._
+- (#TBD) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before.
 
 ## Deployed history
 

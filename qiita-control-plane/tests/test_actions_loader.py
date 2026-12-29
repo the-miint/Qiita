@@ -1098,6 +1098,49 @@ def test_read_ingest_accepts_exactly_one_route(action_id, version, context, acce
     assert (not errors) is accepted, errors
 
 
+# (action_context, accepted?) for fastq-to-parquet 1.3.0's `interleaved`.
+_INTERLEAVED_CASES = [
+    ({"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
+    ({"fastq_upload_idx": 4, "interleaved": True}, True),
+    (
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": True,
+        },
+        False,
+    ),
+    ({"fastq_upload_idx": 4, "reverse_fastq_upload_idx": 5, "interleaved": True}, False),
+    # Off, a reverse file is the ordinary paired-end submission.
+    (
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": False,
+        },
+        True,
+    ),
+    ({"fastq_path": "/seq/a.fastq", "interleaved": "yes"}, False),
+]
+
+
+@pytest.mark.parametrize(("context", "accepted"), _INTERLEAVED_CASES)
+def test_fastq_to_parquet_interleaved_refuses_a_reverse_file(context, accepted):
+    """`interleaved` says the forward file holds both mates, so a context that
+    also names a reverse file, by either route, is refused at submit."""
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+    from qiita_control_plane.actions.context_validator import validate_context
+
+    actions = {
+        (a.action_id, a.version): a
+        for a in load_actions(Path(__file__).resolve().parents[2] / "workflows")
+    }
+    errors = validate_context(actions[("fastq-to-parquet", "1.3.0")].context_schema, context)
+    assert (not errors) is accepted, errors
+
+
 def test_every_shipped_host_path_property_is_pinned_absolute():
     """A `*_path` / `*_dir` / `*_folder` string property in a shipped workflow's
     `context_schema` must declare `pattern: "^/"`.

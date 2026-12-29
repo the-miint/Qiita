@@ -358,6 +358,96 @@ def test_execute_raises_file_not_found(fake_mint, tmp_path):
     assert fake_mint == []
 
 
+# Two pairs whose mates are apart and out of order (p2's /2 comes before its /1),
+# and one read of each mate number with no partner in the file. R1 quality decodes
+# to phred 0s, R2 to 2s, so a swapped mate shows in both columns.
+_INTERLEAVED_FASTQ_CONTENT = (
+    "@p1/1\nACGTA\n+\n!!!!!\n"
+    "@p2/2\nTTGCA\n+\n#####\n"
+    "@lone1/1\nGGGGC\n+\n!!!!!\n"
+    "@p1/2\nCCATG\n+\n#####\n"
+    "@p2/1\nAACGT\n+\n!!!!!\n"
+    "@lone2/2\nTTTAC\n+\n#####\n"
+)
+
+
+def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(fake_mint, tmp_path):
+    """One file holding both mates in any order: each pair becomes one row with
+    its /1 read in sequence1 and its /2 read in sequence2, the reads whose mate
+    is not in the file are dropped, and the range is minted for the pairs alone
+    and assigned densely."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    outputs = _run(
+        Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+        tmp_path / "ws",
+    )
+
+    assert fake_mint == [(42, 2)]
+    rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
+    assert (rc.read_pairs, rc.read_count_r1r2, rc.layout) == (2, 4, "paired")
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            "SELECT sequence_idx, read_id, sequence1, qual1, sequence2, qual2"
+            " FROM read_parquet(?) ORDER BY sequence_idx",
+            [parquet_source(outputs["reads"])],
+        ).fetchall()
+    assert [r[0] for r in rows] == [1000, 1001]
+    by_read_id = {r[1]: r[2:] for r in rows}
+    assert by_read_id == {
+        "p1": ("ACGTA", [0] * 5, "CCATG", [2] * 5),
+        "p2": ("AACGT", [0] * 5, "TTGCA", [2] * 5),
+    }
+
+
+def test_execute_interleaved_with_a_reverse_fastq_is_bad_input(fake_mint, tmp_path):
+    """Both mates in the forward file leave nothing for a reverse file to be; the
+    pair is refused before anything is read (the dispatcher maps ValueError to
+    BAD_INPUT)."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    with pytest.raises(ValueError, match="interleaved names one file holding both mates"):
+        _run(
+            Inputs(
+                fastq_path=fastq,
+                reverse_fastq_path=fastq,
+                interleaved=True,
+                prep_sample_idx=42,
+                work_ticket_idx=1,
+            ),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
+    """A file flagged interleaved in which no read finds its mate (here, a forward
+    file alone) stores nothing and mints nothing: it fails naming the read count,
+    rather than ending as an empty sample."""
+    fastq = tmp_path / "r1_only.fastq"
+    fastq.write_text("@a/1\nACGTA\n+\n!!!!!\n@b/1\nTTGCA\n+\n!!!!!\n")
+
+    with pytest.raises(ValueError, match="no read pairs among its 2 reads"):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+    assert not (tmp_path / "ws" / "read").exists()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("True", True), ("False", False)])
+def test_inputs_reads_interleaved_as_the_runner_sends_it(raw, expected, tmp_path):
+    """The runner sends a `params:` value as `str()` of the action_context value
+    (`runner._dispatch._bind_step_inputs`), so a JSON `true` arrives as "True"."""
+    inputs = Inputs(
+        fastq_path=tmp_path / "in.fastq", interleaved=raw, prep_sample_idx=42, work_ticket_idx=1
+    )
+    assert inputs.interleaved is expected
+
+
 # --- Mint-side failure mapping (S1-B) -------------------------------------
 #
 # The mint helper raises typed Python exceptions; the framework dispatcher

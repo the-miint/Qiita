@@ -94,6 +94,12 @@ context_schema:
       pattern: "^/"
     fastq_upload_idx: {type: integer, minimum: 1}
     reverse_fastq_upload_idx: {type: integer, minimum: 1}
+    # The forward file holds both mates, /1 and /2 read ids in any order. The
+    # `fastq` step stores the pairs and drops each read whose mate is not in the
+    # file (jobs/fastq_to_parquet.py says why). Passed via the step's `params:`.
+    interleaved:
+      type: boolean
+      default: false
     # Sequencing instrument model (e.g. "NextSeq 550"), forwarded per sample from
     # qiita.sequencing_run. The qc step gates polyG trimming on a 2-color model
     # (NextSeq/NovaSeq/MiniSeq); absent/unknown → polyG OFF. Passed to the qc job
@@ -135,6 +141,15 @@ context_schema:
         anyOf:
           - required: [fastq_path]
           - required: [reverse_fastq_path]
+  # Both mates in the forward file leave no reverse file to name.
+  if:
+    properties: {interleaved: {const: true}}
+    required: [interleaved]
+  then:
+    not:
+      anyOf:
+        - required: [reverse_fastq_path]
+        - required: [reverse_fastq_upload_idx]
 
 steps:
   - step: fastq
@@ -143,6 +158,7 @@ steps:
     inputs: [fastq_path]
     # `reverse_fastq_path` flows through only when the action_context carries it.
     optional_inputs: [reverse_fastq_path]
+    params: {interleaved: interleaved}
     # `reads` is the directory of read parts qc/host_filter consume; `read_staging_dir`
     # is the workspace the register-read step loads into the DuckLake `read`
     # table. `raw_read_count` is retained for back-compat (counts now come from
