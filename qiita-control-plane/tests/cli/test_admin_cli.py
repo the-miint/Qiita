@@ -466,16 +466,23 @@ def test_principal_transfer_ownership_unknown_study_moves_nothing(monkeypatch, c
 
 
 @pytest.mark.parametrize(
-    "studies", [[], ["--studies"], ["--studies", "all", "QS7"], ["--studies", " "]]
+    "options",
+    [
+        ["--reason", "left"],
+        ["--reason", "left", "--studies"],
+        ["--reason", "left", "--studies", "all", "QS7"],
+        ["--reason", "left", "--studies", " "],
+        ["--reason", " ", "--studies", "all"],
+    ],
 )
-def test_principal_transfer_ownership_requires_all_or_a_list(monkeypatch, studies):
+def test_principal_transfer_ownership_requires_all_or_a_list_and_a_reason(monkeypatch, options):
     from qiita_control_plane.cli import _common
     from qiita_control_plane.cli import admin as cli
 
     calls = []
     monkeypatch.setattr(_common.httpx, "request", _fake_transfer(calls))
     with pytest.raises(SystemExit) as exc:
-        cli.main([*_TRANSFER_ARGV, *studies, "--reason", "left"])
+        cli.main([*_TRANSFER_ARGV, *options])
     assert exc.value.code == 2
     assert calls == []
 

@@ -94,17 +94,18 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
-    """The transaction of a change to another principal's standing: holds the actor
-    (`hold_acting_admin`), and answers 503 for a deadlock, or for a lock wait that ran
-    out where the change bounds its waits (`auth.principal_delete`)."""
+    """The transaction of an admin's change to another principal's standing or to what
+    they own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, or
+    for a lock wait that ran out where the change bounds its waits
+    (`auth.db.bound_lock_waits`)."""
     try:
         async with tx() as conn:
             await hold_acting_admin(conn, actor)
             yield conn
     except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
         raise_transient_retry(
-            "another request, or an ENA import, is using that principal or changing your"
-            " account; nothing was changed, retry shortly"
+            "another request, or an ENA import, is using that principal, your account or a"
+            " record this would change; nothing was changed, retry shortly"
         )
 
 
@@ -496,20 +497,21 @@ async def transfer_principal_ownership(
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
 ) -> PrincipalTransferOwnershipResponse:
-    """Move a user's studies and biosamples to `to_principal_idx`.
+    """Move a user's studies and biosamples to the recipient, `to_principal_idx`.
 
     Moves the studies the user owns, their `admin` right on studies others own, and
-    the biosamples they own: those linked to the studies named, or every one for
-    `study_idxs: "all"`. The user keeps no access to a study moved. Its principal
+    the biosamples they own: those linked to the listed studies, or every one for
+    `study_idxs: "all"`. The user keeps no access row on a study moved. Its principal
     investigator stays, as does what the user created. The user may be disabled or
     retired, and either side may be the caller.
 
-    404 when the path's principal has no user account. 422 when the new owner may not
-    own a study (profile incomplete, disabled or retired) or is the same user, or when
-    a study named is one the user neither owns nor is admin on; nothing moves then. 503
-    with Retry-After when another request holds one of the accounts or records."""
+    404 when the path's principal has no user account. 422 when the recipient may not
+    own a study (not a user, profile incomplete, disabled or retired) or is the same
+    user, or when a listed study is one the user neither owns nor is admin on; nothing
+    moves then. 503 with Retry-After when another request holds one of the accounts or
+    records."""
     if body.to_principal_idx == principal_idx:
-        raise HTTPException(status_code=422, detail="the new owner is the same user")
+        raise HTTPException(status_code=422, detail="the recipient is the same user")
     try:
         async with _principal_change_tx(tx, actor) as conn:
             moved = await transfer_ownership(
@@ -525,8 +527,8 @@ async def transfer_principal_ownership(
             status_code=422,
             detail={
                 "reason": "study_not_held",
-                "detail": f"principal {principal_idx} is {exc}; nothing was moved",
-                "study_idxs": exc.study_idxs,
+                "detail": f"principal {principal_idx} {exc}; nothing was moved",
+                "study_idxs": list(exc.export_id_by_idx),
             },
         ) from exc
     if moved is None:
@@ -536,7 +538,6 @@ async def transfer_principal_ownership(
         to_principal_idx=body.to_principal_idx,
         studies=[asdict(s) for s in moved.studies],
         biosample_count=len(moved.biosample_idxs),
-        published_biosample_count=moved.published_biosample_count,
         remaining={kind: asdict(b) for kind, b in moved.remaining.items()},
     )
 

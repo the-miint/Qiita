@@ -172,6 +172,7 @@ from ..repositories.exported_entity import (
     fetch_exported_entities,
     require_export_entity_id,
 )
+from ..repositories.study import hold_study
 from ..repositories.study_access import CallerMetadataTiers, fetch_caller_study_access_batch
 from ._field_exception import (
     delete_field_exception_or_raise,
@@ -1466,6 +1467,7 @@ async def create_biosample_study_link(
     retired biosample, or on a retired link for the pair.
     """
     async with tx() as conn:
+        await hold_study(conn, study_idx)
         # The share lock holds from the ownership check through commit, so an
         # owner change or retirement cannot land between the check and the
         # insert; it leaves other inserts that reference the biosample unblocked.
@@ -1574,7 +1576,8 @@ async def link_biosamples_bulk(
             tiers=tiers,
         )
 
-        # Share-lock the named biosamples, as the single link does
+        # Lock the study, then share-lock the named biosamples, as the single link does
+        await hold_study(conn, study_idx)
         rows = await fetch_biosamples_by_idxs(conn, list(set(idx_by_value.values())), lock="share")
 
         # The lookup took no lock, so refuse the whole request when a locked row no

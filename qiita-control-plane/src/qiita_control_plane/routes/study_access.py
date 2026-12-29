@@ -4,11 +4,12 @@ Who may do what is `auth.study_access_policy`; this module applies it. Every
 mutation records an `auth_event` in the same transaction, because a revoke
 hard-deletes the row and would otherwise leave no trace of who removed whom.
 
-A mutation share-locks the caller's own row before reading their standing, so
-a concurrent revoke or demotion of the caller either finishes first (and this
-request sees it) or waits for this one. Change-tier and revoke then lock the
-target row for update. Two callers changing each other's rows at once lock in
-opposite orders; Postgres aborts one with a deadlock, returned as a 409.
+A mutation locks the study and share-locks the caller's own row before reading
+their standing, so a concurrent transfer of the study, or a revoke or demotion of
+the caller, either finishes first (and this request sees it) or waits for this
+one. Change-tier and revoke then lock the target row for update. Two callers
+changing each other's rows at once lock in opposite orders; Postgres aborts one with
+a deadlock, returned as a 409.
 """
 
 from collections.abc import AsyncIterator
@@ -37,6 +38,7 @@ from ..auth.guards import require_scope, resource_not_found_detail
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
 from ..error_responses import error_responses
+from ..repositories.study import hold_study
 from ..repositories.study_access import (
     delete_study_access,
     fetch_caller_study_access,
@@ -89,7 +91,9 @@ async def _mutation_tx(tx: TxConnFactory) -> AsyncIterator[asyncpg.Connection]:
 async def _locked_standing(
     conn: asyncpg.Connection, *, caller: Principal, study_idx: int
 ) -> policy.Standing:
-    """`_standing`, after share-locking the caller's own row (module docstring)."""
+    """`_standing`, after locking the study and the caller's own row (module
+    docstring)."""
+    await hold_study(conn, study_idx)
     await lock_caller_study_access_row(
         conn, study_idx=study_idx, principal_idx=caller.principal_idx
     )

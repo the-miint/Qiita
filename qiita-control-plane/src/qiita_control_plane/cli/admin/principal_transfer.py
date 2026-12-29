@@ -2,7 +2,6 @@
 
 import argparse
 import sys
-from typing import Literal
 
 from qiita_common.api_paths import (
     PATH_ADMIN_PREFIX,
@@ -10,11 +9,9 @@ from qiita_common.api_paths import (
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
 )
-from qiita_common.models import StudyLookupRequest
+from qiita_common.models import ALL_STUDIES, StudyLookupRequest, StudySelection
 
 from .. import _common
-
-ALL_STUDIES = "all"
 
 
 def _parse_studies(values: list[str], parser: argparse.ArgumentParser) -> list[str] | None:
@@ -54,7 +51,7 @@ def _principal_transfer_ownership(
     """Resolve both users and the studies, then transfer. `export_ids` None is all."""
     source = _common.lookup_principal_by_email(base_url, token, from_email)
     target = _common.lookup_principal_by_email(base_url, token, to_email)
-    study_idxs: list[int] | Literal["all"] = (
+    study_idxs: StudySelection = (
         ALL_STUDIES if export_ids is None else _resolve_studies(base_url, token, export_ids)
     )
     path = PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP.format(principal_idx=source.principal_idx)

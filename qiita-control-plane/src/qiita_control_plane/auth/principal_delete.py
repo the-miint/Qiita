@@ -22,16 +22,13 @@ from qiita_common.models.ena_import import RUNNING_BATCH_ITEM_STATES
 
 from ..repositories import require_transaction
 from .audit import record_event
+from .db import bound_lock_waits
 from .token import revoke_principal_tokens
 
 DELETED_USER_DISPLAY_NAME = "deleted user"
 # Written in place of the admin's reason, which may name the user and goes to the
 # audit event only.
 DELETED_USER_RETIRE_REASON = "account deleted"
-
-# Below the app pool's command_timeout (`db.get_pool`), which would end the request
-# in a 500: a first ENA import holds its submitter's lock until it has registered.
-_LOCK_TIMEOUT_MS = 3_000
 
 # How many idxs of one kind a refusal lists; its count covers all of them.
 BLOCKER_LIST_LIMIT = 20
@@ -94,12 +91,6 @@ class DeletedPrincipal:
     removed_study_access_count: int = 0
 
 
-async def bound_lock_waits(conn: asyncpg.Connection) -> None:
-    """Bound every lock wait for the rest of the caller's transaction by
-    `_LOCK_TIMEOUT_MS`; a wait that runs out raises asyncpg.LockNotAvailableError."""
-    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
-
-
 async def find_delete_blockers(conn: asyncpg.Connection, principal_idx: int) -> dict[str, Blocker]:
     """What refuses the delete of this user's account, by kind; empty when nothing
     does."""
@@ -125,8 +116,8 @@ async def delete_user_principal(
     such principal, a service account, or an account already deleted). Raises
     PrincipalDeleteBlocked when `_BLOCKER_QUERIES` finds anything. A disabled or
     retired user can be deleted. Runs inside the caller's transaction, which it
-    requires, and raises asyncpg.LockNotAvailableError when a lock wait passes
-    `_LOCK_TIMEOUT_MS`.
+    requires, and raises asyncpg.LockNotAvailableError when a lock wait runs out
+    (`db.bound_lock_waits`).
     """
     require_transaction(conn)
     await bound_lock_waits(conn)

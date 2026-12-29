@@ -63,6 +63,18 @@ async def fetch_study(
     return await pool_or_conn.fetchrow(sql, study_idx)
 
 
+async def hold_study(conn: asyncpg.Connection, study_idx: int) -> None:
+    """Lock the study FOR KEY SHARE until the caller's transaction ends, which keeps
+    its owner from being changed (`auth.ownership_transfer`); no row is no lock.
+
+    A transaction that reads the study's owner, or locks its access rows or
+    biosamples, and then writes a row naming the study takes this first: its foreign
+    key takes the same lock at the write, after the rows that a transfer locks
+    second."""
+    require_transaction(conn)
+    await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR KEY SHARE", study_idx)
+
+
 async def fetch_study_idxs_by_natural_key(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,

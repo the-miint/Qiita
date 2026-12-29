@@ -70,7 +70,7 @@ None of disabling, retiring or deleting a user withdraws a Flight ticket already
 
 ### Deleting a user
 
-`POST /api/v1/admin/principal/{idx}/delete` removes the account and keeps the principal row, retired and named `deleted user`; the Admin table lists what goes and what refuses it; [a transfer](#transferring-ownership) moves the studies, admin rights and biosamples that do. What follows from keeping the row:
+`POST /api/v1/admin/principal/{idx}/delete` removes the account and keeps the principal row, retired and named `deleted user`; the Admin table lists what goes and what refuses it. When studies, admin rights or biosamples refuse it, [transfer them](#transferring-ownership) first. What follows from keeping the row:
 
 - **The person can register again at once.** Their next login, with the same identity and email, creates a new principal with role `user` and stores the email again. To keep a person out, retire the principal instead: that keeps the email and the login identity, and refuses the login.
 - **`reason` is permanent.** It is written to `auth_event`, which refuses UPDATE and DELETE, so it should not name or otherwise identify the person.
@@ -79,20 +79,22 @@ None of disabling, retiring or deleting a user withdraws a Flight ticket already
 
 ### Transferring ownership
 
-`POST /api/v1/admin/principal/{idx}/transfer-ownership` moves what a user holds on studies to another user. It is the only route that changes a study's owner, and what frees an account for a delete. The request says `"all"` or lists the studies; there is no default.
+`POST /api/v1/admin/principal/{idx}/transfer-ownership` moves what a user holds on studies to another user, the recipient. It is the only route that changes a study's owner. The request says `"all"` or lists the studies; there is no default.
 
 | | `"all"` | a list of studies |
 |---|---|---|
-| Studies the user owns | owner changes | owner changes, for those listed |
-| Studies others own on which the user is `admin` | the right moves, the owner stays | the same, for those listed |
+| Studies the user owns | the owner changes | the same, for those listed |
+| Studies others own on which the user is `admin` | the right moves; the owner does not change | the same, for those listed |
 | Biosamples the user owns | every one, linked to a study or not | those with an active link to a listed study |
 
-- **Access:** the new owner ends with an `admin` row on each study moved, and the previous one with no row at all. A `viewer` or `member` right on any other study is not touched.
-- **The principal investigator does not change.** The field names a scientist and grants nothing. It still refuses a delete, so the response lists those studies under `remaining`; set or clear it with `PATCH /api/v1/study/{study_idx}`.
-- **What the user created stays theirs** (`created_by_idx`), and so does the owner of their prep_samples, which grants nothing.
-- **ENA deposits** are checked against the current owner, so the new owner has to have accepted the terms of use. The study's traditional-knowledge answer stays as it was given, and the new owner can replace it.
-- **Tickets already running finish.** A follow-on is gated as a new submission by the user who started it, who may no longer have the access it needs.
-- **To undo one**, read the `ownership_transfer` event: its `detail` holds the idxs of every study and biosample moved.
+- **Access:** on each study moved, the recipient ends with an `admin` row and the user with no row. A `viewer` or `member` right on any other study is not touched.
+- **What the user created stays theirs** (`created_by_idx`), and so does what that allows: the creator of a sequencing run or pool can still read it, and submit jobs on the pool, whoever owns the studies its samples are in.
+- **The principal investigator does not change.** The field names a scientist and grants no access. It refuses a delete of the user, so the response lists those studies under `remaining`; set or clear it with `PATCH /api/v1/study/{study_idx}`.
+- **The study's traditional-knowledge answer stays** as it was given, and the recipient, as its owner, can replace it.
+- **What is created for the user while a transfer runs is not moved**, such as the biosamples an ENA import of theirs is registering. `remaining` shows a running import; when it has ended, transfer `"all"` again. A list cannot name a study that already moved.
+- **A follow-on of a ticket the user submitted** is gated as a new submission by them. When the gate refuses it, the ticket records why.
+
+There is no undo. The `ownership_transfer` event's `detail` holds the idxs of every study and biosample moved.
 
 ### `api_token`
 
@@ -470,7 +472,7 @@ All routes require `system_role >= system_admin` AND the scope the row names, so
 | `/api/v1/admin/principal/{idx}/retired` | PATCH | Retire (terminal). DB trigger auto-revokes all the principal's active tokens. A request in progress is refused as after a disable. Refuses if the actor is the target (no zero-active-admins). Requires `admin:user`. |
 | `/api/v1/admin/principal/{idx}/system-role` | PATCH | Set `system_role`. Audit event records `from`/`to`/`reason`. A change of role revokes the principal's `browser` tokens in the same transaction, one `token_revoke` event each (`reason: system_role_change`). Refuses if the actor is the target, as retire does. Requires `admin:user`. |
 | `/api/v1/admin/principal/{idx}/delete` | POST | Delete a user's account. Body `{reason}`, non-blank. Removes the `user`, `user_identity`, `api_token`, `study_access` and `terms_acceptance` rows; the principal row stays, retired, with role `user` and the name `deleted user`, and what the user created stays linked to it, their prep_samples included. `email_receipt` and past audit events keep the addresses they recorded, and `reason` goes to the audit event. [Deleting a user](#deleting-a-user) says what else stays, and that the person can register again. Answers `{principal_idx, revoked_token_idxs, removed_study_access_count}` and writes a `principal_deleted` event. 409 with `blockers` (`{kind: {count, idxs}}`) while the user owns a study, has `admin` on one, is a study's principal investigator, owns a biosample, or has an unfinished work ticket or ENA import. 404 when the principal has no user account (a service account, or one already deleted). 503 with `Retry-After` when another request or an ENA import holds the account. A request of the deleted user still in progress is refused as after a disable. Refuses if the actor is the target. Requires `admin:user`. |
-| `/api/v1/admin/principal/{idx}/transfer-ownership` | POST | Move the studies the user `{idx}` owns or is `admin` on, and their biosamples, to another user ([Transferring ownership](#transferring-ownership)). Body `{to_principal_idx, study_idxs, reason}`: `study_idxs` is `"all"` or a list, and `reason` is non-blank and permanent, as for a delete. Answers `{from_principal_idx, to_principal_idx, studies: [{study_idx, export_entity_id, was_owner}], biosample_count, published_biosample_count, remaining}`; `published_biosample_count` counts biosamples left because a published prep_sample freezes them, and `remaining` is what still refuses the user's delete, shaped as that 409's `blockers`. Writes one `ownership_transfer` event and a `study_access_*` event per access row changed. The user may be disabled or retired. 404 when they have no user account. 422 when the new owner is the same user, has an incomplete profile, or is disabled or retired, and when a listed study is one the user neither owns nor is `admin` on; nothing moves then. 503 with `Retry-After` when another request holds an account or a record. Requires `admin:user`. |
+| `/api/v1/admin/principal/{idx}/transfer-ownership` | POST | Move the studies the user `{idx}` owns or is `admin` on, and their biosamples, to a recipient ([Transferring ownership](#transferring-ownership)). Body `{to_principal_idx, study_idxs, reason}`: `study_idxs` is `"all"` or a list, and `reason` is non-blank and permanent, as for a delete. Answers `{from_principal_idx, to_principal_idx, studies: [{study_idx, export_entity_id, was_owner}], biosample_count, remaining}`; `remaining` is what still refuses the user's delete, shaped as that 409's `blockers`. When something moved, writes one `ownership_transfer` event, and a `study_access_*` event per access row changed. The user may be disabled or retired. 404 when they have no user account. 422 when the recipient is the same user, is not a user, has an incomplete profile, or is disabled or retired, and when a listed study is one the user neither owns nor is `admin` on; nothing moves then. 503 with `Retry-After` when another request holds an account or a record. Requires `admin:user`. |
 | `/api/v1/admin/audit` | GET | List audit events (newest first). Optional filters `principal_idx` and `event_type`; `limit ∈ [1, 1000]`. Requires `admin:audit_read`. |
 | `/api/v1/admin/principal/{idx}/revoke-all-tokens` | POST | Bulk-revoke all the principal's active tokens, of every origin. Idempotent on already-revoked tokens (counted separately). Emits one `token_revoke` audit event per newly-revoked token. Requires `admin:user` for a user target and `admin:service_account` for any other target. |
 | `/api/v1/admin/principal/{idx}/revoke-tokens?origin=O` | POST | Bulk-revoke the principal's active tokens whose `origin` is `O` (`cli`, `browser` or `service`). `origin` is required: without it the route answers 422 and revokes nothing. Otherwise as `revoke-all-tokens`: the count of already-revoked tokens covers the same origin, the events and the scopes are the same. |
@@ -542,7 +544,8 @@ CLI: `qiita study traditional-knowledge set`.
 Creating a biosample, a prep_sample, or a sequenced_sample under a study you do
 not own requires an `ADMIN`-tier `qiita.study_access` row on it. The owner's own
 row is auto-granted at study create (`repositories/study.py`); every other row
-goes through these routes (CLI: `qiita study access list|grant|set-tier|revoke`).
+goes through these routes (CLI: `qiita study access list|grant|set-tier|revoke`) or
+an [ownership transfer](#transferring-ownership), which records the same events.
 
 | Route | Method | Notes |
 |---|---|---|
@@ -678,7 +681,7 @@ Installed as the `qiita-admin` console script via `qiita-control-plane`'s pyproj
 | `set-system-role --email X --role Y` | direct DB | Bootstrap path — sets `qiita.principal.system_role` by email lookup against `qiita.user`. A change of role revokes the user's `browser` tokens in the same transaction, one `token_revoke` event each with no actor; the role change itself writes no event. Refuses to operate on `idx=1`. The user must have logged in via AuthRocket at least once (which is what creates their `principal+user` rows). |
 | `principal set-role --email X --role Y --reason R` | HTTP | Resolves the email via `POST /api/v1/admin/principal/lookup-by-email`, then calls `PATCH /api/v1/admin/principal/{idx}/system-role`, so the change is audited with its reason (which must not be blank). Refuses a disabled or retired user, and sends nothing when the user already holds the role. Requires a PAT carrying `admin:user`. `--help` says when the change reaches the user's existing tokens and that it revokes the user's browser tokens. Prefer this over `set-system-role` once a `system_admin` exists. |
 | `principal delete --email X --reason R` | HTTP | Resolves the email as `set-role` does, then calls `POST /api/v1/admin/principal/{idx}/delete` (see the Admin table) and prints what it removed, or the server's refusal. Cannot be undone. Requires a PAT carrying `admin:user`. |
-| `principal transfer-ownership --from X --to Y --studies (all \| QS<n> …) --reason R` | HTTP | Resolves both emails as `set-role` does and each `QS<n>` through `POST /api/v1/study/lookup`, then calls `POST /api/v1/admin/principal/{idx}/transfer-ownership` (see the Admin table) and prints what moved and what still refuses the user's delete. An unknown `QS<n>` moves nothing. Requires a PAT carrying `admin:user` and `study:read`. |
+| `principal transfer-ownership --from X --to Y --studies (all \| QS<n> …) --reason R` | HTTP | Resolves both emails as `set-role` does and each `QS<n>` through `POST /api/v1/study/lookup`, then calls `POST /api/v1/admin/principal/{idx}/transfer-ownership` (see the Admin table) and prints what moved and what still refuses the user's delete. An unknown `QS<n>` moves nothing. Requires a PAT carrying `admin:user`, and `study:read` for a list. |
 | `whoami` | HTTP | Calls `GET /api/v1/auth/whoami`. PAT read from `QIITA_TOKEN` env or `~/.qiita/token` (mode 0600 expected). |
 | `token revoke-all --principal-idx N (--origin O \| --all)` | HTTP | `--origin O` calls `POST /api/v1/admin/principal/{N}/revoke-tokens?origin=O`; `--all` calls `POST /api/v1/admin/principal/{N}/revoke-all-tokens`, which revokes every token of the principal. One of the two is required. `cli` covers the tokens `qiita login` / `qiita-admin login` saved, the token the web sign-in page shows to save to `~/.qiita/token`, and any minted by `POST /auth/pat`; `browser` covers browser sessions (the token the web sign-in page shows to save is a `cli` token, not one of these); `service` covers a service account's tokens. |
 | `login` | HTTP | Drives the LoginRocket Web flow end-to-end. Spawns a localhost loopback HTTP server, opens the browser to `/api/v1/auth/login?cli=1&port=N`, captures the one-time code from the redirect, exchanges it at `/api/v1/auth/cli-exchange`, and writes the PAT to `--token-file` (default `~/.qiita/token`, mode 0600). On timeout or error, prints an actionable message and exits non-zero. Then offers the terms of use as `qiita login` does. |

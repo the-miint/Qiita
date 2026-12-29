@@ -78,6 +78,7 @@ from qiita_common.models._base import (
 )
 from qiita_common.models.action import ActionListResponse, ActionSummary
 from qiita_common.models.auth import (
+    ALL_STUDIES,
     ApiTokenMintRequest,
     ApiTokenMintResponse,
     ApiTokenSummary,
@@ -96,6 +97,7 @@ from qiita_common.models.auth import (
     RevokeAllTokensResponse,
     ServiceAccountCreate,
     ServiceAccountCreateResponse,
+    StudySelection,
     WhoAmIAnonymousResponse,
     WhoAmIHumanResponse,
     WhoAmIResponse,
@@ -1008,6 +1010,8 @@ __all__ = [
     "PrincipalLookupResponse",
     "PrincipalRetiredUpdate",
     "PrincipalSystemRoleUpdate",
+    "ALL_STUDIES",
+    "StudySelection",
     "PrincipalTransferOwnershipRequest",
     "PrincipalTransferOwnershipResponse",
     "RevokeAllTokensResponse",

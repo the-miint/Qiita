@@ -10,12 +10,16 @@ from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
+    URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
+    URL_BIOSAMPLE_STUDY_LINK,
+    URL_STUDY_ACCESS,
     URL_STUDY_BY_IDX,
 )
 from qiita_common.auth_constants import AuthEventType, Scope, SystemRole, TokenOrigin
 from qiita_common.models import Tier, TraditionalKnowledgeAnswer
 
-from qiita_control_plane.auth import principal_delete
+from qiita_control_plane.auth import db
+from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.testing.db_seeds import (
@@ -25,7 +29,6 @@ from qiita_control_plane.testing.db_seeds import (
     retire_principal,
     seed_biosample,
     seed_biosample_to_study_link,
-    seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
     seed_service_principal,
     seed_study,
@@ -185,7 +188,6 @@ async def test_all_moves_studies_admin_rights_and_biosamples(env):
             for idx, was_owner in ((owned, True), (bare, True), (helped, False))
         ],
         "biosample_count": 2,
-        "published_biosample_count": 0,
         "remaining": {},
     }
     assert [await _owner(env, "study", s) for s in (owned, bare, helped, read_only)] == [
@@ -194,11 +196,11 @@ async def test_all_moves_studies_admin_rights_and_biosamples(env):
         env.other,
         env.other,
     ]
-    assert await _tiers(env, owned) == {env.new: "admin"}
-    assert await _tiers(env, bare) == {env.new: "admin"}
-    assert await _tiers(env, helped) == {env.new: "admin", env.other: "admin"}
+    assert await _tiers(env, owned) == {env.new: Tier.ADMIN}
+    assert await _tiers(env, bare) == {env.new: Tier.ADMIN}
+    assert await _tiers(env, helped) == {env.new: Tier.ADMIN, env.other: Tier.ADMIN}
     # A right below admin is not one a transfer moves.
-    assert await _tiers(env, read_only) == {env.old: "viewer", env.other: "admin"}
+    assert await _tiers(env, read_only) == {env.old: Tier.VIEWER, env.other: Tier.ADMIN}
     assert [await _owner(env, "biosample", b) for b in (linked, loose, foreign)] == [
         env.new,
         env.new,
@@ -206,7 +208,7 @@ async def test_all_moves_studies_admin_rights_and_biosamples(env):
     ]
     assert await _events(env, AuthEventType.OWNERSHIP_TRANSFER) == [
         (
-            "ownership_transfer",
+            AuthEventType.OWNERSHIP_TRANSFER,
             env.old,
             {
                 "to_principal_idx": env.new,
@@ -224,14 +226,30 @@ async def test_all_moves_studies_admin_rights_and_biosamples(env):
         AuthEventType.STUDY_ACCESS_REVOKE,
     ) == [
         (
-            "study_access_tier_change",
+            AuthEventType.STUDY_ACCESS_TIER_CHANGE,
             env.new,
-            {"study_idx": owned, "from": "viewer", "to": "admin"},
+            {"study_idx": owned, "from": Tier.VIEWER, "to": Tier.ADMIN},
         ),
-        ("study_access_revoke", env.old, {"study_idx": owned, "access_tier": "admin"}),
-        ("study_access_grant", env.new, {"study_idx": bare, "access_tier": "admin"}),
-        ("study_access_grant", env.new, {"study_idx": helped, "access_tier": "admin"}),
-        ("study_access_revoke", env.old, {"study_idx": helped, "access_tier": "admin"}),
+        (
+            AuthEventType.STUDY_ACCESS_REVOKE,
+            env.old,
+            {"study_idx": owned, "access_tier": Tier.ADMIN},
+        ),
+        (
+            AuthEventType.STUDY_ACCESS_GRANT,
+            env.new,
+            {"study_idx": bare, "access_tier": Tier.ADMIN},
+        ),
+        (
+            AuthEventType.STUDY_ACCESS_GRANT,
+            env.new,
+            {"study_idx": helped, "access_tier": Tier.ADMIN},
+        ),
+        (
+            AuthEventType.STUDY_ACCESS_REVOKE,
+            env.old,
+            {"study_idx": helped, "access_tier": Tier.ADMIN},
+        ),
     ]
 
 
@@ -259,6 +277,36 @@ async def test_a_list_moves_only_those_studies_and_their_biosamples(env):
     }
     assert [await _owner(env, "study", s) for s in (first, second)] == [env.new, env.old]
     assert [await _owner(env, "biosample", b) for b in (in_first, in_both)] == [env.new] * 2
+    # The study is no longer the user's to name.
+    assert (await _transfer(env, [first])).status_code == 422
+
+
+async def test_a_list_moves_an_admin_right_and_leaves_the_owner(env):
+    helped = await _study(env, env.other)
+    await _grant(env, helped, env.old, Tier.ADMIN)
+    resp = await _transfer(env, [helped])
+    assert resp.status_code == 200, resp.text
+    assert [(s["study_idx"], s["was_owner"]) for s in resp.json()["studies"]] == [(helped, False)]
+    assert await _owner(env, "study", helped) == env.other
+    assert await _tiers(env, helped) == {env.new: Tier.ADMIN, env.other: Tier.ADMIN}
+
+
+async def test_a_recipient_already_admin_gets_no_second_event(env):
+    study_idx = await _study(env, env.old)
+    await _grant(env, study_idx, env.new, Tier.ADMIN)
+    assert (await _transfer(env)).status_code == 200
+    assert await _tiers(env, study_idx) == {env.new: Tier.ADMIN}
+    changed = await _events(
+        env, AuthEventType.STUDY_ACCESS_GRANT, AuthEventType.STUDY_ACCESS_TIER_CHANGE
+    )
+    assert changed == []
+
+
+async def test_biosamples_alone_are_moved_and_recorded(env):
+    biosample_idx = await _biosample(env, env.old)
+    assert (await _transfer(env)).json()["biosample_count"] == 1
+    ((_, _, detail),) = await _events(env, AuthEventType.OWNERSHIP_TRANSFER)
+    assert (detail["owned_study_idxs"], detail["biosample_idxs"]) == ([], [biosample_idx])
 
 
 async def test_a_list_naming_a_study_not_held_moves_nothing(env):
@@ -272,6 +320,8 @@ async def test_a_list_naming_a_study_not_held_moves_nothing(env):
     assert resp.status_code == 422, resp.text
     detail = resp.json()["detail"]
     assert (detail["reason"], detail["study_idxs"]) == ("study_not_held", [read_only, unknown])
+    export_id = await fetch_export_entity_id(env.pool, kind=EntityKind.STUDY, entity_idx=read_only)
+    assert f"{export_id}, study_idx {unknown}; nothing was moved" in detail["detail"]
     assert await _owner(env, "study", mine) == env.old
     assert await _events(env, AuthEventType.OWNERSHIP_TRANSFER) == []
 
@@ -289,9 +339,28 @@ async def test_the_principal_investigator_stays_and_is_listed(env):
         "SELECT principal_investigator_idx FROM qiita.study WHERE idx = $1", study_idx
     )
 
+    url = URL_STUDY_BY_IDX.format(study_idx=study_idx)
+    investigator, recipient = [
+        {"Authorization": f"Bearer {await _token(env, i, Scope.STUDY_READ, Scope.STUDY_WRITE)}"}
+        for i in (env.old, env.new)
+    ]
+    # Being the investigator grants no access.
+    assert (await env.client.get(url, headers=investigator)).status_code == 403
+    etag = (await env.client.get(url, headers=recipient)).headers["ETag"]
+    cleared = await env.client.patch(
+        url, headers={**recipient, "If-Match": etag}, json={"principal_investigator_idx": None}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert (await _transfer(env)).json()["remaining"] == {}
 
-async def test_the_traditional_knowledge_answer_and_the_creator_stay(env):
+
+async def test_what_the_user_created_and_answered_stays(env):
     study_idx = await _study(env, env.old)
+    biosample_idx = await _biosample(env, env.old, study_idx)
+    prep_sample_idx = await seed_sequenced_prep_sample(
+        env.pool, biosample_idx=biosample_idx, owner_idx=env.old
+    )
+    env.prep_samples.append(prep_sample_idx)
     await env.pool.execute(
         "UPDATE qiita.study SET traditional_knowledge = $2, traditional_knowledge_answered_at ="
         " now(), traditional_knowledge_answered_by_idx = $3 WHERE idx = $1",
@@ -306,6 +375,10 @@ async def test_the_traditional_knowledge_answer_and_the_creator_stay(env):
         study_idx,
     )
     assert tuple(kept) == (TraditionalKnowledgeAnswer.NOT_USED, env.old, env.old)
+    assert await _owner(env, "prep_sample", prep_sample_idx) == env.old
+    assert env.old == await env.pool.fetchval(
+        "SELECT created_by_idx FROM qiita.biosample WHERE idx = $1", biosample_idx
+    )
 
 
 async def test_the_user_can_be_deleted_after_a_transfer_of_all(env):
@@ -342,7 +415,7 @@ async def test_an_inactive_user_can_be_transferred_from_but_not_to(env, deactiva
     assert await _owner(env, "study", study_idx) == env.new
 
 
-async def test_the_new_owner_needs_a_complete_profile(env):
+async def test_the_recipient_needs_a_complete_profile(env):
     study_idx = await _study(env, env.old)
     await env.pool.execute("UPDATE qiita.user SET phone = '' WHERE principal_idx = $1", env.new)
     assert (await _transfer(env)).status_code == 422
@@ -399,44 +472,23 @@ async def test_leaving_the_studies_out_is_refused(env):
 
 
 @pytest.mark.parametrize(
-    "role, scope",
+    "role, scope, missing",
     [
-        (SystemRole.USER, Scope.ADMIN_USER),
-        (SystemRole.WET_LAB_ADMIN, Scope.ADMIN_USER),
-        (SystemRole.SYSTEM_ADMIN, Scope.SELF_PROFILE),
+        (SystemRole.USER, Scope.ADMIN_USER, SystemRole.SYSTEM_ADMIN),
+        (SystemRole.WET_LAB_ADMIN, Scope.ADMIN_USER, SystemRole.SYSTEM_ADMIN),
+        (SystemRole.SYSTEM_ADMIN, Scope.SELF_PROFILE, Scope.ADMIN_USER),
     ],
 )
-async def test_transfer_needs_system_admin_and_its_scope(env, role, scope):
+async def test_transfer_needs_system_admin_and_its_scope(env, role, scope, missing):
     study_idx = await _study(env, env.old)
     await env.pool.execute(
         "UPDATE qiita.principal SET system_role = $2 WHERE idx = $1", env.other, role
     )
     env.client.headers["Authorization"] = f"Bearer {await _token(env, env.other, scope)}"
-    assert (await _transfer(env)).status_code == 403
-    assert await _owner(env, "study", study_idx) == env.old
-
-
-async def test_a_published_biosample_stays_and_is_counted(env):
-    study_idx = await _study(env, env.old)
-    frozen, free = await _biosample(env, env.old, study_idx), await _biosample(env, env.old)
-    prep_sample_idx = await seed_sequenced_prep_sample(
-        env.pool, biosample_idx=frozen, owner_idx=env.other
-    )
-    env.prep_samples.append(prep_sample_idx)
-    await seed_prep_sample_to_study_link(
-        env.pool, prep_sample_idx=prep_sample_idx, study_idx=study_idx, created_by_idx=env.other
-    )
-    await env.pool.execute(
-        "UPDATE qiita.prep_sample_to_study SET is_published = true WHERE prep_sample_idx = $1",
-        prep_sample_idx,
-    )
     resp = await _transfer(env)
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert (body["biosample_count"], body["published_biosample_count"]) == (1, 1)
-    assert body["remaining"] == {"biosample_owner": {"count": 1, "idxs": [frozen]}}
-    assert await _owner(env, "study", study_idx) == env.new
-    assert [await _owner(env, "biosample", b) for b in (frozen, free)] == [env.old, env.new]
+    assert resp.status_code == 403
+    assert missing in resp.json()["detail"]
+    assert await _owner(env, "study", study_idx) == env.old
 
 
 async def _transfer_while_held(env, sql, *args, study_idxs="all"):
@@ -455,9 +507,9 @@ async def _transfer_while_held(env, sql, *args, study_idxs="all"):
             await cancel_unfinished(task)
 
 
-async def test_a_grant_to_the_new_owner_made_meanwhile_is_raised(env):
-    """The grant's foreign key holds the study; read before it, the transfer would
-    insert a second row for the new owner."""
+async def test_a_grant_to_the_recipient_made_meanwhile_becomes_admin(env):
+    """The grant holds its study until it commits. A transfer that read the access rows
+    before then would record a grant where the recipient's tier was raised."""
     study_idx = await _study(env, env.old)
     resp = await _transfer_while_held(
         env,
@@ -467,8 +519,8 @@ async def test_a_grant_to_the_new_owner_made_meanwhile_is_raised(env):
         env.new,
     )
     assert resp.status_code == 200, resp.text
-    assert await _tiers(env, study_idx) == {env.new: "admin"}
-    assert ("study_access_tier_change", env.new) in [
+    assert await _tiers(env, study_idx) == {env.new: Tier.ADMIN}
+    assert (AuthEventType.STUDY_ACCESS_TIER_CHANGE, env.new) in [
         e[:2] for e in await _events(env, AuthEventType.STUDY_ACCESS_TIER_CHANGE)
     ]
 
@@ -484,10 +536,134 @@ async def test_a_right_revoked_meanwhile_is_not_transferred(env):
         study_idxs=[study_idx],
     )
     assert resp.status_code == 422, resp.text
-    assert await _tiers(env, study_idx) == {env.other: "admin"}
+    assert await _tiers(env, study_idx) == {env.other: Tier.ADMIN}
 
 
-async def test_a_new_owner_deleted_meanwhile_is_refused(env):
+async def test_a_right_lowered_meanwhile_is_not_transferred(env):
+    study_idx = await _study(env, env.other)
+    await _grant(env, study_idx, env.old, Tier.ADMIN)
+    resp = await _transfer_while_held(
+        env,
+        "UPDATE qiita.study_access SET access_tier = 'viewer'"
+        " WHERE study_idx = $1 AND principal_idx = $2",
+        study_idx,
+        env.old,
+        study_idxs=[study_idx],
+    )
+    assert resp.status_code == 422, resp.text
+    assert await _tiers(env, study_idx) == {env.other: Tier.ADMIN, env.old: Tier.VIEWER}
+
+
+async def test_a_study_the_user_only_reads_is_not_waited_for(env):
+    read_only = await _study(env, env.other)
+    await _grant(env, read_only, env.old, Tier.VIEWER)
+    async with env.pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", read_only)
+        resp = await asyncio.wait_for(_transfer(env), 5)
+    assert resp.status_code == 200, resp.text
+
+
+async def test_a_study_created_meanwhile_is_not_moved(env):
+    async with env.pool.acquire() as conn, conn.transaction():
+        study_idx = await seed_study(conn, owner_idx=env.old, title="ot-meanwhile")
+        env.studies.append(study_idx)
+        resp = await asyncio.wait_for(_transfer(env), 5)
+    assert (resp.status_code, resp.json()["studies"]) == (200, [])
+    assert await _owner(env, "study", study_idx) == env.old
+
+
+async def _respond_during_transfer(env, study_idxs, request):
+    """Start `request` while an uncommitted transfer from `old` to `new` holds its
+    rows, commit the transfer once the request waits on it, and return the answer."""
+    task = None
+    async with env.pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await transfer_ownership(
+                    conn,
+                    from_idx=env.old,
+                    to_idx=env.new,
+                    study_idxs=study_idxs,
+                    actor_principal_idx=env.admin,
+                    reason="test",
+                )
+                task = asyncio.create_task(request())
+                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+                assert not task.done(), "the request ended without waiting for the transfer"
+            return await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+
+
+@pytest.mark.parametrize("with_row", [True, False], ids=["with a row", "owner without a row"])
+async def test_the_user_cannot_grant_themselves_access_meanwhile(env, with_row):
+    study_idx = await _study(env, env.old, with_row=with_row)
+    email = await env.pool.fetchval(
+        "SELECT email FROM qiita.user WHERE principal_idx = $1", env.old
+    )
+    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.STUDY_WRITE)}"}
+    resp = await _respond_during_transfer(
+        env,
+        [study_idx],
+        lambda: env.client.post(
+            URL_STUDY_ACCESS.format(study_idx=study_idx),
+            headers=headers,
+            json={"email": email, "access_tier": Tier.ADMIN},
+        ),
+    )
+    assert resp.status_code == 403, resp.text
+    assert await _tiers(env, study_idx) == {env.new: Tier.ADMIN}
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bulk):
+    """The transfer holds the study and has not reached the biosample. A link that
+    share-locked the biosample first would deadlock with it."""
+    study_idx = await _study(env, env.old)
+    biosample_idx = await _biosample(env, env.old)
+    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.BIOSAMPLE_WRITE)}"}
+    if bulk:
+        url = URL_BIOSAMPLE_BULK_LINK_BY_STUDY.format(study_idx=study_idx)
+        export_id = await fetch_export_entity_id(
+            env.pool, kind=EntityKind.BIOSAMPLE, entity_idx=biosample_idx
+        )
+        body = {"key": "export_entity_id", "values": [export_id]}
+    else:
+        url = URL_BIOSAMPLE_STUDY_LINK.format(study_idx=study_idx, biosample_idx=biosample_idx)
+        body = None
+    task = None
+    async with env.pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
+                task = asyncio.create_task(env.client.post(url, headers=headers, json=body))
+                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+                await conn.execute(
+                    "UPDATE qiita.biosample SET owner_idx = $2 WHERE idx = $1",
+                    biosample_idx,
+                    env.new,
+                )
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    # The biosample is no longer the caller's.
+    assert resp.status_code == (422 if bulk else 403), resp.text
+
+
+async def test_transfer_requires_a_transaction(env):
+    async with env.pool.acquire() as conn:
+        with pytest.raises(RuntimeError, match="transaction"):
+            await transfer_ownership(
+                conn,
+                from_idx=env.old,
+                to_idx=env.new,
+                study_idxs="all",
+                actor_principal_idx=env.admin,
+                reason="x",
+            )
+
+
+async def test_a_recipient_deleted_meanwhile_is_refused(env):
     study_idx = await _study(env, env.old)
     resp = await respond_during_principal_delete(env.pool, env.new, lambda: _transfer(env))
     assert resp.status_code == 422, resp.text
@@ -499,11 +675,16 @@ async def test_a_user_deleted_meanwhile_is_not_found(env):
     assert resp.status_code == 404, resp.text
 
 
-async def test_transfer_answers_503_when_a_study_stays_locked(env, monkeypatch):
-    monkeypatch.setattr(principal_delete, "_LOCK_TIMEOUT_MS", 100)
+@pytest.mark.parametrize("held", ["study", "account"])
+async def test_transfer_answers_503_when_a_lock_is_not_released(env, monkeypatch, held):
+    monkeypatch.setattr(db, "_LOCK_TIMEOUT_MS", 100)
     study_idx = await _study(env, env.old)
+    sql, idx = {
+        "study": ("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx),
+        "account": ("SELECT pg_advisory_xact_lock($1::bigint)", env.new),
+    }[held]
     async with env.pool.acquire() as conn, conn.transaction():
-        await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
+        await conn.execute(sql, idx)
         resp = await asyncio.wait_for(_transfer(env), 5)
     assert resp.status_code == 503, resp.text
     assert "Retry-After" in resp.headers

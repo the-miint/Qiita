@@ -2,7 +2,7 @@
 admin service-account and principal-management bodies, the /auth/whoami
 discriminated union, and the audit-event / revoke responses."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
@@ -217,28 +217,36 @@ class PrincipalDeleteResponse(BaseModel):
     removed_study_access_count: Annotated[int, Field(ge=0)]
 
 
+# The value of `study_idxs` that selects every study.
+ALL_STUDIES: Final = "all"
+
+# The studies a transfer takes: every one, or a list.
+StudySelection = (
+    Literal["all"]
+    | Annotated[
+        list[Annotated[int, Field(gt=0)]],
+        Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES),
+    ]
+)
+
+
 class PrincipalTransferOwnershipRequest(BaseModel):
-    """Body for POST /api/v1/admin/principal/{idx}/transfer-ownership; the path names
-    the user the studies are taken from. `study_idxs` is "all" or the studies to move,
-    and has no default. `reason` is recorded as a delete's is, so it should not
-    identify the person."""
+    """Body for POST /api/v1/admin/principal/{idx}/transfer-ownership. The path names
+    the user the studies are taken from, `to_principal_idx` the recipient.
+    `study_idxs` is "all" or the studies to move, and has no default. `reason` must not
+    be blank; it is recorded in the audit event, which cannot be edited or deleted
+    afterwards, so it should not identify the person."""
 
     model_config = ConfigDict(extra="forbid")
 
     to_principal_idx: Annotated[int, Field(gt=0)]
-    study_idxs: (
-        Literal["all"]
-        | Annotated[
-            list[Annotated[int, Field(gt=0)]],
-            Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES),
-        ]
-    )
+    study_idxs: StudySelection
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class TransferredStudyResponse(BaseModel):
-    """A study a transfer moved. `was_owner` is false when the previous owner of the
-    rights held `admin` on a study someone else owns: its owner did not change."""
+    """A study a transfer moved. `was_owner` is false when the user was `admin` on a
+    study someone else owns: that right moved, and the study's owner did not change."""
 
     study_idx: Annotated[int, Field(gt=0)]
     export_entity_id: str
@@ -254,18 +262,14 @@ class PrincipalBlockerResponse(BaseModel):
 
 
 class PrincipalTransferOwnershipResponse(BaseModel):
-    """What POST /api/v1/admin/principal/{idx}/transfer-ownership moved.
-
-    `published_biosample_count` counts the biosamples left with the previous owner
-    because a published prep_sample freezes them. `remaining` is what the previous
-    owner still holds that refuses the delete of their account, by the kinds that
-    delete's 409 names; the studies they are principal investigator of are there."""
+    """What POST /api/v1/admin/principal/{idx}/transfer-ownership moved. `remaining` is
+    what the user still holds that refuses the delete of their account, by the kinds
+    that delete's 409 names; the studies they are principal investigator of are there."""
 
     from_principal_idx: Annotated[int, Field(gt=0)]
     to_principal_idx: Annotated[int, Field(gt=0)]
     studies: list[TransferredStudyResponse]
     biosample_count: Annotated[int, Field(ge=0)]
-    published_biosample_count: Annotated[int, Field(ge=0)]
     remaining: dict[str, PrincipalBlockerResponse]
 
 

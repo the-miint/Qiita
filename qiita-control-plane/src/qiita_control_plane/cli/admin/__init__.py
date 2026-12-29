@@ -195,12 +195,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Move a user's studies and biosamples to another user via POST"
         " /admin/principal/{idx}/transfer-ownership (system_admin, admin:user;"
         " audited). Moves the studies the user owns, their admin right on studies"
-        " others own, and the biosamples they own; the user keeps no access to a study"
-        " moved. The principal investigator is not changed. Prints what moved, and"
-        " what still refuses a `principal delete` of the user.",
+        " others own, and the biosamples they own. The user keeps no access row on a"
+        " study moved, but still what creating a sequencing run or pool allows there."
+        " The principal investigator is not changed. Prints what moved, and what still"
+        " refuses a `principal delete` of the user.",
     )
     p_transfer.add_argument(
-        "--from", dest="from_email", metavar="EMAIL", required=True, type=_common.lookup_email_arg
+        "--from",
+        dest="from_email",
+        metavar="EMAIL",
+        required=True,
+        type=_common.lookup_email_arg,
+        help="The user to take them from, who may be disabled or retired",
     )
     p_transfer.add_argument(
         "--to",
@@ -208,15 +214,16 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="EMAIL",
         required=True,
         type=_common.lookup_email_arg,
-        help="The new owner, who must have a complete profile and be active",
+        help="The recipient, who must have a complete profile and be neither disabled nor retired",
     )
     p_transfer.add_argument(
         "--studies",
         nargs="+",
         required=True,
         metavar="STUDY",
-        help="`all`, or the studies to move by QS<n>. A list moves the biosamples linked"
-        " to those studies; `all` moves every biosample the user owns, in a study or not",
+        help="`all`, or the studies to move by QS<n> (needs study:read). A list moves the"
+        " user's biosamples linked to those studies; `all` moves every biosample the user"
+        " owns, in a study or not",
     )
     p_transfer.add_argument(
         "--reason",

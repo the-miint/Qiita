@@ -20,7 +20,7 @@ from qiita_common.auth_constants import (
 )
 from qiita_common.models import Tier, UploadStatus
 
-from qiita_control_plane.auth import principal_delete
+from qiita_control_plane.auth import db, principal_delete
 from qiita_control_plane.auth.audit import record_event
 from qiita_control_plane.auth.principal import resolve_oidc
 from qiita_control_plane.auth.principal_delete import (
@@ -575,7 +575,7 @@ async def test_delete_sees_a_grant_raised_to_admin_as_it_starts(env):
 
 
 async def test_delete_answers_503_when_the_account_stays_locked(env, monkeypatch):
-    monkeypatch.setattr(principal_delete, "_LOCK_TIMEOUT_MS", 100)
+    monkeypatch.setattr(db, "_LOCK_TIMEOUT_MS", 100)
     async with env.pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target)
         resp = await asyncio.wait_for(_delete(env), 5)

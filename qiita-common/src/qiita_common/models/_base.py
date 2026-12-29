@@ -55,7 +55,8 @@ PrepSampleCohort = Annotated[
     Field(min_length=1, max_length=MAX_COHORT_PREP_SAMPLE_IDX),
 ]
 
-# Upper bound on the values one natural-key lookup request may resolve.
+# Upper bound on the values one natural-key lookup request may resolve, and on the
+# studies one ownership transfer may list, which the CLI resolves in one lookup.
 MAX_NATURAL_KEY_LOOKUP_VALUES = 10_000
 
 # The identifier that a lookup returns for each resolved value. The route fixes the
