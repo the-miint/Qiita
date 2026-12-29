@@ -184,7 +184,7 @@ def test_load_actions_loads_on_disk_reference_add_yaml():
 @pytest.mark.parametrize("version", ["1.0.0", "1.0.1", "1.0.2"])
 def test_load_actions_loads_on_disk_long_read_assembly_yaml(version):
     """Each on-disk `workflows/long-read-assembly/<version>.yaml` loads as a valid
-    ActionDefinition with the per-sample assembly→MAG shape:
+    ActionDefinition with the per-prep_sample assembly→MAG shape:
 
       * target_kind prep_sample; context_schema REQUIRES mask_idx (the selector
         for the masked read_masked pass-set to assemble);
@@ -1336,7 +1336,7 @@ def test_load_actions_loads_on_disk_fastq_to_parquet_yamls():
         "persist-read-metrics",
         "persist-qc-report",
     ]
-    # Writing the sample's sequenced_sample row requires prep_sample:write.
+    # Writing the prep_sample's sequenced_sample row requires prep_sample:write.
     assert v12.scopes == ["prep_sample:write"]
 
     persist = next(s for s in v12.steps if s.name == "persist-read-metrics")
@@ -1441,7 +1441,7 @@ def test_load_actions_loads_on_disk_bcl_convert_yaml():
 
     step_names = [s.name for s in bcl.steps]
     # Demux (prep + bcl_convert) then store the pool's reads once
-    # (ingest_reads → register the per-sample read parts into `read`).
+    # (ingest_reads → register the per-prep_sample read parts into `read`).
     assert step_names == ["bcl_convert_prep", "bcl_convert", "ingest_reads", "register-files"]
 
     prep = next(s for s in bcl.steps if s.name == "bcl_convert_prep")
@@ -1653,7 +1653,7 @@ def test_load_actions_loads_on_disk_read_mask_block_yaml():
         reconcile-block — delete-block-mask clears this block's read_mask
         footprint before register-files re-writes it (idempotent block replace),
         and reconcile runs AFTER register-files (it reads the PERSISTED DuckLake
-        aggregate across all a sample's blocks, unlike read-mask's
+        aggregate across all of a prep_sample's blocks, unlike read-mask's
         persist-read-metrics which reads the local parquet BEFORE register-files);
       * host_filter threads mask_idx via params (signals the runner to bind the
         ticket's plan-time mask_idx); delete-block-mask and reconcile-block have
@@ -1738,7 +1738,7 @@ def test_load_actions_loads_on_disk_estimate_feature_table_yaml():
       * `reference_idx` is NOT in `params` — it is the framework-injected scope
         scalar, and binding it via params would collide at flatten_native_inputs;
       * no success_status / failure_status (compute-on-demand mints no identity and
-        flips no reference/sample state), so no register/status step;
+        flips no reference/prep_sample state), so no register/status step;
       * admin-only audience + `reference:read` (read-only reference/alignment
         compute — both audience roles already hold it);
       * context_schema requires the three action_context scalars the mint route +
@@ -1828,7 +1828,7 @@ def test_load_actions_handles_two_versions_of_same_action(tmp_path):
 def test_load_actions_read_mask_audience_is_admin_only():
     """The on-disk `workflows/read-mask/1.0.0.yaml` audience excludes plain
     `user`: submitting a read mask (host filter / QC reprocessing) now triggers
-    the data plane to re-materialize the sample's RAW reads (human-containing)
+    the data plane to re-materialize the prep_sample's RAW reads (human-containing)
     via the `export_read` DoAction, so it is an admin operation. Locks the
     audience so a revert that re-admits `user` surfaces here."""
     from pathlib import Path
@@ -1850,7 +1850,7 @@ def test_load_actions_read_mask_audience_is_admin_only():
 
 
 def test_load_actions_read_mask_finalizes_gate_after_register_files():
-    """`finalize-mask-sample` (the per-sample mask_sample completion writer) must run
+    """`finalize-mask-sample` (the per-prep_sample mask_sample completion writer) must run
     strictly AFTER `register-files`: the gate must not read 'completed' until the
     masked reads are durable in DuckLake. Pins that ordering so a reorder that flips
     the gate before register-files surfaces here."""
@@ -2010,7 +2010,7 @@ def test_load_actions_loads_amplicon_1_1_0_with_the_identifier_and_gate_tail():
     """amplicon 1.1.0 ends with `finalize-amplicon-sample` then
     `mint-amplicon-identifiers` after register-files, both reading denoise's
     asv_counts (register-files has moved the staged membership into the lake by
-    then). Finalize precedes the mint so a handle is never minted for a sample the
+    then). Finalize precedes the mint so a handle is never minted for a prep_sample the
     gate still holds 'pending'. Its context is pinned by
     test_amplicon_1_1_0_drops_the_primer_knobs."""
     from pathlib import Path
