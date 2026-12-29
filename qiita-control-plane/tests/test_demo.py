@@ -242,7 +242,9 @@ async def test_a_host_name_given_to_the_demo_is_answered(host):
 
 
 def test_names_and_addresses_are_accepted_as_allowed_hosts():
-    value = " Demo-Box.lan, 192.168.1.20 ,, [FD00::20], fd00::21, xn--mnchen-3ya.lan, a"
+    value = (
+        " Demo-Box.lan, 192.168.1.20 ,, [FD00::20], fd00::21, xn--mnchen-3ya.lan, a, box.0xg, 1.lan"
+    )
     assert allowed_hosts_argument(value) == value
 
 
@@ -254,19 +256,26 @@ def test_names_and_addresses_are_accepted_as_allowed_hosts():
         ("münchen.lan", "münchen.lan", "not ASCII"),
         ("*.lan", "*.lan", "a wildcard"),
         ("user@host.lan", "user@host.lan", "leave out the port, user"),
+        ("host.lan/x", "host.lan/x", "leave out the port, user and path"),
         ("fe80::1%en0", "fe80::1%en0", "with a zone"),
         ("host_name.lan", "host_name.lan", "not a host name"),
         ("-host.lan", "-host.lan", "not a host name"),
         ("host..lan", "host..lan", "not a host name"),
         ("a" * 64 + ".lan", "a" * 64 + ".lan", "not a host name"),
+        ("192.168.1", "192.168.1", "read as an IPv4 address"),
+        ("010.1.1.1", "010.1.1.1", "read as an IPv4 address"),
+        ("0x7f.1", "0x7f.1", "read as an IPv4 address"),
+        ("127.1", "127.1", "read as an IPv4 address"),
+        ("box.0X1F", "box.0x1f", "read as an IPv4 address"),
+        ("12", "12", "read as an IPv4 address"),
     ],
 )
 def test_an_allowed_host_the_demo_cannot_answer_exits_2_before_the_database(
     monkeypatch, tmp_path, capsys, value, named, problem
 ):
-    """An `--allowed-hosts` entry with a port, a user, a wildcard, a zone, a name
-    that is not ASCII or not a host name: `main` exits with status 2, naming it,
-    before it recreates the database."""
+    """An `--allowed-hosts` entry with a port, a user, a path, a wildcard, a zone, a
+    name that is not ASCII or not a host name, or one ending in a number: `main`
+    exits with status 2, naming it, before it recreates the database."""
     monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
     for variable in PRODUCTION_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
@@ -441,7 +450,8 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
 def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_path):
     """uvicorn, stopped by SIGTERM, raises the signal again once it has restored the
     handler it found (the stub below does just that): `main` then exits with status
-    143, having removed the directory holding the key and the scratch."""
+    143, having removed the directory holding the key and the scratch, and puts back
+    the handler it found."""
     import signal
 
     import uvicorn
@@ -479,6 +489,7 @@ def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_pa
     try:
         with pytest.raises(SystemExit) as exited:
             demo.main(["--port", "8765", "--new-certificate"])
+        assert signal.getsignal(signal.SIGTERM) is not_replaced
     finally:
         signal.signal(signal.SIGTERM, saved_handler)
         os.environ.clear()
@@ -519,7 +530,8 @@ def _stub_main(monkeypatch, tmp_path) -> dict[str, object]:
 
 
 def _run_main(argv: list[str]) -> None:
-    """`demo.main(argv)`, restoring the environment and the app state it changes."""
+    """`demo.main(argv)`, then put back the environment and the app state it leaves
+    changed (`main` puts back the SIGTERM handler itself)."""
     from qiita_control_plane.main import app
 
     saved_environ = dict(os.environ)
@@ -548,6 +560,60 @@ def test_the_docker_demo_writes_a_new_certificate_into_its_temporary_directory(
         serials.append(ran["serial"])
     assert serials[0] != serials[1]
     assert not (tmp_path / "cache").exists()
+
+
+def test_main_handles_sigterm_from_before_its_directory_and_puts_the_handler_back(
+    monkeypatch, tmp_path
+):
+    """`main`'s SIGTERM handler is in place when its temporary directory is made, so
+    a SIGTERM then still removes it, and once `main` returns the handler it found is
+    back."""
+    import signal
+
+    _stub_main(monkeypatch, tmp_path)
+    handlers_at_mkdtemp = []
+
+    def mkdtemp(prefix):
+        handlers_at_mkdtemp.append(signal.getsignal(signal.SIGTERM))
+        return str(tmp_path / "work")
+
+    monkeypatch.setattr(demo.tempfile, "mkdtemp", mkdtemp)
+
+    def found(signum, frame):
+        raise AssertionError("SIGTERM reached the handler main found")
+
+    saved_handler = signal.signal(signal.SIGTERM, found)
+    try:
+        _run_main(["--new-certificate"])
+        assert signal.getsignal(signal.SIGTERM) is found
+    finally:
+        signal.signal(signal.SIGTERM, saved_handler)
+    assert handlers_at_mkdtemp == [demo._exit_on_sigterm]
+
+
+def test_what_main_cannot_remove_of_its_directory_is_named_on_stderr(monkeypatch, tmp_path, capsys):
+    """A temporary directory `main` cannot remove whole (here a directory in it
+    that is not writable): `main` names each path left, the key among them, on
+    stderr."""
+    import uvicorn
+
+    ran = _stub_main(monkeypatch, tmp_path)
+    tls = tmp_path / "work" / "tls"
+
+    def run(application, *, ssl_certfile, ssl_keyfile, **kwargs):
+        ran["keyfile"] = Path(ssl_keyfile)
+        tls.chmod(0o500)
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    try:
+        _run_main(["--new-certificate"])
+    finally:
+        if tls.exists():
+            tls.chmod(0o700)
+    err = capsys.readouterr().err
+    assert f"could not remove all of its temporary directory {tmp_path / 'work'}" in err
+    assert f"  {tls / demo.KEY_FILE}: " in err
+    assert ran["keyfile"] == tls / demo.KEY_FILE
 
 
 def test_the_compose_file_asks_for_a_new_certificate():
@@ -590,6 +656,28 @@ def test_a_kept_certificate_is_written_with_owner_only_modes(tmp_path):
     assert directory.stat().st_mode & 0o777 == 0o700
     assert keyfile.stat().st_mode & 0o777 == 0o600
     assert _certificate_names(certfile) == ({"localhost"}, {"127.0.0.1", "::1"})
+
+
+def test_a_kept_directory_another_user_makes_after_the_check_is_not_used(tmp_path, monkeypatch):
+    """Another user making the directory just after the ownership check ran (the
+    stand-in below makes it with mode 755): the directory already exists by then,
+    made with mode 700 by `kept_certificate`, so the key never goes into the other
+    user's directory."""
+    directory = tmp_path / "qiita-demo"
+    check = demo.refuse_unsafe_certificate_directory
+
+    def check_then_another_user_makes_it(path):
+        check(path)
+        if not path.exists():
+            path.mkdir()
+            path.chmod(0o755)
+
+    monkeypatch.setattr(
+        demo, "refuse_unsafe_certificate_directory", check_then_another_user_makes_it
+    )
+    _, keyfile, _ = kept_certificate(directory, "")
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert keyfile.parent == directory
 
 
 def test_a_kept_certificate_valid_for_the_hosts_is_reused(tmp_path):

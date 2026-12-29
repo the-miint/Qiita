@@ -255,6 +255,9 @@ def test_which_cookies_a_plain_http_page_gets_stored(
     """The reason the demo serves https (the `testing.demo` docstring), per engine:
     the cookies a plain-http page sets that the browser stores."""
     if where not in plain_http_cookie_pages:
+        # On CI the network-address cases must run: there a missing address fails.
+        if os.environ.get("CI"):
+            pytest.fail("this machine has no IPv4 address outside loopback")
         pytest.skip("this machine has no IPv4 address outside loopback")
     context = engines(engine).new_context()
     try:

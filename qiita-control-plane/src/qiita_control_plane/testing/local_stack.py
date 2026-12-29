@@ -158,6 +158,11 @@ def local_process_env(inherited: Mapping[str, str], settings: Mapping[str, str])
     return env
 
 
+# The names `write_tls_files` gives the certificate and its key.
+CERTIFICATE_FILE = "cert.pem"
+KEY_FILE = "key.pem"
+
+
 def write_tls_files(
     directory: Path,
     *,
@@ -192,8 +197,8 @@ def write_tls_files(
         .sign(key, hashes.SHA256())
     )
     directory.mkdir(parents=True, exist_ok=True)
-    cert_path = directory / "cert.pem"
-    key_path = directory / "key.pem"
+    cert_path = directory / CERTIFICATE_FILE
+    key_path = directory / KEY_FILE
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(
         key.private_bytes(

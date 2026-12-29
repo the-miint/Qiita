@@ -113,12 +113,10 @@ make test-browser
 
 # The web pages on this machine with fake data, already signed in, at
 # https://localhost:8765/ (same Postgres requirement; https for the app's Secure
-# cookies, with a self-signed certificate the browser warns about; it is kept, with
-# its key, in ~/.cache/qiita-demo ($XDG_CACHE_HOME/qiita-demo when set) and reused
-# while valid for the allowed hosts, so the browser warns again only when it changes;
-# delete that directory to remove them); `make demo-docker` runs it in Docker, with a
-# new certificate at each start; either can be made reachable from a local network
-# (docs/testing.md)
+# cookies, with a self-signed certificate the browser warns about, kept and reused
+# across starts: where, and how to remove it, in docs/testing.md); `make demo-docker`
+# runs it in Docker, with a new certificate at each start; either can be made
+# reachable from a local network (docs/testing.md)
 make demo
 
 # Lint
