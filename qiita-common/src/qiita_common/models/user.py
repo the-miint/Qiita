@@ -156,8 +156,9 @@ class UserResponse(BaseModel):
     # When the Settings chosen before sign-in stopped being able to fill the
     # profile: when their once-only fill of the UI settings ran
     # (`UserUpdate.fill_empty`), set even when it filled nothing, or when the user
-    # first set a UI setting themselves (`qiita_control_plane.routes.user.patch_me`);
-    # None until then. Once set, no fill runs.
+    # first set a UI setting themselves (`qiita_control_plane.routes.user.patch_me`),
+    # or, for a user whose profile held one when the column was added, when it was
+    # added; None until then. Once set, no fill runs.
     ui_preferences_settled_at: AwareDatetime | None
     created_at: AwareDatetime
     updated_at: AwareDatetime

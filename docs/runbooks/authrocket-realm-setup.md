@@ -50,6 +50,8 @@ In AuthRocket admin → your realm → **Settings**:
   policy at signup. Qiita's verifier no longer strict-checks
   `email_verified` at the JWT layer because LoginRocket Web tokens omit
   it; the realm policy is what makes that safe.
+- **Terms of service** URL: `https://<qiita-host>/terms`, the terms of use the
+  control plane serves. The sign-up page links to it.
 
 ### 2. App or login URL (optional)
 

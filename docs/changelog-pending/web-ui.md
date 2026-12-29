@@ -4,12 +4,12 @@
   attention, running now, and counts by state; the landing page for a visitor
   without a session), the studies (`/study`, `/study/QS<n>` or a classic study id),
   the work tickets (`/ticket`, `/ticket/<n>`), "What can I run" (`/workflow`), the
-  references (`/reference`), Settings (`/settings`), About (`/about`), the terms of
-  use (`/terms`, and the prompt `/terms/accept`), and the missing-translations
+  references (`/reference`), Settings (`/settings`), About (`/about`), the prompt
+  to accept the terms of use (`/terms/accept`), and the missing-translations
   report for wet_lab_admin+ (`/admin/translation`). Each page reads the REST API
   in process as the visitor, so it shows only what the API returns to them. The
-  landing page, About, References, Terms, Settings and the public studies' public
-  view open without signing in; every other page sends a visitor to sign in, and a
+  landing page, About, References, Settings and the public studies' public view
+  open without signing in; every other page sends a visitor to sign in, and a
   user who has not accepted the current terms to the terms prompt. A ticket page
   refreshes its status every 5 s during the first minute after the ticket started
   running and every minute after that, until the ticket ends, with a button that
@@ -18,8 +18,8 @@
   study's traditional-knowledge question, edit the profile, accept the terms.
   `docs/web-ui.md` says how the pages are built.
 - **Signing in to the web pages (#TBD).** "Sign in" goes through AuthRocket's hosted
-  page, as `qiita login` does, and `/auth/login` takes `next=<path>`, the page to
-  come back to. The sign-in ends with a session in the `__Host-qiita_session`
+  page, as `qiita login` does, and `/api/v1/auth/login` takes `next=<path>`, the
+  page to come back to. The sign-in ends with a session in the `__Host-qiita_session`
   cookie (`Secure`, `HttpOnly`, `SameSite=Strict`): an opaque `browser` token that
   lasts 8 hours and ends after 30 minutes without use. A signed-in page warns 2
   minutes before the idle limit, with "Stay signed in"; a ticket page's background
@@ -39,11 +39,8 @@
   density, and, signed in, whether each page shows the matching `qiita` command. A
   signed-in user's are kept in their profile; a visitor's in the
   `__Host-qiita_prefs` cookie. At a user's first browser session, the Settings
-  chosen before signing in fill the profile's empty settings once: `PATCH
-  /user/me` with `fill_empty: true`, which answers 409 once that fill ran or the
-  user set a UI setting themselves; `ui_preferences_settled_at` in `GET /user/me`
-  says when. `qiita profile set --language`, `--color-scheme` or `--density` also
-  marks it.
+  chosen before signing in fill the profile's empty settings once, through
+  `PATCH /api/v1/user/me` with `fill_empty: true` (under Changed).
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
   es-MX catalogs. A string the es-MX catalog lacks shows in English, marked
   `lang="en"`. `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
@@ -99,6 +96,14 @@
   user who needs a token for `qiita` installs it and runs `qiita login`. A browser
   sign-in that took too long, or whose login cookie is forged or missing its `n`,
   ends on an HTML page (401) in place of the JSON error.
+- **`PATCH /api/v1/user/me` takes `fill_empty: true`, and `GET /api/v1/user/me`
+  answers `ui_preferences_settled_at` (#TBD).** With `fill_empty: true`, the UI
+  settings given are written only where the profile's is `''`, once per user: the
+  request answers 409 once that fill ran or the user set a UI setting themselves.
+  A `PATCH /api/v1/user/me` that writes a UI setting, as `qiita profile set
+  --language`, `--color-scheme` or `--density` does, now also sets
+  `ui_preferences_settled_at`, which says when either happened. The deploy's
+  migration sets it for every user whose profile then holds a UI setting.
 - **`/` is the web pages' home (#TBD):** Home for a signed-in user who has accepted
   the terms, the landing page otherwise, with "Sign in" and the `qiita` CLI.
 - **The terms page renders the terms, the ABS statement and the notice for data

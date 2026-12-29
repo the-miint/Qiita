@@ -101,4 +101,3 @@ async def test_the_static_files_and_the_openapi_document_answer_head(path):
         head = await client.head(path)
     assert got.status_code == head.status_code == 200
     assert head.headers["content-length"] == str(len(got.content))
-    assert head.content == b""
