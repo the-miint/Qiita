@@ -510,11 +510,12 @@ def test_principal_transfer_ownership_says_when_its_outcome_is_unknown(
         "the transfer may have been committed, or may still be running. To find out, look for its"
         " event, dated since you started this command and with to_principal_idx 2 in its detail:"
         f" GET {URL_ADMIN_AUDIT}?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx=1"
-        f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, look again later. Running the"
-        " command again moves nothing twice.\n"
+        f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, it may still be running, or have"
+        " moved nothing: look again later, or run the command again, which moves nothing twice.\n"
     )
     err = capsys.readouterr().err
-    assert err.startswith(note) if unknown else "the transfer may" not in err, err
+    assert err.startswith(note) == unknown, err
+    assert ("the transfer may" in err) == unknown, err
     assert "probe" in err
 
 

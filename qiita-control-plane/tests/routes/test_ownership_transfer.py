@@ -653,6 +653,25 @@ async def _respond_during_transfer(env, study_idxs, request):
     )
 
 
+@pytest.mark.parametrize(
+    "with_study, listed, again",
+    [(True, True, 422), (True, False, 200), (False, False, 200)],
+    ids=["list", "all", "all, a biosample alone"],
+)
+async def test_a_transfer_that_waits_for_another_moves_nothing_twice(
+    env, with_study, listed, again
+):
+    study_idxs = [await _study(env, env.old)] if with_study else []
+    biosample_idx = await _biosample(env, env.old, *study_idxs)
+    named = study_idxs if listed else ALL_STUDIES
+    resp = await _respond_during_transfer(env, named, lambda: _transfer(env, named))
+    assert resp.status_code == again, resp.text
+    if not listed:
+        assert (resp.json()["studies"], resp.json()["biosample_count"]) == ([], 0)
+    assert await _owner(env, "biosample", biosample_idx) == env.new
+    assert len(await _events(env, AuthEventType.OWNERSHIP_TRANSFER)) == 1
+
+
 _ACCESS_CHANGES = pytest.mark.parametrize("change", ["grant", "tier change", "revoke"])
 
 

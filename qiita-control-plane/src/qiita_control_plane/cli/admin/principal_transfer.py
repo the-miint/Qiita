@@ -63,8 +63,9 @@ def _say_when_outcome_is_unknown(from_idx: int, to_idx: int) -> Iterator[None]:
                 " for its event, dated since you started this command and with to_principal_idx"
                 f" {to_idx} in its detail: GET {URL_ADMIN_AUDIT}"
                 f"?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx={from_idx}"
-                f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, look again later."
-                " Running the command again moves nothing twice.",
+                f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, it may still be running,"
+                " or have moved nothing: look again later, or run the command again, which moves"
+                " nothing twice.",
                 file=sys.stderr,
             )
         raise
