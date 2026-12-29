@@ -238,7 +238,7 @@ async def lookup_principal_by_email(
 
 
 @router.patch(
-    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422)
+    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422, 503)
 )
 async def set_principal_disabled(
     principal_idx: int,
@@ -256,7 +256,7 @@ async def set_principal_disabled(
     if body.disabled and not body.reason:
         raise HTTPException(status_code=422, detail="reason is required when disabling")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         if body.disabled:
             try:
                 result = await conn.execute(
@@ -317,7 +317,9 @@ async def set_principal_disabled(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409, 503)
+)
 async def retire_principal(
     principal_idx: int,
     body: PrincipalRetiredUpdate,
@@ -335,7 +337,7 @@ async def retire_principal(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot retire themselves")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         try:
             result = await conn.execute(
                 "UPDATE qiita.principal SET"
@@ -378,7 +380,9 @@ async def retire_principal(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404, 503)
+)
 async def set_principal_system_role(
     principal_idx: int,
     body: PrincipalSystemRoleUpdate,
@@ -396,7 +400,7 @@ async def set_principal_system_role(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         change = await set_system_role(
             conn,
             principal_idx=principal_idx,

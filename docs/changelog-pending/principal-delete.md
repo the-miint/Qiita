@@ -21,3 +21,11 @@
   alignment, starting an ENA import and `POST /api/v1/terms/acceptance` re-check the
   caller in the transaction that writes, and answer 401. An ENA import already running
   for that account fails its item at the next ticket it submits.
+
+### Fixed
+
+- **Two system admins can no longer disable, retire or demote each other at the same
+  moment and leave none (#TBD).** `PATCH /api/v1/admin/principal/{idx}/disabled`,
+  `/retired` and `/system-role` re-check the acting admin in their transaction: 401 when
+  the admin was disabled, retired or deleted meanwhile, 403 when demoted, and 503 with
+  `Retry-After` when two such changes cross.

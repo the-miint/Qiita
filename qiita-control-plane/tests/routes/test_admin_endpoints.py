@@ -1309,3 +1309,56 @@ async def test_post_service_account_rolls_back_when_audit_fails(
         {"principal_count": 0, "service_account_count": 0, "api_token_count": 0},
     )
     assert actual == expected
+
+
+_STANDING_CHANGES = [
+    pytest.param(URL_ADMIN_PRINCIPAL_DISABLED, {"disabled": True, "reason": "r"}, id="disable"),
+    pytest.param(URL_ADMIN_PRINCIPAL_RETIRED, {"reason": "r"}, id="retire"),
+    pytest.param(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE, {"system_role": "user", "reason": "r"}, id="role"
+    ),
+]
+_STANDING_SQL = "SELECT system_role, disabled, retired FROM qiita.principal WHERE idx = $1"
+
+
+@pytest.mark.parametrize("url, body", _STANDING_CHANGES)
+@pytest.mark.parametrize(
+    "removed, expected",
+    [
+        ("retired = true, retired_at = now(), retired_by_idx = 1", 401),
+        ("disabled = true, disabled_at = now(), disabled_by_idx = 1", 401),
+        ("system_role = 'user'", 403),
+    ],
+    ids=["retired", "disabled", "demoted"],
+)
+async def test_an_admin_who_loses_standing_meanwhile_changes_nobody(
+    admin_client, postgres_pool, url, body, removed, expected
+):
+    """The other admin's uncommitted change of the actor is waited for, then seen."""
+    token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(
+        postgres_pool, email="standing@example.com", role=SystemRole.SYSTEM_ADMIN
+    )
+    _track(admin_client, target)
+    before = await postgres_pool.fetchrow(_STANDING_SQL, target)
+    task = None
+    async with postgres_pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    f"UPDATE qiita.principal SET {removed} WHERE idx = $1", admin_idx
+                )
+                task = asyncio.create_task(
+                    admin_client.patch(
+                        url.format(principal_idx=target),
+                        headers={"Authorization": f"Bearer {token}"},
+                        json=body,
+                    )
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, conn, task), 10)
+                assert not task.done()
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    assert resp.status_code == expected, resp.text
+    assert await postgres_pool.fetchrow(_STANDING_SQL, target) == before
