@@ -400,6 +400,16 @@ def test_probe_script_checks_the_sylph_profile_function():
     assert "miint-sylph-profile-fn=fail" in script
 
 
+def test_probe_script_checks_the_read_fastx_interleaved_parameter():
+    """The probe asserts that the staged `read_fastx` takes `interleaved_shuffled`,
+    which fastq-to-parquet's `interleaved` reads with."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "'interleaved_shuffled'" in script
+    assert "function_name = 'read_fastx'" in script
+    assert "miint-read-fastx-interleaved=ok" in script
+    assert "miint-read-fastx-interleaved=fail" in script
+
+
 def test_probe_script_checks_gpl_boundary():
     """The probe INVOKES `save_bowtie2_index`, which shells to the GPL-boundary
     host — the one miint surface no other probe exercised, and the exact thing
@@ -470,6 +480,7 @@ _EXPECTED_STUB_FAILURE = {
     "MIINT_ENA_MD5_PROBE": "missing miint functions: insdc_accession_kind",
     "MIINT_SYLPH_PROBE": "missing miint functions: sylph_index_create",
     "MIINT_SYLPH_PROFILE_PROBE": "missing miint functions: sylph_profile",
+    "MIINT_READ_FASTX_INTERLEAVED_PROBE": "missing miint function: read_fastx",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }

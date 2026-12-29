@@ -15,7 +15,7 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 ### 1. Env vars — set BEFORE the deploy (most are `from_env()` fail-fast; a missing one keeps the unit down)
 
-_None yet._
+- `[admin]` (#TBD) `sudo make redeploy` now passes `MIINT_EXTENSION_REPO` from `compute-orchestrator.env` to the miint stage, which then installs from that repo instead of the team mirror. Check that the CO env does not set it, unless that is what you want: `sudo grep '^MIINT_EXTENSION_REPO=' /etc/qiita/compute-orchestrator.env` prints nothing, or a line with an empty value.
 
 ### 2. One-time host setup
 
@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#TBD) fastq-to-parquet's `interleaved` reads through miint's `read_fastx(interleaved_shuffled)`, so the staged miint must descend from duckdb-miint#602's merge commit `6eadd0f2d3`; no readiness row checks that. Print the staged build: `sudo -u qiita-orch bash -c 'cd /; set -a; source /etc/qiita/compute-orchestrator.env; set +a; exec /opt/qiita/compute-orchestrator/.venv/bin/python -I -c "import duckdb; from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql; c = duckdb.connect(config=miint_connect_config()); c.execute(miint_load_sql()); print(c.execute(\"SELECT miint_version()\").fetchone()[0])"'`, then, from any machine with `gh`, `gh api repos/the-miint/duckdb-miint/compare/6eadd0f2d3...<that sha> --jq .status` must print `ahead` or `identical`. If it prints `behind` or `diverged`, print the build that the mirror serves, which is what a restage installs, by installing it into a throwaway directory: `(cd / && sudo -u qiita-orch /opt/qiita/compute-orchestrator/.venv/bin/python -I -c "import duckdb, tempfile; from qiita_common.duckdb_miint import miint_install_sql, miint_load_sql; d = tempfile.TemporaryDirectory(); c = duckdb.connect(config={'extension_directory': d.name, 'allow_unsigned_extensions': 'true'}); c.execute(miint_install_sql()); c.execute(miint_load_sql()); print(c.execute('SELECT miint_version()').fetchone()[0])")`, and run the same compare on that sha. Once it prints `ahead` or `identical`, restage with `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` ([redeploy.md](docs/runbooks/redeploy.md)). Until then a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this check does not hold bucket 6.
+- `[admin]` (#TBD) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. Once the mirror serves a build with it, run the redeploy again: its stage check restages when the mirror's build changes, and `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). Until then a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read.
+- (#TBD) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`; tickets already queued are not validated again.
 
 ## Deployed history
 

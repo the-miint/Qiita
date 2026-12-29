@@ -552,6 +552,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                             duckdb_tmp=duckdb_tmp,
                             memory_gb=memory_gb,
                             threads=_DUCKDB_THREADS,
+                            minted_count=count,
                             numbered_across_prep_samples=True,
                         )
                     link_read_parts(durable, register_dir, prep_sample_idx)

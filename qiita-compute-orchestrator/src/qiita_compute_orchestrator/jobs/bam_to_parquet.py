@@ -262,6 +262,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 duckdb_tmp,
                 memory_gb,
                 _DUCKDB_THREADS,
+                minted_count=count,
             )
     finally:
         # Clean up the intermediate BEFORE returning so the SLURM launcher's

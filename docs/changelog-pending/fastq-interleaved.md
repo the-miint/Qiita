@@ -8,3 +8,19 @@
   fails the ticket. A context that sets `interleaved: true` and names a reverse file is
   refused at submit. It reads through miint's `read_fastx(interleaved_shuffled)`, added
   by duckdb-miint#602.
+- **A compute-readiness row checks that the staged miint reads interleaved FASTQ
+  (#TBD).** `probe/miint-read-fastx-interleaved` fails when the staged `read_fastx` has
+  no `interleaved_shuffled` parameter.
+
+### Changed
+
+- **fastq-to-parquet 1.3.0 refuses an undeclared context key (#TBD).** A ticket whose
+  action_context names a key the schema does not declare, such as a misspelled
+  `interleave`, is refused at submit (422) instead of the key being ignored.
+- **`make redeploy` stages miint from the repo `compute-orchestrator.env` names
+  (#TBD).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
+  as `.env.compute-orchestrator.example` says; before, they always used the team mirror.
+- **One FASTQ staging function and one kept-read count for the read-storing jobs
+  (#TBD).** fastq_to_parquet and ingest_reads stage FASTQ through
+  `read_staging.stage_fastq_intermediate`. `write_read_parts` takes the count that was
+  minted, and refuses to write when the reads it keeps differ from it.

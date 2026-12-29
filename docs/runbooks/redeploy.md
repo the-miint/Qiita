@@ -264,7 +264,9 @@ step above — run `make migrate` and re-run this command.
 >
 > **miint staging is gated the same way.** Before staging, `redeploy.sh` runs
 > `stage-miint --check` (as `qiita-orch`, same interpreter + env): it compares the
-> staged build's fingerprint marker against what the mirror serves now (DuckDB
+> staged build's fingerprint marker against what the mirror serves now, or the
+> repo `MIINT_EXTENSION_REPO` names in `compute-orchestrator.env`, which the
+> stage then installs from too (DuckDB
 > version + platform locally; a `HEAD` on the extension URL for a same-version
 > mirror bump) and **skips staging when they match, stages automatically when they
 > don't** — no prompt either way. Any uncertainty (no marker, network failure, a

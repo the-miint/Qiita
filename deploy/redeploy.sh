@@ -290,6 +290,10 @@ elif [ -r "$CO_ENV" ]; then
         # probe and the stage look at the same dir; pass it to both.
         mext=$(read_env_var "$CO_ENV" MIINT_EXTENSION_DIRECTORY)
         [ -z "$mext" ] && mext="${derived%/}/duckdb-ext"
+        # The repo the stage installs from and the --check probe compares against:
+        # the CO env's MIINT_EXTENSION_REPO override, or, empty, the team mirror
+        # (qiita_common.duckdb_miint.miint_repo).
+        mrepo=$(read_env_file_var "$CO_ENV" MIINT_EXTENSION_REPO)
         # Gate staging on real work (no prompt): the --check probe (run as the
         # staging account, same interpreter + env) skips when the staged build
         # still matches the mirror, and stages otherwise (not staged, DuckDB-
@@ -298,13 +302,14 @@ elif [ -r "$CO_ENV" ]; then
         # somehow can't see, or to recover a partial stage.
         if [ -z "${FORCE_STAGE_MIINT:-}" ] \
            && sudo -u "$QIITA_ORCH_USER" env PATH_DERIVED="$derived" \
-                MIINT_EXTENSION_DIRECTORY="$mext" "$nativepy" \
+                MIINT_EXTENSION_DIRECTORY="$mext" MIINT_EXTENSION_REPO="$mrepo" "$nativepy" \
                 -m qiita_compute_orchestrator.cli.stage_miint --check; then
             echo "miint extension already current — skipping stage (no work to do)."
         else
             echo "Staging miint extension (not staged / DuckDB or mirror build changed)..."
             sudo -u "$QIITA_ORCH_USER" env PATH_DERIVED="$derived" \
-                MIINT_EXTENSION_DIRECTORY="$mext" SLURM_NATIVE_PYTHON="$nativepy" \
+                MIINT_EXTENSION_DIRECTORY="$mext" MIINT_EXTENSION_REPO="$mrepo" \
+                SLURM_NATIVE_PYTHON="$nativepy" \
                 bash "$QIITA_CLONE/scripts/stage-miint-extension.sh"
         fi
     else

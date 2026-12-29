@@ -113,6 +113,7 @@ from ..miint import (
 )
 from ..publish import published
 from ..read_staging import (
+    PAIRED_ROWS,
     Mates,
     link_read_parts,
     per_slot_caps,
@@ -361,7 +362,7 @@ def _intermediate_counts(intermediate_path: Path) -> tuple[int, int, int]:
     intermediate = validate_parquet_path(intermediate_path)
     with open_conn() as conn:
         spots, paired, bases = conn.execute(
-            "SELECT count(*), count(sequence2), "
+            f"SELECT count(*), count(*) FILTER (WHERE {PAIRED_ROWS}), "
             "coalesce(sum(length(sequence1) + coalesce(length(sequence2), 0)), 0) "
             f"FROM read_parquet('{intermediate}')"
         ).fetchone()
@@ -1113,6 +1114,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     run_tmp,
                     memory_gb,
                     threads,
+                    minted_count=count,
                     mates=mates,
                 )
             finally:

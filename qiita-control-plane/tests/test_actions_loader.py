@@ -1068,7 +1068,8 @@ _READ_INGEST_ROUTE_CASES = [
     ),
     # `interleaved`: the forward file holds both mates, so a reverse file is
     # refused by either route; off, a reverse file is ordinary paired-end. The
-    # `"interleaved": "yes"` case is refused by the key's boolean type, not by a
+    # `"interleaved": "yes"` case is refused by the key's boolean type, and the
+    # misspelled `interleave` because the schema does not declare it; neither by a
     # route rule.
     ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
     ("fastq-to-parquet", "1.3.0", {"fastq_upload_idx": 4, "interleaved": True}, True),
@@ -1099,6 +1100,7 @@ _READ_INGEST_ROUTE_CASES = [
         True,
     ),
     ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": "yes"}, False),
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleave": True}, False),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam"}, True),
     ("bam-to-parquet", "1.0.0", {"bam_upload_idx": 2}, True),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam", "bam_upload_idx": 2}, False),

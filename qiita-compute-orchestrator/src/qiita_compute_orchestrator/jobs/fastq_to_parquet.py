@@ -10,20 +10,16 @@ every read (pair) becomes one row, including duplicate sequences. The
 only reads that become no row are `interleaved` reads whose mate is not
 in the file.
 
-Paired-end: pass `reverse_fastq_path` to read both files in lockstep
-(`read_fastx(?, sequence2:=?)`). miint emits a single row per pair, so
-the pair shares one `sequence_idx` (paired reads correspond to one
-molecular event and must not be assigned independent identifiers).
-Mate-id parity is asserted by miint's `SequenceReader::read_pe` on
-parse; a mismatch surfaces as a duckdb.Error and propagates up as
-BAD_INPUT via the framework dispatcher.
+Paired-end: pass `reverse_fastq_path`. The two files are read as one row
+per pair (`read_staging.stage_fastq_intermediate`), so the pair shares one
+`sequence_idx` (paired reads correspond to one molecular event and must not
+be assigned independent identifiers). A mate-id mismatch raises a
+duckdb.Error, which the framework dispatcher reports as BAD_INPUT.
 
 Both mates in one file: `interleaved` says `fastq_path` holds R1 and R2,
-read ids ending in `/1` and `/2`, in any order. miint pairs them by read id
-(`read_fastx(?, interleaved_shuffled := true)`; "Read one file that holds
-both mates" at https://the-miint.github.io/duckdb-miint/reading/). A read
-whose mate is not in the file comes back single-end, and this step drops
-it, since a prep_sample is stored all paired or all single-end
+which miint pairs by read id (`read_staging.stage_fastq_intermediate`). A
+read whose mate is not in the file comes back single-end, and this step
+drops it, since a prep_sample is stored all paired or all single-end
 (`read_staging.Mates`). The range is minted for the pairs alone.
 `interleaved` with `reverse_fastq_path` is BAD_INPUT.
 
@@ -94,13 +90,15 @@ Pipeline:
      "Empty file: ..." throw, so we don't depend on the upstream wording.
 
   2. FASTQ -> intermediate Parquet (no sequence_idx yet). One
-     streaming pass through miint's read_fastx. The intermediate is
+     streaming pass through miint's read_fastx
+     (`read_staging.stage_fastq_intermediate`). The intermediate is
      snappy-compressed (PARQUET_OPTS_INTERMEDIATE) — read once by the
      sequence_idx rewrite and deleted, so decode speed beats on-disk
      size here; the final output stays on zstd.
 
-  3. Count via Parquet footer (sub-second; no data scan). With
-     `interleaved`, also count the pairs (a scan of `sequence2`).
+  3. The count is step 2's row count, the COPY's return (no second
+     pass). With `interleaved`, also count the pairs
+     (`read_staging.count_kept_rows`, a scan of `sequence2`).
 
   4. POST /api/v1/sequence-range with the exact count. The CP
      function holds an advisory lock for the nextval/setval/INSERT
@@ -136,15 +134,13 @@ from qiita_common.duckdb_miint import is_empty_sequence_file
 
 from ..cp_client import make_cp_client
 from ..miint import (
-    PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     duckdb_tmp_dir,
     open_conn,
-    open_miint_conn,
     resolve_duckdb_memory_gb,
 )
 from ..read_count import write_read_count
-from ..read_staging import Mates, write_read_parts
+from ..read_staging import Mates, count_kept_rows, stage_fastq_intermediate, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 from ._blob_input import resolve_reads_blob_input
 
@@ -167,7 +163,7 @@ YAML_STEP_NAME = "fastq"
 # and the runner's OOM escalation reach DuckDB; `_DUCKDB_MEMORY_GB` is the
 # off-SLURM ceiling. An `interleaved` read also holds reads waiting for their
 # mate outside the limit; what that costs is measured at its read clause in
-# execute().
+# `read_staging.stage_fastq_intermediate`.
 _DUCKDB_MEMORY_GB = 7
 # 8 threads because the final write compresses at the at-rest zstd level, one row
 # group per thread. On an unsorted COPY of synthetic paired reads, whose row groups
@@ -182,9 +178,8 @@ class Inputs(BaseModel):
 
     `fastq_path` is the workflow-declared input (the action_context's
     fastq_path flows through here). `reverse_fastq_path` is the
-    optional R2 file for paired-end input — when set, miint reads both
-    files in lockstep (`read_fastx(?, sequence2:=?)`) and emits one row
-    per pair, so the pair shares one `sequence_idx`. `interleaved` says
+    optional R2 file for paired-end input, read as one row per pair (module
+    docstring). `interleaved` says
     `fastq_path` holds both mates (module docstring; the action_context key
     of the same name, bound through the step's `params:`). `prep_sample_idx`
     and `work_ticket_idx` are framework-injected scope scalars merged
@@ -293,103 +288,45 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # maps the parts in `read/` -> the `read` table.
     read_dir = workspace / "read"
 
-    # Paired-end input: pass R2 via miint's `sequence2:=` named arg.
-    # miint reads both streams in lockstep and emits one row per pair
-    # (shared read_id, shared eventual sequence_idx) — `SequenceReader::
-    # read_pe` calls `check_ids` per pair, so mate-id parity is asserted
-    # at parse time. Unpaired: sequence2/qual2 come back NULL from
-    # miint, so the same SELECT works for both shapes.
-    if reverse_fastq_path is not None:
-        read_fastx_clause = "read_fastx(?, sequence2:=?)"
-        read_fastx_args: list[str] = [
-            str(fastq_path),
-            str(reverse_fastq_path),
-        ]
-    elif inputs.interleaved:
-        # A read with no mate in the file is a row with `sequence2` NULL, so the
-        # same six columns carry both kinds into the intermediate. Reads wait for
-        # their mate in memory outside DuckDB's memory_limit (miint's reading docs,
-        # linked in the module docstring), so the COPY's peak depends on how far
-        # apart mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB 2.0.0,
-        # miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB;
-        # GB = 10^9 bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them
-        # without a mate, peaked at 3.54 GB in its own order, and at 0.57 GB read
-        # without `interleaved_shuffled`. Its first 5M reads (2.30M pairs) peaked
-        # at 0.99 GB in their own order and at 1.98 GB with every /1 read first:
-        # 0.99 GB more for 2.30M waiting /1 reads, about 430 bytes each. At that
-        # rate the whole file's 31.2M pairs with every /1 read first would take
-        # about 13.4 GB more than its own order, a peak near 17 GB. That is above
-        # the step's `mem_gb` baseline in the workflow YAML, so the runner's OOM
-        # escalation would supply it.
-        read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
-        read_fastx_args = [str(fastq_path)]
-    else:
-        read_fastx_clause = "read_fastx(?)"
-        read_fastx_args = [str(fastq_path)]
-
     try:
-        # FASTQ -> intermediate Parquet. Empty inputs exited via StepNoData
-        # above, so read_fastx is guaranteed to have at least one record here.
-        with duckdb_tmp_dir(workspace) as duckdb_tmp, open_miint_conn() as conn:
-            apply_duckdb_settings(
-                conn,
+        # FASTQ -> intermediate Parquet in one parse; the row count is the COPY's
+        # return. Empty inputs exited via StepNoData above, so there is at least one
+        # record here.
+        with duckdb_tmp_dir(workspace) as duckdb_tmp:
+            total = stage_fastq_intermediate(
+                fastq_path,
+                reverse_fastq_path,
+                intermediate,
                 duckdb_tmp,
-                memory_gb=memory_gb,
-                threads=_DUCKDB_THREADS,
+                memory_gb,
+                _DUCKDB_THREADS,
+                interleaved=inputs.interleaved,
             )
-            # `sequence_index` (miint's 1-based per-file row index) is
-            # carried through the intermediate so the sequence_idx rewrite
-            # below can compute `sequence_index + start - 1` without a
-            # window function (with `Mates.PAIRS_ONLY` it renumbers
-            # instead: pipeline step 5). Reset-per-file isn't a concern: we
-            # always pass exactly one file (or one R1/R2 pair) per
-            # execute() call.
-            conn.execute(
-                "COPY ( SELECT sequence_index,"
-                "         read_id,"
-                "         sequence1,"
-                "         qual1,"
-                "         sequence2,"
-                "         qual2 "
-                f"FROM {read_fastx_clause}) "
-                f"TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
-                read_fastx_args,
-            )
-
-        # Count the rows from the Parquet footer (no scan). With `interleaved`,
-        # also scan for the pairs: `count(sequence2)` counts the rows
-        # `Mates.PAIRS_ONLY` keeps (`sequence2 IS NOT NULL`), so the range
-        # minted for them is the range the write fills.
-        with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
-            apply_duckdb_settings(
-                conn,
-                duckdb_tmp,
-                memory_gb=memory_gb,
-                threads=_DUCKDB_THREADS,
-            )
-            if inputs.interleaved:
-                total, count = conn.execute(
-                    "SELECT count(*), count(sequence2) FROM read_parquet(?)",
-                    [str(intermediate)],
-                ).fetchone()
-            else:
-                count = conn.execute(
-                    "SELECT count(*) FROM read_parquet(?)", [str(intermediate)]
-                ).fetchone()[0]
+        count = total
         mates = Mates.KEEP
         if inputs.interleaved:
-            if count == 0:
+            # A scan of `sequence2`: the rows `Mates.PAIRS_ONLY` would keep.
+            with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
+                apply_duckdb_settings(
+                    conn,
+                    duckdb_tmp,
+                    memory_gb=memory_gb,
+                    threads=_DUCKDB_THREADS,
+                )
+                pairs = count_kept_rows(conn, intermediate, Mates.PAIRS_ONLY)
+            if pairs == 0:
                 raise ValueError(
                     f"interleaved FASTQ has no read pairs among its {total} reads:"
                     f" {inputs.fastq_path}"
                 )
-            if count < total:
+            if pairs < total:
                 mates = Mates.PAIRS_ONLY
+                count = pairs
                 # A pair is one row holding two reads, so the file held
-                # total + count reads.
+                # total + pairs reads.
                 print(
-                    f"{YAML_STEP_NAME}: interleaved: dropping {total - count} reads with"
-                    f" no mate in the file, of {total + count} reads; storing {count} pairs",
+                    f"{YAML_STEP_NAME}: interleaved: dropping {total - pairs} reads with"
+                    f" no mate in the file, of {total + pairs} reads; storing {pairs} pairs",
                     file=sys.stderr,
                 )
 
@@ -431,6 +368,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 duckdb_tmp,
                 memory_gb,
                 _DUCKDB_THREADS,
+                minted_count=count,
                 mates=mates,
             )
         # Emit the raw read count: the reads out of bcl-convert, before

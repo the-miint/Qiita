@@ -72,6 +72,8 @@ audience:
 
 context_schema:
   type: object
+  # a context naming an undeclared key is refused, not silently ignored.
+  additionalProperties: false
   properties:
     # The reads arrive by one of two routes, and the `fastq` step reads both
     # through the same `fastq_path` binding.

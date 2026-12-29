@@ -121,7 +121,7 @@ def test_write_read_parts_default_mode(tmp_path):
         ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
     )
     out = tmp_path / "read.parquet"
-    assert read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1) == 1
+    assert read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1, minted_count=3) == 1
     rows = _read_out(out)
     assert [r["sequence_idx"] for r in rows] == [100, 101, 102]
     assert all(r["prep_sample_idx"] == 42 for r in rows)
@@ -155,6 +155,7 @@ def test_write_read_parts_numbered_across_prep_samples_renumbers_per_prep_sample
         tmp_path,
         1,
         1,
+        minted_count=3,
         numbered_across_prep_samples=True,
     )
     rows = _read_out(out)
@@ -183,7 +184,9 @@ def test_write_read_parts_mates(tmp_path, mates, expected):
         ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
     )
     out = tmp_path / "read.parquet"
-    read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1, mates=mates)
+    read_staging.write_read_parts(
+        src, 42, 100, out, tmp_path, 1, 1, minted_count=len(expected), mates=mates
+    )
     rows = _read_out(out)
     assert [(r["sequence_idx"], r["read_id"], r["sequence2"]) for r in rows] == expected
     assert all((r["qual2"] is None) == (r["sequence2"] is None) for r in rows)
@@ -202,10 +205,12 @@ def test_write_read_parts_numbered_across_prep_samples_filters_on_a_bound_prep_s
     out = tmp_path / "read.parquet"
     with pytest.raises(ValueError, match="no reads to write for prep_sample 8"):
         read_staging.write_read_parts(
-            src, 8, 1, out, tmp_path, 1, 1, numbered_across_prep_samples=True
+            src, 8, 1, out, tmp_path, 1, 1, minted_count=1, numbered_across_prep_samples=True
         )
     assert not out.exists()
-    read_staging.write_read_parts(src, 7, 1, out, tmp_path, 1, 1, numbered_across_prep_samples=True)
+    read_staging.write_read_parts(
+        src, 7, 1, out, tmp_path, 1, 1, minted_count=1, numbered_across_prep_samples=True
+    )
     assert [r["read_id"] for r in _read_out(out)] == ["s7"]
 
 
@@ -238,7 +243,15 @@ def test_write_read_parts_numbered_across_prep_samples_filters_every_scan(tmp_pa
 
     monkeypatch.setattr(read_staging, "open_conn", recording_open_conn)
     read_staging.write_read_parts(
-        src, 7, 1, tmp_path / "read.parquet", tmp_path, 1, 1, numbered_across_prep_samples=True
+        src,
+        7,
+        1,
+        tmp_path / "read.parquet",
+        tmp_path,
+        1,
+        1,
+        minted_count=1,
+        numbered_across_prep_samples=True,
     )
     assert copies
     with duckdb.connect() as conn:
@@ -270,7 +283,7 @@ def test_write_read_parts_writes_ordered_parts_with_disjoint_ranges(tmp_path, mo
     _many_reads(src, 20_000)
     monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 500_000)
     out = tmp_path / "read.parquet"
-    parts = read_staging.write_read_parts(src, 42, 1_000, out, tmp_path, 1, 2)
+    parts = read_staging.write_read_parts(src, 42, 1_000, out, tmp_path, 1, 2, minted_count=20_000)
     assert parts > 2
     with duckdb.connect() as conn:
         conn.execute("SET preserve_insertion_order=true")
@@ -306,7 +319,15 @@ def test_write_read_parts_pairs_only_numbers_the_pairs_densely_across_parts(tmp_
     monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 500_000)
     out = tmp_path / "read.parquet"
     parts = read_staging.write_read_parts(
-        src, 42, 1_000, out, tmp_path, 1, 2, mates=read_staging.Mates.PAIRS_ONLY
+        src,
+        42,
+        1_000,
+        out,
+        tmp_path,
+        1,
+        2,
+        minted_count=10_000,
+        mates=read_staging.Mates.PAIRS_ONLY,
     )
     assert parts > 2
     rows = _read_out(out)
@@ -323,9 +344,87 @@ def test_write_read_parts_refuses_an_index_with_a_gap_and_publishes_nothing(tmp_
     monkeypatch.setattr(read_staging, "READ_PART_TARGET_BYTES", 100_000)
     out = tmp_path / "read.parquet"
     with pytest.raises(ValueError, match="dropped rows"):
-        read_staging.write_read_parts(src, 42, 1, out, tmp_path, 1, 2)
+        read_staging.write_read_parts(src, 42, 1, out, tmp_path, 1, 2, minted_count=5_000)
     assert not out.exists()
     assert not (tmp_path / "read.parquet.partial").exists()
+
+
+def _three_rows_one_unpaired(path: Path) -> None:
+    _write_source(
+        path,
+        [
+            (1, "rA", "ACGT", "IIII", "TTTT", "JJJJ"),
+            (2, "rB", "GGCC", "IIII", None, None),
+            (3, "rC", "TTAA", "IIII", "CCCC", "JJJJ"),
+        ],
+        ["sequence_index", "read_id", "sequence1", "qual1", "sequence2", "qual2"],
+    )
+
+
+@pytest.mark.parametrize("minted", [2, 4])
+def test_write_read_parts_refuses_a_count_other_than_the_minted_one(tmp_path, minted):
+    """Fewer rows than minted would leave part of the range unused, and more would
+    number rows past its end; either is refused and nothing is published."""
+    src = tmp_path / "intermediate.parquet"
+    _three_rows_one_unpaired(src)
+    out = tmp_path / "read.parquet"
+    with pytest.raises(ValueError, match=f"keeps 3 reads .* but {minted} sequence_idx"):
+        read_staging.write_read_parts(src, 42, 100, out, tmp_path, 1, 1, minted_count=minted)
+    assert not out.exists()
+    assert not (tmp_path / "read.parquet.partial").exists()
+
+
+@pytest.mark.parametrize("mates", list(read_staging.Mates))
+def test_count_kept_rows_is_the_count_write_read_parts_writes(tmp_path, mates):
+    """A caller that mints `count_kept_rows` gets a range the write fills exactly."""
+    src = tmp_path / "intermediate.parquet"
+    _three_rows_one_unpaired(src)
+    with duckdb.connect() as conn:
+        count = read_staging.count_kept_rows(conn, src, mates)
+    out = tmp_path / "read.parquet"
+    read_staging.write_read_parts(
+        src, 42, 100, out, tmp_path, 1, 1, minted_count=count, mates=mates
+    )
+    assert count == len(_read_out(out)) == (2 if mates == read_staging.Mates.PAIRS_ONLY else 3)
+
+
+def test_count_kept_rows_keeps_one_prep_sample_of_an_intermediate_numbered_across_them(
+    tmp_path,
+):
+    src = tmp_path / "demuxed.parquet"
+    _write_source(
+        src,
+        [
+            (9, 1, "s9a", "AAAA", "IIII", "TTTT", "JJJJ"),
+            (7, 2, "s7a", "CCCC", "IIII", "GGGG", "JJJJ"),
+            (7, 3, "s7b", "TTTT", "IIII", None, None),
+        ],
+        _SOURCE_COLS,
+    )
+    with duckdb.connect() as conn:
+        assert read_staging.count_kept_rows(conn, src, prep_sample_idx=7) == 2
+        assert (
+            read_staging.count_kept_rows(
+                conn, src, read_staging.Mates.PAIRS_ONLY, prep_sample_idx=7
+            )
+            == 1
+        )
+
+
+def test_stage_fastq_intermediate_refuses_interleaved_with_a_reverse_file(tmp_path):
+    """`interleaved` names one file holding both mates, so a second file is refused
+    before anything is read."""
+    with pytest.raises(ValueError, match="interleaved names one file"):
+        read_staging.stage_fastq_intermediate(
+            tmp_path / "R1.fastq",
+            tmp_path / "R2.fastq",
+            tmp_path / "intermediate.parquet",
+            tmp_path,
+            1,
+            1,
+            interleaved=True,
+        )
+    assert not (tmp_path / "intermediate.parquet").exists()
 
 
 def test_link_read_parts_links_each_part_or_a_single_file(tmp_path):
