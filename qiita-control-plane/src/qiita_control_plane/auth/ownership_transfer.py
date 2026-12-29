@@ -15,10 +15,10 @@ from fastapi import HTTPException
 from qiita_common.auth_constants import AuthEventType
 from qiita_common.models import ALL_STUDIES, StudySelection, Tier
 
+from ..db import bound_lock_waits
 from ..repositories import require_transaction
 from ..repositories.exported_entity import EntityKind, export_entity_id_select
 from .audit import AuthEvent, record_event_bulk
-from .db import bound_lock_waits
 from .guards import require_eligible_owner
 from .principal_delete import Blocker, find_delete_blockers
 

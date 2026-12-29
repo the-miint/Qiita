@@ -28,10 +28,10 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import AuthEventType, Scope, SystemRole, TokenOrigin
 from qiita_common.models import ALL_STUDIES, Platform, Tier, TraditionalKnowledgeAnswer
 
-from qiita_control_plane.auth import db, guards
+from qiita_control_plane import db
+from qiita_control_plane.auth import guards
 from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
-from qiita_control_plane.db import get_pool
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import admin as admin_routes
@@ -967,7 +967,7 @@ async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):
     ],
 )
 async def test_a_study_held_too_long_answers_503(env, monkeypatch, make_request):
-    monkeypatch.setattr(route_helpers, "_STUDY_HOLD_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(route_helpers, "LOCK_WAIT_TIMEOUT_MS", 500)
     study_idx = await _study(env, env.old)
     request = await make_request(env, study_idx)
     async with env.pool.acquire() as conn, conn.transaction():
@@ -1098,7 +1098,7 @@ async def test_a_transfer_to_the_same_user_changes_nothing(env):
 
 
 async def test_a_transfer_to_the_same_user_does_not_wait_for_them(env, monkeypatch):
-    monkeypatch.setattr(db, "_LOCK_TIMEOUT_MS", 100)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", 100)
     async with env.pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", env.old)
         resp = await asyncio.wait_for(_transfer(env, new=env.old), 5)
@@ -1119,7 +1119,7 @@ async def test_a_user_deleted_meanwhile_is_not_found(env):
 
 @pytest.mark.parametrize("held", ["study", "account"])
 async def test_transfer_answers_503_when_a_lock_is_not_released(env, monkeypatch, held):
-    monkeypatch.setattr(db, "_LOCK_TIMEOUT_MS", 100)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", 100)
     study_idx = await _study(env, env.old)
     sql, idx = {
         "study": ("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx),
@@ -1142,7 +1142,7 @@ async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
     from qiita_control_plane.main import app
 
     study_idx = await _study(env, env.old)
-    short_pool = await get_pool(postgres_url, command_timeout=0.5)
+    short_pool = await db.get_pool(postgres_url, command_timeout=0.5)
     monkeypatch.setattr(app.state, "pool", short_pool)
     try:
         async with env.pool.acquire() as conn, conn.transaction():

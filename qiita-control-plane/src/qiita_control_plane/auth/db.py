@@ -2,13 +2,7 @@
 
 import re
 
-import asyncpg
 from qiita_common.auth_constants import SystemRole
-
-# Below the app pool's command_timeout (`qiita_control_plane.db.get_pool`), which would
-# end the request in a 500: a first ENA import holds its submitter's lock until it has
-# registered.
-_LOCK_TIMEOUT_MS = 3_000
 
 # `pool.execute(...)` returns a Postgres command tag like "UPDATE 1",
 # "INSERT 0 3", "DELETE 0". We need the *trailing* row count.
@@ -28,12 +22,6 @@ def rows_affected(command_tag: str) -> int:
     if match is None:
         raise ValueError(f"could not parse row count from command tag {command_tag!r}")
     return int(match.group(1))
-
-
-async def bound_lock_waits(conn: asyncpg.Connection) -> None:
-    """Bound every lock wait for the rest of the caller's transaction by
-    `_LOCK_TIMEOUT_MS`; a wait that runs out raises asyncpg.LockNotAvailableError."""
-    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
 
 
 async def insert_principal(

@@ -96,7 +96,7 @@ async def _principal_change_tx(
 ) -> AsyncIterator[asyncpg.Connection]:
     """The transaction of an admin's change to a principal's standing or to what they
     own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock or for a
-    wait that ran out: one lock's (`auth.db.bound_lock_waits`, where the change calls
+    wait that ran out: one lock's (`db.bound_lock_waits`, where the change calls
     it), or a statement's, which can wait for several locks in turn."""
     try:
         async with tx() as conn:

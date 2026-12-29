@@ -64,6 +64,7 @@ from qiita_common.models import (
 
 from qiita_control_plane import step_progress
 from qiita_control_plane.cli._common import CLI_HTTP_TIMEOUT_SECONDS
+from qiita_control_plane.db import LOCK_WAIT_TIMEOUT_MS
 from qiita_control_plane.ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories import INT4_MASK
@@ -4809,9 +4810,7 @@ def test_study_and_roster_lock_waits_are_bounded_below_the_cli_http_timeout():
     """The create may wait for its studies and then for the run. Together the waits
     must stay under the CLI's own HTTP timeout, or a caller times out its own socket
     read before this route's 503 arrives."""
-    waits = (
-        route_helpers._STUDY_HOLD_TIMEOUT_S + sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S
-    )
+    waits = LOCK_WAIT_TIMEOUT_MS / 1000 + sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S
     assert waits < CLI_HTTP_TIMEOUT_SECONDS
 
 

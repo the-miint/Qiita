@@ -202,7 +202,7 @@ _SEQUENCED_SAMPLE_PATCH_UNIQUE_MESSAGES: dict[str, str] = {
 }
 _SEQUENCED_SAMPLE_GENERIC_UNIQUE_VIOLATION = "conflicts with an existing sequenced_sample"
 
-# The create can wait `_helpers._STUDY_HOLD_TIMEOUT_S` for its studies and then this
+# The create can wait `db.LOCK_WAIT_TIMEOUT_MS` for its studies and then this
 # long for its run. The two together stay under the CLI's CLI_HTTP_TIMEOUT_SECONDS
 # (10s), so that the 503 arrives before the client's own socket read times out.
 _ROSTER_LOCK_WAIT_TIMEOUT_S = 5.0

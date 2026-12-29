@@ -20,9 +20,9 @@ from qiita_common.models import (
 )
 from qiita_common.models.ena_import import RUNNING_BATCH_ITEM_STATES
 
+from ..db import bound_lock_waits
 from ..repositories import require_transaction
 from .audit import record_event
-from .db import bound_lock_waits
 from .token import revoke_principal_tokens
 
 DELETED_USER_DISPLAY_NAME = "deleted user"
@@ -117,7 +117,7 @@ async def delete_user_principal(
     PrincipalDeleteBlocked when `_BLOCKER_QUERIES` finds anything. A disabled or
     retired user can be deleted. Runs inside the caller's transaction, which it
     requires, and raises asyncpg.LockNotAvailableError when a lock wait runs out
-    (`auth.db.bound_lock_waits`).
+    (`db.bound_lock_waits`).
     """
     require_transaction(conn)
     await bound_lock_waits(conn)

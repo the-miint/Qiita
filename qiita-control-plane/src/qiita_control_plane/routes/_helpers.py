@@ -70,6 +70,7 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_read_masked
+from ..db import LOCK_WAIT_TIMEOUT_MS, bound_lock_waits
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -146,20 +147,15 @@ from ..runner._reference import _resolve_reference_index_path
 
 REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
 
-# Bounds every lock wait in a PATCH that locks the metadata table -- declaring
-# a field unique, or widening one. Both operations refuse to run at all with no
-# bound in force, so this is also what keeps the API path out of that refusal.
-METADATA_LOCK_TIMEOUT_MS = 3_000
-
 # Study-field edit keys whose handling can lock the metadata table against
 # concurrent writers -- tightening unique_in_study, and widening a field --
-# and which therefore need the bound above in force before the edit takes its
-# first lock. Neither waits on how much data the field carries: a widen of a
-# field holding no values takes the table lock just the same. Membership is
-# judged on the key the body names rather than on what it asks for, the bound
-# having to be set before the row is read and so ahead of knowing which way
-# the key goes. A locking key left out of this set reaches its table lock with
-# no bound in force and is refused there.
+# and which therefore need `bound_lock_waits` in force before the edit takes its
+# first lock: both operations refuse to run with no bound. Neither waits on how
+# much data the field carries: a widen of a field holding no values takes the
+# table lock just the same. Membership is judged on the key the body names rather
+# than on what it asks for, the bound having to be set before the row is read and
+# so ahead of knowing which way the key goes. A locking key left out of this set
+# reaches its table lock with no bound in force and is refused there.
 _METADATA_LOCKING_PATCH_FIELDS = frozenset({"unique_in_study", "data_type"})
 
 # The `widen` DETAIL values qiita.widen_study_field_to_text tags its raises
@@ -1536,7 +1532,7 @@ async def patch_and_map_study_field(
 
     # Bound the waits before taking the first of the locks these keys cause.
     if named & _METADATA_LOCKING_PATCH_FIELDS:
-        await conn.execute(f"SET LOCAL lock_timeout = '{METADATA_LOCK_TIMEOUT_MS}ms'")
+        await bound_lock_waits(conn)
 
     try:
         row = await fetch_study_field_in_study(
@@ -2076,9 +2072,6 @@ _TRANSIENT_RETRY_AFTER = "1"
 # A lock wait past a statement's timeout, or the pool's, surfaces as either of these.
 LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 
-# `sequenced_sample._ROSTER_LOCK_WAIT_TIMEOUT_S` says what bounds it.
-_STUDY_HOLD_TIMEOUT_S = 3.0
-
 
 def raise_transient_retry(detail: str) -> NoReturn:
     """Answer a transient condition the identical request can retry.
@@ -2105,7 +2098,7 @@ def raise_transient_retry(detail: str) -> NoReturn:
 async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[int]) -> set[int]:
     """`hold_studies`, answering a wait that runs out with a retryable 503."""
     try:
-        return await hold_studies(conn, study_idxs, timeout=_STUDY_HOLD_TIMEOUT_S)
+        return await hold_studies(conn, study_idxs, timeout=LOCK_WAIT_TIMEOUT_MS / 1000)
     except LOCK_WAIT_ERRORS:
         raise_transient_retry(
             "another request is changing a study that this one uses; nothing was stored —"
