@@ -2,9 +2,11 @@
 
 What the user created or did (references, runs, work tickets, audit events) refers
 to `qiita.principal`, and `qiita.auth_event` is append-only, so that row stays,
-retired and without the user's name. The rows that identify the user or let them
-act are deleted. A later login with the same identity finds no `qiita.user_identity`
-row and creates a new principal (`auth.principal.resolve_oidc`).
+retired and without the user's name. Their profile, login identity, tokens and
+study access are deleted. `qiita.email_receipt` and past `email_drift` audit events
+are history and keep the addresses they recorded. A later login with the same
+identity finds no `qiita.user_identity` row and creates a new principal
+(`auth.principal.resolve_oidc`).
 """
 
 from dataclasses import dataclass, field
@@ -23,11 +25,20 @@ from .audit import record_event
 from .token import revoke_principal_tokens
 
 DELETED_USER_DISPLAY_NAME = "deleted user"
+# Written in place of the admin's reason, which may name the user and goes to the
+# audit event only.
+DELETED_USER_RETIRE_REASON = "account deleted"
+
+# Below the app pool's command_timeout (`db.get_pool`), which would end the request
+# in a 500: a first ENA import holds its submitter's lock until it has registered.
+_LOCK_TIMEOUT_MS = 3_000
 
 # How many idxs of one kind a refusal lists; its count covers all of them.
 BLOCKER_LIST_LIMIT = 20
 
 # kind -> query of the idxs that refuse the delete. $1 is the principal.
+# `prep_sample.owner_idx` is not here: no guard authorizes on it, so the prep_sample
+# stays usable with the kept principal as its owner.
 _BLOCKER_QUERIES: dict[str, tuple[str, tuple]] = {
     "study_owner": ("SELECT idx FROM qiita.study WHERE owner_idx = $1", ()),
     "study_admin": (
@@ -106,15 +117,18 @@ async def delete_user_principal(
     such principal, a service account, or an account already deleted). Raises
     PrincipalDeleteBlocked when `_BLOCKER_QUERIES` finds anything. A disabled or
     retired user can be deleted. Runs inside the caller's transaction, which it
-    requires.
+    requires, and raises asyncpg.LockNotAvailableError when a lock wait passes
+    `_LOCK_TIMEOUT_MS`.
     """
     require_transaction(conn)
+    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
     # The key `qiita.tg_principal_must_be_user` locks before it checks a new owner
-    # or PI. Taken before the row lock, as that trigger's INSERT takes the two, so
-    # the two transactions cannot deadlock.
+    # or PI. Taken before the row lock, the order in which that trigger's INSERT
+    # takes the two.
     await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", principal_idx)
-    # FOR UPDATE makes an insert that references the principal (a ticket, a grant)
-    # wait for this transaction.
+    # FOR UPDATE waits for uncommitted rows that name the principal (a ticket, a
+    # grant), so the checks below see them. The writers that start later are refused
+    # by `auth.principal.hold_active_principal`.
     before = await conn.fetchrow(
         "SELECT p.system_role, p.disabled, p.retired FROM qiita.principal p"
         " JOIN qiita.user u ON u.principal_idx = p.idx"
@@ -145,7 +159,7 @@ async def delete_user_principal(
     for table in ("api_token", "study_access", "user_identity", "user"):
         await conn.execute(f"DELETE FROM qiita.{table} WHERE principal_idx = $1", principal_idx)
     # A principal cannot be both disabled and retired. One already retired keeps
-    # who retired it, when and why.
+    # who retired it and when.
     await conn.execute(
         "UPDATE qiita.principal SET"
         "  display_name = $2, system_role = $3::qiita.system_role,"
@@ -153,13 +167,13 @@ async def delete_user_principal(
         "  retired = true,"
         "  retired_at = CASE WHEN retired THEN retired_at ELSE now() END,"
         "  retired_by_idx = CASE WHEN retired THEN retired_by_idx ELSE $4 END,"
-        "  retire_reason = CASE WHEN retired THEN retire_reason ELSE $5 END"
+        "  retire_reason = $5"
         " WHERE idx = $1",
         principal_idx,
         DELETED_USER_DISPLAY_NAME,
         SystemRole.USER.value,
         actor_principal_idx,
-        reason,
+        DELETED_USER_RETIRE_REASON,
     )
     await record_event(
         conn,

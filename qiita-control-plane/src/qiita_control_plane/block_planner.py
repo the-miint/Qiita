@@ -49,6 +49,7 @@ from qiita_common.models import (
 
 from .actions.library import complete_empty_mask_sample_in_tx
 from .actions.reference import NamedReferenceMissing, hold_named_references
+from .auth.principal import hold_active_principal
 from .dispatch import schedule_dispatch
 from .fanout_dispatch import read_mask_block_cohort, top_up_dispatch
 from .host_filter_resolver import resolve_host_filter_many
@@ -785,6 +786,8 @@ async def plan_and_submit_blocks(
                     sorted({r["mask_idx"] for r in conflicting}),
                 )
 
+        if partitions:
+            await hold_active_principal(conn, originator_principal_idx)
         for mask_idx, samples in sorted(partitions.items()):
             # Each partition carries ITS OWN host refs — the decision that minted
             # this mask_idx, not a pool-wide flag. `when:` is DEFAULT-ON and this

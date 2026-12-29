@@ -163,7 +163,8 @@ def _to_access_row(row: asyncpg.Record) -> CallerStudyAccessRow:
 
 # Every read below returns this column set, so the route maps rows one way.
 # `email` is NULL for a grantee with no qiita.user row (a service account
-# granted by hand); the FK is to qiita.principal, not qiita.user.
+# granted by hand; a deleted user's rows go with the account); the FK is to
+# qiita.principal, not qiita.user.
 _ACCESS_ROW_COLUMNS = (
     "sa.study_idx, sa.principal_idx, u.email, sa.access_tier, sa.granted_by_idx, sa.granted_at"
 )
@@ -180,16 +181,20 @@ class GranteeCandidate(NamedTuple):
 
 
 async def fetch_grantee_by_email(
-    conn: asyncpg.Connection | asyncpg.Pool, *, email: str
+    conn: asyncpg.Connection | asyncpg.Pool, *, email: str, hold: bool = False
 ) -> GranteeCandidate | None:
     """Resolve an email to the qiita.user principal carrying it, or None.
 
-    `qiita.user.email` is CITEXT, so the match is case-insensitive.
+    `qiita.user.email` is CITEXT, so the match is case-insensitive. `hold` keeps
+    the principal from being deleted until the caller's transaction ends, for a
+    caller about to write a row naming it; a delete in progress is waited for, and
+    the principal then reads as retired.
     """
+    lock = " FOR KEY SHARE OF p" if hold else ""
     row = await conn.fetchrow(
         "SELECT p.idx, p.system_role, p.disabled, p.retired"
         " FROM qiita.user u JOIN qiita.principal p ON p.idx = u.principal_idx"
-        " WHERE u.email = $1",
+        f" WHERE u.email = $1{lock}",
         email,
     )
     if row is None:

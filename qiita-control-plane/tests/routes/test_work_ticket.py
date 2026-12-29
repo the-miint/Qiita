@@ -753,6 +753,27 @@ async def test_submit_happy_path(
     assert state == WorkTicketState.PENDING.value
 
 
+async def test_submit_refused_for_an_account_deleted_meanwhile(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx
+):
+    from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
+
+    token, admin_idx = admin_token
+    resp = await respond_during_principal_delete(
+        postgres_pool,
+        admin_idx,
+        lambda: wt_client.post(
+            URL_WORK_TICKET_PREFIX,
+            json=_body(*reference_action, reference_idx),
+            headers={"Authorization": f"Bearer {token}"},
+        ),
+    )
+    assert resp.status_code == 401, resp.text
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.work_ticket WHERE originator_principal_idx = $1", admin_idx
+    )
+
+
 async def test_submit_resets_failed_reference_scope_to_pending(
     wt_client, postgres_pool, admin_token, reference_action_open, reference_idx
 ):

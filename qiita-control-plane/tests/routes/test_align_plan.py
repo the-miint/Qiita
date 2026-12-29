@@ -18,14 +18,20 @@ import secrets
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from qiita_common.api_paths import URL_SEQUENCED_POOL_ALIGN_PLAN
 from qiita_common.models import ReferenceStatus
 
 from qiita_control_plane import align_planner
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.repositories.sequence_range import mint_sequence_range
-from qiita_control_plane.testing.db_seeds import seed_biosample_with_sequenced_prep_sample
+from qiita_control_plane.testing.db_seeds import (
+    retire_principal,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_user_principal,
+)
 from qiita_control_plane.testing.db_teardown import (
+    delete_principal,
     teardown_entity_graph,
     teardown_entity_graph_and_blocks,
 )
@@ -812,3 +818,30 @@ async def test_a_plan_whose_alignment_is_edited_before_every_hold_is_refused_409
     assert resp.status_code == 409, resp.text
     assert "edited between the mint and its hold" in resp.json()["detail"]
     assert await _alignments_of(planned["db"], planned["reference_idx"]) == 0
+
+
+async def test_align_plan_refuses_an_originator_retired_meanwhile(ctx, planned):
+    from qiita_control_plane.main import app
+
+    db = planned["db"]
+    await _seed_align_action(db)
+    originator = await seed_user_principal(db, prefix="align-plan", suffix="retired")
+    await retire_principal(db, originator)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await align_planner.plan_and_submit_alignments(
+                db,
+                app=app,
+                sequencing_run_idx=planned["run_idx"],
+                sequenced_pool_idx=planned["pool_idx"],
+                reference_idx=planned["reference_idx"],
+                mask_idx=planned["mask_idx"],
+                only_missing=False,
+                originator_principal_idx=originator,
+                align_action_id=align_planner.ALIGN_ACTION_ID,
+                align_action_version=align_planner.ALIGN_ACTION_VERSION,
+            )
+        assert exc.value.status_code == 401
+    finally:
+        # Fails on a ticket or an alignment left naming the originator.
+        await delete_principal(db, originator)

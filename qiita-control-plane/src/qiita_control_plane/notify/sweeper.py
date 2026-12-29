@@ -310,7 +310,7 @@ async def _process_group(
 
     fresh_ids = [r["work_ticket_idx"] for r in fresh]
 
-    # Gate: no user row (service principal) or opt-out → stamp without emailing
+    # Gate: no user row (service principal, deleted user) or opt-out → stamp without emailing
     # so the rows aren't reconsidered every pass.
     user = await conn.fetchrow(
         "SELECT email, receive_processing_emails FROM qiita.user WHERE principal_idx = $1",

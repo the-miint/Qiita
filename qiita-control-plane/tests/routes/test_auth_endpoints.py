@@ -2141,3 +2141,37 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
     assert browser_idx in await _active_token_idxs(postgres_pool, pidx)
     anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"origin": TokenOrigin.BROWSER})
     assert anon.status_code == 401
+
+
+@pytest.mark.parametrize("flow", ["pat", "browser", "cli"])
+async def test_no_token_is_minted_for_an_account_deleted_meanwhile(
+    auth_client, postgres_pool, jwks_harness, monkeypatch, flow
+):
+    from qiita_control_plane.main import app
+    from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
+
+    who = {"sub": f"deleted-{flow}", "email": f"deleted-{flow}@example.com"}
+    pidx = await _seed_user(
+        postgres_pool, email=who["email"], issuer=jwks_harness.issuer, subject=who["sub"]
+    )
+    _track(auth_client, pidx)
+
+    def request():
+        if flow == "pat":
+            jwt = jwks_harness.sign(_claims(jwks_harness, **who))
+            return auth_client.post(
+                URL_AUTH_PAT, headers={"Authorization": f"Bearer {jwt}"}, json={"label": "l"}
+            )
+        monkeypatch.setattr(app.state, "oidc_verifier", _lr_verifier(jwks_harness))
+        cookie = _make_login_cookie(cli=flow == "cli", port=14077 if flow == "cli" else None)
+        return auth_client.get(
+            _handoff_url(jwks_harness.sign(_lr_claims(jwks_harness, **who))),
+            cookies=_cookie_jar(cookie),
+            follow_redirects=False,
+        )
+
+    resp = await respond_during_principal_delete(postgres_pool, pidx, request)
+    assert resp.status_code == 401, resp.text
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+    )

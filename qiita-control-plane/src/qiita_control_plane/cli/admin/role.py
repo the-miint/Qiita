@@ -1,5 +1,5 @@
 """qiita-admin CLI — role changes: `set-system-role` (direct DB, bootstrap)
-and `principal set-role` (HTTP, audited); and `principal delete` (HTTP, audited).
+and `principal set-role` (HTTP, audited).
 """
 
 import argparse
@@ -8,7 +8,6 @@ import sys
 
 from qiita_common.api_paths import (
     PATH_ADMIN_PREFIX,
-    PATH_ADMIN_PRINCIPAL_DELETE,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
 )
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
@@ -104,25 +103,6 @@ def _principal_set_role(base_url: str, token: str, email: str, role: str, reason
 
 
 # ---------------------------------------------------------------------------
-# HTTP subcommand: principal delete
-# ---------------------------------------------------------------------------
-
-
-def _principal_delete(base_url: str, token: str, email: str, reason: str) -> dict:
-    """Resolve `email` to its principal, then delete that user's account."""
-    found = _common.lookup_principal_by_email(base_url, token, email)
-    resp = _common._request(
-        "POST",
-        base_url,
-        token,
-        f"{PATH_ADMIN_PREFIX}"
-        f"{PATH_ADMIN_PRINCIPAL_DELETE.format(principal_idx=found.principal_idx)}",
-        json={"reason": reason},
-    )
-    return {"email": email, **resp.json()}
-
-
-# ---------------------------------------------------------------------------
 # Subcommand handlers (registered via parser.set_defaults(handler=...))
 # ---------------------------------------------------------------------------
 
@@ -150,9 +130,3 @@ def _handle_principal_set_role(args: argparse.Namespace, parser: argparse.Argume
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-
-
-def _handle_principal_delete(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    return _common.run_http_subcommand(
-        lambda t: _principal_delete(args.base_url, t, args.email, args.reason)
-    )

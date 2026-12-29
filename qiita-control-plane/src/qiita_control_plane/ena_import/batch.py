@@ -51,7 +51,12 @@ from qiita_common.models.ena_import import (
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from ..auth.guards import METADATA_BYPASS_ROLE, caller_metadata_tiers, tier_at_least
-from ..auth.principal import HumanUser, PrincipalUnusableError, load_human_user
+from ..auth.principal import (
+    HumanUser,
+    PrincipalUnusableError,
+    hold_active_principal,
+    load_human_user,
+)
 from ..repositories.ena_import_batch import (
     FailedDownload,
     append_ena_import_batch_item_download_ticket,
@@ -173,6 +178,7 @@ async def create_ena_import_batch(
     runs = list(dict.fromkeys(a for kind, a in validated if kind is InsdcAccessionKind.RUN))
 
     async with pool.acquire() as conn, conn.transaction():
+        await hold_active_principal(conn, principal.principal_idx)
         batch_idx = await insert_ena_import_batch(
             conn, submitted_by_principal_idx=principal.principal_idx
         )

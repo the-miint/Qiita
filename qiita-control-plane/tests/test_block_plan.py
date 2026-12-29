@@ -19,6 +19,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from qiita_common.actions import BCL_CONVERT_ACTION_ID, BCL_CONVERT_SAMPLE_MAP_KEY
 from qiita_common.host_filter_plan import PoolPlanRefusal
 from qiita_common.models import (
@@ -44,6 +45,7 @@ from qiita_control_plane.testing.db_seeds import (
     fetch_missing_value_reason_idx,
     fetch_ncbi_taxonomy_term,
     fetch_seeded_metagenome_term,
+    retire_principal,
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
     seed_host_filter_profile,
@@ -1038,4 +1040,16 @@ async def test_a_plan_whose_minted_mask_was_edited_before_its_hold_is_refused(
             pooled["pool_idx"],
         )
         == 0
+    )
+
+
+async def test_plan_refuses_an_originator_retired_meanwhile(pooled, planapp):
+    await pooled["add_sample"](reads=100)
+    await retire_principal(pooled["pool"], pooled["principal_idx"])
+    with pytest.raises(HTTPException) as exc:
+        await _plan(pooled, planapp)
+    assert exc.value.status_code == 401
+    assert not await pooled["pool"].fetchval(
+        "SELECT count(*) FROM qiita.work_ticket WHERE originator_principal_idx = $1",
+        pooled["principal_idx"],
     )

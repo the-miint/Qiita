@@ -38,6 +38,7 @@ from qiita_common.auth_constants import (
 
 from ..deps import get_db_pool
 from ..error_responses import raises
+from ..repositories import require_transaction
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
 from .db import insert_principal
@@ -475,6 +476,25 @@ async def load_human_user(pool: asyncpg.Pool, principal_idx: int) -> HumanUser:
     if row["disabled"] or row["retired"]:
         raise PrincipalUnusableError(principal_idx, MSG_PRINCIPAL_DISABLED_OR_RETIRED)
     return _human_user_from_row(row, scopes=role_ceiling(row["system_role"]))
+
+
+async def hold_active_principal(conn: asyncpg.Connection, principal_idx: int) -> None:
+    """Keep the principal from being deleted until the caller's transaction ends;
+    401 when it is already disabled, retired or deleted.
+
+    For a request that authenticated earlier and now writes a row naming its own
+    principal (a token, a ticket). The foreign key alone does not refuse one: a
+    delete keeps the principal row (`auth.principal_delete`), so an insert that
+    waited for it succeeds afterwards. FOR KEY SHARE waits for a delete in progress
+    and then reads what it wrote; it does not conflict with a disable or a retire.
+    """
+    require_transaction(conn)
+    row = await conn.fetchrow(
+        "SELECT disabled, retired FROM qiita.principal WHERE idx = $1 FOR KEY SHARE",
+        principal_idx,
+    )
+    if row is None or row["disabled"] or row["retired"]:
+        raise HTTPException(status_code=401, detail=MSG_PRINCIPAL_DISABLED_OR_RETIRED)
 
 
 async def _build_human_user(pool: asyncpg.Pool, principal_idx: int) -> HumanUser:

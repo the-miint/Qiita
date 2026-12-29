@@ -73,6 +73,7 @@ from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
 from ..repositories.study_access import fetch_grantee_by_email
+from ._helpers import raise_transient_retry
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 
@@ -399,7 +400,7 @@ async def set_principal_system_role(
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409))
+@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409, 503))
 async def delete_principal(
     principal_idx: int,
     body: PrincipalDeleteRequest,
@@ -414,7 +415,8 @@ async def delete_principal(
     account; retire the principal instead to keep them out. 409 listing the
     records when the user owns a study, is admin on one, is a study's principal
     investigator, owns a biosample, or has an unfinished work ticket or ENA
-    import. 404 when the principal has no user account."""
+    import. 404 when the principal has no user account. 503 with Retry-After when
+    another request holds the account."""
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot delete system principal")
 
@@ -440,14 +442,11 @@ async def delete_principal(
                 },
             },
         ) from exc
-    except asyncpg.DeadlockDetectedError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"principal {principal_idx} was being changed by another request;"
-                " nothing was deleted, and the same request can be retried"
-            ),
-        ) from exc
+    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+        raise_transient_retry(
+            f"principal {principal_idx} is in use by another request or an ENA import;"
+            " nothing was deleted, retry shortly"
+        )
     if deleted is None:
         raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
     return PrincipalDeleteResponse(

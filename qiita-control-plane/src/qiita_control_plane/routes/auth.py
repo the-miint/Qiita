@@ -91,6 +91,7 @@ from ..auth.principal import (
     ServiceAccount,
     get_current_principal,
     get_oidc_verifier,
+    hold_active_principal,
     resolve_oidc,
 )
 from ..auth.scopes import (
@@ -300,6 +301,7 @@ async def mint_pat(
     # dep wraps is a poor fit when most of this handler is non-transactional.
     async with pool.acquire() as conn:
         async with conn.transaction():
+            await hold_active_principal(conn, user_row["principal_idx"])
             plaintext, token_idx = await mint_api_token(
                 conn,
                 principal_idx=user_row["principal_idx"],
@@ -705,6 +707,7 @@ async def handoff(
     # POST /auth/pat.
     async with pool.acquire() as conn:
         async with conn.transaction():
+            await hold_active_principal(conn, principal.principal_idx)
             plaintext_pat, token_idx = await mint_api_token(
                 conn,
                 principal_idx=principal.principal_idx,

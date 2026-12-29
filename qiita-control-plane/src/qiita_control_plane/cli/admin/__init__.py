@@ -105,11 +105,11 @@ from .owner_id import (
     _handle_owner_biosample_id,
     _write_owner_biosample_id_tsv,
 )
+from .principal_delete import _handle_principal_delete
 from .reference_feature_genome import add_feature_genome_parser
 from .reference_list import add_reference_list_parser
 from .role import (
     _VALID_ROLE_VALUES,
-    _handle_principal_delete,
     _handle_principal_set_role,
     _handle_set_system_role,
     _nonblank_reason,

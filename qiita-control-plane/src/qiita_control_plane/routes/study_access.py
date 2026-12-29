@@ -150,7 +150,7 @@ async def grant_study_access(
                 status_code=403,
                 detail=f"your access on this study cannot grant {str(body.access_tier)!r}",
             )
-        grantee = await fetch_grantee_by_email(conn, email=body.email)
+        grantee = await fetch_grantee_by_email(conn, email=body.email, hold=True)
         if grantee is None:
             raise HTTPException(status_code=422, detail=_MSG_NO_ACCOUNT)
         if grantee.disabled or grantee.retired:

@@ -5,9 +5,10 @@ import json
 import secrets
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_ADMIN_PRINCIPAL_DELETE, URL_ADMIN_PRINCIPAL_RETIRED
+from qiita_common.api_paths import URL_ADMIN_PRINCIPAL_DELETE, URL_STUDY_ACCESS
 from qiita_common.auth_constants import (
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
@@ -17,8 +18,12 @@ from qiita_common.auth_constants import (
 )
 from qiita_common.models import Tier
 
+from qiita_control_plane.auth import principal_delete
 from qiita_control_plane.auth.principal import resolve_oidc
-from qiita_control_plane.auth.principal_delete import DELETED_USER_DISPLAY_NAME
+from qiita_control_plane.auth.principal_delete import (
+    DELETED_USER_DISPLAY_NAME,
+    DELETED_USER_RETIRE_REASON,
+)
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_reference,
@@ -30,6 +35,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
 
 pytestmark = pytest.mark.db
 
@@ -154,7 +160,7 @@ async def test_delete_removes_the_account_and_keeps_what_it_created(env, role):
         SystemRole.USER,
         True,
         env.admin,
-        "left the lab",
+        DELETED_USER_RETIRE_REASON,
     )
     assert env.target == await env.pool.fetchval(
         "SELECT created_by_idx FROM qiita.reference WHERE reference_idx = $1", reference_idx
@@ -271,6 +277,11 @@ async def test_delete_refused_while_the_user_holds_something(env, kind, block):
 
 async def test_finished_work_does_not_refuse(env):
     await _ticket(env, "completed")
+    for column, value in (("follow_on_work_ticket_idx", 1), ("follow_on_error", "refused")):
+        idx = await _ticket(env, "completed", _FOLLOW_ON)
+        await env.pool.execute(
+            f"UPDATE qiita.work_ticket SET {column} = $2 WHERE work_ticket_idx = $1", idx, value
+        )
     await _batch(env, "failed")
     resp = await _delete(env)
     assert resp.status_code == 200, resp.text
@@ -291,8 +302,8 @@ async def test_delete_accepts_an_inactive_user(env, status):
         " FROM qiita.principal WHERE idx = $1",
         env.target,
     )
-    by, why = (env.other, "earlier") if status == "retired" else (env.admin, "left the lab")
-    assert tuple(row) == (False, True, by, why)
+    by = env.other if status == "retired" else env.admin
+    assert tuple(row) == (False, True, by, DELETED_USER_RETIRE_REASON)
 
 
 async def test_the_same_identity_can_log_in_again_as_a_new_user(env):
@@ -336,8 +347,15 @@ async def test_delete_needs_a_reason(env):
     assert await _user_exists(env)
 
 
-@pytest.mark.parametrize("role", [SystemRole.USER, SystemRole.WET_LAB_ADMIN])
-async def test_delete_needs_system_admin(env, role):
+@pytest.mark.parametrize(
+    "role, scope",
+    [
+        (SystemRole.USER, Scope.ADMIN_USER),
+        (SystemRole.WET_LAB_ADMIN, Scope.ADMIN_USER),
+        (SystemRole.SYSTEM_ADMIN, Scope.SELF_PROFILE),
+    ],
+)
+async def test_delete_needs_system_admin_and_its_scope(env, role, scope):
     await env.pool.execute(
         "UPDATE qiita.principal SET system_role = $2 WHERE idx = $1", env.other, role
     )
@@ -345,7 +363,7 @@ async def test_delete_needs_system_admin(env, role):
         env.pool,
         principal_idx=env.other,
         label="o",
-        scopes=[Scope.ADMIN_USER],
+        scopes=[scope],
         origin=TokenOrigin.CLI,
     )
     resp = await env.client.post(
@@ -376,9 +394,121 @@ async def test_delete_waits_for_a_study_being_created_and_then_refuses(env):
     assert resp.json()["detail"]["blockers"]["study_owner"]["idxs"] == [study_idx]
 
 
-async def test_retire_still_keeps_the_account(env):
-    resp = await env.client.patch(
-        URL_ADMIN_PRINCIPAL_RETIRED.format(principal_idx=env.target), json={"reason": "r"}
+async def _delete_while_held(env, hold):
+    """Run the delete while another transaction holds what `hold(conn)` wrote or
+    locked; commit that once the delete waits on it, and return the delete's answer."""
+    task = None
+    async with env.pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await hold(conn)
+                task = asyncio.create_task(_delete(env))
+                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+                assert not task.done()
+            return await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+
+
+async def test_delete_waits_for_the_ownership_triggers_lock(env):
+    """The advisory lock alone: no row of the principal is locked."""
+    resp = await _delete_while_held(
+        env,
+        lambda conn: conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target),
     )
-    assert resp.status_code == 204
+    assert resp.status_code == 200, resp.text
+
+
+async def test_delete_sees_a_batch_submitted_as_it_starts(env):
+    """The principal row lock alone: an ENA batch takes no advisory lock."""
+
+    async def submit(conn):
+        env.batch = await conn.fetchval(
+            "INSERT INTO qiita.ena_import_batch (submitted_by_principal_idx)"
+            " VALUES ($1) RETURNING idx",
+            env.target,
+        )
+        await conn.execute(
+            "INSERT INTO qiita.ena_import_batch_item (batch_idx, ena_study_accession)"
+            " VALUES ($1, 'PRJEB1')",
+            env.batch,
+        )
+        env.cleanup.append(("DELETE FROM qiita.ena_import_batch WHERE idx = $1", (env.batch,)))
+
+    resp = await _delete_while_held(env, submit)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["blockers"]["running_ena_import_batch"]["idxs"] == [env.batch]
+
+
+async def test_delete_sees_a_grant_raised_to_admin_as_it_starts(env):
+    study_idx = await _study(env, env.other)
+    await seed_study_access(
+        env.pool, study_idx=study_idx, principal_idx=env.target, access_tier=Tier.VIEWER
+    )
+    resp = await _delete_while_held(
+        env,
+        lambda conn: conn.execute(
+            "UPDATE qiita.study_access SET access_tier = 'admin'"
+            " WHERE study_idx = $1 AND principal_idx = $2",
+            study_idx,
+            env.target,
+        ),
+    )
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["blockers"]["study_admin"]["idxs"] == [study_idx]
+
+
+async def test_delete_answers_503_when_the_account_stays_locked(env, monkeypatch):
+    monkeypatch.setattr(principal_delete, "_LOCK_TIMEOUT_MS", 100)
+    async with env.pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target)
+        resp = await _delete(env)
+    assert resp.status_code == 503, resp.text
+    assert "Retry-After" in resp.headers
     assert await _user_exists(env)
+
+
+async def test_delete_answers_503_on_a_deadlock(env, monkeypatch):
+    async def deadlock(*args, **kwargs):
+        raise asyncpg.DeadlockDetectedError("deadlock detected")
+
+    monkeypatch.setattr("qiita_control_plane.routes.admin.delete_user_principal", deadlock)
+    resp = await _delete(env)
+    assert resp.status_code == 503, resp.text
+    assert "Retry-After" in resp.headers
+
+
+async def test_a_grant_that_waits_for_the_delete_is_refused(env):
+    study_idx = await _study(env, env.other)
+    email = await env.pool.fetchval(
+        "SELECT email FROM qiita.user WHERE principal_idx = $1", env.target
+    )
+    token, _ = await mint_api_token(
+        env.pool,
+        principal_idx=env.other,
+        label="o",
+        scopes=[Scope.STUDY_WRITE],
+        origin=TokenOrigin.CLI,
+    )
+    resp = await respond_during_principal_delete(
+        env.pool,
+        env.target,
+        lambda: env.client.post(
+            URL_STUDY_ACCESS.format(study_idx=study_idx),
+            json={"email": email, "access_tier": "admin"},
+            headers={"Authorization": f"Bearer {token}"},
+        ),
+    )
+    assert resp.status_code == 422, resp.text
+    assert not await env.pool.fetchval(
+        "SELECT count(*) FROM qiita.study_access WHERE principal_idx = $1", env.target
+    )
+
+
+async def test_refusal_counts_all_and_lists_the_lowest(env, monkeypatch):
+    monkeypatch.setattr(principal_delete, "BLOCKER_LIST_LIMIT", 2)
+    idxs = [await _study(env, env.target) for _ in range(3)]
+    resp = await _delete(env)
+    assert resp.json()["detail"]["blockers"] == {
+        "study_owner": {"count": 3, "idxs": sorted(idxs)[:2]}
+    }
