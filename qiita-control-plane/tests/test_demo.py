@@ -263,7 +263,10 @@ def test_names_and_addresses_are_accepted_as_allowed_hosts():
         ("host..lan", "host..lan", "not a host name"),
         ("a" * 64 + ".lan", "a" * 64 + ".lan", "not a host name"),
         ("192.168.1", "192.168.1", "read as an IPv4 address"),
-        ("010.1.1.1", "010.1.1.1", "read as an IPv4 address"),
+        ("010.001.001.001", "010.001.001.001", "not an IPv4 address the demo accepts"),
+        ("256.1.1.1", "256.1.1.1", "not an IPv4 address the demo accepts"),
+        ("1.2.3.4.5", "1.2.3.4.5", "not an IPv4 address the demo accepts"),
+        ("0x7f.0.0.1", "0x7f.0.0.1", "read as an IPv4 address"),
         ("0x7f.1", "0x7f.1", "read as an IPv4 address"),
         ("127.1", "127.1", "read as an IPv4 address"),
         ("box.0X1F", "box.0x1f", "read as an IPv4 address"),
@@ -274,8 +277,9 @@ def test_an_allowed_host_the_demo_cannot_answer_exits_2_before_the_database(
     monkeypatch, tmp_path, capsys, value, named, problem
 ):
     """An `--allowed-hosts` entry with a port, a user, a path, a wildcard, a zone, a
-    name that is not ASCII or not a host name, or one ending in a number: `main`
-    exits with status 2, naming it, before it recreates the database."""
+    name that is not ASCII or not a host name, a dotted-decimal address `ipaddress`
+    rejects, or one ending in a number: `main` exits with status 2, naming it, before
+    it recreates the database."""
     monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
     for variable in PRODUCTION_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
@@ -290,6 +294,9 @@ def test_an_allowed_host_the_demo_cannot_answer_exits_2_before_the_database(
     error = capsys.readouterr().err
     assert f"argument --allowed-hosts: {named!r} is" in error
     assert problem in error
+    if problem.startswith("not an IPv4"):
+        assert "read as an IPv4 address" not in error
+        assert "dotted four-part form" not in error
 
 
 def test_the_allowed_hosts_are_the_loopback_names_then_the_given_ones():
@@ -591,6 +598,10 @@ def test_main_handles_sigterm_from_before_its_directory_and_puts_the_handler_bac
     assert handlers_at_mkdtemp == [demo._exit_on_sigterm]
 
 
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root removes entries of a mode-500 directory, so nothing is left to name",
+)
 def test_what_main_cannot_remove_of_its_directory_is_named_on_stderr(monkeypatch, tmp_path, capsys):
     """A temporary directory `main` cannot remove whole (here a directory in it
     that is not writable): `main` names each path left, the key among them, on
@@ -611,9 +622,35 @@ def test_what_main_cannot_remove_of_its_directory_is_named_on_stderr(monkeypatch
         if tls.exists():
             tls.chmod(0o700)
     err = capsys.readouterr().err
-    assert f"could not remove all of its temporary directory {tmp_path / 'work'}" in err
+    assert f"The demo could not remove all of its temporary directory {tmp_path / 'work'}" in err
+    assert "the certificate's key may be among them" in err
     assert f"  {tls / demo.KEY_FILE}: " in err
     assert ran["keyfile"] == tls / demo.KEY_FILE
+
+
+@pytest.mark.parametrize("holds_key", [True, False])
+def test_a_removal_failure_mentions_the_key_only_when_the_directory_holds_it(
+    monkeypatch, tmp_path, capsys, holds_key
+):
+    """With the kept certificate (`holds_key` false) the key is not in the temporary
+    directory, and the message about what is left does not mention it."""
+    left = tmp_path / "work" / "scratch"
+
+    def rmtree(path, *, onexc):
+        onexc(os.unlink, str(left), PermissionError(13, "Permission denied"))
+
+    monkeypatch.setattr(demo.shutil, "rmtree", rmtree)
+    demo._remove_directory(tmp_path / "work", holds_key=holds_key)
+    err = capsys.readouterr().err
+    assert f"  {left}: " in err
+    assert ("the certificate's key may be among them" in err) is holds_key
+
+
+def test_a_temporary_directory_already_gone_is_not_reported(tmp_path, capsys):
+    """`shutil.rmtree` hands `onexc` a `FileNotFoundError` when the directory itself
+    is missing (someone removed it while the demo ran); that is not reported."""
+    demo._remove_directory(tmp_path / "gone", holds_key=True)
+    assert capsys.readouterr().err == ""
 
 
 def test_the_compose_file_asks_for_a_new_certificate():
@@ -809,6 +846,23 @@ def test_a_kept_path_that_is_a_symbolic_link_is_refused(tmp_path, capsys, target
         kept_certificate(directory, "")
     assert exited.value.code == 2
     assert "symbolic link" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["regular file", "dangling symbolic link"])
+def test_a_kept_path_that_is_not_a_directory_is_refused(tmp_path, capsys, kind):
+    """A file or a symbolic link to nothing where the directory goes: exit 2 naming
+    the path, nothing written there."""
+    directory = tmp_path / "qiita-demo"
+    if kind == "regular file":
+        directory.write_bytes(b"")
+    else:
+        directory.symlink_to(tmp_path / "absent")
+    with pytest.raises(SystemExit) as exited:
+        kept_certificate(directory, "")
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert f"The demo refuses to start: {directory} is not a directory" in err
+    assert not (tmp_path / "absent").exists()
 
 
 def test_a_refused_kept_directory_stops_main_before_the_database(monkeypatch, tmp_path):

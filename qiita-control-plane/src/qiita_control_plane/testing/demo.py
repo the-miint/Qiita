@@ -140,7 +140,7 @@ def refuse_if_production(environ: Mapping[str, str], env_file: Path | None = Non
     found = production_markers(environ, env_file)
     if found:
         sys.stderr.write(
-            "make demo refuses to start: this environment has a deployed control"
+            "The demo refuses to start: this environment has a deployed control"
             f" plane's settings ({', '.join(found)}). The demo signs users in without"
             " a password and must run only on a development machine.\n"
         )
@@ -164,6 +164,10 @@ _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # A last label that makes the WHATWG URL parser read the host as an IPv4 address
 # ("ends in a number"): decimal digits, or `0x` and hexadecimal digits.
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
+# Four or more dot-separated decimal numbers: written as a dotted-decimal IPv4
+# address, but one `ipaddress.ip_address` rejects (a leading zero, a part above 255,
+# more than four parts).
+_DOTTED_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+){3,}")
 
 
 def _host_problem(host: str) -> str | None:
@@ -173,7 +177,9 @@ def _host_problem(host: str) -> str | None:
     253 characters) whose last label is not `_NUMERIC_LABEL`: `request_host` gives a
     `Host` header's name without its port, the certificate holds only an A-label
     name, and the WHATWG URL parser reads a host ending in a number (`192.168.1`,
-    `0x7f.1`) as the IPv4 address it parses to, not as that name."""
+    `0x7f.1`) as the IPv4 address it parses to, not as that name. Four or more
+    decimal parts that `ipaddress` rejects (`_DOTTED_DECIMAL`) get their own message,
+    since they are already in dotted form."""
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -191,6 +197,11 @@ def _host_problem(host: str) -> str | None:
     labels = host.split(".")
     if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
         return "not a host name (letters, digits, hyphens and dots)"
+    if _DOTTED_DECIMAL.fullmatch(host):
+        return (
+            "not an IPv4 address the demo accepts (dotted decimal, four parts, each 0 to"
+            " 255, no leading zeros)"
+        )
     if _NUMERIC_LABEL.fullmatch(labels[-1]):
         return (
             "a name that browsers read as an IPv4 address (its last label is a number);"
@@ -287,7 +298,7 @@ def refuse_unsafe_certificate_directory(directory: Path) -> None:
             return
         if problem is not None:
             sys.stderr.write(
-                f"make demo refuses to start: {path} {problem}. It holds the private key"
+                f"The demo refuses to start: {path} {problem}. It holds the private key"
                 " of the demo's certificate; deleting the directory has the next start"
                 " write a new certificate and key.\n"
             )
@@ -335,11 +346,17 @@ def kept_certificate(
     there when `_certificate_reusable` accepts them for `certificate_hosts`, else a
     new pair written there (`write_certificate`). The directory is created with mode
     700 when it is not there, then the directory and a key in it are refused when
-    they have another owner or looser permissions
-    (`refuse_unsafe_certificate_directory`); checking after creating leaves no moment
-    in which a directory another user creates there would be used. Returns
-    (certificate, key, whether the pair was reused)."""
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    they have another owner or looser permissions, or the path is not a directory
+    (`refuse_unsafe_certificate_directory`). Checking after creating refuses a
+    directory another user made there first. Under a parent that others can write
+    and that lacks the sticky bit, another user can still rename the checked
+    directory away and put their own in its place before the key is written; such a
+    parent is not supported. Returns (certificate, key, whether the pair was
+    reused)."""
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except FileExistsError:
+        pass  # Not a directory (a file, or a symbolic link); refused just below.
     refuse_unsafe_certificate_directory(directory)
     certfile, keyfile = directory / CERTIFICATE_FILE, directory / KEY_FILE
     moment = now or datetime.datetime.now(datetime.UTC)
@@ -666,17 +683,16 @@ def main(argv: list[str] | None = None) -> None:
                 note = f"{'reused' if reused else 'new'}, kept in {certfile.parent}"
             _serve(args, url, principals, hosts, work, (certfile, keyfile, note))
         finally:
-            _remove_directory(work)
+            _remove_directory(work, holds_key=kept is None)
     finally:
-        # None: the handler found was not installed from Python and cannot be put back.
-        if previous_handler is not None:
-            signal.signal(signal.SIGTERM, previous_handler)
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
-def _remove_directory(directory: Path) -> None:
+def _remove_directory(directory: Path, *, holds_key: bool) -> None:
     """Remove `directory` and what is in it, writing to stderr each path that could
-    not be removed (with `--new-certificate`, the certificate's key may be one). A
-    path already gone is not reported."""
+    not be removed, and that the certificate's key may be one of them when
+    `holds_key` (`--new-certificate` writes it there). A path already gone, the
+    directory itself included, is not reported."""
     failures: list[str] = []
 
     def record(function: object, path: str, error: BaseException) -> None:
@@ -685,10 +701,10 @@ def _remove_directory(directory: Path) -> None:
 
     shutil.rmtree(directory, onexc=record)
     if failures:
+        key_note = " (the certificate's key may be among them)" if holds_key else ""
         sys.stderr.write(
-            f"make demo could not remove all of its temporary directory {directory};"
-            " remove these by hand (the certificate's key may be among them):\n"
-            + "".join(f"{line}\n" for line in failures)
+            f"The demo could not remove all of its temporary directory {directory};"
+            f" remove these by hand{key_note}:\n" + "".join(f"{line}\n" for line in failures)
         )
 
 
