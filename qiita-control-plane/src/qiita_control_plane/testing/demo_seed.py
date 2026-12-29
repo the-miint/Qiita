@@ -298,10 +298,9 @@ async def _insert_ticket(
     if case.get("dismissed"):
         await conn.execute(
             "INSERT INTO qiita.work_ticket_dismissal"
-            " (work_ticket_idx, dismissed_state, dismissed_by_idx) VALUES ($1, $2, $3)",
+            " (work_ticket_idx, dismissed_state) VALUES ($1, $2)",
             idx,
             state,
-            originator_idx,
         )
     return idx
 
