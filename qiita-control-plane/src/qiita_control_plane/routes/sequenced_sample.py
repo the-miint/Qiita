@@ -189,7 +189,6 @@ _SEQUENCED_SAMPLE_FK_MESSAGES: dict[str, str] = {
     "sequenced_sample_sequenced_pool_idx_fkey": (
         "sequenced_pool_idx does not reference an existing sequenced_pool"
     ),
-    "prep_sample_to_study_study_idx_fkey": ("study_idx does not reference an existing study"),
 }
 _GENERIC_SEQ_UNIQUE_VIOLATION = "conflicts with an existing prep_sample / sequenced_sample"
 

@@ -351,7 +351,8 @@ def require_complete_profile(
 # Unlike the kind/role/scope guards above, resource-access guards consult
 # the DB to evaluate the caller's relationship to a specific resource
 # named in the path. A caller at or above a guard's bypass role passes with
-# no lookup; a study gate otherwise decides through `_access_row_allows`.
+# no lookup; a study gate otherwise decides through `_access_row_allows`, or, in
+# `caller_tiers_with_admin_on`, by the caller's tiers.
 
 
 # Strict ordering by privilege; mirrors the qiita.tier enum order, which is how
@@ -470,8 +471,9 @@ def _access_row_allows(
     would come to disagree about who may read what, which shows up as a
     discovery route advertising something the mint then 403s. One SQL copy
     exists, `repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`, which restates
-    it at `admin`; a change to an arm here that applies at `admin` lands there
-    too, in the same PR.
+    it at `admin`, and `caller_tiers_with_admin_on` decides at `admin` from the
+    caller's tiers; a change to an arm here that applies at `admin` lands in both,
+    in the same PR.
 
     A non-existent study returns True: it is not this predicate's job to 404.
     `require_study_access` 404s on the `None` row itself before calling here, so the
@@ -897,8 +899,7 @@ async def require_caller_has_tier_on_all_studies(
     the treatment of a missing study, the orphan case — has to land there
     in the same PR, or a gate-roster read and ticket submission disagree
     about the same prep_sample. That copy has no public-default arm; `_sample_scope`
-    says why. `caller_tiers_with_admin_on` decides the `admin` case from the caller's
-    tiers, whose rule is `caller_effective_tier`, as here.
+    says why.
 
     ONE query for the whole set, then the decision per study in input order.
     Short-circuiting on the first refusal saved nothing on the path that
@@ -933,9 +934,8 @@ async def require_caller_has_admin_on_all_studies(
 ) -> None:
     """`Tier.ADMIN` form of `require_caller_has_tier_on_all_studies`.
 
-    The gate of a ticket submission on a prep_sample. Kept as a named entry point
-    rather than folded into its caller so the ADMIN policy stays greppable and its
-    call site reads as a policy, not a parameter.
+    Kept as a named entry point rather than folded into its caller so the ADMIN
+    policy stays greppable and its call site reads as a policy, not a parameter.
     """
     await require_caller_has_tier_on_all_studies(
         pool_or_conn,
@@ -951,8 +951,8 @@ async def caller_tiers_with_admin_on(
 ) -> CallerMetadataTiers:
     """`caller_metadata_tiers`, or a 403 naming the first of `study_idxs` on which the
     caller does not have admin. A caller at or above METADATA_BYPASS_ROLE has it on
-    every study. Pass only studies that exist: a missing one is refused as one without
-    admin.
+    every study. Pass only studies that exist: a missing one passes for that role, and
+    is refused for anyone else as one without admin.
 
     For a request that checks its access and then uses the tiers. One read serves both:
     a change that another admin commits between two reads could pass the check and leave

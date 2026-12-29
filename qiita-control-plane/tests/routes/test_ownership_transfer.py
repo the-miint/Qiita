@@ -924,7 +924,8 @@ async def test_a_create_naming_a_study_that_does_not_exist_is_422(env, as_primar
     request = await _create_request(env, *named, linked=[study_idx])
     resp = await request()
     assert resp.status_code == 422, resp.text
-    assert str(missing_idx) in resp.json()["detail"]
+    # The refusal of a study without a link to the biosample also names the study.
+    assert resp.json()["detail"] == f"study_idx {missing_idx} does not reference an existing study"
 
 
 async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):
