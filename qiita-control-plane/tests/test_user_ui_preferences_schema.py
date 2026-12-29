@@ -1,5 +1,5 @@
 """qiita.user's preference columns: each setting is NOT NULL with its default, and
-the merge stamp is a nullable timestamp with none. That each
+`ui_preferences_settled_at` is a nullable timestamp with none. That each
 text column's CHECK allows exactly its StrEnum's values is tested by the
 TEXT/CHECK parity test (`TEXT_CHECK_TWINS`).
 """
@@ -22,5 +22,5 @@ async def test_user_ui_preference_columns(postgres_pool):
         "ui_color_scheme": ("text", "NO", "''::text"),
         "ui_density": ("text", "NO", "''::text"),
         "ui_show_cli_commands": ("boolean", "NO", "false"),
-        "ui_preferences_merged_at": ("timestamp with time zone", "YES", None),
+        "ui_preferences_settled_at": ("timestamp with time zone", "YES", None),
     }

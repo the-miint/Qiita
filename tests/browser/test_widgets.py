@@ -29,7 +29,7 @@ def test_the_copy_button_copies_the_commands_by_keyboard_and_says_so(stack, new_
     Enter, puts the commands on the clipboard and "Copied" in the live region."""
     session = stack.db(lambda conn: mint_browser_session(conn, prefix="browser-cli"))
     stack.execute(
-        "UPDATE qiita.user SET ui_show_cli_commands = true, ui_preferences_merged_at = now()"
+        "UPDATE qiita.user SET ui_show_cli_commands = true, ui_preferences_settled_at = now()"
         " WHERE principal_idx = $1",
         session.principal_idx,
     )

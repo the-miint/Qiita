@@ -52,10 +52,10 @@ from qiita_control_plane.auth.browser_session import (
     REFRESH_HEADER,
     SESSION_COOKIE_NAME,
 )
-from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
+from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT, new_csrf_value
 from qiita_control_plane.pages import session as session_module
 from qiita_control_plane.pages.access import PageAccess
-from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.api_client import ApiAnswer, UnreadableAnswer
 from qiita_control_plane.pages.csrf import SAFE_METHODS, CsrfMiddleware, csrf_checked
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
 from qiita_control_plane.pages.names import (
@@ -69,7 +69,6 @@ from qiita_control_plane.pages.names import (
 )
 from qiita_control_plane.pages.preferences import (
     Preferences,
-    new_csrf_value,
     parse_preferences_cookie,
     preferences_cookie_value,
 )
@@ -82,7 +81,7 @@ from qiita_control_plane.pages.rendering import (
 from qiita_control_plane.pages.return_path import safe_return_path
 from qiita_control_plane.pages.routing import page_fragment, sends_profile_fill
 from qiita_control_plane.pages.session import (
-    MERGE_STAMP_FIELD,
+    SETTLED_STAMP_FIELD,
     PageViewer,
     merge_preferences_into_profile,
     profile_fill,
@@ -613,8 +612,7 @@ def profile_read_raises(main_app, monkeypatch, api_stub):
 
     monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
     monkeypatch.setattr(session_module, "verify_session_token", verify)
-    monkeypatch.setattr(session_module, "terms_acceptance_state", accepted)
-    monkeypatch.setattr(session_module, "load_app_terms", lambda _app: None)
+    monkeypatch.setattr(session_module, "read_terms_state", accepted)
     monkeypatch.setattr(session_module, "call_api", call)
     return api_stub
 
@@ -837,13 +835,13 @@ async def test_the_merge_sends_fill_empty_and_answers_the_profile(monkeypatch):
 
     async def call(request, method, url, *, token=None, json=None, **_):
         calls.append((method, url, token, json))
-        return ApiAnswer(200, {"ui_language": "es-MX", "ui_preferences_merged_at": "t"})
+        return ApiAnswer(200, {"ui_language": "es-MX", "ui_preferences_settled_at": "t"})
 
     monkeypatch.setattr(session_module, "call_api", call)
     merged = await merge_preferences_into_profile(
         None, SESSION_TOKEN, Preferences(language=UiLanguage.ES_MX, density=UiDensity.UNSET)
     )
-    assert merged.profile == {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    assert merged.profile == {"ui_language": "es-MX", "ui_preferences_settled_at": "t"}
     assert merged.stamped
     assert calls == [
         ("PATCH", URL_USER_ME, SESSION_TOKEN, {"fill_empty": True, "ui_language": "es-MX"})
@@ -911,7 +909,7 @@ def _unfilled_profile() -> dict[str, object]:
         "ui_color_scheme": "",
         "ui_density": "",
         "ui_show_cli_commands": False,
-        "ui_preferences_merged_at": None,
+        "ui_preferences_settled_at": None,
     }
 
 
@@ -920,7 +918,7 @@ async def test_only_a_page_route_sends_the_fill(main_app, as_viewer, api_stub):
     read the viewer but send no `fill_empty`; a page route does."""
     as_viewer(stub_session(profile=_unfilled_profile()))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
-        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_settled_at": "t"}
     )
     async with client_for(main_app) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
@@ -973,7 +971,7 @@ async def test_a_signed_in_save_before_the_fill_sends_the_fill_first(
     it, so their choices are the ones stored."""
     as_viewer(stub_session(profile=_unfilled_profile()))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
-        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_settled_at": "t"}
     )
     async with client_for(main_app) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
@@ -1084,8 +1082,7 @@ def live_session(main_app, monkeypatch):
 
     monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
     monkeypatch.setattr(session_module, "verify_session_token", verify)
-    monkeypatch.setattr(session_module, "terms_acceptance_state", accepted)
-    monkeypatch.setattr(session_module, "load_app_terms", lambda _app: None)
+    monkeypatch.setattr(session_module, "read_terms_state", accepted)
 
     def use(api: _ProfileApi) -> _ProfileApi:
         monkeypatch.setattr(session_module, "call_api", api)
@@ -1108,7 +1105,7 @@ async def _save_then_follow(main_app, api: _ProfileApi) -> tuple[int, int]:
             follow_redirects=False,
         )
         assert saved.status_code == 303, saved.text
-        api.stored[MERGE_STAMP_FIELD] = "set by the save"
+        api.stored[SETTLED_STAMP_FIELD] = "set by the save"
         page = await client.get(saved.headers["location"])
     return saved.status_code, page.status_code
 
@@ -1288,7 +1285,7 @@ class _StampedBeforeTheFillApi(_ProfileApi):
 
     async def __call__(self, request, method, url, *, token=None, params=None, json=None):
         if method == "PATCH" and (json or {}).get("fill_empty"):
-            self.stored.update({"ui_color_scheme": "light", MERGE_STAMP_FIELD: _STAMPED})
+            self.stored.update({"ui_color_scheme": "light", SETTLED_STAMP_FIELD: _STAMPED})
             self._reread_fails = True
             return self._answer(method, json, 409, {"detail": "stamped"})
         if method == "GET" and self._reread_fails:
@@ -1407,7 +1404,7 @@ async def test_the_settings_form_preselects_what_the_page_renders_with(
     "Default") once it is set."""
     if not language:
         shown = {**shown, FIELD_LANGUAGE: "es-MX" if stamp is None else ""}
-    profile = {**_unfilled_profile(), "ui_language": language, MERGE_STAMP_FIELD: stamp}
+    profile = {**_unfilled_profile(), "ui_language": language, SETTLED_STAMP_FIELD: stamp}
     as_viewer(stub_session(profile=profile))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(503, {"detail": "unavailable"})
     async with client_for(main_app) as client:
@@ -1440,7 +1437,7 @@ async def test_a_head_and_a_fragment_send_no_fill_and_a_full_page_get_does(
 
     as_viewer(stub_session(profile=_unfilled_profile()))
     api_stub.answers[("PATCH", URL_USER_ME)] = ApiAnswer(
-        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+        200, {**_unfilled_profile(), "ui_language": "es-MX", "ui_preferences_settled_at": "t"}
     )
     async with client_for(page_app.build()) as client:
         client.cookies.set(PREFERENCES_COOKIE_NAME, "lang:es-MX")
@@ -1555,7 +1552,7 @@ async def test_a_merge_another_request_did_first_answers_the_profile_read_again(
     """A 409 means the fill already ran (two pages raced): no warning, and the
     answer is the profile as now stored, read again, since the 409 carries none."""
     calls = []
-    stored = {"ui_language": "es-MX", "ui_preferences_merged_at": "t"}
+    stored = {"ui_language": "es-MX", "ui_preferences_settled_at": "t"}
 
     async def call(_request, method, url, *, token=None, json=None, **_):
         calls.append((method, url, token))
@@ -1722,7 +1719,7 @@ async def test_the_page_language_is_profile_then_cookie_until_filled_then_browse
             "ui_color_scheme": "",
             "ui_density": "",
             "ui_show_cli_commands": False,
-            "ui_preferences_merged_at": stamp,
+            "ui_preferences_settled_at": stamp,
         }
         if accepted
         else None
@@ -1754,7 +1751,7 @@ async def test_the_color_scheme_and_density_follow_the_same_order(
                 "ui_color_scheme": "",
                 "ui_density": "",
                 "ui_show_cli_commands": False,
-                "ui_preferences_merged_at": stamp,
+                "ui_preferences_settled_at": stamp,
             }
         )
     )
@@ -1762,3 +1759,89 @@ async def test_the_color_scheme_and_density_follow_the_same_order(
         client.cookies.set(PREFERENCES_COOKIE_NAME, "scheme:dark|density:compact")
         response = await client.get(PAGE_HOME)
     assert f'data-scheme="{expected_scheme}" data-density="{expected_density}"' in response.text
+
+
+def _whoami(principal_idx: int, terms: str) -> dict[str, object]:
+    return {
+        "kind": "human",
+        "principal_idx": principal_idx,
+        "email": "a@example.com",
+        "system_role": "user",
+        "scopes": [],
+        "profile_complete": True,
+        "terms_acceptance": terms,
+    }
+
+
+@pytest.fixture
+def whoami_answer(monkeypatch):
+    """Stub the in-process call `read_terms_state` makes; set `.answer` to what
+    `GET /auth/whoami` answers. `.calls` records each call's url and keywords."""
+
+    class Stub:
+        def __init__(self) -> None:
+            self.answer = ApiAnswer(200, _whoami(2, "accepted"))
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        async def __call__(self, request, method, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return self.answer
+
+    stub = Stub()
+    monkeypatch.setattr(session_module, "call_api", stub)
+    return stub
+
+
+@pytest.mark.parametrize("terms", list(TermsAcceptanceState))
+async def test_the_terms_state_comes_from_whoami_without_recording_a_use(whoami_answer, terms):
+    whoami_answer.answer = ApiAnswer(200, _whoami(2, terms.value))
+    assert await session_module.read_terms_state(object(), "qk_t", 2) is terms
+    assert whoami_answer.calls == [(URL_AUTH_WHOAMI, {"token": "qk_t", "records_use": False})]
+
+
+async def test_a_whoami_401_reads_as_no_session(whoami_answer):
+    whoami_answer.answer = ApiAnswer(401, {"detail": "invalid token"})
+    assert await session_module.read_terms_state(object(), "qk_t", 2) is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "raised"),
+    [
+        (ApiAnswer(500, None), RuntimeError),
+        (ApiAnswer(200, {"kind": "anonymous"}), UnreadableAnswer),
+        (ApiAnswer(200, _whoami(3, "accepted")), RuntimeError),
+    ],
+)
+async def test_a_whoami_that_is_not_this_users_raises(whoami_answer, answer, raised):
+    whoami_answer.answer = answer
+    with pytest.raises(raised):
+        await session_module.read_terms_state(object(), "qk_t", 2)
+
+
+async def test_a_session_the_api_refuses_after_the_token_check_is_anonymous(
+    main_app, monkeypatch, whoami_answer
+):
+    """The token check passed, then the session ended before `GET /auth/whoami`:
+    the page renders the anonymous view and reads no profile."""
+    from qiita_common.auth_constants import TokenOrigin
+
+    from qiita_control_plane.auth.token import VerifiedToken
+
+    async def verify(pool, plaintext, *, record_use):
+        return VerifiedToken(
+            principal_idx=2,
+            token_idx=1,
+            scopes=frozenset(),
+            origin=TokenOrigin.BROWSER,
+            csrf_value=SESSION_CSRF,
+        )
+
+    monkeypatch.setattr(main_app.state, "pool", object(), raising=False)
+    monkeypatch.setattr(session_module, "verify_session_token", verify)
+    whoami_answer.answer = ApiAnswer(401, {"detail": "token revoked"})
+    async with client_for(main_app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, SESSION_TOKEN)
+        response = await client.get(PAGE_SETTINGS)
+    assert response.status_code == 200
+    assert f'action="{PAGE_LOGOUT}"' not in response.text
+    assert [url for url, _ in whoami_answer.calls] == [URL_AUTH_WHOAMI]

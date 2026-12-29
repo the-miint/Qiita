@@ -26,9 +26,13 @@
   refresh does not count as use. "Sign out" (`POST /logout`) revokes the session's
   token through the new `POST /api/v1/auth/token/revoke-current` (`self:token`;
   400 for a request authenticated by a JWT), and Settings offers signing out of
-  every browser. Every page form carries a CSRF value. The session cookie is also
-  accepted on `/api/v1`, only with the `X-Qiita-CSRF` header carrying the
-  session's CSRF value, on every method.
+  every browser. Signing in again in a browser that holds a live session of the
+  same user revokes the old session (a `token_revoke` event with `reason:
+  session_replaced`). Every page form carries a CSRF value; a form posted after
+  its session ended signs the browser out (Sign out) or goes to sign in (any other
+  form) instead of the 403 page. The session cookie is also accepted on
+  `/api/v1`, only with the `X-Qiita-CSRF` header carrying the session's CSRF
+  value, on every method.
 - **Settings for everyone (#TBD).** Language (en-US or es-MX, or follow the
   browser), color scheme (Match my device, Light, Dark, High contrast, Classic) and
   density, and, signed in, whether each page shows the matching `qiita` command. A
@@ -36,7 +40,7 @@
   `__Host-qiita_prefs` cookie. At a user's first browser session, the Settings
   chosen before signing in fill the profile's empty settings once: `PATCH
   /user/me` with `fill_empty: true`, which answers 409 once that fill ran or the
-  user set a UI setting themselves; `ui_preferences_merged_at` in `GET /user/me`
+  user set a UI setting themselves; `ui_preferences_settled_at` in `GET /user/me`
   says when. `qiita profile set --language`, `--color-scheme` or `--density` also
   marks it.
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and

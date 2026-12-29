@@ -17,7 +17,7 @@ _UNSET_PREFERENCES = {
     "ui_color_scheme": "",
     "ui_density": "",
     "ui_show_cli_commands": False,
-    "ui_preferences_merged_at": None,
+    "ui_preferences_settled_at": None,
 }
 
 
@@ -188,7 +188,7 @@ def test_user_response_round_trip():
         "ui_color_scheme": "high_contrast",
         "ui_density": "compact",
         "ui_show_cli_commands": True,
-        "ui_preferences_merged_at": datetime(2026, 4, 26, 10, 1, 0, tzinfo=UTC),
+        "ui_preferences_settled_at": datetime(2026, 4, 26, 10, 1, 0, tzinfo=UTC),
         "created_at": datetime(2026, 4, 26, 10, 0, 0, tzinfo=UTC),
         "updated_at": datetime(2026, 4, 26, 10, 5, 0, tzinfo=UTC),
     }

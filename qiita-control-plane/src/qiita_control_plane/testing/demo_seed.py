@@ -18,12 +18,11 @@ plane starts. Each study gets its public handle from the database's own trigger
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 import asyncpg
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, SystemRole
+from qiita_common.auth_constants import SystemRole
 from qiita_common.backend_failure import FailureKind
 from qiita_common.models import (
     ComputeTarget,
@@ -36,7 +35,15 @@ from qiita_common.models import (
     WorkTicketState,
 )
 
-from .db_seeds import record_terms_acceptance
+from ..repositories.exported_entity import EntityKind
+from .db_seeds import (
+    UserProfileFields,
+    fetch_export_entity_id,
+    seed_action_if_absent,
+    seed_study,
+    seed_study_access,
+    seed_user_principal,
+)
 
 # The number of public studies `seed_demo` leaves in the database, the volume the
 # study list is designed for.
@@ -99,6 +106,11 @@ _DEMO_ACTIONS = (
     ("reference-load", "2026.1", "Load a reference's sequences into the lake."),
 )
 _STEPS = ("resolve inputs", "build index", "register files")
+_DEMO_PROFILE = UserProfileFields(
+    affiliation="UC San Diego",
+    address="9500 Gilman Dr, La Jolla, CA",
+    phone="+1 858 555 0100",
+)
 
 
 async def _insert_user(
@@ -108,22 +120,15 @@ async def _insert_user(
     system_role: SystemRole,
     accept_terms: bool,
 ) -> DemoUser:
-    idx = await conn.fetchval(
-        "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
-        " VALUES ($1, $2, $3) RETURNING idx",
-        display_name,
-        system_role,
-        SYSTEM_PRINCIPAL_IDX,
-    )
     email = f"{display_name}@example.com"
-    await conn.execute(
-        "INSERT INTO qiita.user (principal_idx, email, affiliation, address, phone)"
-        " VALUES ($1, $2, 'UC San Diego', '9500 Gilman Dr, La Jolla, CA', '+1 858 555 0100')",
-        idx,
-        email,
+    idx = await seed_user_principal(
+        conn,
+        display_name=display_name,
+        email=email,
+        profile=_DEMO_PROFILE,
+        system_role=system_role,
+        accept_terms=accept_terms,
     )
-    if accept_terms:
-        await record_terms_acceptance(conn, idx)
     return DemoUser(idx, display_name, email, system_role, accept_terms)
 
 
@@ -136,30 +141,25 @@ async def _insert_study(
     abstract: str | None = None,
     alias: str | None = None,
 ) -> DemoStudy:
-    row = await conn.fetchrow(
-        "INSERT INTO qiita.study (owner_idx, created_by_idx, title, alias, abstract, default_tier)"
-        " VALUES ($1, $1, $2, $3, $4, $5::qiita.tier) RETURNING idx",
-        owner_idx,
-        title,
-        alias,
-        abstract,
-        default_tier,
+    study_idx = await seed_study(
+        conn,
+        owner_idx=owner_idx,
+        title=title,
+        default_tier=default_tier,
+        alias=alias,
+        abstract=abstract,
     )
-    await conn.execute(
-        "INSERT INTO qiita.study_access (study_idx, principal_idx, access_tier, granted_by_idx)"
-        " VALUES ($1, $2, $3::qiita.tier, $2)",
-        row["idx"],
-        owner_idx,
-        Tier.ADMIN,
+    await seed_study_access(
+        conn,
+        study_idx=study_idx,
+        principal_idx=owner_idx,
+        access_tier=Tier.ADMIN,
+        granted_by_idx=owner_idx,
     )
-    handle = await _study_handle(conn, row["idx"])
-    return DemoStudy(row["idx"], handle, title)
-
-
-async def _study_handle(conn: asyncpg.Connection, study_idx: int) -> str:
-    return await conn.fetchval(
-        "SELECT export_entity_id FROM qiita.exported_entity WHERE study_idx = $1", study_idx
-    )
+    handle = await fetch_export_entity_id(conn, kind=EntityKind.STUDY, entity_idx=study_idx)
+    if handle is None:
+        raise RuntimeError(f"study {study_idx} has no qiita.exported_entity row")
+    return DemoStudy(study_idx, handle, title)
 
 
 async def seed_public_studies(conn: asyncpg.Connection, *, owner_idx: int, count: int) -> int:
@@ -194,21 +194,6 @@ async def seed_public_studies(conn: asyncpg.Connection, *, owner_idx: int, count
         Tier.ADMIN,
     )
     return len(inserted)
-
-
-async def _insert_action(conn: asyncpg.Connection, action_id: str, version: str, text: str) -> None:
-    await conn.execute(
-        "INSERT INTO qiita.action"
-        " (action_id, version, target_kind, description, scopes, audience, steps,"
-        "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling)"
-        " VALUES ($1, $2, $5::qiita.scope_target_kind, $3, '{}'::text[], $4::jsonb,"
-        "         '[]'::jsonb, 4, 16, '4 hours')",
-        action_id,
-        version,
-        text,
-        json.dumps({"service": False, "human_roles": [str(role) for role in DEMO_ROLES.values()]}),
-        ScopeTargetKind.REFERENCE,
-    )
 
 
 # Each ticket case: (state, failure type, follow-on error, dismissed, extra columns).
@@ -376,14 +361,12 @@ async def seed_demo(pool: asyncpg.Pool) -> DemoSeed:
                 abstract="Monthly stool samples from a birth cohort.",
                 default_tier=Tier.MEMBER,
             )
-            await conn.execute(
-                "INSERT INTO qiita.study_access"
-                " (study_idx, principal_idx, access_tier, granted_by_idx)"
-                " VALUES ($1, $2, $4::qiita.tier, $3)",
-                shared.study_idx,
-                me,
-                other,
-                Tier.VIEWER,
+            await seed_study_access(
+                conn,
+                study_idx=shared.study_idx,
+                principal_idx=me,
+                access_tier=Tier.VIEWER,
+                granted_by_idx=other,
             )
             private = await _insert_study(
                 conn,
@@ -421,7 +404,14 @@ async def seed_demo(pool: asyncpg.Pool) -> DemoSeed:
                 )
 
             for action_id, version, text in _DEMO_ACTIONS:
-                await _insert_action(conn, action_id, version, text)
+                await seed_action_if_absent(
+                    conn,
+                    action_id=action_id,
+                    version=version,
+                    target_kind=ScopeTargetKind.REFERENCE,
+                    description=text,
+                    human_roles=DEMO_ROLES.values(),
+                )
 
             seed = DemoSeed(
                 users=users,

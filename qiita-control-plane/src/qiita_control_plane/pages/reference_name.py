@@ -16,9 +16,7 @@ import asyncio
 import logging
 from typing import Any
 
-from pydantic import ValidationError
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX
-from qiita_common.models.reference import ReferenceHandle
 from starlette.requests import Request
 
 from ..db import REFERENCE_LOOKUP_CONCURRENCY
@@ -26,6 +24,7 @@ from ..reference_handle_walk import (
     LOOKUP_FAILED_LABEL,
     ReferenceHandleValue,
     collect_reference_idxs,
+    handle_from_reference_answer,
     substitute_reference_handles,
 )
 from .api_client import call_api
@@ -61,17 +60,10 @@ async def _resolve_one(request: Request, token: str | None, idx: int) -> Referen
     except Exception:
         _log.exception("reference %s: the in-process lookup raised", idx)
         return LOOKUP_FAILED_LABEL
-    if answer.status_code == 404:
-        return None
-    if not answer.ok or not isinstance(answer.body, dict):
+    handle = handle_from_reference_answer(answer.status_code, answer.body)
+    if handle == LOOKUP_FAILED_LABEL:
         _log.warning("reference %s: the lookup answered %s", idx, answer.status_code)
-        return LOOKUP_FAILED_LABEL
-    try:
-        handle = ReferenceHandle(name=answer.body["name"], version=answer.body["version"])
-    except KeyError, ValidationError:
-        _log.warning("reference %s: the lookup answered something other than a reference", idx)
-        return LOOKUP_FAILED_LABEL
-    return handle.model_dump()
+    return handle
 
 
 async def resolve_reference_handles(

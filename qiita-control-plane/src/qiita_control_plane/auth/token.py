@@ -42,8 +42,9 @@ BROWSER_SESSION_LIFETIME = timedelta(hours=8)
 # records no use (`record_use=False`), so a page left refreshing goes idle.
 BROWSER_SESSION_IDLE_LIMIT = timedelta(minutes=30)
 
-# A browser session's CSRF value: `secrets.token_urlsafe` of this many bytes.
-_CSRF_VALUE_BYTES = 32
+# A CSRF value, a browser session's or the preferences cookie's:
+# `secrets.token_urlsafe` of this many bytes.
+CSRF_VALUE_BYTES = 32
 
 # Strong references to the fire-and-forget last_used_at tasks. asyncio holds
 # only a weak reference to a bare create_task, so without this the task can be
@@ -84,8 +85,8 @@ class BrowserToken:
 
 
 def new_csrf_value() -> str:
-    """A fresh random CSRF value for a browser session."""
-    return secrets.token_urlsafe(_CSRF_VALUE_BYTES)
+    """A fresh random CSRF value, for a browser session or the preferences cookie."""
+    return secrets.token_urlsafe(CSRF_VALUE_BYTES)
 
 
 def _generate_token() -> tuple[str, bytes]:

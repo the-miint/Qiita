@@ -15,7 +15,10 @@
     while the session lives, 401 once it has ended; a plain form post goes back to
     its return page.
 
-Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs.
+Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs. A
+sign-out form posted after its session ended is not refused: it signs the browser
+out (`ended_sign_out`). Any other signed-in form posted then goes to sign in
+(`pages.csrf`).
 """
 
 from qiita_common.api_paths import (
@@ -37,13 +40,14 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from ..auth.browser_session import CSRF_HEADER
 from .access import PageAccess
 from .api_client import ApiAnswer, call_api
+from .csrf import refused_form_answer
 from .forms import is_form, read_page_form
 from .locations import sign_in_location
 from .names import FIELD_RETURN_TO
 from .rendering import render_page
 from .return_path import safe_return_path
 from .routing import page_router
-from .session import cached_viewer, clear_browser_cookies
+from .session import cached_viewer, clear_browser_cookies, session_ended
 
 # Sign-out and "Stay signed in" act on the session's own token whether or not its
 # user has accepted the terms (the API lets them: `auth.terms_gate`), and answer a
@@ -77,7 +81,21 @@ def _require_ok(answer: ApiAnswer, what: str) -> None:
         raise SignOutFailedError(f"{what} answered {answer.status_code}: {answer.server_detail}")
 
 
+async def ended_sign_out(request: Request) -> Response | None:
+    """Sign-out's answer to a form the CSRF check refused (`csrf.refused_form_answer`):
+    when its session has ended since the page was loaded (`session.session_ended`),
+    there is no token left to revoke and the form carries the ended session's value,
+    so the browser is signed out as `sign_out` does it, cookies and site data
+    cleared, and goes to `/`. None otherwise (the 403 page): a live session's post
+    with the wrong value, or a post without the session cookie, as any post another
+    site starts is."""
+    if not await session_ended(request):
+        return None
+    return _signed_out(RedirectResponse(PAGE_HOME, status_code=303))
+
+
 @router.post(PAGE_LOGOUT)
+@refused_form_answer(ended_sign_out)
 async def sign_out(request: Request) -> Response:
     session = cached_viewer(request).session
     if session is not None:

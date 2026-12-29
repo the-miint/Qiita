@@ -4,7 +4,8 @@ The flow has two pieces of crypto:
 
   1. **Login cookie** — set by GET /auth/login, read by GET /auth/handoff.
      Carries `{timestamp_ms, n, cli}` (plus `port` when `cli` is true, and
-     `next`, the page to return to, on a browser sign-in that names one) signed
+     `next`, the page to return to, on a browser sign-in that names one, and
+     `replaces`, on a browser sign-in started with a live session) signed
      with LOGIN_COOKIE_SECRET_KEY (kept distinct from the Ed25519 Flight-ticket
      signing key so one leak can't forge both). `n` is a random value that
      /auth/login also puts in the return address it hands AuthRocket; the
@@ -65,6 +66,15 @@ LOGIN_NONCE_KEY = "n"
 # The name of the page a browser sign-in returns to, both as /auth/login's query
 # parameter and in the cookie payload, which carries it to the handoff.
 LOGIN_RETURN_TO_KEY = "next"
+
+# The `token_idx` of the live browser session a browser held when it started a
+# browser sign-in, in the cookie payload. The handoff revokes that token in the
+# transaction that mints the new one when the sign-in is the same principal's, so
+# the session the new cookie replaces does not stay live until it expires. It
+# travels in the login cookie because the handoff cannot read the session cookie:
+# the handoff arrives from AuthRocket's site, and the session cookie is
+# SameSite=Strict.
+LOGIN_REPLACES_KEY = "replaces"
 
 # Random bytes in the value: the same 256 bits as an API token body.
 _LOGIN_NONCE_BYTES = 32

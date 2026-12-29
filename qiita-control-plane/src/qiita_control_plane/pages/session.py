@@ -19,8 +19,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from qiita_common.api_paths import URL_USER_ME
-from qiita_common.models import TermsAcceptanceState
+from pydantic import TypeAdapter
+from qiita_common.api_paths import URL_AUTH_WHOAMI, URL_USER_ME
+from qiita_common.models import TermsAcceptanceState, WhoAmIHumanResponse
 from qiita_common.models.user import FILL_EMPTY_FIELD, UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import Response
@@ -31,11 +32,9 @@ from ..auth.browser_session import (
     session_cookie,
     verify_session_token,
 )
-from ..auth.terms_gate import terms_acceptance_state
 from ..auth.token import BROWSER_SESSION_LIFETIME, BrowserToken
 from ..deps import get_db_pool
-from ..terms import load_app_terms
-from .api_client import call_api
+from .api_client import call_api, read_body
 from .preferences import (
     Preferences,
     clear_preferences_cookie,
@@ -59,10 +58,12 @@ SESSION_COOKIE_MAX_AGE_SECONDS = int(BROWSER_SESSION_LIFETIME.total_seconds())
 
 _STATE_VIEWER = "page_viewer"
 
+_WHOAMI_HUMAN = TypeAdapter(WhoAmIHumanResponse)
+
 # The profile field `GET /user/me` answers with the time the once-only fill of the
 # UI settings ran, whether or not it filled anything, or the user first set a UI
 # setting themselves (`routes.user.patch_me`); null until then.
-MERGE_STAMP_FIELD = "ui_preferences_merged_at"
+SETTLED_STAMP_FIELD = "ui_preferences_settled_at"
 
 
 @dataclass(frozen=True)
@@ -98,14 +99,14 @@ class PageViewer:
         """Whether the page's language, color scheme and density come from the
         profile alone: a setting it leaves `''` follows the browser (language, color
         scheme) or the default (density), and the preferences cookie is not read.
-        True once `MERGE_STAMP_FIELD` is set (the once-only fill ran, whether or not
+        True once `SETTLED_STAMP_FIELD` is set (the once-only fill ran, whether or not
         it filled anything, or the user set a UI setting themselves), or once the
         fill answered 409 (`stamped_unread`): after that the cookie is a copy from
         before sign-in that a signed-in save never updates. Before it (no profile
         read, or the stamp not yet set) the cookie still applies after the
         profile."""
         return self.profile is not None and (
-            self.stamped_unread or self.profile[MERGE_STAMP_FIELD] is not None
+            self.stamped_unread or self.profile[SETTLED_STAMP_FIELD] is not None
         )
 
     def chosen_language(self, cookie: Preferences) -> UiLanguage:
@@ -162,11 +163,18 @@ async def _read_viewer(request: Request) -> PageViewer:
     plaintext = session_cookie(request)
     if plaintext is None:
         return ANONYMOUS_VIEWER
-    pool = get_db_pool(request)
-    verified = await verify_session_token(pool, plaintext, record_use=records_use(request))
+    # The one database read a page makes itself (docs/web-ui.md says why): the
+    # session cookie's token is checked before any API call, since it decides
+    # whether the request has a session, whose CSRF value the check compares, and
+    # under `/api/v1` the cookie counts only with that value in a header.
+    verified = await verify_session_token(
+        get_db_pool(request), plaintext, record_use=records_use(request)
+    )
     if verified is None:
         return ANONYMOUS_VIEWER
-    terms = await terms_acceptance_state(pool, load_app_terms(request.app), verified.principal_idx)
+    terms = await read_terms_state(request, plaintext, verified.principal_idx)
+    if terms is None:
+        return ANONYMOUS_VIEWER
     session = BrowserSession(
         token=plaintext,
         token_idx=verified.token_idx,
@@ -191,6 +199,28 @@ async def _read_viewer(request: Request) -> PageViewer:
     return PageViewer(session=session, profile=answer.body)
 
 
+async def read_terms_state(
+    request: Request, token: str, principal_idx: int
+) -> TermsAcceptanceState | None:
+    """The session user's terms state, read through `GET /auth/whoami` in process
+    with the session's `token` (the call records no use: the token check before it
+    did). None when the API answers 401, as it does once the session ended after
+    the token check. Any other answer that is not this user's whoami raises, as the
+    terms read did when it was a query."""
+    answer = await call_api(request, "GET", URL_AUTH_WHOAMI, token=token, records_use=False)
+    if answer.status_code == 401:
+        return None
+    if not answer.ok:
+        raise RuntimeError(f"GET {URL_AUTH_WHOAMI} for a page answered {answer.status_code}")
+    whoami = read_body(answer, _WHOAMI_HUMAN)
+    if whoami.principal_idx != principal_idx:
+        raise RuntimeError(
+            f"GET {URL_AUTH_WHOAMI} for a page answered principal {whoami.principal_idx},"
+            f" not the session's {principal_idx}"
+        )
+    return whoami.terms_acceptance
+
+
 @dataclass(frozen=True)
 class ProfileFillResult:
     # The profile as stored after the fill; None when the fill, or the re-read
@@ -207,7 +237,7 @@ async def merge_preferences_once(request: Request, viewer: PageViewer) -> PageVi
     re-read failed, the answer is the profile read before it, with `stamped_unread`
     set. After any other failure, the viewer as given. A viewer without a profile
     (anonymous, terms not accepted, or the profile read failed) or whose profile has
-    `MERGE_STAMP_FIELD` set is answered as given, with no call. The API runs the
+    `SETTLED_STAMP_FIELD` set is answered as given, with no call. The API runs the
     fill once per user, and not after the user has set a UI setting themselves
     (`routes.user.patch_me`)."""
     if viewer.session is None or viewer.profile is None or viewer.profile_only:
@@ -286,10 +316,22 @@ def set_session_cookie(response: Response, token: BrowserToken) -> None:
     )
 
 
-def clear_browser_cookies(response: Response) -> None:
-    """Delete the session and preferences cookies by name, with the attributes each
-    was set with (empty value, `Max-Age=0`, `Secure`, `Path=/`, no `Domain`): a
-    browser ignores a `__Host-` Set-Cookie without `Secure`, so the cookie would
-    stay."""
+async def session_ended(request: Request) -> bool:
+    """Whether the request carries a session cookie that names no live session: the
+    session was revoked, expired or went idle after the page was loaded. The cookie
+    is SameSite=Strict, so a request another site starts never carries it."""
+    return session_cookie(request) is not None and (await load_page_viewer(request)).session is None
+
+
+def clear_session_cookie(response: Response) -> None:
+    """Delete the session cookie by name, with the attributes it was set with (empty
+    value, `Max-Age=0`, `Secure`, `Path=/`, no `Domain`): a browser ignores a
+    `__Host-` Set-Cookie without `Secure`, so the cookie would stay."""
     response.set_cookie(SESSION_COOKIE_NAME, "", max_age=0, **SESSION_COOKIE_TRANSPORT)
+
+
+def clear_browser_cookies(response: Response) -> None:
+    """Delete the session and preferences cookies by name, each with the attributes
+    it was set with (`clear_session_cookie`)."""
+    clear_session_cookie(response)
     clear_preferences_cookie(response)

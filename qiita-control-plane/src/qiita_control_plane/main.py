@@ -22,7 +22,6 @@ from qiita_common.models import HealthResponse, HealthStatus
 
 from .auth.cli_login_code_sweeper import run_cli_login_code_sweeper
 from .auth.oidc import AuthRocketVerifier
-from .bibliography import load_app_bibliography
 from .config import Settings
 from .db import close_pool, get_pool
 from .deps import get_db_pool
@@ -42,6 +41,7 @@ from .follow_on import reconcile_follow_ons
 from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
 from .notify import build_transport, load_email_templates, run_sweeper
+from .pages.bibliography import load_app_bibliography
 from .pages.install import install_pages
 from .pages.reference_name import build_reference_lookup_semaphore
 from .root_paths import (

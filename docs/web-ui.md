@@ -22,9 +22,13 @@ W3C ARIA Authoring Practices Guide, USWDS, GOV.UK, OWASP, NIST) are cited in
   unless it says it needs it (`requires_js`).
 - **Through the REST API.** A handler reads and writes through `/api/v1`, in
   process, as the visitor (`pages/api_client.py`): a page shows only what the API
-  returns to that visitor and gets the API's checks and refusals. A page never
-  queries the database. A capability reaches the API and the `qiita` CLI first, or
-  with its page.
+  returns to that visitor and gets the API's checks and refusals. The one
+  database read the pages make themselves is the session cookie's token check
+  (`pages/session.py`, `_read_viewer`): it decides whether the request has a
+  session at all, and with it the CSRF value the form check compares, before any
+  API call can be made as that session. The terms state and the profile then come
+  through the API. A capability reaches the API and the `qiita` CLI first, or with
+  its page.
 - **Paths.** Every page path is a `PAGE_*` constant in
   `qiita-common/src/qiita_common/page_paths.py` ([`CLAUDE.md`](../CLAUDE.md), "REST
   path constants"): top-level, singular, outside `/api/v1`.
@@ -96,8 +100,8 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
   stored snapshots, small screens, text spacing and zoom
   ([`testing.md`](testing.md), "Browser tier").
 - **The accessibility statement** on the About page (`pages/about.py`) carries the
-  claim's date, `ACCESSIBILITY_CLAIM_DATE`; a change to the pages it covers or to
-  its level dates it again.
+  claim's date, `ACCESSIBILITY_CLAIM_DATE`: the day of the browser-tier run the
+  claim rests on (the constant's comment says when it changes).
 
 ## Adding or changing a page
 

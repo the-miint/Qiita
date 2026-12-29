@@ -86,7 +86,13 @@ from .rendering import (
 )
 from .return_path import safe_return_path
 from .routing import page_router
-from .session import ANONYMOUS_VIEWER, PageViewer, cached_viewer, merge_preferences_once
+from .session import (
+    ANONYMOUS_VIEWER,
+    PageViewer,
+    cached_viewer,
+    merge_preferences_once,
+    session_ended,
+)
 
 router = page_router(PageAccess.PUBLIC)
 # The profile form saves to the user's profile, so it needs a user who has accepted.
@@ -457,9 +463,15 @@ async def render_form_again(request: Request) -> HTMLResponse | None:
     refused although the browser's preferences cookie has a value (`pages.csrf`): two
     pages loaded before the browser had the cookie each minted a value, and the
     cookie kept the other page's. Nothing is saved; the form carries the cookie's
-    value, so submitting it again succeeds. None (the 403 page) for a session's post,
-    whose value is the session's, or a browser without the cookie's value."""
-    if cached_viewer(request).session is not None or read_preferences(request).csrf_value is None:
+    value, so submitting it again succeeds. None for a session's post, whose value is
+    the session's (the 403 page), a post whose session has ended since (the sign-in
+    redirect, `csrf._sign_in_again`), or a browser without the cookie's value (the
+    403 page)."""
+    if (
+        cached_viewer(request).session is not None
+        or await session_ended(request)
+        or read_preferences(request).csrf_value is None
+    ):
         return None
     set_form_page(request, PAGE_SETTINGS)
     with page_language(resolve_page_language(request)):

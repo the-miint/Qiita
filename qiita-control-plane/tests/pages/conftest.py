@@ -25,7 +25,7 @@ from qiita_control_plane.pages.install import install_pages
 from qiita_control_plane.pages.names import FIELD_RETURN_TO
 from qiita_control_plane.pages.reference_name import build_reference_lookup_semaphore
 from qiita_control_plane.pages.routing import page_router
-from qiita_control_plane.pages.session import MERGE_STAMP_FIELD, BrowserSession, PageViewer
+from qiita_control_plane.pages.session import SETTLED_STAMP_FIELD, BrowserSession, PageViewer
 
 CONTACT_EMAIL = "qiita-help@example.org"
 # `__Host-` cookies are `Secure`; httpx sends them back only over https.
@@ -142,7 +142,7 @@ def stub_session(
     if profile is not None:
         # A profile whose once-only fill has run (the stamp set), unless the test
         # gives the stamp itself (None: the fill has not run).
-        profile = {MERGE_STAMP_FIELD: "2026-12-01T00:00:00+00:00", **profile}
+        profile = {SETTLED_STAMP_FIELD: "2026-12-01T00:00:00+00:00", **profile}
     return PageViewer(
         session=session, profile=profile if state is TermsAcceptanceState.ACCEPTED else None
     )

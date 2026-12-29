@@ -21,7 +21,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from markupsafe import Markup
 
-from .pages.markdown import render_markdown
+from .markdown import render_markdown
 
 log = logging.getLogger(__name__)
 

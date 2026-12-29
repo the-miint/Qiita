@@ -71,11 +71,13 @@ from qiita_common.page_paths import PAGE_HOME
 
 from ..auth import TOKEN_PREFIX
 from ..auth.audit import record_event
+from ..auth.browser_session import session_cookie, verify_session_token
 from ..auth.guards import require_scope
 from ..auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
     LOGIN_COOKIE_NAME,
     LOGIN_NONCE_KEY,
+    LOGIN_REPLACES_KEY,
     LOGIN_RETURN_TO_KEY,
     CookieInvalid,
     LoginRefusal,
@@ -541,6 +543,9 @@ async def begin_login(
         return_path = safe_return_path(next_path)
         if return_path is not None:
             cookie_payload[LOGIN_RETURN_TO_KEY] = return_path
+        replaced = await _live_session_token_idx(request)
+        if replaced is not None:
+            cookie_payload[LOGIN_REPLACES_KEY] = replaced
 
     cookie_value = sign_login_cookie(cookie_payload, settings.login_cookie_secret_key)
 
@@ -561,6 +566,16 @@ async def begin_login(
         **_LOGIN_COOKIE_TRANSPORT,
     )
     return response
+
+
+async def _live_session_token_idx(request: Request) -> int | None:
+    """The `token_idx` of the live browser session the request's session cookie
+    names, or None (no cookie, or a token that is no live session). Records no use."""
+    plaintext = session_cookie(request)
+    if plaintext is None:
+        return None
+    verified = await verify_session_token(get_db_pool(request), plaintext, record_use=False)
+    return None if verified is None else verified.token_idx
 
 
 # ---------------------------------------------------------------------------
@@ -782,12 +797,23 @@ async def _handoff_browser(
     cookie_payload: dict,
 ) -> Response:
     """The browser branch: a session token in the session cookie, on a page that
-    moves on to the page the sign-in carried, or to the terms prompt first."""
+    moves on to the page the sign-in carried, or to the terms prompt first. The
+    session the browser held when it started the sign-in (`LOGIN_REPLACES_KEY`) is
+    revoked with the mint when it is the same principal's; another principal's is
+    left as it is (`revoke_token` revokes only the principal's own)."""
+    replaced = cookie_payload.get(LOGIN_REPLACES_KEY)
     async with pool.acquire() as conn:
         async with conn.transaction():
             minted = await mint_browser_token(
                 conn, principal_idx=principal.principal_idx, label=_LABEL_BROWSER, scopes=scopes
             )
+            if isinstance(replaced, int):
+                await revoke_token(
+                    conn,
+                    token_idx=replaced,
+                    principal_idx=principal.principal_idx,
+                    reason=TokenRevokeReason.SESSION_REPLACED,
+                )
             await record_event(
                 conn,
                 event_type=AuthEventType.TOKEN_MINT,

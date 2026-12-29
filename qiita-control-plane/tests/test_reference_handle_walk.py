@@ -4,7 +4,9 @@ it, with its lookups, is tested in tests/cli/test__reference_handle.py."""
 import pytest
 
 from qiita_control_plane.reference_handle_walk import (
+    LOOKUP_FAILED_LABEL,
     collect_reference_idxs,
+    handle_from_reference_answer,
     names_a_reference,
     substitute_reference_handles,
 )
@@ -72,3 +74,21 @@ def test_collect_then_substitute_covers_every_id():
 )
 def test_names_a_reference(key, expected):
     assert names_a_reference(key) is expected
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "expected"),
+    [
+        (200, {"reference_idx": 5, "name": "wol", "version": "3"}, {"name": "wol", "version": "3"}),
+        (404, {"detail": "not found"}, None),
+        (404, None, None),
+        (500, {"name": "wol", "version": "3"}, LOOKUP_FAILED_LABEL),
+        (403, None, LOOKUP_FAILED_LABEL),
+        (200, None, LOOKUP_FAILED_LABEL),
+        (200, ["wol", "3"], LOOKUP_FAILED_LABEL),
+        (200, {"name": "wol"}, LOOKUP_FAILED_LABEL),
+        (200, {"name": 5, "version": ["3"]}, LOOKUP_FAILED_LABEL),
+    ],
+)
+def test_a_lookup_answer_reads_as_a_handle_none_or_the_failed_label(status_code, body, expected):
+    assert handle_from_reference_answer(status_code, body) == expected

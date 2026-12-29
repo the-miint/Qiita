@@ -7,16 +7,18 @@
 -- that adds api_token.origin.
 SET LOCAL lock_timeout = '3s';
 
--- When the once-only fill of the UI settings ran, or the user first set a UI
+-- When the Settings chosen before sign-in stopped being able to fill the profile:
+-- when the once-only fill of the UI settings ran, or the user first set a UI
 -- setting themselves; NULL until then. What the fill is and why it runs once:
 -- `routes.user._fill_empty`; why the user's own write sets it:
 -- `routes.user.patch_me`.
 ALTER TABLE qiita.user
-    ADD COLUMN ui_preferences_merged_at TIMESTAMPTZ;
+    ADD COLUMN ui_preferences_settled_at TIMESTAMPTZ;
 
-COMMENT ON COLUMN qiita.user.ui_preferences_merged_at IS
-    'When the once-only fill of the UI settings (PATCH /user/me with fill_empty)'
-    ' ran, set even when it filled nothing, or when a PATCH /user/me without it'
+COMMENT ON COLUMN qiita.user.ui_preferences_settled_at IS
+    'When the Settings chosen before sign-in stopped being able to fill the'
+    ' profile: when the once-only fill of the UI settings (PATCH /user/me with'
+    ' fill_empty) ran, set even when it filled nothing, or when a PATCH /user/me without it'
     ' first wrote ui_language, ui_color_scheme or ui_density; NULL until then.'
     ' Once set, no fill runs.';
 
@@ -27,4 +29,4 @@ COMMENT ON COLUMN qiita.user.ui_preferences_merged_at IS
 SET LOCAL lock_timeout = '3s';
 
 ALTER TABLE qiita.user
-    DROP COLUMN IF EXISTS ui_preferences_merged_at;
+    DROP COLUMN IF EXISTS ui_preferences_settled_at;

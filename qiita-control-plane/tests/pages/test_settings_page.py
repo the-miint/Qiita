@@ -7,12 +7,12 @@ import pytest
 from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from qiita_common.page_paths import PAGE_SETTINGS
 
+from qiita_control_plane.auth.token import new_csrf_value
 from qiita_control_plane.pages.locations import sign_in_location
 from qiita_control_plane.pages.names import CSRF_FORM_FIELD, PREFERENCES_COOKIE_NAME
 from qiita_control_plane.pages.preferences import (
     PREFERENCES_COOKIE_MAX_AGE_SECONDS,
     Preferences,
-    new_csrf_value,
     parse_preferences_cookie,
     preferences_cookie_value,
 )

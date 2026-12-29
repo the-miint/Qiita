@@ -5,10 +5,13 @@ the browser's CSRF value, in the `csrf_token` form field or the `X-Qiita-CSRF`
 header, compared in constant time. The value is the browser session's when the
 session cookie names a live session (`session.load_page_viewer`), otherwise the
 preferences cookie's (`preferences`); a browser with neither has none, so its post
-is refused. A refusal is the 403 page, unless the route declares its own answer to
-a form whose field carries the wrong value (`refused_form_answer`) and that answer
-applies (Settings: `settings.render_form_again`). A body that is not a form, or is
-over the form limits, is the 400 page. A method and path no route answers pass
+is refused. A refusal is the 403 page, with two exceptions for a form whose field
+carries the wrong value: the route's own answer, when it declares one
+(`refused_form_answer`) and that answer applies (sign-out: `sign_out.ended_sign_out`;
+Settings: `settings.render_form_again`); else, when the session the form was
+rendered for has ended since (`session.session_ended`), a redirect to sign in that
+comes back to the form's return page (`_sign_in_again`). A body that is not a form,
+or is over the form limits, is the 400 page. A method and path no route answers pass
 through to the router's 404 or 405 page, since no handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
@@ -19,20 +22,23 @@ session's value, on every method (`auth.browser_session`), and a request with an
 
 import logging
 from collections.abc import Awaitable, Callable
+from urllib.parse import urlsplit
 
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.browser_session import CSRF_HEADER, csrf_values_match
 from .errors import render_error_page
 from .forms import is_form, parse_form_body, read_bounded_body
-from .names import CSRF_FORM_FIELD
+from .locations import sign_in_location
+from .names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from .paths import is_page_path
 from .preferences import read_preferences
-from .session import load_page_viewer
+from .return_path import safe_return_path
+from .session import clear_session_cookie, load_page_viewer, session_ended
 
 _log = logging.getLogger(__name__)
 
@@ -121,6 +127,8 @@ class CsrfMiddleware:
                 getattr(route, "endpoint", None), _REFUSED_FORM_ANSWER, None
             )
             response = await answer(request) if answer is not None else None
+            if response is None and await session_ended(request):
+                response = _sign_in_again(request, form.get(FIELD_RETURN_TO))
             if response is not None:
                 await response(scope, receive, send)
                 return
@@ -132,6 +140,29 @@ class CsrfMiddleware:
     async def _refuse(request: Request, scope: Scope, receive: Receive, send: Send) -> None:
         response = await render_error_page(request, 403, headers={"Cache-Control": "no-store"})
         await response(scope, receive, send)
+
+
+def _sign_in_again(request: Request, form_return_to: object) -> Response:
+    """The answer to a form posted after its session ended: nothing is processed;
+    the browser drops the dead session cookie and goes to sign in, coming back to
+    the form's return page, else to the page the form was on (the `Referer`, which
+    `Referrer-Policy: same-origin` sends with a same-origin post), else to the
+    sign-in's default."""
+    return_path = safe_return_path(form_return_to) or _referring_page(request)
+    response = RedirectResponse(sign_in_location(return_path), status_code=303)
+    response.headers["Cache-Control"] = "no-store"
+    clear_session_cookie(response)
+    return response
+
+
+def _referring_page(request: Request) -> str | None:
+    """The path and query of the request's `Referer` when it is a page on this host,
+    else None."""
+    referer = urlsplit(request.headers.get("referer", ""))
+    if referer.netloc != request.headers.get("host"):
+        return None
+    path = referer.path + (f"?{referer.query}" if referer.query else "")
+    return safe_return_path(path)
 
 
 def _matching_route(scope: Scope) -> BaseRoute | None:

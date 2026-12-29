@@ -283,6 +283,9 @@ class TokenRevokeReason(StrEnum):
     # POST /auth/token/revoke-current: the holder revokes the token it sends the
     # request with (a browser's sign-out).
     SELF_REVOKE_CURRENT = "self_revoke_current"
+    # A browser sign-in replaced the live session the browser held for the same
+    # principal (`routes.auth._handoff_browser`).
+    SESSION_REPLACED = "session_replaced"
 
 
 class AuthEventType(StrEnum):

@@ -1,11 +1,11 @@
 """`GET /about`: what the site is, the design references and the logo's provenance
-(`docs/web-ui-bibliography.md`, rendered at startup, `qiita_control_plane.bibliography`),
+(`docs/web-ui-bibliography.md`, rendered at startup, `pages.bibliography`),
 and the accessibility statement. Anyone may open it, and it works without JavaScript.
 It shows no command panel.
 
 The statement carries what WCAG 2.2 §5.3.1 asks of a conformance claim (its date, the
 guidelines and their address, the level, the pages covered, the technologies relied
-upon), the pages the claim leaves out for now and why, the time limits of a signed-in
+upon), the pages the claim leaves out and why, the time limits of a signed-in
 session, and the address for accessibility problems. Every limit is rendered from the
 value the server enforces: the session's lifetime and idle limit (`auth.token`), the
 idle warning's lead (`rendering.IDLE_WARNING_LEAD`) and the sign-in window
@@ -20,20 +20,21 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from ..auth.token import BROWSER_SESSION_IDLE_LIMIT, BROWSER_SESSION_LIFETIME
-from ..bibliography import Bibliography, load_app_bibliography
 from ..deps import get_settings
 from ..languages import catalog_dir_name
 from .access import PageAccess
+from .bibliography import Bibliography, load_app_bibliography
 from .i18n import current_translations
 from .rendering import IDLE_WARNING_LEAD, render_page
 from .routing import page_router
 
 router = page_router(PageAccess.PUBLIC)
 
-# The date of the accessibility claim (WCAG 2.2 §5.3.1); a change to the pages the
-# claim covers, or to its level, dates it again. Set to the deploy date before the
-# deploy that ships the claim.
-ACCESSIBILITY_CLAIM_DATE = date(2026, 12, 27)
+# The date of the accessibility claim (WCAG 2.2 §5.3.1): the day of the evaluation it
+# rests on, a passing run of the browser tier (`make test-browser`, docs/testing.md,
+# "Browser tier") over the pages it covers. A change to those pages or to the claim's
+# level is evaluated again, and the new run's day replaces this one.
+ACCESSIBILITY_CLAIM_DATE = date(2026, 12, 29)
 WCAG_URL = "https://www.w3.org/TR/WCAG22/"
 
 

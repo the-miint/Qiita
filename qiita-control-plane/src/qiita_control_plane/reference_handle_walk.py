@@ -4,13 +4,15 @@ to an ordinary user.
 
 It is split so the caller resolves every reference once, in its own way:
 `collect_reference_idxs` finds the ids a body carries, the caller turns each into a
-handle (the CLI with one GET per id), and `substitute_reference_handles` writes the
-handles in.
+handle with one `GET /reference/{idx}` per id (the CLI over HTTP, a page in
+process) and reads the answer with `handle_from_reference_answer`, and
+`substitute_reference_handles` writes the handles in.
 """
 
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import ValidationError
 from qiita_common.models.reference import MISSING_REFERENCE_LABEL, ReferenceHandle
 
 # What a reference_idx becomes: `{name, version}`, None when no reference holds the
@@ -21,6 +23,22 @@ ReferenceHandleValue = dict[str, str] | str | None
 # lookup does not turn the answer that carried the idx into an error (a POST that
 # answered it has already taken effect), and does not show the idx instead.
 LOOKUP_FAILED_LABEL = "(could not look up the reference's name)"
+
+
+def handle_from_reference_answer(status_code: int, body: Any) -> ReferenceHandleValue:
+    """A reference's handle from the answer of its `GET /reference/{idx}`: None for a
+    404 (no reference holds the idx), `LOOKUP_FAILED_LABEL` for any other non-2xx
+    status or a body that is not a reference row, else `{name, version}`. `body` is
+    the parsed JSON body, or None when there is none or it did not parse."""
+    if status_code == 404:
+        return None
+    if not 200 <= status_code < 300 or not isinstance(body, dict):
+        return LOOKUP_FAILED_LABEL
+    try:
+        handle = ReferenceHandle(name=body["name"], version=body["version"])
+    except KeyError, ValidationError:
+        return LOOKUP_FAILED_LABEL
+    return handle.model_dump()
 
 
 def handle_label(handle: Any) -> str:

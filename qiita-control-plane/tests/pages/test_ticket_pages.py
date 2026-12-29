@@ -37,7 +37,7 @@ from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.home import AttentionReason, attention_reason
 from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from qiita_control_plane.pages.rendering import STATIC_DIR
-from qiita_control_plane.pages.session import MERGE_STAMP_FIELD
+from qiita_control_plane.pages.session import SETTLED_STAMP_FIELD
 from qiita_control_plane.pages.ticket_view import LIST_LIMIT, SLOW_REFRESH_INTERVAL
 from qiita_control_plane.reference_handle_walk import LOOKUP_FAILED_LABEL
 
@@ -864,10 +864,10 @@ async def test_the_stop_notice_links_to_the_ticket_page(main_app, as_viewer, api
 
 
 async def test_the_fragment_sends_no_profile_fill_and_the_page_does(main_app, as_viewer, api_stub):
-    viewer = stub_session(profile={MERGE_STAMP_FIELD: None, "ui_language": ""})
+    viewer = stub_session(profile={SETTLED_STAMP_FIELD: None, "ui_language": ""})
     as_viewer(viewer)
     api_stub.answers[("PATCH", URL_USER_ME)] = _ok(
-        {**viewer.profile, MERGE_STAMP_FIELD: "2026-12-26T10:00:00+00:00"}
+        {**viewer.profile, SETTLED_STAMP_FIELD: "2026-12-26T10:00:00+00:00"}
     )
     _stub_ticket(api_stub, ticket_body(_IDX, state="processing"))
     await _get(main_app, PAGE_TICKET_STATUS.format(n=_IDX))

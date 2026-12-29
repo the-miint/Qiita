@@ -25,6 +25,7 @@ from ..reference_handle_walk import (
     LOOKUP_FAILED_LABEL,
     ReferenceHandleValue,
     collect_reference_idxs,
+    handle_from_reference_answer,
     names_a_reference,
     substitute_reference_handles,
 )
@@ -227,26 +228,20 @@ class ReferenceHandles:
         if reference_idx not in self._cache:
             sub_path = PATH_REFERENCE_BY_IDX.format(reference_idx=reference_idx)
             path = f"{PATH_REFERENCE_PREFIX}{sub_path}"
+            value: ReferenceHandleValue
             try:
                 response = _common._request("GET", self._base_url, self._token, path)
             except httpx.HTTPStatusError as exc:
-                not_found = exc.response.status_code == httpx.codes.NOT_FOUND
-                self._cache[reference_idx] = None if not_found else LOOKUP_FAILED_LABEL
-                return self._cache[reference_idx]
+                value = handle_from_reference_answer(exc.response.status_code, None)
             except httpx.RequestError:
-                self._cache[reference_idx] = LOOKUP_FAILED_LABEL
-                return self._cache[reference_idx]
-            try:
-                row = response.json()
-            except ValueError:  # not JSON, or not UTF-8 (UnicodeDecodeError)
-                self._cache[reference_idx] = LOOKUP_FAILED_LABEL
+                value = LOOKUP_FAILED_LABEL
             else:
                 try:
-                    handle = ReferenceHandle(name=row["name"], version=row["version"])
-                except TypeError, KeyError, ValueError:  # not a reference row
-                    self._cache[reference_idx] = LOOKUP_FAILED_LABEL
-                else:
-                    self._cache[reference_idx] = handle.model_dump()
+                    row = response.json()
+                except ValueError:  # not JSON, or not UTF-8 (UnicodeDecodeError)
+                    row = None
+                value = handle_from_reference_answer(response.status_code, row)
+            self._cache[reference_idx] = value
         return self._cache[reference_idx]
 
     def label(self, reference_idx: int) -> str:

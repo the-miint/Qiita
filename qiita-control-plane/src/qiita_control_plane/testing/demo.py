@@ -62,6 +62,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.handoff import LOGIN_RETURN_TO_KEY
 from ..pages.return_path import safe_return_path
+from ..root_paths import STATIC_PATH
 from .local_stack import DEMO_CONTAINER_VARIABLE, write_tls_files
 
 # The environment variables a deployed control plane has and a local one does not,
@@ -418,7 +419,7 @@ class DemoApp:
             for part in headers.get("cookie", "").split(";")
             if part.strip() and not part.strip().startswith(f"{SESSION_COOKIE_NAME}=")
         ]
-        if view != ANONYMOUS and not scope["path"].startswith("/static/"):
+        if view != ANONYMOUS and not scope["path"].startswith(f"{STATIC_PATH}/"):
             kept.append(f"{SESSION_COOKIE_NAME}={await self._token_for(view)}")
         if kept:
             headers["cookie"] = "; ".join(kept)

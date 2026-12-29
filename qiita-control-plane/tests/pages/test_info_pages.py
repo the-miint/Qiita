@@ -20,17 +20,17 @@ from qiita_common.page_paths import (
     PAGE_WORKFLOW,
 )
 
-from qiita_control_plane import bibliography as bibliography_module
 from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT, BROWSER_SESSION_LIFETIME
-from qiita_control_plane.bibliography import (
+from qiita_control_plane.pages import about as about_module
+from qiita_control_plane.pages import bibliography as bibliography_module
+from qiita_control_plane.pages.api_client import ApiAnswer
+from qiita_control_plane.pages.bibliography import (
     BIBLIOGRAPHY_PATH,
     Bibliography,
     BibliographyUnavailable,
     load_app_bibliography,
     load_bibliography,
 )
-from qiita_control_plane.pages import about as about_module
-from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.i18n import page_language
 from qiita_control_plane.pages.reference import reference_status_badge
 from qiita_control_plane.terms import Terms, load_terms, packaged_terms_file
@@ -250,7 +250,7 @@ async def test_about_renders_the_bibliography_and_the_statement(main_app):
     assert f"within {seconds} seconds" in statement
     assert f"mailto:{CONTACT_EMAIL}" in statement
     assert "level AA" in statement and "https://www.w3.org/TR/WCAG22/" in statement
-    assert 'datetime="2026-12-27"' in statement
+    assert f'datetime="{about_module.ACCESSIBILITY_CLAIM_DATE.isoformat()}"' in statement
     assert "Settings, for a visitor who is not signed in" in statement
     assert 'class="cli"' not in main
     assert "data-requires-js" not in response.text

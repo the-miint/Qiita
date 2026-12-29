@@ -38,7 +38,7 @@ _USER_RETURNING_COLS = (
     "email, affiliation, address, phone, orcid,"
     " receive_processing_emails, profile_complete,"
     " ui_language, ui_color_scheme, ui_density, ui_show_cli_commands,"
-    " ui_preferences_merged_at, created_at, updated_at"
+    " ui_preferences_settled_at, created_at, updated_at"
 )
 
 # The qiita.user columns PATCH /user/me may write. patch_me composes its SET
@@ -115,7 +115,7 @@ async def get_me(
         " u.email, u.affiliation, u.address, u.phone, u.orcid,"
         " u.receive_processing_emails, u.profile_complete,"
         " u.ui_language, u.ui_color_scheme, u.ui_density, u.ui_show_cli_commands,"
-        " u.ui_preferences_merged_at, u.created_at, u.updated_at"
+        " u.ui_preferences_settled_at, u.created_at, u.updated_at"
         " FROM qiita.principal p"
         " JOIN qiita.user u ON u.principal_idx = p.idx"
         " WHERE p.idx = $1",
@@ -147,7 +147,7 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
     stays the user's choice to follow the browser or the default.
 
     Set each given UI field (`UserUpdate` admits only `UI_FILL_FIELDS` beside the
-    flag) only where the stored value is '' and stamp `ui_preferences_merged_at`, in
+    flag) only where the stored value is '' and stamp `ui_preferences_settled_at`, in
     one UPDATE that runs only while the stamp is NULL; the stamp is set even when no
     field is given or none was empty. Of two concurrent calls, the second waits on
     the first's row lock and then finds the stamp set, so exactly one fills. 409
@@ -158,15 +158,15 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
         f"{c} = CASE WHEN {c} = '' THEN ${i + 2} ELSE {c} END" for i, c in enumerate(cols)
     ]
     result = await pool.execute(
-        f"UPDATE qiita.user SET {', '.join([*assignments, 'ui_preferences_merged_at = now()'])}"
-        " WHERE principal_idx = $1 AND ui_preferences_merged_at IS NULL",
+        f"UPDATE qiita.user SET {', '.join([*assignments, 'ui_preferences_settled_at = now()'])}"
+        " WHERE principal_idx = $1 AND ui_preferences_settled_at IS NULL",
         principal_idx,
         *[updates[c] for c in cols],
     )
     if rows_affected(result) == 1:
         return
     row = await pool.fetchrow(
-        "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1",
+        "SELECT ui_preferences_settled_at FROM qiita.user WHERE principal_idx = $1",
         principal_idx,
     )
     if row is None:
@@ -176,7 +176,7 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
         detail=(
             f"{FILL_EMPTY_FIELD} applies once, and not after a UI setting was set"
             " without it; the once-only fill ran, or a UI setting was set, at"
-            f" {row['ui_preferences_merged_at'].isoformat()}; nothing was changed"
+            f" {row['ui_preferences_settled_at'].isoformat()}; nothing was changed"
         ),
     )
 
@@ -197,7 +197,7 @@ async def patch_me(
     With `fill_empty: true`, the once-only fill of the UI settings (`_fill_empty`).
 
     Without it, an update that writes any of `UI_FILL_FIELDS` also sets
-    `ui_preferences_merged_at` where it is NULL, in the same UPDATE, so no fill runs
+    `ui_preferences_settled_at` where it is NULL, in the same UPDATE, so no fill runs
     after the user has set a UI setting themselves (the Settings page or
     `qiita profile set`). Otherwise a fill that failed or had not yet run when they
     saved would later fill a setting they chose to leave '' (follow the browser or
@@ -213,7 +213,7 @@ async def patch_me(
         assignments = [f"{c} = ${i + 2}" for i, c in enumerate(cols)]
         if not UI_FILL_FIELDS.isdisjoint(cols):
             assignments.append(
-                "ui_preferences_merged_at = COALESCE(ui_preferences_merged_at, now())"
+                "ui_preferences_settled_at = COALESCE(ui_preferences_settled_at, now())"
             )
         values = [updates[c] for c in cols]
         result = await pool.execute(

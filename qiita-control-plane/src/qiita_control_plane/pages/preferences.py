@@ -8,8 +8,8 @@ outside a setting's allowed set (an edited cookie, a language no longer offered)
 reads as unset.
 """
 
+import math
 import re
-import secrets
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -17,14 +17,14 @@ from qiita_common.models.user import UiColorScheme, UiDensity, UiLanguage
 from starlette.requests import Request
 from starlette.responses import Response
 
+from ..auth.token import CSRF_VALUE_BYTES, new_csrf_value
 from ..languages import INTERFACE_LANGUAGES
 from .names import PREFERENCES_COOKIE_NAME
 
 PREFERENCES_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
 
-# `secrets.token_urlsafe(32)`: 43 characters of the URL-safe base64 alphabet.
-_CSRF_VALUE_BYTES = 32
-_CSRF_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+# `new_csrf_value`'s output: unpadded URL-safe base64 of CSRF_VALUE_BYTES bytes.
+_CSRF_VALUE_RE = re.compile(rf"^[A-Za-z0-9_-]{{{math.ceil(CSRF_VALUE_BYTES * 4 / 3)}}}$")
 
 _KEY_LANGUAGE = "lang"
 _KEY_COLOR_SCHEME = "scheme"
@@ -38,10 +38,6 @@ class Preferences:
     color_scheme: UiColorScheme = UiColorScheme.UNSET
     density: UiDensity = UiDensity.UNSET
     csrf_value: str | None = None
-
-
-def new_csrf_value() -> str:
-    return secrets.token_urlsafe(_CSRF_VALUE_BYTES)
 
 
 def parse_language(value: object) -> UiLanguage:

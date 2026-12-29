@@ -20,6 +20,7 @@ from qiita_common.api_paths import (
     URL_AUTH_TOKEN_REVOKE_CURRENT,
     URL_AUTH_WHOAMI,
     URL_REFERENCE_PREFIX,
+    URL_USER_ME,
 )
 from qiita_common.auth_constants import (
     AuthEventType,
@@ -34,6 +35,7 @@ from qiita_common.page_paths import (
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
     PAGE_TERMS_ACCEPT,
+    PAGE_TICKET_DISMISS,
 )
 
 from qiita_control_plane.auth.browser_session import (
@@ -44,6 +46,7 @@ from qiita_control_plane.auth.browser_session import (
 from qiita_control_plane.auth.handoff import (
     LOGIN_COOKIE_NAME,
     LOGIN_NONCE_KEY,
+    LOGIN_REPLACES_KEY,
     LOGIN_RETURN_TO_KEY,
     sign_login_cookie,
     verify_login_cookie,
@@ -52,6 +55,7 @@ from qiita_control_plane.auth.token import (
     BROWSER_SESSION_IDLE_LIMIT,
     BROWSER_SESSION_LIFETIME,
     mint_api_token,
+    new_csrf_value,
     verify_api_token,
 )
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
@@ -66,7 +70,6 @@ from qiita_control_plane.pages.names import (
 )
 from qiita_control_plane.pages.preferences import (
     Preferences,
-    new_csrf_value,
     preferences_cookie_value,
 )
 from qiita_control_plane.pages.rendering import SESSION_PAGE_CACHE_CONTROL
@@ -271,7 +274,7 @@ _MERGED_PROFILE = {"ui_language": "es-MX", "ui_color_scheme": "dark", "ui_densit
 
 async def _stamp(pool, pidx: int):
     return await pool.fetchval(
-        "SELECT ui_preferences_merged_at FROM qiita.user WHERE principal_idx = $1", pidx
+        "SELECT ui_preferences_settled_at FROM qiita.user WHERE principal_idx = $1", pidx
     )
 
 
@@ -521,16 +524,19 @@ async def test_a_failed_profile_read_renders_in_the_cookies_language(
     from qiita_control_plane.pages import session as session_module
     from qiita_control_plane.pages.api_client import ApiAnswer
 
+    real = session_module.call_api
     calls: list[str] = []
 
     async def call(request, method, url, **kwargs):
+        if url == URL_AUTH_WHOAMI:
+            return await real(request, method, url, **kwargs)
         calls.append(method)
         return ApiAnswer(500, {"detail": "boom"})
 
     monkeypatch.setattr(session_module, "call_api", call)
     session = await _session(client, postgres_pool)
     await postgres_pool.execute(
-        "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        "UPDATE qiita.user SET ui_preferences_settled_at = now() WHERE principal_idx = $1",
         session.principal_idx,
     )
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
@@ -567,7 +573,7 @@ async def test_match_my_browser_follows_the_browser_once_the_fill_ran(
     session = await _session(client, postgres_pool)
     if stamped:
         await postgres_pool.execute(
-            "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+            "UPDATE qiita.user SET ui_preferences_settled_at = now() WHERE principal_idx = $1",
             session.principal_idx,
         )
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
@@ -631,6 +637,76 @@ async def test_a_return_page_that_leaves_the_site_is_dropped_at_sign_in_and_at_t
     assert sign_in_continues_to(response) == PAGE_HOME
 
 
+async def _revoke_reason(pool, token_idx: int) -> str | None:
+    detail = await pool.fetchval(
+        "SELECT detail FROM qiita.auth_event WHERE event_type = $1"
+        " AND (detail->>'token_idx')::bigint = $2",
+        AuthEventType.TOKEN_REVOKE,
+        token_idx,
+    )
+    if detail is None:
+        return None
+    return (json.loads(detail) if isinstance(detail, str) else detail)["reason"]
+
+
+async def test_a_browser_sign_in_started_with_a_live_session_revokes_it_with_the_mint(
+    client, postgres_pool, jwks_harness
+):
+    """Signing in again in a browser that holds a live session of the same user
+    (the session cookie was left off a page opened from another site, say)
+    revokes the old session's token, so it does not stay live until it expires."""
+    subject = f"replace-session-{time.time_ns()}"
+    first = await _handoff(client, jwks_harness, _login_cookie(), subject=subject)
+    await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    old_token = _session_token(first)
+    old = await verify_api_token(postgres_pool, old_token, record_use=False)
+    assert old is not None
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE_NAME, old_token)
+    login = await client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    login_cookie = login.cookies[LOGIN_COOKIE_NAME]
+    payload = verify_login_cookie(login_cookie, _LOGIN_SECRET, max_age_seconds=60)
+    assert payload[LOGIN_REPLACES_KEY] == old.token_idx
+    # The handoff arrives from AuthRocket's site, without the SameSite=Strict cookie.
+    client.cookies.clear()
+    second = await _handoff(
+        client, jwks_harness, login_cookie, subject=subject, nonce=payload[LOGIN_NONCE_KEY]
+    )
+    assert await verify_api_token(postgres_pool, old_token, record_use=False) is None
+    assert await verify_api_token(postgres_pool, _session_token(second), record_use=False)
+    assert await _revoke_reason(postgres_pool, old.token_idx) == TokenRevokeReason.SESSION_REPLACED
+
+
+async def test_a_sign_in_without_a_live_session_carries_nothing_to_replace(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    login = await client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    payload = verify_login_cookie(
+        login.cookies[LOGIN_COOKIE_NAME], _LOGIN_SECRET, max_age_seconds=60
+    )
+    assert LOGIN_REPLACES_KEY not in payload
+
+
+async def test_a_sign_in_as_another_user_leaves_the_replaced_session_alone(
+    client, postgres_pool, jwks_harness
+):
+    other = await _session(client, postgres_pool)
+    payload = {
+        "timestamp_ms": int(time.time() * 1000),
+        LOGIN_NONCE_KEY: _NONCE,
+        "cli": False,
+        LOGIN_REPLACES_KEY: other.token_idx,
+    }
+    subject = f"replace-other-{time.time_ns()}"
+    response = await _handoff(
+        client, jwks_harness, sign_login_cookie(payload, _LOGIN_SECRET), subject=subject
+    )
+    await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    assert SESSION_COOKIE_NAME in _cookies(response)
+    assert await verify_api_token(postgres_pool, other.token, record_use=False) is not None
+
+
 async def test_sign_in_carries_a_page_path_in_the_login_cookie(client):
     login = await client.get(URL_AUTH_LOGIN, params={"next": "/ticket/7"}, follow_redirects=False)
     payload = verify_login_cookie(
@@ -663,7 +739,7 @@ async def test_a_sign_in_problem_with_a_live_session_follows_the_sessions_langua
     JavaScript, although the session's pages need it."""
     session = await _session(client, postgres_pool)
     await postgres_pool.execute(
-        "UPDATE qiita.user SET ui_language = '', ui_preferences_merged_at = now()"
+        "UPDATE qiita.user SET ui_language = '', ui_preferences_settled_at = now()"
         " WHERE principal_idx = $1",
         session.principal_idx,
     )
@@ -1014,6 +1090,93 @@ async def test_logout_without_the_csrf_value_is_refused_and_keeps_the_session(
     assert await verify_api_token(postgres_pool, session.token, record_use=False) is not None
 
 
+async def _end_session(client, session) -> None:
+    """Revoke the session's token, as another tab's sign-out or an admin does."""
+    response = await client.post(
+        URL_AUTH_TOKEN_REVOKE_CURRENT, headers={"Authorization": f"Bearer {session.token}"}
+    )
+    assert response.status_code == 204
+
+
+def _assert_session_cookie_cleared(response) -> None:
+    cleared = _cookies(response)[SESSION_COOKIE_NAME]
+    assert cleared.split(";")[0] in (f"{SESSION_COOKIE_NAME}=", f'{SESSION_COOKIE_NAME}=""')
+    attributes = _attributes(cleared)
+    assert attributes["max-age"] == "0" and "secure" in attributes
+
+
+async def test_logout_after_the_session_ended_signs_the_browser_out(client, postgres_pool):
+    """A page loaded before its session ended posts sign-out with the ended
+    session's value: the browser is signed out, not shown the 403 page."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:es-MX|csrf:{new_csrf_value()}")
+    response = await client.post(
+        PAGE_LOGOUT, data={CSRF_FORM_FIELD: session.csrf_value}, follow_redirects=False
+    )
+    assert (response.status_code, response.headers["location"]) == (303, PAGE_HOME)
+    assert response.headers["clear-site-data"] == '"cache", "storage"'
+    _assert_session_cookie_cleared(response)
+    assert PREFERENCES_COOKIE_NAME in _cookies(response)
+
+
+async def test_logout_without_the_session_cookie_and_a_wrong_value_is_refused(client):
+    """A post that does not carry the session cookie, as every post another site
+    starts does not (SameSite=Strict), keeps the 403 page and clears nothing."""
+    client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:es-MX|csrf:{new_csrf_value()}")
+    response = await client.post(
+        PAGE_LOGOUT, data={CSRF_FORM_FIELD: new_csrf_value()}, follow_redirects=False
+    )
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+
+
+async def test_a_form_posted_after_its_session_ended_goes_to_sign_in(client, postgres_pool):
+    """A dismiss form from a page loaded before the session ended: nothing is
+    dismissed, the dead session cookie is dropped, and the browser signs in and
+    comes back to the form's return page."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    dismiss = PAGE_TICKET_DISMISS.format(n=1)
+    response = await client.post(
+        dismiss,
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_RETURN_TO: PAGE_HOME},
+        follow_redirects=False,
+    )
+    assert (response.status_code, response.headers["location"]) == (
+        303,
+        sign_in_location(PAGE_HOME),
+    )
+    _assert_session_cookie_cleared(response)
+    from_referer = await client.post(
+        dismiss,
+        data={CSRF_FORM_FIELD: session.csrf_value},
+        headers={"Referer": "https://test/ticket/1?state=failed"},
+        follow_redirects=False,
+    )
+    assert from_referer.headers["location"] == sign_in_location("/ticket/1?state=failed")
+    elsewhere = await client.post(
+        dismiss,
+        data={CSRF_FORM_FIELD: session.csrf_value},
+        headers={"Referer": "https://evil.example/ticket/1"},
+        follow_redirects=False,
+    )
+    assert elsewhere.headers["location"] == sign_in_location(None)
+
+
+async def test_a_form_with_a_live_sessions_wrong_value_is_still_refused(client, postgres_pool):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    response = await client.post(
+        PAGE_TICKET_DISMISS.format(n=1),
+        data={CSRF_FORM_FIELD: new_csrf_value(), FIELD_RETURN_TO: PAGE_HOME},
+        follow_redirects=False,
+    )
+    assert response.status_code == 403
+
+
 async def test_sign_out_of_all_browsers_revokes_only_browser_tokens(client, postgres_pool):
     session = await _session(client, postgres_pool)
     other = await mint_browser_session(postgres_pool, principal_idx=session.principal_idx)
@@ -1107,7 +1270,7 @@ async def test_re_accepting_after_a_terms_change_does_not_merge(client, postgres
         "an-earlier-version",
     )
     await postgres_pool.execute(
-        "UPDATE qiita.user SET ui_preferences_merged_at = now() - interval '1 day'"
+        "UPDATE qiita.user SET ui_preferences_settled_at = now() - interval '1 day'"
         " WHERE principal_idx = $1",
         session.principal_idx,
     )
@@ -1206,7 +1369,7 @@ async def test_a_settings_save_after_the_fill_sends_no_fill(client, postgres_poo
     patches = _record_patches(monkeypatch)
     session = await _session(client, postgres_pool)
     await postgres_pool.execute(
-        "UPDATE qiita.user SET ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        "UPDATE qiita.user SET ui_preferences_settled_at = now() WHERE principal_idx = $1",
         session.principal_idx,
     )
     stamp = await _stamp(postgres_pool, session.principal_idx)
@@ -1229,7 +1392,8 @@ def _page_profile_calls(monkeypatch, *, failed_fills=0, raise_first_read=False):
     Settings save's own `PATCH` goes through `pages.settings` and is not recorded),
     with their statuses, passed through to the API, except that each of the first
     `failed_fills` `fill_empty` calls answers 503, and the first profile read
-    through `pages.session` raises when `raise_first_read`."""
+    through `pages.session` raises when `raise_first_read` (the terms read,
+    `GET /auth/whoami`, passes through)."""
     from qiita_control_plane.pages import session as session_module
     from qiita_control_plane.pages.api_client import ApiAnswer
 
@@ -1239,7 +1403,7 @@ def _page_profile_calls(monkeypatch, *, failed_fills=0, raise_first_read=False):
 
     async def call(request, method, url, **kwargs):
         body = kwargs.get("json")
-        if method == "GET" and pending["read"]:
+        if (method, url) == ("GET", URL_USER_ME) and pending["read"]:
             pending["read"] = False
             raise ValueError("1 validation error for UserResponse")
         if method == "PATCH" and body and body.get("fill_empty") and pending["fills"]:
@@ -1308,7 +1472,7 @@ async def test_a_save_whose_profile_read_fails_leaves_the_profile_as_stored(
     session = await _session(client, postgres_pool)
     await postgres_pool.execute(
         "UPDATE qiita.user SET ui_language = 'en-US', ui_show_cli_commands = true,"
-        " ui_preferences_merged_at = now() WHERE principal_idx = $1",
+        " ui_preferences_settled_at = now() WHERE principal_idx = $1",
         session.principal_idx,
     )
     stamp = await _stamp(postgres_pool, session.principal_idx)
@@ -1389,7 +1553,7 @@ async def test_a_save_after_a_409_whose_re_read_fails_keeps_the_users_setting(
         if method == "PATCH" and body and body.get("fill_empty"):
             await postgres_pool.execute(
                 "UPDATE qiita.user SET ui_color_scheme = 'light',"
-                " ui_preferences_merged_at = now() WHERE principal_idx = $1",
+                " ui_preferences_settled_at = now() WHERE principal_idx = $1",
                 session.principal_idx,
             )
             answer = await real(request, method, url, **kwargs)
