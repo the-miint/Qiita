@@ -1,6 +1,6 @@
 Hello,
 
-{{ total }} of your qiita-miint work ticket{{ 's' if total != 1 else '' }} reached a final state:
+{{ total }} of your Qiita work ticket{{ 's' if total != 1 else '' }} reached a final state:
 
 {% for state, n in counts %}
   {{ n }} {{ state }}
@@ -30,4 +30,4 @@ Details:
 
 Generated at {{ generated_at }}.
 
-This is an automated message from qiita-miint.{% if contact_email %} Questions? Reply to this email or write to {{ contact_email }}.{% endif %}
+This is an automated message from Qiita.{% if contact_email %} Questions? Reply to this email or write to {{ contact_email }}.{% endif %}

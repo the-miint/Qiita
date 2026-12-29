@@ -2,7 +2,7 @@
 {% block title %}{{ _attr("Accept the terms of use") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Accept the terms of use") }}</h1>
-<p>{{ _("Before you use qiita-miint, read and accept its terms of use, and confirm the access and benefit-sharing statement in them.") }}</p>
+<p>{{ _("Before you use Qiita, read and accept its terms of use, and confirm the access and benefit-sharing statement in them.") }}</p>
 {% include "terms_text.html" %}
 <form method="post" action="{{ paths.PAGE_TERMS_ACCEPT }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">

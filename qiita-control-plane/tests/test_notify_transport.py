@@ -16,7 +16,7 @@ from qiita_control_plane.notify.transport import (
 )
 
 _RENDERED = RenderedEmail(
-    subject="[qiita-miint] 1 work ticket finished",
+    subject="[Qiita] 1 work ticket finished",
     text="plain body",
     html="<p>html body</p>",
 )

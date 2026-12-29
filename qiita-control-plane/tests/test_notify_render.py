@@ -46,7 +46,7 @@ def test_renders_subject_text_html():
         active_rows=[],
         held_total=0,
     )
-    assert rendered.subject == "[qiita-miint] 2 work tickets finished"
+    assert rendered.subject == "[Qiita] 2 work tickets finished"
     # Both counts appear in the text body.
     assert "1 completed" in rendered.text
     assert "1 failed" in rendered.text
@@ -64,7 +64,7 @@ def test_subject_singular_for_one_ticket():
         active_rows=[],
         held_total=0,
     )
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished"
+    assert rendered.subject == "[Qiita] 1 work ticket finished"
 
 
 def test_html_escapes_failure_reason_and_action_id():
@@ -162,7 +162,7 @@ def test_contact_email_omitted_degrades_cleanly():
         held_total=0,
     )
     # No address, no contact sentence, but the automated-message note remains.
-    assert "automated message from qiita-miint" in rendered.text
+    assert "automated message from Qiita" in rendered.text
     assert "Questions?" not in rendered.text
     assert "mailto:" not in rendered.html
 
@@ -257,7 +257,7 @@ def test_active_count_reported_in_body_and_subject():
         held_total=0,
         active_rows=[_active("queued", 3), _active("processing", 20)],
     )
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished, 23 still active"
+    assert rendered.subject == "[Qiita] 1 work ticket finished, 23 still active"
     assert "23 still active (3 queued, 20 processing)." in rendered.text
     assert "23 still active" in rendered.html
     assert "3 queued, 20 processing" in rendered.html
@@ -276,7 +276,7 @@ def test_no_active_tickets_says_so_explicitly():
     assert "No other work tickets of yours are still active." in rendered.text
     assert "No other work tickets of yours are still active." in rendered.html
     # Nothing in flight → the subject stays as it was.
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished"
+    assert rendered.subject == "[Qiita] 1 work ticket finished"
     assert "still active (" not in rendered.text
 
 

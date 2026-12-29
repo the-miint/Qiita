@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ _("About this site") }}</h1>
 {% set qiita_command %}<code translate="no">qiita</code>{% endset %}
-<p>{{ _("qiita-miint manages microbiome studies and their processing. Everything these pages do can also be done with the %(qiita)s command-line tool.", qiita=qiita_command) }}</p>
+<p>{{ _("Qiita manages microbiome studies and their processing. Everything these pages do can also be done with the %(qiita)s command-line tool.", qiita=qiita_command) }}</p>
 
 <section aria-labelledby="h-accessibility">
   <h2 id="h-accessibility">{{ _("Accessibility") }}</h2>
@@ -37,7 +37,7 @@
     <li>{{ ngettext("After %(num)s minute without activity you are signed out.", "After %(num)s minutes without activity you are signed out.", idle_minutes) }} {{ ngettext("About %(num)s minute before that, the page asks whether you are still there and offers to keep you signed in.", "About %(num)s minutes before that, the page asks whether you are still there and offers to keep you signed in.", idle_warning_minutes) }}</li>
   </ul>
   <h3>{{ _("Report a problem") }}</h3>
-  {% set contact_link %}<a href="mailto:{{ contact_email }}?subject=qiita-miint%20accessibility" translate="no">{{ contact_email }}</a>{% endset %}
+  {% set contact_link %}<a href="mailto:{{ contact_email }}?subject=Qiita%20accessibility" translate="no">{{ contact_email }}</a>{% endset %}
   <p>{{ _("If something on these pages is hard to use, write to %(contact)s.", contact=contact_link) }}</p>
 </section>
 

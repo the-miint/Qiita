@@ -4,7 +4,7 @@
 {% set qiita_command %}<code translate="no">qiita</code>{% endset %}
 {% set login_command %}<code translate="no">qiita login</code>{% endset %}
 {% set cli_link %}<a href="https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md">{{ _("%(qiita)s command-line tool", qiita=qiita_command) }}</a>{% endset %}
-<h1 translate="no">qiita-miint</h1>
+<h1 translate="no">Qiita</h1>
 
 <ul class="service-status" aria-label="{{ _attr('Service status') }}">
   {% for key, label in [("cp", _("Control plane")), ("co", _("Orchestrator")), ("dp", _("Data plane"))] %}
@@ -24,7 +24,7 @@
 
 {% if session_active %}
 {% set accept_link %}<a href="{{ terms_prompt_href }}">{{ _("accept the terms of use") }}</a>{% endset %}
-<p class="callout gap">{{ _("You are signed in. Before you can use qiita-miint, %(accept)s.", accept=accept_link) }}</p>
+<p class="callout gap">{{ _("You are signed in. Before you can use Qiita, %(accept)s.", accept=accept_link) }}</p>
 {% else %}
 {% set sign_in_link %}<a href="{{ sign_in_href }}">{{ _("Sign in") }}</a>{% endset %}
 <p>

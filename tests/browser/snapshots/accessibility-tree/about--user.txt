@@ -35,7 +35,7 @@
 - main:
   - heading "About this site" [level=1]
   - paragraph:
-    - text: qiita-miint manages microbiome studies and their processing. Everything these pages do can also be done with the
+    - text: Qiita manages microbiome studies and their processing. Everything these pages do can also be done with the
     - code: qiita
     - text: command-line tool.
   - region "Accessibility":
@@ -74,12 +74,12 @@
     - paragraph:
       - text: If something on these pages is hard to use, write to
       - link "qiita-browser@example.org":
-        - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20accessibility
+        - /url: mailto:qiita-browser@example.org?subject=Qiita%20accessibility
       - text: .
   - region "How this interface was designed":
     - heading "How this interface was designed" [level=2]
     - 'heading "Web interface: design references" [level=3]'
-    - paragraph: The standards and guidance the qiita-miint web pages follow, and where their logo comes from. The site's About page shows this file; the deploy copies it to the control plane's host, which renders it at startup with raw HTML shown as text.
+    - paragraph: The standards and guidance the Qiita web pages follow, and where their logo comes from. The site's About page shows this file; the deploy copies it to the control plane's host, which renders it at startup with raw HTML shown as text.
     - heading "Accessibility" [level=4]
     - list:
       - listitem:
@@ -162,4 +162,4 @@
     - /url: /terms
   - text: Need help?
   - link "qiita-browser@example.org":
-    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

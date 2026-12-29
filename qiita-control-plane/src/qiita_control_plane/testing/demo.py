@@ -489,7 +489,7 @@ def main(argv: list[str] | None = None) -> None:
     app.state.bibliography_path = args.bibliography
 
     print(
-        f"qiita-miint demo: {address}/  (https only, with a self-signed certificate:"
+        f"Qiita demo: {address}/  (https only, with a self-signed certificate:"
         " the browser warns about it once; listening on"
         f" {args.bind_address}:{args.port}, answering {', '.join(hosts)}; Ctrl-C stops"
         " it)",

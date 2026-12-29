@@ -52,4 +52,4 @@
     - /url: /terms
   - text: Need help?
   - link "qiita-browser@example.org":
-    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

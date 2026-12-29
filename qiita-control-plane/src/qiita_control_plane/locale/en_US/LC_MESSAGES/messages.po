@@ -234,8 +234,8 @@ msgid "Automatic retries"
 msgstr ""
 
 msgid ""
-"Before you use qiita-miint, read and accept its terms of use, and confirm the access "
-"and benefit-sharing statement in them."
+"Before you use Qiita, read and accept its terms of use, and confirm the access and "
+"benefit-sharing statement in them."
 msgstr ""
 
 msgid "BioProject accession"
@@ -670,6 +670,17 @@ msgstr ""
 msgid "Public studies"
 msgstr ""
 
+msgid ""
+"Qiita cannot show its terms of use right now, so it cannot record that you accept "
+"them."
+msgstr ""
+
+#, python-format
+msgid ""
+"Qiita manages microbiome studies and their processing. Everything these pages do "
+"can also be done with the %(qiita)s command-line tool."
+msgstr ""
+
 msgid "Queued"
 msgstr ""
 
@@ -1008,8 +1019,8 @@ msgid "This address is not valid"
 msgstr ""
 
 msgid ""
-"This ends your qiita-miint session in every browser where you are signed in, this one"
-" included. Your command-line tokens keep working."
+"This ends your Qiita session in every browser where you are signed in, this one "
+"included. Your command-line tokens keep working."
 msgstr ""
 
 msgid "This form cannot be accepted"
@@ -1164,7 +1175,7 @@ msgid "You are not allowed to rerun this ticket."
 msgstr ""
 
 #, python-format
-msgid "You are signed in. Before you can use qiita-miint, %(accept)s."
+msgid "You are signed in. Before you can use Qiita, %(accept)s."
 msgstr ""
 
 #, python-format
@@ -1257,17 +1268,6 @@ msgid "not configured"
 msgstr ""
 
 msgid "ok"
-msgstr ""
-
-msgid ""
-"qiita-miint cannot show its terms of use right now, so it cannot record that you "
-"accept them."
-msgstr ""
-
-#, python-format
-msgid ""
-"qiita-miint manages microbiome studies and their processing. Everything these pages "
-"do can also be done with the %(qiita)s command-line tool."
 msgstr ""
 
 msgid "the email and password fields do not show when they have the keyboard focus;"

@@ -1,6 +1,6 @@
 # Web interface: design references
 
-The standards and guidance the qiita-miint web pages follow, and where their logo
+The standards and guidance the Qiita web pages follow, and where their logo
 comes from. The site's About page shows this file; the deploy copies it to the
 control plane's host, which renders it at startup with raw HTML shown as text.
 

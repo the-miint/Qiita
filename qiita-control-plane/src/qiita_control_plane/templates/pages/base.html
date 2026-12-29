@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="{{ color_scheme_meta }}">
-<title>{% block title %}{% endblock %} · qiita-miint</title>
+<title>{% block title %}{% endblock %} · Qiita</title>
 <link rel="icon" href="{{ asset_url('pages/favicon.ico') }}">
 <link rel="stylesheet" href="{{ asset_url('pages/app.css') }}">
 <noscript><link rel="stylesheet" href="{{ asset_url('pages/noscript.css') }}"></noscript>
@@ -91,7 +91,7 @@
 <footer>
   <span>UC San Diego · v{{ version }}{% if build_sha %} (<a href="https://github.com/the-miint/Qiita/commit/{{ build_sha }}" translate="no">{{ build_sha }}</a>){% endif %}</span>
   <span><a href="{{ paths.PAGE_TERMS }}">{{ _("Terms of use") }}</a></span>
-  <span>{{ _("Need help?") }} <a href="mailto:{{ contact_email }}?subject=qiita-miint%20help" translate="no">{{ contact_email }}</a></span>
+  <span>{{ _("Need help?") }} <a href="mailto:{{ contact_email }}?subject=Qiita%20help" translate="no">{{ contact_email }}</a></span>
 </footer>
 {% if session_active %}
 <script src="{{ asset_url('pages/session.js') }}" data-idle-limit-seconds="{{ idle_limit_seconds }}" data-idle-slack-seconds="{{ idle_slack_seconds }}" data-idle-warning-lead-seconds="{{ idle_warning_lead_seconds }}" data-csrf-header="{{ csrf_header }}" data-refresh-header="{{ refresh_header }}" data-whoami-url="{{ whoami_url }}"></script>

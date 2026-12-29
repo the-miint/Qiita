@@ -274,11 +274,11 @@ msgid "Automatic retries"
 msgstr "Reintentos automáticos"
 
 msgid ""
-"Before you use qiita-miint, read and accept its terms of use, and confirm the access "
-"and benefit-sharing statement in them."
+"Before you use Qiita, read and accept its terms of use, and confirm the access and "
+"benefit-sharing statement in them."
 msgstr ""
-"Antes de usar qiita-miint, lee y acepta sus condiciones de uso, y confirma la "
-"declaración de acceso y participación en los beneficios que incluyen."
+"Antes de usar Qiita, lee y acepta sus condiciones de uso, y confirma la declaración"
+" de acceso y participación en los beneficios que incluyen."
 
 msgid "BioProject accession"
 msgstr "Número de acceso de BioProject"
@@ -740,6 +740,22 @@ msgstr "Estudios públicos y otros"
 msgid "Public studies"
 msgstr "Estudios públicos"
 
+msgid ""
+"Qiita cannot show its terms of use right now, so it cannot record that you accept "
+"them."
+msgstr ""
+"Qiita no puede mostrar sus condiciones de uso en este momento, así que no puede "
+"registrar que las aceptas."
+
+#, python-format
+msgid ""
+"Qiita manages microbiome studies and their processing. Everything these pages do "
+"can also be done with the %(qiita)s command-line tool."
+msgstr ""
+"Qiita gestiona estudios de microbioma y su procesamiento. Todo lo que hacen estas "
+"páginas también se puede hacer con la herramienta de línea de comandos de "
+"%(qiita)s."
+
 msgid "Queued"
 msgstr "En cola"
 
@@ -1114,11 +1130,11 @@ msgid "This address is not valid"
 msgstr "Esta dirección no es válida"
 
 msgid ""
-"This ends your qiita-miint session in every browser where you are signed in, this one"
-" included. Your command-line tokens keep working."
+"This ends your Qiita session in every browser where you are signed in, this one "
+"included. Your command-line tokens keep working."
 msgstr ""
-"Esto cierra tu sesión de qiita-miint en todos los navegadores donde la tengas "
-"iniciada, incluido este. Tus tokens de la línea de comandos siguen funcionando."
+"Esto cierra tu sesión de Qiita en todos los navegadores donde la tengas iniciada, "
+"incluido este. Tus tokens de la línea de comandos siguen funcionando."
 
 msgid "This form cannot be accepted"
 msgstr "No se puede aceptar este formulario"
@@ -1287,8 +1303,8 @@ msgid "You are not allowed to rerun this ticket."
 msgstr "No tienes permiso para volver a ejecutar este ticket."
 
 #, python-format
-msgid "You are signed in. Before you can use qiita-miint, %(accept)s."
-msgstr "Iniciaste sesión. Antes de poder usar qiita-miint, %(accept)s."
+msgid "You are signed in. Before you can use Qiita, %(accept)s."
+msgstr "Iniciaste sesión. Antes de poder usar Qiita, %(accept)s."
 
 #, python-format
 msgid ""
@@ -1392,22 +1408,6 @@ msgstr "sin configurar"
 
 msgid "ok"
 msgstr "activo"
-
-msgid ""
-"qiita-miint cannot show its terms of use right now, so it cannot record that you "
-"accept them."
-msgstr ""
-"qiita-miint no puede mostrar sus condiciones de uso en este momento, así que no puede"
-" registrar que las aceptas."
-
-#, python-format
-msgid ""
-"qiita-miint manages microbiome studies and their processing. Everything these pages "
-"do can also be done with the %(qiita)s command-line tool."
-msgstr ""
-"qiita-miint gestiona estudios de microbioma y su procesamiento. Todo lo que hacen "
-"estas páginas también se puede hacer con la herramienta de línea de comandos de "
-"%(qiita)s."
 
 msgid "the email and password fields do not show when they have the keyboard focus;"
 msgstr "los campos de correo y contraseña no muestran cuándo tienen el foco del teclado;"

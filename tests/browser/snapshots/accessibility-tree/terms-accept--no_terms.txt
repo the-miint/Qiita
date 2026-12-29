@@ -36,7 +36,7 @@
   - button "Sign out"
 - main:
   - heading "Accept the terms of use" [level=1]
-  - paragraph: Before you use qiita-miint, read and accept its terms of use, and confirm the access and benefit-sharing statement in them.
+  - paragraph: Before you use Qiita, read and accept its terms of use, and confirm the access and benefit-sharing statement in them.
   - paragraph: Version <date>
   - paragraph:
     - text: Please read these terms of use ("Terms") carefully before using Qiita, directly or through our web services. By using Qiita, you signify that you have read, understood and are in agreement with these Terms and with the University of California's Terms and Conditions of Use posted at
@@ -108,4 +108,4 @@
     - /url: /terms
   - text: Need help?
   - link "qiita-browser@example.org":
-    - /url: mailto:qiita-browser@example.org?subject=qiita-miint%20help
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help
