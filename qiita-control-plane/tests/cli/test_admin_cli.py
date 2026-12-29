@@ -506,15 +506,15 @@ def test_principal_transfer_ownership_says_when_its_outcome_is_unknown(
     monkeypatch.setattr(_common.httpx, "request", fail_the_transfer)
     monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
     assert cli.main([*_TRANSFER_ARGV, "--studies", "all", "--reason", "left"]) == 1
+    note = (
+        "the transfer may have been committed, or may still be running. To find out, look for its"
+        " event, dated since you started this command and with to_principal_idx 2 in its detail:"
+        f" GET {URL_ADMIN_AUDIT}?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx=1"
+        f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, look again later. Running the"
+        " command again moves nothing twice.\n"
+    )
     err = capsys.readouterr().err
-    for part in (
-        "may have been committed, or may still be running",
-        "dated since you started this command and with to_principal_idx 2 in its detail",
-        f"{URL_ADMIN_AUDIT}?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx=1",
-        f"(requires {Scope.ADMIN_AUDIT_READ})",
-        "run the command again: nothing moves twice, and a refusal because the user does not hold",
-    ):
-        assert (part in err) == unknown, err
+    assert err.startswith(note) if unknown else "the transfer may" not in err, err
     assert "probe" in err
 
 
