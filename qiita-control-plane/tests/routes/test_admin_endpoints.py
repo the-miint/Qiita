@@ -1418,12 +1418,14 @@ async def test_two_admins_removing_each_other_leave_one(
     assert len(active) == 1
 
 
-async def test_admin_cannot_disable_themselves(admin_client, postgres_pool):
+@pytest.mark.parametrize("disabled, expected", [(True, 403), (False, 204)])
+async def test_admin_cannot_disable_themselves(admin_client, postgres_pool, disabled, expected):
+    """Setting `disabled=false` on oneself stays the no-op it is on any active principal."""
     token, admin_idx = await _admin_token(postgres_pool, admin_client)
     resp = await admin_client.patch(
         URL_ADMIN_PRINCIPAL_DISABLED.format(principal_idx=admin_idx),
         headers={"Authorization": f"Bearer {token}"},
-        json={"disabled": True, "reason": "self"},
+        json={"disabled": disabled, "reason": "self"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == expected
     assert not (await postgres_pool.fetchrow(_STANDING_SQL, admin_idx))["disabled"]

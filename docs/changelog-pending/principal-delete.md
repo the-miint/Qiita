@@ -21,6 +21,9 @@
   alignment, starting an ENA import and `POST /api/v1/terms/acceptance` re-check the
   caller in the transaction that writes, and answer 401. An ENA import already running
   for that account fails its item at the next ticket it submits.
+- **A system admin can no longer disable their own account (#TBD).**
+  `PATCH /api/v1/admin/principal/{idx}/disabled` with `disabled: true` answers 403 for
+  the caller's own principal, as `/retired` and `/system-role` do.
 
 ### Fixed
 
@@ -29,6 +32,3 @@
   `/retired` and `/system-role` re-check the acting admin in their transaction: 401 when
   the admin was disabled, retired or deleted meanwhile, 403 when demoted, and 503 with
   `Retry-After` when two such changes cross.
-- **A system admin can no longer disable their own account (#TBD).**
-  `PATCH /api/v1/admin/principal/{idx}/disabled` answers 403 for the caller's own
-  principal, as `/retired` and `/system-role` do.
