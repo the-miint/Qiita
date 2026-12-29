@@ -16,6 +16,7 @@ def test_a_request_whose_client_timed_out_runs_to_its_end():
     """`qiita-admin principal transfer-ownership` and docs/auth.md say so: a transfer can
     be committed after its caller saw a timeout."""
     app = FastAPI()
+    # So that a middleware added to the control plane is covered; it has none today.
     app.user_middleware = list(control_plane.user_middleware)
     release, finished = threading.Event(), threading.Event()
 

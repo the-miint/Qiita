@@ -471,7 +471,7 @@ async def test_nothing_to_move_moves_nothing_and_records_nothing(env):
 
 @pytest.mark.parametrize("listed, again", [(True, 422), (False, 200)], ids=["list", "all"])
 async def test_a_transfer_sent_again_moves_nothing_twice(env, listed, again):
-    """`qiita-admin` tells an admin who does not know whether the first was committed."""
+    """As `qiita-admin` says to an admin who does not know whether the first was committed."""
     study_idx = await _study(env, env.old)
     await _biosample(env, env.old, study_idx)
     study_idxs = [study_idx] if listed else ALL_STUDIES

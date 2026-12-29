@@ -14,7 +14,7 @@
   says what still refuses `principal delete` for the user; an `ownership_transfer` audit
   event records the studies and biosamples moved. When a failed call does not
   say whether the transfer was committed, the command says that it may have been, or may
-  still be running, and prints the audit query that finds its event.
+  still be running, and prints the audit query to look for its event with.
 
 ### Changed
 
