@@ -34,7 +34,7 @@ reuses the range a crashed attempt minted, which is only valid while
 the read count is stable across attempts; a swapped FASTQ
 whose read count differs from the original mint surfaces as
 BAD_INPUT, but a swap with the *same* count stores the swapped file's
-reads, and the reuse, which compares only the count
+reads, and the reuse, whose only check on the input is its read count
 (`sequence_range_retry.py`), does not catch it. Workflow
 authors stage inputs onto an immutable shared filesystem region (the
 orchestrator never writes back to the input path). Nothing keeps an
