@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import asyncpg
+from fastapi import HTTPException
 from qiita_common.auth_constants import AuthEventType
 from qiita_common.models import ALL_STUDIES, StudySelection, Tier
 
@@ -220,14 +221,19 @@ async def transfer_ownership(
     not. `from_idx` may be disabled or retired.
 
     Returns None, writing nothing, when `from_idx` has no user account. Raises the 422
-    of `require_eligible_owner` for a recipient who may not own a study, StudiesNotHeld,
-    and asyncpg.LockNotAvailableError when a lock wait runs out. A study or biosample
-    that another transaction creates for `from_idx` meanwhile is not moved. Runs inside
+    of `require_eligible_owner` for a recipient who may not own a study, a 422 for a
+    recipient who is the user, StudiesNotHeld,
+    and asyncpg.LockNotAvailableError when a lock wait runs out. A biosample
+    being created in one of the studies is waited for and moved, since its creator holds
+    the study first (`guards.hold_study_as_admin`); a study being created is not seen. Runs inside
     the caller's transaction, which it requires.
     """
     require_transaction(conn)
     await bound_lock_waits(conn)
     await _hold_users(conn, [from_idx, to_idx])
+    if from_idx == to_idx:
+        # It would revoke the user's own `admin` rows after granting them.
+        raise HTTPException(status_code=422, detail="the recipient is the same user")
     is_user = await conn.fetchval(
         "SELECT EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1)", from_idx
     )

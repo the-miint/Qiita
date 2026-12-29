@@ -65,6 +65,9 @@ def _principal_transfer_ownership(
             "study_idxs": study_idxs,
             "reason": reason,
         },
+        # A user's biosamples can take longer than the default to move, and a client
+        # that gave up would report a failure for a transfer that then commits.
+        timeout=_common.BULK_READ_HTTP_TIMEOUT_SECONDS,
     )
     return {"from": from_email, "to": to_email, **moved}
 

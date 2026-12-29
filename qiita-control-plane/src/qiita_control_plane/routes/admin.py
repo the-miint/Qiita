@@ -94,8 +94,8 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
-    """The transaction of an admin's change to another principal's standing or to what
-    they own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, or
+    """The transaction of an admin's change to a principal's standing or to what they
+    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, or
     for a lock wait that ran out where the change bounds its waits
     (`auth.db.bound_lock_waits`)."""
     try:
@@ -510,8 +510,6 @@ async def transfer_principal_ownership(
     user, or when a listed study is one the user neither owns nor is admin on; nothing
     moves then. 503 with Retry-After when another request holds one of the accounts or
     records."""
-    if body.to_principal_idx == principal_idx:
-        raise HTTPException(status_code=422, detail="the recipient is the same user")
     try:
         async with _principal_change_tx(tx, actor) as conn:
             moved = await transfer_ownership(

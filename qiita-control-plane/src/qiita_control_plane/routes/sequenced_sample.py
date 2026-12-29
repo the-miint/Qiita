@@ -118,6 +118,7 @@ from ..repositories.sequencing_run import (
     fetch_sequencing_run_platform,
     lock_sequencing_run,
 )
+from ..repositories.study import hold_study
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -300,10 +301,16 @@ async def import_sequenced_sample_from_run(
     surfacing the wait's TimeoutError as a 500.
     """
     async with tx() as conn:
+        # Held before the check, so that the tiers read below are those it passed on; in
+        # idx order, as a transfer locks them. A study that does not exist is the
+        # insert's 422.
+        study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
+        for study_idx in sorted(study_idxs):
+            await hold_study(conn, study_idx)
         await require_caller_has_admin_on_all_studies(
             conn,
             caller=user,
-            study_idxs=[body.primary_study_idx, *body.secondary_study_idxs],
+            study_idxs=study_idxs,
             bypass_role=METADATA_BYPASS_ROLE,
         )
 

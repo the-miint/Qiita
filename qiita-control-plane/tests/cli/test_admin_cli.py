@@ -417,7 +417,7 @@ def _fake_transfer(calls):
                 "missing": [v for v in json["values"] if v not in known],
             }
         else:
-            calls.append((method, url, json))
+            calls.append((method, url, json, timeout))
             body = {"studies": [], "biosample_count": 0}
         return httpx.Response(200, json=body, request=httpx.Request(method, url))
 
@@ -442,6 +442,7 @@ def test_principal_transfer_ownership_sends_the_studies(monkeypatch, capsys, stu
             "POST",
             f"http://localhost:8080{path}",
             {"to_principal_idx": 2, "study_idxs": sent, "reason": "left"},
+            _common.BULK_READ_HTTP_TIMEOUT_SECONDS,
         )
     ]
     assert json.loads(capsys.readouterr().out) == {

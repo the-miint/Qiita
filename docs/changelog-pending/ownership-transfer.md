@@ -16,8 +16,9 @@
 
 ### Changed
 
-- **A biosample link checks the caller's access to the study again when it writes
-  (#1139).** `POST /api/v1/study/{study_idx}/biosample/{biosample_idx}/link` and its bulk
-  form answer 403 when the caller lost their access after the request started, and 404
-  when the study was deleted meanwhile, where they wrote the link or answered 500. The
-  study access routes check the study's owner the same way.
+- **A biosample import or link takes the study before it writes, and checks the caller's
+  access again (#1139).** `POST /api/v1/study/{study_idx}/biosample`, its `/bulk` form,
+  `/biosample/{biosample_idx}/link` and `/biosample/bulk-link` answer 403 when the caller
+  lost their access after the request started, where an import answered 500 and a link was
+  written, and 404 when the study was deleted meanwhile. The sequenced_sample create and
+  the study access routes now take the study before they read the caller's access to it.

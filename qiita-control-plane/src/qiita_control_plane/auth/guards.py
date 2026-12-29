@@ -37,6 +37,7 @@ from ..repositories.sequencing_run import (
     fetch_sequenced_pool_created_by,
     fetch_sequencing_run_created_by,
 )
+from ..repositories.study import hold_study
 from ..repositories.study_access import (
     CallerMetadataTiers,
     CallerStudyAccessRow,
@@ -948,6 +949,28 @@ async def require_caller_has_admin_on_all_studies(
         study_idxs=study_idxs,
         min_tier=Tier.ADMIN,
         bypass_role=bypass_role,
+    )
+
+
+async def hold_study_as_admin(
+    conn: asyncpg.Connection,
+    study_idx: int,
+    *,
+    caller: Principal,
+    bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
+) -> None:
+    """Hold the study (`hold_study`) and check that the caller has admin on it, for a
+    transaction that goes on to create something in it.
+
+    The route's dependencies check both before the transaction, and a transfer or a
+    delete of the study may have committed since. Taken first, it leaves two orders:
+    the transfer waits for this transaction and moves what it created, or this waits
+    for the transfer and is refused. 404 when the study is gone, 403 when the caller no
+    longer has admin."""
+    if not await hold_study(conn, study_idx):
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
+    await require_caller_has_admin_on_all_studies(
+        conn, caller=caller, study_idxs=[study_idx], bypass_role=bypass_role
     )
 
 

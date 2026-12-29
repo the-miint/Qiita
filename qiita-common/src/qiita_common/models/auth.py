@@ -2,7 +2,7 @@
 admin service-account and principal-management bodies, the /auth/whoami
 discriminated union, and the audit-event / revoke responses."""
 
-from typing import Annotated, Final, Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
@@ -218,11 +218,11 @@ class PrincipalDeleteResponse(BaseModel):
 
 
 # The value of `study_idxs` that selects every study.
-ALL_STUDIES: Final = "all"
+ALL_STUDIES = "all"
 
 # The studies a transfer takes: every one, or a list.
 StudySelection = (
-    Literal["all"]
+    Literal[ALL_STUDIES]  # type: ignore[valid-type]
     | Annotated[
         list[Annotated[int, Field(gt=0)]],
         Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES),
@@ -264,8 +264,7 @@ class PrincipalBlockerResponse(BaseModel):
 class PrincipalTransferOwnershipResponse(BaseModel):
     """What POST /api/v1/admin/principal/{idx}/transfer-ownership moved. `remaining` is
     what the user still holds that refuses the delete of their account, by the kinds
-    that delete's 409 names. It includes the studies whose principal investigator they
-    are."""
+    that delete's 409 names."""
 
     from_principal_idx: Annotated[int, Field(gt=0)]
     to_principal_idx: Annotated[int, Field(gt=0)]

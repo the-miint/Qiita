@@ -104,9 +104,9 @@ from ..auth.guards import (
     caller_metadata_tiers,
     classify_owned_resource_refusal,
     filter_biosamples_caller_can_read,
+    hold_study_as_admin,
     no_read_path_detail,
     raise_for_owned_resource_refusal,
-    require_caller_has_admin_on_all_studies,
     require_complete_profile,
     require_eligible_owner,
     require_human,
@@ -173,7 +173,6 @@ from ..repositories.exported_entity import (
     fetch_exported_entities,
     require_export_entity_id,
 )
-from ..repositories.study import hold_study
 from ..repositories.study_access import CallerMetadataTiers, fetch_caller_study_access_batch
 from ._field_exception import (
     delete_field_exception_or_raise,
@@ -327,9 +326,11 @@ async def import_biosample(
     `require_study_access` so role-bypass callers still get 404 on a
     non-existent study_idx rather than slipping through to an FK violation.
     An owner biosample id held by a retired biosample in the study is a 409
-    naming that biosample's handle.
+    naming that biosample's handle. Access is checked again once the transaction
+    holds the study (`hold_study_as_admin`).
     """
     async with tx() as conn:
+        await hold_study_as_admin(conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE)
         await _require_eligible_import_owner(conn, body.owner_idx)
         owner_fields = await fetch_study_fields_by_display_names(
             conn,
@@ -857,6 +858,7 @@ async def import_biosamples_bulk(
             )
 
     async with tx() as conn:
+        await hold_study_as_admin(conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE)
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
         tiers = await caller_metadata_tiers(conn, user)
         report = await _approved_bulk_import_report(
@@ -1445,23 +1447,6 @@ async def get_biosample_in_study(
         )
 
 
-async def _hold_study_to_link(
-    conn: asyncpg.Connection, study_idx: int, *, caller: HumanUser
-) -> None:
-    """Hold the study for a biosample link and check the caller's access to it again:
-    the route dependencies read both before the transaction, and a transfer or a delete
-    of the study may have committed since. 404 when the study is gone, 403 when the
-    caller no longer has access."""
-    if not await hold_study(conn, study_idx):
-        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
-    await require_caller_has_admin_on_all_studies(
-        conn,
-        caller=caller,
-        study_idxs=[study_idx],
-        bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE,
-    )
-
-
 @router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409))
 async def create_biosample_study_link(
     study_idx: Annotated[int, Field(gt=0)],
@@ -1485,7 +1470,9 @@ async def create_biosample_study_link(
     retired biosample, or on a retired link for the pair.
     """
     async with tx() as conn:
-        await _hold_study_to_link(conn, study_idx, caller=user)
+        await hold_study_as_admin(
+            conn, study_idx, caller=user, bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE
+        )
         # The share lock holds from the ownership check through commit, so an
         # owner change or retirement cannot land between the check and the
         # insert; it leaves other inserts that reference the biosample unblocked.
@@ -1583,7 +1570,9 @@ async def link_biosamples_bulk(
     request ran.
     """
     async with tx() as conn:
-        await _hold_study_to_link(conn, study_idx, caller=user)
+        await hold_study_as_admin(
+            conn, study_idx, caller=user, bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE
+        )
 
         # Resolve every value to the idx of the biosample it names, if any
         tiers = await caller_metadata_tiers(conn, user)
