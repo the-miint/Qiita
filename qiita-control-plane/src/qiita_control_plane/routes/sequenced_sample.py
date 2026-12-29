@@ -215,15 +215,12 @@ async def _lock_run_or_503(conn: asyncpg.Connection, sequencing_run_idx: int) ->
         await lock_sequencing_run(
             conn, sequencing_run_idx=sequencing_run_idx, timeout=_ROSTER_LOCK_WAIT_TIMEOUT_S
         )
-    except LOCK_WAIT_ERRORS as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"sequencing_run {sequencing_run_idx} is busy with an ENA import"
-                " or roster read; retry shortly"
-            ),
-            headers={"Retry-After": _ROSTER_LOCK_RETRY_AFTER_S},
-        ) from exc
+    except LOCK_WAIT_ERRORS:
+        raise_transient_retry(
+            f"sequencing_run {sequencing_run_idx} is busy with an ENA import"
+            " or roster read; retry shortly",
+            retry_after=_ROSTER_LOCK_RETRY_AFTER_S,
+        )
 
 
 async def _refuse_run_accession_change_once_staged(
