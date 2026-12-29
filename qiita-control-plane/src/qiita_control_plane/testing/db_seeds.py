@@ -913,22 +913,15 @@ async def seed_biosample_sample_type(
     On a connection inside a transaction, the rows roll back with that transaction."""
     if isinstance(pool_or_conn, asyncpg.Pool):
         async with pool_or_conn.acquire() as conn:
-            await _write_biosample_sample_type(
-                conn, biosample_idx, study_idx, created_by_idx, term_id
+            await seed_biosample_sample_type(
+                conn,
+                biosample_idx=biosample_idx,
+                study_idx=study_idx,
+                created_by_idx=created_by_idx,
+                term_id=term_id,
             )
-    else:
-        await _write_biosample_sample_type(
-            pool_or_conn, biosample_idx, study_idx, created_by_idx, term_id
-        )
-
-
-async def _write_biosample_sample_type(
-    conn: asyncpg.Connection,
-    biosample_idx: int,
-    study_idx: int,
-    created_by_idx: int,
-    term_id: str,
-) -> None:
+        return
+    conn = pool_or_conn
     async with conn.transaction():
         row = await conn.fetchrow(
             "SELECT bgf.idx AS field_idx, tt.idx AS term_idx"
