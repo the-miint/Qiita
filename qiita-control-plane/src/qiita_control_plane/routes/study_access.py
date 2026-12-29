@@ -38,7 +38,6 @@ from ..auth.guards import require_scope, resource_not_found_detail
 from ..auth.principal import Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
 from ..error_responses import error_responses
-from ..repositories.study import hold_study
 from ..repositories.study_access import (
     delete_study_access,
     fetch_caller_study_access,
@@ -49,6 +48,7 @@ from ..repositories.study_access import (
     lock_caller_study_access_row,
     update_study_access_tier,
 )
+from ._helpers import hold_studies_or_503
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"])
 
@@ -93,7 +93,7 @@ async def _locked_standing(
 ) -> policy.Standing:
     """`_standing`, after locking the study and the caller's own row (module
     docstring)."""
-    await hold_study(conn, study_idx)
+    await hold_studies_or_503(conn, [study_idx])
     await lock_caller_study_access_row(
         conn, study_idx=study_idx, principal_idx=caller.principal_idx
     )
@@ -133,7 +133,7 @@ async def list_study_access_route(
     return [_response(r) for r in await list_study_access(pool, study_idx=study_idx)]
 
 
-@router.post(PATH_STUDY_ACCESS, status_code=201, responses=error_responses(404, 409, 422))
+@router.post(PATH_STUDY_ACCESS, status_code=201, responses=error_responses(404, 409, 422, 503))
 async def grant_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     body: StudyAccessGrant,
@@ -193,7 +193,7 @@ async def grant_study_access(
     return _response(row)
 
 
-@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
+@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409, 503))
 async def change_study_access_tier(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],
@@ -238,7 +238,7 @@ async def change_study_access_tier(
     return _response(updated)
 
 
-@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
+@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409, 503))
 async def revoke_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],

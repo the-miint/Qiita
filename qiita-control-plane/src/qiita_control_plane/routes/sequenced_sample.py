@@ -118,7 +118,6 @@ from ..repositories.sequencing_run import (
     fetch_sequencing_run_platform,
     lock_sequencing_run,
 )
-from ..repositories.study import hold_study
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -130,6 +129,7 @@ from ._helpers import (
     build_idxs_list_response,
     cap_rows,
     detail_for_biosample_link_rejection,
+    hold_studies_or_503,
     metadata_entries_from_rows,
     parse_kv_detail,
     raise_http_for_sample_metadata_write_error,
@@ -283,9 +283,9 @@ async def import_sequenced_sample_from_run(
     The composer write runs inside one connection-scoped transaction;
     composer-side validation errors and DB-level constraint / trigger
     violations are mapped to 422 / 409 with user-friendly detail
-    strings; a retired biosample is a 409. The body-level multi-study admin-access check runs first
-    inside the transaction so a forbidden study fails before the
-    owner-eligibility lookup pulls more data.
+    strings; a retired biosample is a 409. Inside the transaction the route
+    holds the body's studies, then checks admin access on them, so a forbidden
+    study fails before the owner-eligibility lookup pulls more data.
 
     After the authz/state gates the route takes the sequencing_run advisory
     lock (`lock_sequencing_run`, validated against the path's run by the
@@ -301,12 +301,10 @@ async def import_sequenced_sample_from_run(
     surfacing the wait's TimeoutError as a 500.
     """
     async with tx() as conn:
-        # Held before the check, so that the tiers read below are those it passed on; in
-        # idx order, as a transfer locks them. A study that does not exist is the
-        # insert's 422.
+        # Held before the check, so that the tiers read below are those it passed on. A
+        # study that does not exist is the insert's 422.
         study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
-        for study_idx in sorted(study_idxs):
-            await hold_study(conn, study_idx)
+        await hold_studies_or_503(conn, study_idxs)
         await require_caller_has_admin_on_all_studies(
             conn,
             caller=user,

@@ -224,16 +224,17 @@ async def transfer_ownership(
     of `require_eligible_owner` for a recipient who may not own a study, a 422 for a
     recipient who is the user, StudiesNotHeld,
     and asyncpg.LockNotAvailableError when a lock wait runs out. A biosample
-    being created in one of the studies is waited for and moved, since its creator holds
-    the study first (`guards.hold_study_as_admin`); a study being created is not seen. Runs inside
-    the caller's transaction, which it requires.
+    of the user's that an import route is creating in one of the studies is waited for and
+    moved, since the route holds the study first (`routes._helpers.hold_study_as_admin`);
+    one that an ENA import or a presubmit is creating may be missed, and a study being
+    created is. Runs inside the caller's transaction, which it requires.
     """
     require_transaction(conn)
-    await bound_lock_waits(conn)
-    await _hold_users(conn, [from_idx, to_idx])
     if from_idx == to_idx:
         # It would revoke the user's own `admin` rows after granting them.
         raise HTTPException(status_code=422, detail="the recipient is the same user")
+    await bound_lock_waits(conn)
+    await _hold_users(conn, [from_idx, to_idx])
     is_user = await conn.fetchval(
         "SELECT EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1)", from_idx
     )

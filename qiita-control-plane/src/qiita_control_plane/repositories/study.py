@@ -9,6 +9,7 @@ to wrap the call in a transaction.
 """
 
 import json
+from collections.abc import Collection
 
 import asyncpg
 from qiita_common.models import (
@@ -63,20 +64,25 @@ async def fetch_study(
     return await pool_or_conn.fetchrow(sql, study_idx)
 
 
-async def hold_study(conn: asyncpg.Connection, study_idx: int) -> bool:
-    """Lock the study FOR KEY SHARE until the caller's transaction ends, so that its
-    owner cannot change (`auth.ownership_transfer`). False when there is no such study.
+async def hold_studies(
+    conn: asyncpg.Connection, study_idxs: Collection[int], *, timeout: float
+) -> set[int]:
+    """Lock the studies FOR KEY SHARE until the caller's transaction ends, so that their
+    owners cannot change (`auth.ownership_transfer`). Returns those that exist. A wait
+    of more than `timeout` seconds raises TimeoutError.
 
     For a transaction that acts on the owner or the access it reads next. It is taken
-    before any access row or biosample, the order in which a transfer locks them: an
+    before any access row or biosample, and in idx order, as a transfer locks them: an
     insert that names the study takes this same lock for its foreign key, and a
     transaction already holding such a row would then wait for a transfer that is
     waiting for the row."""
     require_transaction(conn)
-    found = await conn.fetchval(
-        "SELECT true FROM qiita.study WHERE idx = $1 FOR KEY SHARE", study_idx
+    rows = await conn.fetch(
+        "SELECT idx FROM qiita.study WHERE idx = ANY($1::bigint[]) ORDER BY idx FOR KEY SHARE",
+        list(study_idxs),
+        timeout=timeout,
     )
-    return found is not None
+    return {r["idx"] for r in rows}
 
 
 async def fetch_study_idxs_by_natural_key(

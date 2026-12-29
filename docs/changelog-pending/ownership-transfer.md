@@ -21,4 +21,8 @@
   `/biosample/{biosample_idx}/link` and `/biosample/bulk-link` answer 403 when the caller
   lost their access after the request started, where an import answered 500 and a link was
   written, and 404 when the study was deleted meanwhile. The sequenced_sample create and
-  the study access routes now take the study before they read the caller's access to it.
+  the study access routes (`POST`, `PATCH` and `DELETE` under
+  `/api/v1/study/{study_idx}/access`) also take the study before they check the caller's
+  access, and answer 403 when a transfer has moved it. All of them answer 503 with
+  `Retry-After`, and write nothing, when another request holds the study for more than a
+  few seconds.

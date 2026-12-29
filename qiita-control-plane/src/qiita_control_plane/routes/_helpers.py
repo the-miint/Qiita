@@ -5,7 +5,7 @@ endpoints — same input shape, same on-the-wire output.
 """
 
 import base64
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NoReturn, get_args
@@ -63,6 +63,7 @@ from ..auth.guards import (
     COHORT_MIN_TIER,
     PrepSampleReadAccess,
     filter_prep_samples_caller_can_read,
+    require_caller_has_admin_on_all_studies,
     resource_not_found_detail,
     resource_retired_detail,
     tier_at_least,
@@ -139,6 +140,7 @@ from ..repositories.mask_definition import (
     MaskHasLiveWork,
 )
 from ..repositories.processing import fetch_processing_by_idx
+from ..repositories.study import hold_studies
 from ..repositories.study_access import CallerMetadataTiers
 from ..runner._reference import _resolve_reference_index_path
 
@@ -2071,8 +2073,14 @@ def detail_for_biosample_link_rejection(detail_fields: dict[str, str]) -> str:
 # value.
 _TRANSIENT_RETRY_AFTER = "1"
 
+# A lock wait past a statement's timeout, or the pool's, surfaces as either of these.
+LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 
-def raise_transient_retry(detail: str) -> None:
+# Chosen as `sequenced_sample._ROSTER_LOCK_WAIT_TIMEOUT_S` is.
+_STUDY_LOCK_WAIT_TIMEOUT_S = 5.0
+
+
+def raise_transient_retry(detail: str) -> NoReturn:
     """Answer a transient condition the identical request can retry.
 
     Every caller states its own cause in `detail`; the status and the
@@ -2091,6 +2099,39 @@ def raise_transient_retry(detail: str) -> None:
         status_code=503,
         detail=detail,
         headers={"Retry-After": _TRANSIENT_RETRY_AFTER},
+    )
+
+
+async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[int]) -> set[int]:
+    """`hold_studies`, answering a wait that runs out with a retryable 503."""
+    try:
+        return await hold_studies(conn, study_idxs, timeout=_STUDY_LOCK_WAIT_TIMEOUT_S)
+    except LOCK_WAIT_ERRORS:
+        raise_transient_retry(
+            "another request is changing a study that this one uses; nothing was stored —"
+            " resubmit the identical request"
+        )
+
+
+async def hold_study_as_admin(
+    conn: asyncpg.Connection,
+    study_idx: int,
+    *,
+    caller: Principal,
+    bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
+) -> None:
+    """Hold the study and check that the caller has admin on it, for a transaction that
+    goes on to create something in it.
+
+    The route's dependencies check both before the transaction, and a transfer or a
+    delete of the study may have committed since. Taken first, it leaves two orders:
+    a transfer waits for this transaction, or this waits for the transfer and checks the
+    access that it left. 404 when the study is gone, 403 when the caller no longer has
+    admin."""
+    if not await hold_studies_or_503(conn, [study_idx]):
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
+    await require_caller_has_admin_on_all_studies(
+        conn, caller=caller, study_idxs=[study_idx], bypass_role=bypass_role
     )
 
 

@@ -104,7 +104,6 @@ from ..auth.guards import (
     caller_metadata_tiers,
     classify_owned_resource_refusal,
     filter_biosamples_caller_can_read,
-    hold_study_as_admin,
     no_read_path_detail,
     raise_for_owned_resource_refusal,
     require_complete_profile,
@@ -183,6 +182,7 @@ from ._helpers import (
     GENERIC_CHECK_VIOLATION,
     GENERIC_FK_VIOLATION,
     GLOBAL_FIELD_TERMS_RESPONSES,
+    LOCK_WAIT_ERRORS,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
@@ -193,6 +193,7 @@ from ._helpers import (
     detail_for_retired_unique_field_entity,
     detail_for_unique_field_miss,
     etag_for_updated_at,
+    hold_study_as_admin,
     map_global_field_row,
     map_study_field_row,
     metadata_entries_from_rows,
@@ -255,8 +256,6 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
-# A lock wait past the pool's command timeout surfaces as either of these.
-_LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_INTERRUPTED = (
     "a concurrent change interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
@@ -555,7 +554,7 @@ async def _with_import_error_mapping[T](
             "a concurrent edit of one of this study's fields interrupted the"
             " import; nothing was stored — resubmit the identical request"
         )
-    except _LOCK_WAIT_ERRORS:
+    except LOCK_WAIT_ERRORS:
         # A lock wait past the pool's command timeout lands here. Each biosample
         # INSERT takes the owner lock shared (`tg_principal_must_be_user`), so it
         # waits while a delete of that user holds the lock exclusive.
@@ -574,7 +573,7 @@ async def _bulk_transient_errors():
         if exc.status_code != 503:
             raise
         raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
-    except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
+    except (asyncpg.DeadlockDetectedError, *LOCK_WAIT_ERRORS):
         raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
 
 
@@ -1447,7 +1446,7 @@ async def get_biosample_in_study(
         )
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409))
+@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409, 503))
 async def create_biosample_study_link(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],

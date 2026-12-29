@@ -30,6 +30,7 @@ from qiita_control_plane.auth import db
 from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_entity import EntityKind
+from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import biosample as biosample_routes
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
@@ -87,6 +88,8 @@ async def env(postgres_pool):
         studies=[],
         biosamples=[],
         prep_samples=[],
+        pools=[],
+        runs=[],
     )
     ns.token = await _token(ns, ns.admin, Scope.ADMIN_USER)
     async with AsyncClient(
@@ -102,6 +105,8 @@ async def env(postgres_pool):
         biosample_idxs=ns.biosamples,
         prep_sample_idxs=ns.prep_samples,
     )
+    await delete_idxs(postgres_pool, "sequenced_pool", ns.pools)
+    await delete_idxs(postgres_pool, "sequencing_run", ns.runs)
     await teardown_principals(postgres_pool, [ns.old, ns.new, ns.other, ns.admin])
 
 
@@ -670,7 +675,7 @@ async def test_an_access_change_waits_for_the_study_before_the_callers_row(env, 
     """A transaction that holds the study, as a transfer does first, can still lock the
     caller's row. A request that locked its row first would deadlock with it."""
     study_idx = await _study(env, env.old)
-    await _respond_while_held(
+    resp = await _respond_while_held(
         env,
         lambda conn: conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx),
         await _access_request(env, study_idx, change),
@@ -681,6 +686,8 @@ async def test_an_access_change_waits_for_the_study_before_the_callers_row(env, 
             env.old,
         ),
     )
+    # The user already has the `admin` row that the grant would add.
+    assert resp.status_code == {"grant": 409}.get(change, 200), resp.text
 
 
 async def _link_request(env, study_idx, biosample_idx, *, bulk):
@@ -695,6 +702,10 @@ async def _link_request(env, study_idx, biosample_idx, *, bulk):
     )
     body = {"key": "export_entity_id", "values": [export_id]}
     return lambda: env.client.post(url, headers=headers, json=body)
+
+
+async def _link_new_request(env, study_idx, *, bulk):
+    return await _link_request(env, study_idx, await _biosample(env, env.old), bulk=bulk)
 
 
 _SINGLE_AND_BULK = pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
@@ -716,19 +727,6 @@ async def test_the_user_cannot_link_a_biosample_into_the_study_meanwhile(env, bu
 
 
 @_SINGLE_AND_BULK
-async def test_a_biosample_link_to_a_study_deleted_meanwhile_is_404(env, bulk):
-    study_idx = await _study(env, env.old, with_row=False)
-
-    async def delete_study(conn):
-        await conn.execute("DELETE FROM qiita.exported_entity WHERE study_idx = $1", study_idx)
-        await conn.execute("DELETE FROM qiita.study WHERE idx = $1", study_idx)
-
-    request = await _link_request(env, study_idx, await _biosample(env, env.old), bulk=bulk)
-    resp = await _respond_while_held(env, delete_study, request)
-    assert resp.status_code == 404, resp.text
-
-
-@_SINGLE_AND_BULK
 async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bulk):
     """A transaction that holds the study, as a transfer does first, can still change
     the biosample. A link that locked the biosample first would deadlock with it."""
@@ -745,9 +743,10 @@ async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bu
     assert resp.status_code == 201, resp.text
 
 
-async def _import_request(env, study_idx, *, bulk):
-    """A request by `old` to create a biosample of theirs in the study."""
-    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.BIOSAMPLE_WRITE)}"}
+async def _import_request(env, study_idx, *, bulk, by=None):
+    """A request by `by`, or `old`, to create a biosample of `old`'s in the study."""
+    token = await _token(env, env.old if by is None else by, Scope.BIOSAMPLE_WRITE)
+    headers = {"Authorization": f"Bearer {token}"}
     row = {
         "owner_idx": env.old,
         "owner_biosample_id_field_name": f"id-{secrets.token_hex(4)}",
@@ -811,65 +810,143 @@ async def test_an_import_that_holds_the_study_first_is_waited_for_and_moved(env,
     assert await _owner(env, "biosample", created["biosample_idx"]) == env.new
 
 
+@_SINGLE_AND_BULK
+@pytest.mark.parametrize("link", [False, True], ids=["import", "link"])
+async def test_an_import_or_link_into_a_study_deleted_meanwhile_is_404(env, link, bulk):
+    study_idx = await _study(env, env.old, with_row=False)
+
+    async def delete_study(conn):
+        await conn.execute("DELETE FROM qiita.exported_entity WHERE study_idx = $1", study_idx)
+        await conn.execute("DELETE FROM qiita.study WHERE idx = $1", study_idx)
+
+    make_request = _link_new_request if link else _import_request
+    request = await make_request(env, study_idx, bulk=bulk)
+    resp = await _respond_while_held(env, delete_study, request)
+    assert resp.status_code == 404, resp.text
+
+
+@_SINGLE_AND_BULK
+async def test_an_import_by_another_admin_can_still_name_the_user_as_owner(env, bulk):
+    """Their access is not what the transfer moved, so the import that waited for it
+    goes on, and the biosample it creates is the user's."""
+    study_idx = await _study(env, env.old)
+    await _grant(env, study_idx, env.other, Tier.ADMIN)
+    request = await _import_request(env, study_idx, bulk=bulk, by=env.other)
+    resp = await _respond_during_transfer(env, [study_idx], request)
+    assert resp.status_code == 201, resp.text
+    created = resp.json()["results"][0] if bulk else resp.json()
+    env.biosamples.append(created["biosample_idx"])
+    assert await _owner(env, "biosample", created["biosample_idx"]) == env.old
+
+
+async def _create_request(env, primary_idx, *secondary_idxs):
+    """A request by `old` to create a sequenced_sample in the studies."""
+    run_idx, pool_idx = await _run_and_pool(env)
+    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.PREP_SAMPLE_WRITE)}"}
+    url = URL_SEQUENCED_SAMPLE_FROM_RUN.format(
+        sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
+    )
+    body = {
+        "biosample_idx": await _biosample(env, env.other, primary_idx, *secondary_idxs),
+        "prep_protocol_idx": await env.pool.fetchval("SELECT min(idx) FROM qiita.prep_protocol"),
+        "owner_idx": env.old,
+        "sequenced_pool_item_id": "item",
+        "primary_study_idx": primary_idx,
+        "secondary_study_idxs": secondary_idxs,
+    }
+    return lambda: env.client.post(url, headers=headers, json=body)
+
+
 async def test_a_sequenced_sample_create_waits_for_the_study(env):
     """It holds its studies before it checks the caller's access and reads their tiers."""
     study_idx, kept = await _study(env, env.old), await _study(env, env.old)
-    biosample_idx = await _biosample(env, env.other, study_idx, kept)
-    run_idx, pool_idx = await _run_and_pool(env)
-    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.PREP_SAMPLE_WRITE)}"}
-    protocol_idx = await env.pool.fetchval("SELECT min(idx) FROM qiita.prep_protocol")
-    try:
-        resp = await _respond_during_transfer(
-            env,
-            [study_idx],
-            lambda: env.client.post(
-                URL_SEQUENCED_SAMPLE_FROM_RUN.format(
-                    sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
-                ),
-                headers=headers,
-                json={
-                    "biosample_idx": biosample_idx,
-                    "prep_protocol_idx": protocol_idx,
-                    "owner_idx": env.old,
-                    "sequenced_pool_item_id": "item",
-                    "primary_study_idx": kept,
-                    "secondary_study_idxs": [study_idx],
-                },
-            ),
-        )
-        assert resp.status_code == 403, resp.text
-    finally:
-        await _delete_run_and_pool(env, run_idx, pool_idx)
+    request = await _create_request(env, kept, study_idx)
+    resp = await _respond_during_transfer(env, [study_idx], request)
+    assert resp.status_code == 403, resp.text
 
 
-async def test_biosamples_are_locked_in_idx_order(env):
-    """Waiting for the lower idx, the transfer has not locked the higher one."""
-    low, high = await _biosample(env, env.old), await _biosample(env, env.old)
-    # Rewrite the lower row until it lies after the higher one, so that a scan of the
-    # table, or of the owner index (equal keys are in ctid order), meets the higher
-    # first. An UPDATE may reuse space before it, hence the loop.
+@pytest.mark.parametrize(
+    "make_request",
+    [
+        lambda env, study_idx: _import_request(env, study_idx, bulk=False),
+        lambda env, study_idx: _import_request(env, study_idx, bulk=True),
+        lambda env, study_idx: _link_new_request(env, study_idx, bulk=False),
+        lambda env, study_idx: _link_new_request(env, study_idx, bulk=True),
+        lambda env, study_idx: _create_request(env, study_idx),
+        lambda env, study_idx: _access_request(env, study_idx, "grant"),
+        lambda env, study_idx: _access_request(env, study_idx, "tier change"),
+        lambda env, study_idx: _access_request(env, study_idx, "revoke"),
+    ],
+    ids=[
+        "import",
+        "bulk import",
+        "link",
+        "bulk link",
+        "sequenced_sample create",
+        "grant",
+        "tier change",
+        "revoke",
+    ],
+)
+async def test_a_study_held_too_long_answers_503(env, monkeypatch, make_request):
+    monkeypatch.setattr(route_helpers, "_STUDY_LOCK_WAIT_TIMEOUT_S", 0.5)
+    study_idx = await _study(env, env.old)
+    request = await make_request(env, study_idx)
+    async with env.pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
+        resp = await asyncio.wait_for(request(), 20)
+    assert (resp.status_code, "Retry-After" in resp.headers) == (503, True), resp.text
+
+
+async def _place_after(env, table, low, high):
+    """Rewrite the row `low`, which `old` owns, until it lies after the row `high`, so
+    that a scan of the table, or of the owner index (equal keys are in ctid order),
+    meets `high` first. An UPDATE may reuse space before it, hence the loop."""
     for _ in range(100):
         if await env.pool.fetchval(
-            "SELECT (SELECT ctid FROM qiita.biosample WHERE idx = $1)"
-            "     > (SELECT ctid FROM qiita.biosample WHERE idx = $2)",
+            f"SELECT (SELECT ctid FROM qiita.{table} WHERE idx = $1)"
+            f"     > (SELECT ctid FROM qiita.{table} WHERE idx = $2)",
             low,
             high,
         ):
-            break
+            return
         for owner_idx in (env.other, env.old):
             await env.pool.execute(
-                "UPDATE qiita.biosample SET owner_idx = $2 WHERE idx = $1", low, owner_idx
+                f"UPDATE qiita.{table} SET owner_idx = $2 WHERE idx = $1", low, owner_idx
             )
-    else:
-        pytest.fail("the lower row never came to lie after the higher one")
-    lock = "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT"
-    resp = await _respond_while_held(
+    pytest.fail("the lower row never came to lie after the higher one")
+
+
+async def _respond_while_low_held(env, table, low, high, request):
+    """The answer of a request that waited for `low`, and had not locked `high`."""
+    await _place_after(env, table, low, high)
+    lock = f"SELECT 1 FROM qiita.{table} WHERE idx = $1 FOR UPDATE NOWAIT"
+    return await _respond_while_held(
         env,
         lambda conn: conn.execute(lock, low),
-        lambda: _transfer(env),
+        request,
         once_waiting=lambda conn: conn.execute(lock, high),
     )
+
+
+async def test_biosamples_are_locked_in_idx_order(env):
+    low, high = await _biosample(env, env.old), await _biosample(env, env.old)
+    resp = await _respond_while_low_held(env, "biosample", low, high, lambda: _transfer(env))
     assert (resp.status_code, resp.json()["biosample_count"]) == (200, 2)
+
+
+async def test_studies_are_locked_in_idx_order(env):
+    low, high = await _study(env, env.old), await _study(env, env.old)
+    resp = await _respond_while_low_held(env, "study", low, high, lambda: _transfer(env))
+    assert (resp.status_code, len(resp.json()["studies"])) == (200, 2)
+
+
+async def test_a_sequenced_sample_create_locks_its_studies_in_idx_order(env):
+    low, high = await _study(env, env.old), await _study(env, env.old)
+    request = await _create_request(env, high, low)
+    resp = await _respond_while_low_held(env, "study", low, high, request)
+    assert resp.status_code == 201, resp.text
+    env.prep_samples.append(resp.json()["prep_sample_idx"])
 
 
 async def _run_and_pool(env):
@@ -887,12 +964,9 @@ async def _run_and_pool(env):
         run_idx,
         env.old,
     )
+    env.runs.append(run_idx)
+    env.pools.append(pool_idx)
     return run_idx, pool_idx
-
-
-async def _delete_run_and_pool(env, run_idx, pool_idx):
-    await delete_idxs(env.pool, "sequenced_pool", pool_idx)
-    await delete_idxs(env.pool, "sequencing_run", run_idx)
 
 
 async def test_what_creating_a_run_and_a_pool_allows_stays(env):
@@ -900,25 +974,20 @@ async def test_what_creating_a_run_and_a_pool_allows_stays(env):
     it without access to its studies, so its `created_by_idx` has to stay."""
     run_idx, pool_idx = await _run_and_pool(env)
     await _study(env, env.old)
-    try:
-        assert (await _transfer(env)).status_code == 200
-        urls = [
-            URL_SEQUENCING_RUN_BY_IDX.format(sequencing_run_idx=run_idx),
-            URL_SEQUENCED_POOL_BY_IDX.format(
-                sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
-            ),
-        ]
-        answers = []
-        for principal_idx in (env.old, env.new):
-            token = await _token(env, principal_idx, Scope.PREP_SAMPLE_READ)
-            headers = {"Authorization": f"Bearer {token}"}
-            answers.append([(await env.client.get(u, headers=headers)).status_code for u in urls])
-        assert answers == [[200, 200], [403, 403]]
-        assert env.old == await env.pool.fetchval(
-            "SELECT created_by_idx FROM qiita.sequenced_pool WHERE idx = $1", pool_idx
-        )
-    finally:
-        await _delete_run_and_pool(env, run_idx, pool_idx)
+    assert (await _transfer(env)).status_code == 200
+    urls = [
+        URL_SEQUENCING_RUN_BY_IDX.format(sequencing_run_idx=run_idx),
+        URL_SEQUENCED_POOL_BY_IDX.format(sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx),
+    ]
+    answers = []
+    for principal_idx in (env.old, env.new):
+        token = await _token(env, principal_idx, Scope.PREP_SAMPLE_READ)
+        headers = {"Authorization": f"Bearer {token}"}
+        answers.append([(await env.client.get(u, headers=headers)).status_code for u in urls])
+    assert answers == [[200, 200], [403, 403]]
+    assert env.old == await env.pool.fetchval(
+        "SELECT created_by_idx FROM qiita.sequenced_pool WHERE idx = $1", pool_idx
+    )
 
 
 async def test_transfer_requires_a_transaction(env):
@@ -948,6 +1017,14 @@ async def test_a_transfer_to_the_same_user_changes_nothing(env):
             )
     assert exc.value.status_code == 422
     assert await _tiers(env, study_idx) == {env.old: Tier.ADMIN}
+
+
+async def test_a_transfer_to_the_same_user_does_not_wait_for_them(env, monkeypatch):
+    monkeypatch.setattr(db, "_LOCK_TIMEOUT_MS", 100)
+    async with env.pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", env.old)
+        resp = await asyncio.wait_for(_transfer(env, new=env.old), 5)
+    assert resp.status_code == 422, resp.text
 
 
 async def test_a_recipient_deleted_meanwhile_is_refused(env):
