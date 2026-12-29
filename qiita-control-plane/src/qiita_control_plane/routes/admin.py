@@ -90,30 +90,30 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 
 
-_MSG_PRINCIPAL_BUSY = (
-    "another request, or an ENA import, is using that principal, your account or a record"
-    " this would change, or the change itself took too long; nothing was changed, retry"
-    " shortly"
-)
-
-
 @asynccontextmanager
 async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
     """The transaction of an admin's change to a principal's standing or to what they
-    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock or for a
-    wait that ran out (`db.bound_lock_waits`)."""
-    try:
-        async with tx() as conn:
-            try:
-                await hold_acting_admin(conn, actor)
-                yield conn
-            except LOCK_WAIT_ERRORS:
-                # Not around the COMMIT: one that times out can have been applied.
-                raise_transient_retry(_MSG_PRINCIPAL_BUSY)
-    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
-        raise_transient_retry(_MSG_PRINCIPAL_BUSY)
+    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, for a
+    lock wait that ran out (`db.bound_lock_waits`, which the delete and the transfer
+    call), and for a statement that reached the pool's command_timeout."""
+    async with tx() as conn:
+        # Not around the COMMIT: one that times out can have been applied.
+        try:
+            await hold_acting_admin(conn, actor)
+            yield conn
+        except (
+            asyncpg.DeadlockDetectedError,
+            asyncpg.LockNotAvailableError,
+            *LOCK_WAIT_ERRORS,
+        ):
+            raise_transient_retry(
+                "another request, or an ENA import, is using that principal, your account or a"
+                " record this would change, or the change itself took too long; nothing was"
+                " changed. Retry shortly; if a transfer keeps getting this answer, list fewer"
+                " studies"
+            )
 
 
 def _decode_detail(raw) -> dict:
@@ -516,7 +516,7 @@ async def transfer_principal_ownership(
     own a study (not a user, profile incomplete, disabled or retired) or is the same
     user, or when a listed study is one the user neither owns nor is admin on; nothing
     moves then. 503 with Retry-After when another request holds one of the accounts or
-    records."""
+    a record this would move, or when the transfer is too slow."""
     try:
         async with _principal_change_tx(tx, actor) as conn:
             moved = await transfer_ownership(

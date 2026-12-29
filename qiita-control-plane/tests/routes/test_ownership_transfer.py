@@ -1136,8 +1136,9 @@ async def test_transfer_answers_503_when_a_lock_is_not_released(env, monkeypatch
 async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
     env, monkeypatch, postgres_url
 ):
-    """As one that waits for several studies in turn does (`db.bound_lock_waits`). Here
-    the command_timeout is shorter than the lock timeout, so that one wait reaches it."""
+    """A transfer that waits for several studies in turn can reach it
+    (`db.bound_lock_waits`). Here it is shorter than the lock timeout, so that one wait
+    does."""
     from qiita_control_plane.main import app
 
     study_idx = await _study(env, env.old)
@@ -1154,34 +1155,37 @@ async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
 
 
 @pytest.mark.parametrize(
-    "exc, at_commit, status",
+    "exc, at, status",
     [
-        (TimeoutError, False, 503),
-        (asyncpg.QueryCanceledError, False, 503),
-        (asyncpg.LockNotAvailableError, False, 503),
-        (asyncpg.DeadlockDetectedError, False, 503),
-        (asyncpg.UniqueViolationError, False, None),
-        (TimeoutError, True, None),
+        (TimeoutError, "hold", 503),
+        (TimeoutError, "body", 503),
+        (asyncpg.QueryCanceledError, "body", 503),
+        (asyncpg.LockNotAvailableError, "body", 503),
+        (asyncpg.DeadlockDetectedError, "body", 503),
+        (asyncpg.UniqueViolationError, "body", None),
+        (TimeoutError, "commit", None),
     ],
 )
-async def test_what_a_principal_change_answers_503_for(monkeypatch, exc, at_commit, status):
+async def test_what_a_principal_change_answers_503_for(monkeypatch, exc, at, status):
     """Not for a COMMIT that timed out: it can have been applied, and the answer says
     that nothing was changed."""
 
+    def fail_at(step):
+        if step == at:
+            raise exc("probe")
+
     async def hold(*args):
-        pass
+        fail_at("hold")
 
     @asynccontextmanager
     async def tx():
         yield None
-        if at_commit:
-            raise exc("probe")
+        fail_at("commit")
 
     monkeypatch.setattr(admin_routes, "hold_acting_admin", hold)
     with pytest.raises(HTTPException if status else exc) as raised:
         async with admin_routes._principal_change_tx(tx, None):
-            if not at_commit:
-                raise exc("probe")
+            fail_at("body")
     if status:
         assert raised.value.status_code == status
 
