@@ -889,7 +889,7 @@ async def test_a_sequenced_sample_create_waits_for_the_study(env):
     ],
 )
 async def test_a_study_held_too_long_answers_503(env, monkeypatch, make_request):
-    monkeypatch.setattr(route_helpers, "_STUDY_LOCK_WAIT_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(route_helpers, "_STUDY_HOLD_TIMEOUT_S", 0.5)
     study_idx = await _study(env, env.old)
     request = await make_request(env, study_idx)
     async with env.pool.acquire() as conn, conn.transaction():

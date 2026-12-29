@@ -7,9 +7,10 @@ hard-deletes the row and would otherwise leave no trace of who removed whom.
 A mutation locks the study and share-locks the caller's own row before reading
 their standing, so a concurrent transfer of the study, or a revoke or demotion of
 the caller, either finishes first (and this request sees it) or waits for this
-one. Change-tier and revoke then lock the target row for update. Two callers
-changing each other's rows at once lock in opposite orders; Postgres aborts one with
-a deadlock, returned as a 409.
+one. A study that another request holds for too long is a retryable 503.
+Change-tier and revoke then lock the target row for update. Two callers changing
+each other's rows at once lock in opposite orders; Postgres aborts one with a
+deadlock, returned as a 409.
 """
 
 from collections.abc import AsyncIterator
@@ -144,8 +145,8 @@ async def grant_study_access(
 
     403 when the caller may not grant that tier; 422 when no account uses the
     email or it is disabled or retired; 409 when the grantee already has a
-    row (change it with PATCH), or when a concurrent change got in the way
-    (retry).
+    row (change it with PATCH), or when a concurrent access change got in the
+    way (retry).
     """
     async with _mutation_tx(tx) as conn:
         standing = await _locked_standing(conn, caller=caller, study_idx=study_idx)

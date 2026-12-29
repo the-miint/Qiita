@@ -2076,8 +2076,8 @@ _TRANSIENT_RETRY_AFTER = "1"
 # A lock wait past a statement's timeout, or the pool's, surfaces as either of these.
 LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 
-# Chosen as `sequenced_sample._ROSTER_LOCK_WAIT_TIMEOUT_S` is.
-_STUDY_LOCK_WAIT_TIMEOUT_S = 5.0
+# `sequenced_sample._ROSTER_LOCK_WAIT_TIMEOUT_S` says what bounds it.
+_STUDY_HOLD_TIMEOUT_S = 3.0
 
 
 def raise_transient_retry(detail: str) -> NoReturn:
@@ -2105,7 +2105,7 @@ def raise_transient_retry(detail: str) -> NoReturn:
 async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[int]) -> set[int]:
     """`hold_studies`, answering a wait that runs out with a retryable 503."""
     try:
-        return await hold_studies(conn, study_idxs, timeout=_STUDY_LOCK_WAIT_TIMEOUT_S)
+        return await hold_studies(conn, study_idxs, timeout=_STUDY_HOLD_TIMEOUT_S)
     except LOCK_WAIT_ERRORS:
         raise_transient_retry(
             "another request is changing a study that this one uses; nothing was stored —"

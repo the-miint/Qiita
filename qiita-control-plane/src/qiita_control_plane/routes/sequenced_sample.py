@@ -125,6 +125,7 @@ from ._field_exception import (
 )
 from ._helpers import (
     GENERIC_FK_VIOLATION,
+    LOCK_WAIT_ERRORS,
     SAMPLE_METADATA_WRITE_ERRORS,
     build_idxs_list_response,
     cap_rows,
@@ -202,7 +203,8 @@ _SEQUENCED_SAMPLE_PATCH_UNIQUE_MESSAGES: dict[str, str] = {
 }
 _SEQUENCED_SAMPLE_GENERIC_UNIQUE_VIOLATION = "conflicts with an existing sequenced_sample"
 
-# Bounded under the CLI's CLI_HTTP_TIMEOUT_SECONDS (10s) so a lock wait this
+# Together with `_helpers._STUDY_HOLD_TIMEOUT_S`, which the create may wait first,
+# bounded under the CLI's CLI_HTTP_TIMEOUT_SECONDS (10s), so that a lock wait this
 # route loses still answers before the client's own socket read times out.
 _ROSTER_LOCK_WAIT_TIMEOUT_S = 5.0
 _ROSTER_LOCK_RETRY_AFTER_S = str(int(_ROSTER_LOCK_WAIT_TIMEOUT_S))
@@ -214,7 +216,7 @@ async def _lock_run_or_503(conn: asyncpg.Connection, sequencing_run_idx: int) ->
         await lock_sequencing_run(
             conn, sequencing_run_idx=sequencing_run_idx, timeout=_ROSTER_LOCK_WAIT_TIMEOUT_S
         )
-    except TimeoutError as exc:
+    except LOCK_WAIT_ERRORS as exc:
         raise HTTPException(
             status_code=503,
             detail=(
@@ -296,13 +298,13 @@ async def import_sequenced_sample_from_run(
     with a 409 naming the pool, ticket, state, and run: a sample added after
     the roster read would be left out of the download. The proxy rationale
     for judging the read by the ticket's state lives in
-    `download_ticket_read_roster`'s docstring. A lock wait bounded below the
-    CLI's HTTP timeout that exhausts answers 503 with Retry-After instead of
-    surfacing the wait's TimeoutError as a 500.
+    `download_ticket_read_roster`'s docstring. A wait for the studies or for
+    the run that runs out answers 503 with Retry-After; the two together are
+    bounded below the CLI's HTTP timeout.
     """
     async with tx() as conn:
-        # Held before the check, so that the tiers read below are those it passed on. A
-        # study that does not exist is the insert's 422.
+        # Held before the check, so that the caller's tiers cannot change between the
+        # check and the read below. A study that does not exist is the insert's 422.
         study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
         await hold_studies_or_503(conn, study_idxs)
         await require_caller_has_admin_on_all_studies(

@@ -28,6 +28,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.api_paths import (
@@ -73,6 +74,7 @@ from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADA
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.sequence_range import mint_sequence_range
 from qiita_control_plane.repositories.sequencing_run import POOL_RESOLVE_LOCK_CLASS
+from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import sequenced_sample as sequenced_sample_routes
 from qiita_control_plane.runner import ENA_RUN_MAP_BINDING, _stage_ena_run_roster, run_workflow
 from qiita_control_plane.testing.db_seeds import (
@@ -4803,10 +4805,25 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
     assert new_accession in staged_accessions
 
 
-def test_roster_lock_wait_is_bounded_below_the_cli_http_timeout():
-    """The route's lock wait must stay under the CLI's own HTTP timeout, or a
-    caller times out its own socket read before this route's 503 arrives."""
-    assert sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S < CLI_HTTP_TIMEOUT_SECONDS
+def test_study_and_roster_lock_waits_are_bounded_below_the_cli_http_timeout():
+    """The create may wait for its studies and then for the run. Together the waits
+    must stay under the CLI's own HTTP timeout, or a caller times out its own socket
+    read before this route's 503 arrives."""
+    waits = (
+        route_helpers._STUDY_HOLD_TIMEOUT_S + sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S
+    )
+    assert waits < CLI_HTTP_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("exc", route_helpers.LOCK_WAIT_ERRORS)
+async def test_each_form_of_a_run_lock_timeout_is_a_503(monkeypatch, exc):
+    async def run_out(*args, **kwargs):
+        raise exc("probe")
+
+    monkeypatch.setattr(sequenced_sample_routes, "lock_sequencing_run", run_out)
+    with pytest.raises(HTTPException) as refused:
+        await sequenced_sample_routes._lock_run_or_503(None, 1)
+    assert refused.value.status_code == 503
 
 
 async def test_import_lock_timeout_maps_to_503(ctx, monkeypatch):

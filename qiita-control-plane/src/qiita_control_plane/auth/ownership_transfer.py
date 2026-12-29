@@ -226,8 +226,9 @@ async def transfer_ownership(
     and asyncpg.LockNotAvailableError when a lock wait runs out. A biosample
     of the user's that an import route is creating in one of the studies is waited for and
     moved, since the route holds the study first (`routes._helpers.hold_study_as_admin`);
-    one that an ENA import or a presubmit is creating may be missed, and a study being
-    created is. Runs inside the caller's transaction, which it requires.
+    one that an ENA import or a presubmit is creating may be missed. A study that is being
+    created is not seen, and stays with the user. Runs inside the caller's transaction,
+    which it requires.
     """
     require_transaction(conn)
     if from_idx == to_idx:

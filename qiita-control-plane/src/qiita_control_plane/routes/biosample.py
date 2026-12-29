@@ -1466,7 +1466,8 @@ async def create_biosample_study_link(
     with the existing link when the pair is already actively linked. 403 below
     the tier or on a live biosample the caller does not own; 404 on a missing
     study or biosample, and on a retired one the caller does not own; 409 on a
-    retired biosample, or on a retired link for the pair.
+    retired biosample, or on a retired link for the pair; a retryable 503 when
+    another request holds the study for too long.
     """
     async with tx() as conn:
         await hold_study_as_admin(
@@ -1566,7 +1567,7 @@ async def link_biosamples_bulk(
     biosample, or one whose link to the study is retired refuses the whole
     request with a 422 listing every such value in request order, and nothing is
     linked. A retryable 503 when a named biosample's identifier changed while the
-    request ran.
+    request ran, or when another request holds the study for too long.
     """
     async with tx() as conn:
         await hold_study_as_admin(
