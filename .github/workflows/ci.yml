@@ -290,6 +290,53 @@ jobs:
           path: ${{ runner.temp }}/browser-pages/
           if-no-files-found: warn
 
+  # Builds `make demo`'s image (qiita-control-plane/tests/_demo/Dockerfile) and
+  # nothing more: no compose, no Postgres, no run. Ubuntu only, since macOS runners
+  # have no Docker. The build runs only when a PR, or a push to main, changes the
+  # files listed in the step below: the demo's own (its directory, its module, the
+  # root `.dockerignore`) and the lock its `uv sync --frozen` installs. Otherwise the
+  # job passes without building. It needs no other job and no other job needs it.
+  demo-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Did the demo image's files change?
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ]; then
+            git fetch --quiet origin "$BASE_REF"
+            range="origin/$BASE_REF...HEAD"
+          elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            range="$BEFORE..HEAD"
+          else
+            # A push whose previous head this clone does not have: build.
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$range" -- \
+            qiita-control-plane/tests/_demo/ \
+            qiita-control-plane/src/qiita_control_plane/testing/demo.py \
+            .dockerignore \
+            qiita-control-plane/uv.lock)
+          if [ -n "$changed" ]; then
+            echo "Changed:"; printf '%s\n' "$changed" | sed 's/^/  /'
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "None of the demo image's files changed; not building it."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the demo image
+        if: steps.changed.outputs.build == 'true'
+        run: docker build -f qiita-control-plane/tests/_demo/Dockerfile .
+
   # Enforces the DEPLOY_CHECKLIST.md "## Pending deploy" fold (CLAUDE.md "Operator-facing
   # changes"). If a PR touches an operator-impacting surface but never edits
   # DEPLOY_CHECKLIST.md, it almost certainly forgot to run /deploy-note. Heuristic, not
