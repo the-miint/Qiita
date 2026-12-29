@@ -33,14 +33,15 @@ between work_ticket submission and step execution. The retry path
 reuses the range a crashed attempt minted, which is only valid while
 the read count is stable across attempts; a swapped FASTQ
 whose read count differs from the original mint surfaces as
-BAD_INPUT, but a swap with the *same* count would silently produce a
-Parquet whose rows mismatch the prior attempt's assignment. Workflow
+BAD_INPUT, but a swap with the *same* count stores the swapped file's
+reads, and the reuse, which compares only the count
+(`sequence_range_retry.py`), does not catch it. Workflow
 authors stage inputs onto an immutable shared filesystem region (the
-orchestrator never writes back to the input path). With `interleaved`,
-miint's output order sets the assignment, and miint gives rows in no
-particular order, so two attempts over the same file may number the pairs
-differently. Nothing keeps an attempt's numbering: a retry reuses only
-the minted range, and writes its parts afresh.
+orchestrator never writes back to the input path). Nothing keeps an
+attempt's numbering: a retry reuses only the minted range, and writes its
+parts afresh. With `interleaved`, miint's output order sets the
+numbering, and miint gives rows in no particular order, so two attempts
+over the same file may number the pairs differently.
 
 Schema (each part sorted by sequence_idx, and every part's range below the next's —
 prep_sample_idx is a per-prep_sample constant, so it adds nothing to the sort; this is the

@@ -1052,7 +1052,7 @@ _READ_INGEST_ROUTE_CASES = [
     ),
     # A CROSSED pair: the mates arrive by different routes. Both spellings
     # resolve to the same step inputs, so this would run — it is refused
-    # because one sample's R1 and R2 having two provenances is a submit slip,
+    # because one prep_sample's R1 and R2 having two provenances is a submit slip,
     # and a mis-paired mate is silent in the output.
     (
         "fastq-to-parquet",
