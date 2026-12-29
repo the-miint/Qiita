@@ -1,0 +1,384 @@
+"""POST /api/v1/admin/principal/{idx}/delete."""
+
+import asyncio
+import json
+import secrets
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from qiita_common.api_paths import URL_ADMIN_PRINCIPAL_DELETE, URL_ADMIN_PRINCIPAL_RETIRED
+from qiita_common.auth_constants import (
+    SYSTEM_PRINCIPAL_IDX,
+    AuthEventType,
+    Scope,
+    SystemRole,
+    TokenOrigin,
+)
+from qiita_common.models import Tier
+
+from qiita_control_plane.auth.principal import resolve_oidc
+from qiita_control_plane.auth.principal_delete import DELETED_USER_DISPLAY_NAME
+from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.testing.db_seeds import (
+    seed_bare_reference,
+    seed_biosample,
+    seed_service_principal,
+    seed_study,
+    seed_study_access,
+    seed_user_principal,
+)
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
+from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
+
+pytestmark = pytest.mark.db
+
+
+@pytest.fixture
+async def env(postgres_pool):
+    """The app, a system_admin's client, a target user, and a second user who owns
+    what the target must not. Teardown sweeps `studies` and `biosamples`, then runs
+    `cleanup`'s (sql, args) last-in first-out."""
+    from qiita_control_plane.config import Settings
+    from qiita_control_plane.main import app
+
+    app.state.pool = postgres_pool
+    app.state.oidc_verifier = None
+    app.state.settings = Settings(
+        database_url="unused", flight_signing_key=b"\x00" * 32, data_plane_url="unused"
+    )
+
+    async def user(suffix, role=SystemRole.USER):
+        return await seed_user_principal(
+            postgres_pool, prefix="principal-delete", suffix=suffix, system_role=role
+        )
+
+    ns = SimpleNamespace(
+        pool=postgres_pool,
+        admin=await user("admin", SystemRole.SYSTEM_ADMIN),
+        target=await user("target"),
+        other=await user("other"),
+        cleanup=[],
+        studies=[],
+        biosamples=[],
+        extra_principals=[],
+    )
+    token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=ns.admin,
+        label="admin",
+        scopes=[Scope.ADMIN_USER],
+        origin=TokenOrigin.CLI,
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        ns.client = client
+        yield ns
+    await teardown_entity_graph(
+        postgres_pool, study_idxs=ns.studies, biosample_idxs=ns.biosamples, prep_sample_idxs=[]
+    )
+    for sql, args in reversed(ns.cleanup):
+        await postgres_pool.execute(sql, *args)
+    await teardown_principals(postgres_pool, [ns.target, ns.other, *ns.extra_principals, ns.admin])
+
+
+async def _delete(env, principal_idx=None, reason="left the lab"):
+    idx = env.target if principal_idx is None else principal_idx
+    return await env.client.post(
+        URL_ADMIN_PRINCIPAL_DELETE.format(principal_idx=idx), json={"reason": reason}
+    )
+
+
+async def _study(env, owner_idx):
+    idx = await seed_study(env.pool, owner_idx=owner_idx, title=f"pd-{secrets.token_hex(4)}")
+    env.studies.append(idx)
+    return idx
+
+
+async def _user_exists(env):
+    return await env.pool.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1)", env.target
+    )
+
+
+@pytest.mark.parametrize("role", list(SystemRole))
+async def test_delete_removes_the_account_and_keeps_what_it_created(env, role):
+    await env.pool.execute(
+        "UPDATE qiita.principal SET system_role = $2 WHERE idx = $1", env.target, role
+    )
+    await env.pool.execute(
+        "INSERT INTO qiita.user_identity (principal_idx, issuer, subject) VALUES ($1, 'iss', $2)",
+        env.target,
+        secrets.token_hex(8),
+    )
+    _, token_idx = await mint_api_token(
+        env.pool,
+        principal_idx=env.target,
+        label="t",
+        scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
+    )
+    viewed, joined = await _study(env, env.other), await _study(env, env.other)
+    await seed_study_access(
+        env.pool, study_idx=viewed, principal_idx=env.target, access_tier=Tier.VIEWER
+    )
+    await seed_study_access(
+        env.pool, study_idx=joined, principal_idx=env.target, access_tier=Tier.MEMBER
+    )
+    reference_idx = await seed_bare_reference(env.pool, label="pd", created_by_idx=env.target)
+    env.cleanup.append(("DELETE FROM qiita.reference WHERE reference_idx = $1", (reference_idx,)))
+
+    resp = await _delete(env)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "principal_idx": env.target,
+        "revoked_token_idxs": [token_idx],
+        "removed_study_access_count": 2,
+    }
+    for table in ("user", "user_identity", "api_token", "study_access", "terms_acceptance"):
+        left = await env.pool.fetchval(
+            f"SELECT count(*) FROM qiita.{table} WHERE principal_idx = $1", env.target
+        )
+        assert left == 0, table
+    principal = await env.pool.fetchrow(
+        "SELECT display_name, system_role, retired, retired_by_idx, retire_reason"
+        " FROM qiita.principal WHERE idx = $1",
+        env.target,
+    )
+    assert tuple(principal) == (
+        DELETED_USER_DISPLAY_NAME,
+        SystemRole.USER,
+        True,
+        env.admin,
+        "left the lab",
+    )
+    assert env.target == await env.pool.fetchval(
+        "SELECT created_by_idx FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    event = await env.pool.fetchrow(
+        "SELECT actor_principal_idx, detail FROM qiita.auth_event"
+        " WHERE principal_idx = $1 AND event_type = $2",
+        env.target,
+        AuthEventType.PRINCIPAL_DELETED,
+    )
+    assert event["actor_principal_idx"] == env.admin
+    assert json.loads(event["detail"]) == {
+        "reason": "left the lab",
+        "system_role": role,
+        "was_disabled": False,
+        "was_retired": False,
+        "removed_study_access": [
+            {"study_idx": viewed, "access_tier": "viewer"},
+            {"study_idx": joined, "access_tier": "member"},
+        ],
+    }
+
+
+async def _ticket(env, state, on_success=None):
+    action_id = f"pd-{secrets.token_hex(4)}"
+    await env.pool.execute(
+        "INSERT INTO qiita.action"
+        " (action_id, version, target_kind, scopes, audience, context_schema, steps,"
+        "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status)"
+        " VALUES ($1, '1', 'reference', '{}'::text[], '{}'::jsonb, '{}'::jsonb, '[]'::jsonb,"
+        "         1, 1, '1 minute', 'active', 'failed')",
+        action_id,
+    )
+    env.cleanup.append(("DELETE FROM qiita.action WHERE action_id = $1", (action_id,)))
+    reference_idx = await seed_bare_reference(env.pool, label="pd")
+    env.cleanup.append(("DELETE FROM qiita.reference WHERE reference_idx = $1", (reference_idx,)))
+    idx = await env.pool.fetchval(
+        "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
+        "  scope_target_kind, reference_idx, state, on_success)"
+        " VALUES ($1, '1', $2, 'reference', $3, $4::qiita.work_ticket_state, $5::jsonb)"
+        " RETURNING work_ticket_idx",
+        action_id,
+        env.target,
+        reference_idx,
+        state,
+        json.dumps(on_success) if on_success else None,
+    )
+    env.cleanup.append(("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", (idx,)))
+    return idx
+
+
+async def _batch(env, state):
+    idx = await env.pool.fetchval(
+        "INSERT INTO qiita.ena_import_batch (submitted_by_principal_idx) VALUES ($1) RETURNING idx",
+        env.target,
+    )
+    env.cleanup.append(("DELETE FROM qiita.ena_import_batch WHERE idx = $1", (idx,)))
+    await env.pool.execute(
+        "INSERT INTO qiita.ena_import_batch_item (batch_idx, ena_study_accession, state)"
+        " VALUES ($1, 'PRJEB1', $2)",
+        idx,
+        state,
+    )
+    return idx
+
+
+async def _block_study_admin(env):
+    idx = await _study(env, env.other)
+    await seed_study_access(
+        env.pool, study_idx=idx, principal_idx=env.target, access_tier=Tier.ADMIN
+    )
+    return idx
+
+
+async def _block_pi(env):
+    idx = await _study(env, env.other)
+    await env.pool.execute(
+        "UPDATE qiita.study SET principal_investigator_idx = $2 WHERE idx = $1", idx, env.target
+    )
+    return idx
+
+
+async def _block_biosample(env):
+    idx = await seed_biosample(env.pool, owner_idx=env.target, created_by_idx=env.other)
+    env.biosamples.append(idx)
+    return idx
+
+
+_FOLLOW_ON = {"action_id": "next", "action_version": "1", "action_context": {}}
+
+
+@pytest.mark.parametrize(
+    "kind, block",
+    [
+        # Owned with no study_access row: ownership alone refuses.
+        ("study_owner", lambda env: _study(env, env.target)),
+        ("study_admin", _block_study_admin),
+        ("study_principal_investigator", _block_pi),
+        ("biosample_owner", _block_biosample),
+        ("unfinished_work_ticket", lambda env: _ticket(env, "processing")),
+        ("unfinished_work_ticket", lambda env: _ticket(env, "completed", _FOLLOW_ON)),
+        ("running_ena_import_batch", lambda env: _batch(env, "registered")),
+    ],
+)
+async def test_delete_refused_while_the_user_holds_something(env, kind, block):
+    idx = await block(env)
+    resp = await _delete(env)
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["reason"] == "principal_in_use"
+    assert detail["blockers"] == {kind: {"count": 1, "idxs": [idx]}}
+    assert await _user_exists(env)
+
+
+async def test_finished_work_does_not_refuse(env):
+    await _ticket(env, "completed")
+    await _batch(env, "failed")
+    resp = await _delete(env)
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("status", ["disabled", "retired"])
+async def test_delete_accepts_an_inactive_user(env, status):
+    await env.pool.execute(
+        f"UPDATE qiita.principal SET {status} = true, {status}_at = now(),"
+        f" {status}_by_idx = $2, {status.removesuffix('d')}_reason = 'earlier' WHERE idx = $1",
+        env.target,
+        env.other,
+    )
+    resp = await _delete(env)
+    assert resp.status_code == 200, resp.text
+    row = await env.pool.fetchrow(
+        "SELECT disabled, retired, retired_by_idx, retire_reason"
+        " FROM qiita.principal WHERE idx = $1",
+        env.target,
+    )
+    by, why = (env.other, "earlier") if status == "retired" else (env.admin, "left the lab")
+    assert tuple(row) == (False, True, by, why)
+
+
+async def test_the_same_identity_can_log_in_again_as_a_new_user(env):
+    identity = SimpleNamespace(
+        issuer="https://idp.test",
+        subject=secrets.token_hex(8),
+        email=f"{secrets.token_hex(4)}@test.local",
+    )
+    verifier = SimpleNamespace(verify=lambda bearer: identity)
+    first = await resolve_oidc(env.pool, verifier, "jwt")
+    env.extra_principals.append(first.principal_idx)
+    await env.pool.execute(
+        "UPDATE qiita.principal SET system_role = 'wet_lab_admin' WHERE idx = $1",
+        first.principal_idx,
+    )
+
+    resp = await _delete(env, first.principal_idx)
+    assert resp.status_code == 200, resp.text
+    second = await resolve_oidc(env.pool, verifier, "jwt")
+    env.extra_principals.append(second.principal_idx)
+
+    assert second.principal_idx != first.principal_idx
+    assert (second.email, second.system_role) == (identity.email, SystemRole.USER)
+    assert not second.profile_complete
+
+
+async def test_delete_refuses_self_system_and_non_users(env):
+    assert (await _delete(env, env.admin)).status_code == 403
+    assert (await _delete(env, SYSTEM_PRINCIPAL_IDX)).status_code == 403
+    service = await seed_service_principal(env.pool, prefix="pd", suffix="svc")
+    env.cleanup.append(("DELETE FROM qiita.principal WHERE idx = $1", (service,)))
+    env.cleanup.append(("DELETE FROM qiita.service_account WHERE principal_idx = $1", (service,)))
+    assert (await _delete(env, service)).status_code == 404
+    assert (await _delete(env, 2**62)).status_code == 404
+    assert (await _delete(env)).status_code == 200
+    assert (await _delete(env)).status_code == 404
+
+
+async def test_delete_needs_a_reason(env):
+    assert (await _delete(env, reason="  ")).status_code == 422
+    assert await _user_exists(env)
+
+
+@pytest.mark.parametrize("role", [SystemRole.USER, SystemRole.WET_LAB_ADMIN])
+async def test_delete_needs_system_admin(env, role):
+    await env.pool.execute(
+        "UPDATE qiita.principal SET system_role = $2 WHERE idx = $1", env.other, role
+    )
+    token, _ = await mint_api_token(
+        env.pool,
+        principal_idx=env.other,
+        label="o",
+        scopes=[Scope.ADMIN_USER],
+        origin=TokenOrigin.CLI,
+    )
+    resp = await env.client.post(
+        URL_ADMIN_PRINCIPAL_DELETE.format(principal_idx=env.target),
+        json={"reason": "x"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+    assert await _user_exists(env)
+
+
+async def test_delete_waits_for_a_study_being_created_and_then_refuses(env):
+    task = None
+    async with env.pool.acquire() as conn:
+        tr = conn.transaction()
+        await tr.start()
+        try:
+            study_idx = await seed_study(conn, owner_idx=env.target, title="pd-race")
+            task = asyncio.create_task(_delete(env))
+            await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+            assert not task.done()
+            await tr.commit()
+            env.studies.append(study_idx)
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["blockers"]["study_owner"]["idxs"] == [study_idx]
+
+
+async def test_retire_still_keeps_the_account(env):
+    resp = await env.client.patch(
+        URL_ADMIN_PRINCIPAL_RETIRED.format(principal_idx=env.target), json={"reason": "r"}
+    )
+    assert resp.status_code == 204
+    assert await _user_exists(env)

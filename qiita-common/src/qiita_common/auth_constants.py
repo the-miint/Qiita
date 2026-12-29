@@ -275,6 +275,8 @@ class TokenRevokeReason(StrEnum):
     SELF_BULK = "self_bulk"
     # A change of the principal's system_role, which revokes its browser tokens.
     SYSTEM_ROLE_CHANGE = "system_role_change"
+    # POST /admin/principal/{idx}/delete.
+    PRINCIPAL_DELETED = "principal_deleted"
 
 
 class AuthEventType(StrEnum):
@@ -300,6 +302,9 @@ class AuthEventType(StrEnum):
     PRINCIPAL_DISABLED = "principal_disabled"
     PRINCIPAL_ENABLED = "principal_enabled"
     PRINCIPAL_RETIRED = "principal_retired"
+    # The user's account was deleted and the principal row kept. detail carries the
+    # reason, the role and status before, and the study access removed.
+    PRINCIPAL_DELETED = "principal_deleted"
     SYSTEM_ROLE_CHANGE = "system_role_change"
     # qiita.study_access writes (routes/study_access.py). principal_idx is the
     # grantee; detail carries study_idx and the tier(s).

@@ -15,6 +15,7 @@ from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
     PATH_ADMIN_BIOSAMPLE_RETIRED,
     PATH_ADMIN_PREFIX,
+    PATH_ADMIN_PRINCIPAL_DELETE,
     PATH_ADMIN_PRINCIPAL_DISABLED,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_ADMIN_PRINCIPAL_RETIRED,
@@ -40,6 +41,8 @@ from qiita_common.models import (
     BiosampleRetiredUpdate,
     OwnerBiosampleIdExportResponse,
     OwnerBiosampleIdRow,
+    PrincipalDeleteRequest,
+    PrincipalDeleteResponse,
     PrincipalDisabledUpdate,
     PrincipalLookupRequest,
     PrincipalLookupResponse,
@@ -54,6 +57,7 @@ from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
 from ..auth.principal import HumanUser, Principal
+from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
     validate_scopes_against_ceiling,
@@ -388,6 +392,69 @@ async def set_principal_system_role(
             actor_principal_idx=actor.principal_idx,
             detail={"from": change.old_role, "to": body.system_role, "reason": body.reason},
         )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/delete
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409))
+async def delete_principal(
+    principal_idx: int,
+    body: PrincipalDeleteRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalDeleteResponse:
+    """Delete a user's account: profile, login identity, tokens and study access.
+
+    What the user created stays, linked to the principal, which is kept retired
+    under the name `deleted user`. The same person can log in again and gets a new
+    account; retire the principal instead to keep them out. 409 listing the
+    records when the user owns a study, is admin on one, is a study's principal
+    investigator, owns a biosample, or has an unfinished work ticket or ENA
+    import. 404 when the principal has no user account."""
+    if principal_idx == SYSTEM_PRINCIPAL_IDX:
+        raise HTTPException(status_code=403, detail="cannot delete system principal")
+
+    if actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot delete themselves")
+
+    try:
+        async with tx() as conn:
+            deleted = await delete_user_principal(
+                conn,
+                principal_idx=principal_idx,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except PrincipalDeleteBlocked as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "principal_in_use",
+                "detail": f"principal {principal_idx} cannot be deleted: {exc}",
+                "blockers": {
+                    kind: {"count": b.count, "idxs": b.idxs} for kind, b in exc.blockers.items()
+                },
+            },
+        ) from exc
+    except asyncpg.DeadlockDetectedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"principal {principal_idx} was being changed by another request;"
+                " nothing was deleted, and the same request can be retried"
+            ),
+        ) from exc
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalDeleteResponse(
+        principal_idx=principal_idx,
+        revoked_token_idxs=deleted.revoked_token_idxs,
+        removed_study_access_count=deleted.removed_study_access_count,
+    )
 
 
 # ---------------------------------------------------------------------------

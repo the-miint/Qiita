@@ -4,7 +4,7 @@ discriminated union, and the audit-event / revoke responses."""
 
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from qiita_common.auth_constants import (
     MAX_NAME_LENGTH,
@@ -197,6 +197,23 @@ class PrincipalSystemRoleUpdate(BaseModel):
 
     system_role: SystemRole
     reason: str | None = None
+
+
+class PrincipalDeleteRequest(BaseModel):
+    """Body for POST /api/v1/admin/principal/{idx}/delete. `reason` must not be
+    blank; it is recorded in the audit event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class PrincipalDeleteResponse(BaseModel):
+    """What POST /api/v1/admin/principal/{idx}/delete removed."""
+
+    principal_idx: Annotated[int, Field(gt=0)]
+    revoked_token_idxs: list[int]
+    removed_study_access_count: Annotated[int, Field(ge=0)]
 
 
 class PrincipalLookupRequest(BaseModel):
