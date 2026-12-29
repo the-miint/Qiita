@@ -727,7 +727,9 @@ qiita submit-bcl-convert \
 ```
 
 The run's name and instrument model are read out of the run folder, so there are
-no flags for them. One command creates the run, the pool and one prep_sample per
+no flags for them. A system_admin carrying a prep over from legacy Qiita adds
+`--sequenced-pool-idx <legacy prep id>` to create the pool at that id (below
+25,000). One command creates the run, the pool and one prep_sample per
 preflight row, then queues the demultiplexing job. Re-running is safe: it reuses
 what it already made and adds only what is missing.
 

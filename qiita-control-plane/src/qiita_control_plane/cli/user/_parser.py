@@ -286,6 +286,20 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_sequenced_pool_idx_flag(subparser: argparse.ArgumentParser) -> None:
+    """Declare --sequenced-pool-idx on a command that creates a pool."""
+    subparser.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        default=None,
+        help=(
+            "Create (or reuse) the pool at this explicit idx, in the band reserved"
+            f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
+            " Qiita. system_admin only. Omitted: a new pool's idx is minted."
+        ),
+    )
+
+
 def _add_unique_field_args(subparser: argparse.ArgumentParser) -> None:
     """Declare the flags that name one biosample by a unique-in-study field."""
     _add_study_arg(subparser)
@@ -1356,6 +1370,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--extra-metadata",
         help="Free-form JSON object stored as JSONB",
     )
+    _add_sequenced_pool_idx_flag(p_seqpool_create)
     p_seqpool_create.set_defaults(handler=_handle_sequenced_pool_create)
 
     p_run_preflight = sub.add_parser("run-preflight", help="Run-preflight maintenance operations")
@@ -3152,6 +3167,7 @@ def _build_parser() -> argparse.ArgumentParser:
             f" being refused. {FORCE_RESUBMIT_EXPLANATION}"
         ),
     )
+    _add_sequenced_pool_idx_flag(p_submit_bcl)
     p_submit_bcl.set_defaults(handler=_handle_submit_bcl_convert)
 
     p_submit_reads = sub.add_parser(
@@ -3448,16 +3464,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " uniqueness). Requires wet_lab_admin or system_admin."
         ),
     )
-    p_submit_golay.add_argument(
-        "--sequenced-pool-idx",
-        type=int,
-        default=None,
-        help=(
-            "Create (or reuse) the pool at this explicit idx, in the band reserved"
-            f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
-            " Qiita. system_admin only. Omitted: a new pool's idx is minted."
-        ),
-    )
+    _add_sequenced_pool_idx_flag(p_submit_golay)
     p_submit_golay.add_argument(
         GOLAY_INDEX_READS_NOT_RC_FLAG,
         action="store_true",

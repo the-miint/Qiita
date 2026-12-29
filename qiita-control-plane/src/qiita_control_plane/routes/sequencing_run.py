@@ -170,6 +170,7 @@ from ..deps import (
 )
 from ..error_responses import error_responses
 from ..preflight import open_blob
+from ..repositories._sample_helpers import TransientWriteRaceError
 from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
     list_alignments_over_prep_samples,
@@ -201,6 +202,7 @@ from ._helpers import (
     cap_rows,
     deprecated_upstream_read,
     load_groups_as_of,
+    raise_for_transient_write_race,
     require_known_decision_set,
     resolve_natural_keys,
 )
@@ -239,7 +241,7 @@ def _host_filter_refusal_http(exc: block_planner.PoolHostFilterRefusal) -> HTTPE
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
 
 
-@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201, responses=error_responses(409))
+@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201, responses=error_responses(409, 503))
 async def create_sequencing_run(
     body: SequencingRunCreateRequest,
     response: Response,
@@ -259,7 +261,9 @@ async def create_sequencing_run(
     this idempotency to be retry-safe across the three POSTs the
     submit-bcl-convert flow chains together). 409 when an existing row
     matches the instrument_run_id but a supplied non-None field disagrees
-    with the stored value — detail names the conflicting field.
+    with the stored value — detail names the conflicting field. 503 with
+    Retry-After when the run that the create collided with is deleted before it is read
+    back.
     """
     async with tx() as conn:
         try:
@@ -282,6 +286,8 @@ async def create_sequencing_run(
                     "supplied_value": exc.supplied_value,
                 },
             )
+        except TransientWriteRaceError as exc:
+            raise_for_transient_write_race(exc)
 
     if not created:
         response.status_code = status.HTTP_200_OK
@@ -335,7 +341,7 @@ _MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN = (
 
 
 @router.post(
-    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409)
+    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409, 503)
 )
 async def create_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
@@ -370,9 +376,15 @@ async def create_sequenced_pool(
     both partial indexes and always returns 201.
 
     An explicit `body.sequenced_pool_idx` (the band reserved for legacy Qiita
-    preps) comes with a preflight (422 otherwise, so the no-preflight 201 above
-    never carries one) and is accepted only from a system_admin, 403 otherwise. An idx already in
-    use is a 409, and so is a same-content pool that exists at a different idx.
+    preps) is accepted only from a system_admin, 403 otherwise. With a preflight, an
+    idx already in use is a 409, and so is a same-content pool that exists at a
+    different idx. Without one, the idx is the key: a pool there on the same run with
+    no preflight is reused (200) unless the body's extra_metadata differs from the
+    stored one (a body without extra_metadata is not compared); a pool at that idx
+    on another run, with a preflight, or with different extra_metadata is a 409.
+
+    A create whose colliding pool is deleted before it is read back answers 503 with
+    Retry-After: the slot is free again and the same body can be resent.
     """
     if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):
         raise HTTPException(status_code=403, detail=_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN)
@@ -406,6 +418,8 @@ async def create_sequenced_pool(
             # for the sequencing_run_idx column; a TOCTOU race (run deleted
             # between the guard and the INSERT) lands here and surfaces as 422.
             raise HTTPException(status_code=422, detail=GENERIC_FK_VIOLATION)
+        except TransientWriteRaceError as exc:
+            raise_for_transient_write_race(exc)
 
     if not created:
         response.status_code = status.HTTP_200_OK

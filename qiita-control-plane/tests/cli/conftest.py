@@ -19,6 +19,7 @@ import json
 import httpx
 import pytest
 from qiita_common.api_paths import (
+    URL_AUTH_WHOAMI,
     URL_REFERENCE_PREFIX,
     URL_UPLOAD_PREFIX,
     URL_WORK_TICKET_PREFIX,
@@ -333,7 +334,7 @@ def _stub_post(
         # Flat-shape mirror — last-wins so single-POST tests read the POST,
         # whoami-then-POST tests still see the POST as the "current" record.
         captured.update(record)
-        if url.endswith("/auth/whoami"):
+        if url.endswith(URL_AUTH_WHOAMI):
             assert whoami_idx is not None, (
                 "test triggered whoami without supplying whoami_idx in the stub"
             )

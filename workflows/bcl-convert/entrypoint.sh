@@ -1,5 +1,6 @@
 #!/bin/bash
-# Container entrypoint for the bcl-convert step of the bcl-convert workflow.
+# Container entrypoint for the bcl_convert step of the bcl-convert and
+# golay-demux workflows, which both run this image.
 #
 # Read the inputs from params.json (the SLURM native-step launcher writes
 # this on the host before exec'ing apptainer), run bcl-convert against the
@@ -49,6 +50,19 @@ if [[ -z "${THREADS}" ]]; then
     THREADS=$(nproc 2>/dev/null || echo 1)
 fi
 
+# A run folder holding one .bcl file per cycle per tile (HiSeq 2500/4000) has
+# bcl-convert open hundreds of files per tile. Measured with bcl-convert 4.5.4,
+# one parallel tile, the first tile of a 318-cycle HiSeq 2500 run: under a
+# 1024-file soft limit (what an interactive srun on one compute node started
+# with; its hard limit was 131072) it could not open cycle 299, wrote no-calls
+# for the missing cycles and exited 0; with the soft limit raised to the hard
+# one, no file was missing. A HiSeq 4000 tile under the same 1024 limit failed
+# the same way from cycle 239. --strict-mode true fails the step on a BCL file
+# it still cannot open; with the limit raised and four parallel tiles it changed
+# nothing on the first tile of a MiSeq amplicon run with golay-demux's sample
+# sheet, or of lane 2 of a NovaSeq 6000 run.
+ulimit -Sn "$(ulimit -Hn)"
+
 bcl-convert \
     --sample-sheet "${SAMPLESHEET}" \
     --bcl-input-directory "${BCL_INPUT_DIR}" \
@@ -58,6 +72,7 @@ bcl-convert \
     --bcl-num-compression-threads "${THREADS}" \
     --bcl-num-parallel-tiles "${THREADS}" \
     --bcl-sampleproject-subdirectories true \
+    --strict-mode true \
     --force
 
 # Walk the output tree and write manifest.json. Output names + relative

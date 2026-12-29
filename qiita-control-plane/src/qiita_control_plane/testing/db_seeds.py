@@ -26,6 +26,7 @@ from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import (
     BIOSAMPLE_DISPLAY_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
+    LEGACY_IDX_RESERVED_CEILING,
     FieldDataType,
     GenomeSource,
     ReferenceStatus,
@@ -1531,3 +1532,16 @@ async def flag_contigs_committed(pool: asyncpg.Pool, **kwargs) -> list[asyncpg.R
 
     async with pool.acquire() as conn, conn.transaction():
         return await flag_contigs(conn, **kwargs)
+
+
+async def free_reserved_pool_idx(pool: asyncpg.Pool) -> int:
+    """An idx in the legacy reserved band that no sequenced_pool holds. Picked at random
+    rather than lowest-free so tests running at once do not reach for the same one."""
+    idx = await pool.fetchval(
+        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
+        " WHERE NOT EXISTS (SELECT 1 FROM qiita.sequenced_pool WHERE idx = i)"
+        " ORDER BY random() LIMIT 1",
+        LEGACY_IDX_RESERVED_CEILING,
+    )
+    assert idx is not None, "every sequenced_pool_idx in the reserved band is taken"
+    return idx

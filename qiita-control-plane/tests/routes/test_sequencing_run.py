@@ -24,6 +24,8 @@ from qiita_common.api_paths import URL_SEQUENCING_RUN_LOOKUP_BY_INSTRUMENT_RUN_I
 from qiita_common.auth_constants import API_PREFIX
 
 from qiita_control_plane.main import app
+from qiita_control_plane.repositories._sample_helpers import TransientWriteRaceError
+from qiita_control_plane.routes import sequencing_run as sequencing_run_routes
 from qiita_control_plane.testing.db_teardown import delete_idxs
 
 from .conftest import make_caller_own_run, unique_instrument_id
@@ -486,3 +488,19 @@ async def test_lookup_run_by_instrument_run_id_empty_list_422(ctx):
         json={"instrument_run_ids": []},
     )
     assert resp.status_code == 422
+
+
+async def test_create_sequencing_run_collided_row_deleted_before_read_503(ctx, monkeypatch):
+    """A create whose colliding run is deleted before it is read back: the slot is free
+    again, so 503 with Retry-After, not a 500."""
+
+    async def raced(*_args, **_kwargs):
+        raise TransientWriteRaceError(row_label="sequencing_run", slot_summary="raced")
+
+    monkeypatch.setattr(sequencing_run_routes, "insert_sequencing_run", raced)
+    resp = await _post_run(
+        ctx["wet"], ctx, instrument_run_id=unique_instrument_id("RACE"), platform="illumina"
+    )
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"] == "1"
+    assert "resubmit the identical request" in resp.json()["detail"]
