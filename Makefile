@@ -1,4 +1,4 @@
-.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser browser-screenshots demo demo-docker lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
+.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser browser-screenshots demo lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
 .PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows
 .PHONY: test-common test-control-plane-without-db test-control-plane-with-db test-data-plane test-compute-orchestrator
 .PHONY: lint-common lint-control-plane lint-data-plane lint-compute-orchestrator lint-repo-python
@@ -159,28 +159,19 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$PY_EC)
 
-# The web pages on this machine with fake data, signed in as a seeded user, with a
-# switcher for who the page is viewed as and its language
-# (qiita_control_plane.testing.demo), over https with a self-signed certificate it
-# keeps and reuses (docs/testing.md). Refuses to start where a deployed control plane's
-# settings are present. Brings Postgres up and down as the DB tier does;
-# DEMO_ARGS is passed to the demo: `--port N` (default 8765), and `--bind-address` and
-# `--allowed-hosts` to make it reachable from a local network (docs/testing.md).
-demo: build-control-plane $(DBMATE_BIN)
-	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo --check-environment
-	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
-	  ((cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo $(DEMO_ARGS)); EC=$$?; \
-	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
-	   exit $$EC)
-
-# The demo in a container with a Postgres of its own (qiita-control-plane/tests/_demo/),
-# published on port QIITA_DEMO_PORT (default 8765) of QIITA_DEMO_PUBLISH_ADDRESS
-# (default 127.0.0.1; this machine's address on a local network lets that network
-# reach it, with QIITA_DEMO_ALLOWED_HOSTS naming the host names or addresses used).
-# Every visitor is signed in as a seeded user. The same refusal as `make demo` runs
-# here first, then again inside the container.
+# The web pages with fake data, signed in as a seeded user, with a switcher for who
+# the page is viewed as and its language (qiita_control_plane.testing.demo), in a
+# container with a Postgres of its own (qiita-control-plane/tests/_demo/), over https
+# with a self-signed certificate it writes at each start. The demo runs only in that
+# container (`testing.demo.refuse_outside_container`). It is published on port
+# QIITA_DEMO_PORT (default 8765) of QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1;
+# this machine's address on a local network lets that network reach it, with
+# QIITA_DEMO_ALLOWED_HOSTS naming the host names or addresses used; docs/testing.md).
+# Every visitor is signed in as a seeded user. The refusal where a deployed control
+# plane's settings are present runs here first (`--check-environment`, which starts
+# nothing and so runs outside the container), then again inside the container.
 DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
-demo-docker: build-control-plane
+demo: build-control-plane
 	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo --check-environment
 	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \
 	  (cd $(DEMO_COMPOSE_DIR) && docker compose down); \

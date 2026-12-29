@@ -1,23 +1,23 @@
-"""`make demo`: the web pages on this machine, with fake data, already signed in.
+"""`make demo`: the web pages in a container, with fake data, already signed in.
 
-Run as `python -m qiita_control_plane.testing.demo` from `qiita-control-plane/`, with
-the test Postgres up (`make demo` brings it up and down; `make demo-docker` runs it
-in a container with a Postgres of its own). It recreates the database
-`DEMO_DATABASE` on the test Postgres, migrates and seeds it (`demo_seed`), and serves
-the deployed app (`qiita_control_plane.main.app`) wrapped in `DemoApp` at
-`public_url`. It listens on `--bind-address` (this machine only by default) and
-answers only requests whose `Host` is one of `allowed_hosts`.
+`make demo` runs it as `python -m qiita_control_plane.testing.demo` in a container
+with a Postgres of its own (`tests/_demo/`). It runs nowhere else
+(`refuse_outside_container`): the demo's image sets `DEMO_CONTAINER_VARIABLE`, and
+the browser tier, which starts it on this machine against the test Postgres, passes
+`--browser-test-tier`. It recreates the database `DEMO_DATABASE` on the test
+Postgres, migrates and seeds it (`demo_seed`), and serves the deployed app
+(`qiita_control_plane.main.app`) wrapped in `DemoApp` at `public_url`. It listens on
+`--bind-address` (the loopback address by default) and answers only requests whose
+`Host` is one of `allowed_hosts`.
 
-It serves https only, with a self-signed certificate for `allowed_hosts`: kept and
-reused by `make demo` (`kept_certificate`), new at each start under `make
-demo-docker` (`--new-certificate`); docs/testing.md describes where it is kept, when
-it is reused and how to remove it. The temporary directory holds the control plane's
-scratch, and the demo removes it when it stops (Ctrl-C or SIGTERM). The app's
-cookies are `Secure` and their names carry the `__Host-` prefix, and a browser stores
-neither from a plain-http page at a network address (nor, in WebKit, a `__Host-` one
-from http://localhost; the browser tier pins which cookies each engine stores), so
-over http an anonymous form post would be refused for want of its CSRF cookie and the
-preferences would not be kept.
+It serves https only, with a self-signed certificate for `allowed_hosts` that it
+writes at each start into a temporary directory (`write_certificate`). The temporary
+directory also holds the control plane's scratch, and the demo removes it when it
+stops (Ctrl-C or SIGTERM). The app's cookies are `Secure` and their names carry the
+`__Host-` prefix, and a browser stores neither from a plain-http page at a network
+address (nor, in WebKit, a `__Host-` one from http://localhost; the browser tier pins
+which cookies each engine stores), so over http an anonymous form post would be
+refused for want of its CSRF cookie and the preferences would not be kept.
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
@@ -45,7 +45,6 @@ import os
 import re
 import shutil
 import signal
-import stat
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -63,7 +62,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.handoff import LOGIN_RETURN_TO_KEY
 from ..pages.return_path import safe_return_path
-from .local_stack import CERTIFICATE_FILE, KEY_FILE, write_tls_files
+from .local_stack import DEMO_CONTAINER_VARIABLE, write_tls_files
 
 # The environment variables a deployed control plane has and a local one does not,
 # each read by `Settings.from_env`: its secrets and database, its sign-in provider,
@@ -94,9 +93,6 @@ DEFAULT_BIND_ADDRESS = LOOPBACK_HOST
 DEMO_CONTACT_EMAIL = "qiita-demo@example.org"
 # How long a certificate the demo writes is valid.
 CERTIFICATE_VALIDITY = datetime.timedelta(days=30)
-# A kept certificate (`kept_certificate`) is reused only while it stays valid for at
-# least this long, so it does not expire under a demo that keeps running.
-CERTIFICATE_RENEWAL_MARGIN = datetime.timedelta(days=7)
 
 # The demo's own paths and cookie, outside every path the app serves.
 DEMO_PREFIX = "/_demo/"
@@ -146,6 +142,24 @@ def refuse_if_production(environ: Mapping[str, str], env_file: Path | None = Non
             " a password and must run only on a development machine.\n"
         )
         raise SystemExit(2)
+
+
+def _refuse_to_start(reason: str) -> NoReturn:
+    sys.stderr.write(f"The demo refuses to start: {reason}\n")
+    raise SystemExit(2)
+
+
+def refuse_outside_container(environ: Mapping[str, str], *, browser_test_tier: bool) -> None:
+    """Exit with status 2 unless the demo runs in its container, whose image sets
+    `DEMO_CONTAINER_VARIABLE` to "1" (`tests/_demo/Dockerfile`), or the browser tier
+    starts it (`browser_test_tier`, `--browser-test-tier`)."""
+    if browser_test_tier or environ.get(DEMO_CONTAINER_VARIABLE) == "1":
+        return
+    _refuse_to_start(
+        "it runs only in its container, which `make demo` starts (docs/testing.md);"
+        f" this environment does not set {DEMO_CONTAINER_VARIABLE}=1, as the"
+        " container's image does."
+    )
 
 
 def _safe_next(value: str | None) -> str:
@@ -258,138 +272,6 @@ def write_certificate(directory: Path, extra: str) -> tuple[Path, Path]:
     return write_tls_files(
         directory, hosts=certificate_hosts(extra), valid_for=CERTIFICATE_VALIDITY
     )
-
-
-def default_certificate_directory(environ: Mapping[str, str]) -> Path:
-    """Where `make demo` keeps its certificate and key: `qiita-demo` under
-    `$XDG_CACHE_HOME` when that is an absolute path, else under `~/.cache`."""
-    cache = environ.get("XDG_CACHE_HOME", "")
-    base = Path(cache) if cache and Path(cache).is_absolute() else Path.home() / ".cache"
-    return base / "qiita-demo"
-
-
-def _ownership_problem(path: Path, *, kind: int, mode_text: str) -> str | None:
-    """Why `path` may not hold the demo's key, or None when it may: it must be a
-    `kind` (`stat.S_IFDIR` or `stat.S_IFREG`, not a symbolic link), owned by this
-    process's user, with no permission for group or others. `mode_text` is the mode
-    the message suggests."""
-    info = path.lstat()
-    if stat.S_IFMT(info.st_mode) != kind:
-        wanted = "a directory" if kind == stat.S_IFDIR else "a regular file"
-        return f"is not {wanted} (a symbolic link is refused too)"
-    if info.st_uid != os.getuid():
-        return f"is owned by uid {info.st_uid}, not by this user (uid {os.getuid()})"
-    if info.st_mode & 0o077:
-        return (
-            f"has mode {stat.S_IMODE(info.st_mode):o}, which lets group or others in;"
-            f" `chmod {mode_text} {path}`, or delete it"
-        )
-    return None
-
-
-def _refuse_to_start(reason: str) -> NoReturn:
-    sys.stderr.write(f"The demo refuses to start: {reason}\n")
-    raise SystemExit(2)
-
-
-def refuse_unsafe_certificate_directory(directory: Path) -> None:
-    """Exit with status 2, naming the path and what is wrong, when the directory
-    `directory` is in lets group or others write without the sticky bit, or when
-    `directory` or the key in it exists and `_ownership_problem` finds a problem with
-    it. Nothing there yet is no problem. In a parent others can write without the
-    sticky bit, another user could rename the checked directory away and put their
-    own in its place before the key is written; with the sticky bit (as on `/tmp`)
-    only the directory's owner may rename it. The parent is checked as its path
-    resolves (a symbolic link followed)."""
-    parent = directory.parent
-    try:
-        parent_mode = parent.stat().st_mode
-    except FileNotFoundError:
-        return
-    if parent_mode & 0o022 and not parent_mode & stat.S_ISVTX:
-        _refuse_to_start(
-            f"{parent} has mode {stat.S_IMODE(parent_mode):o}: group or others may write"
-            " it and its sticky bit is off, so another user could put their own directory"
-            f" in place of {directory}. Name a directory elsewhere with"
-            f" --certificate-directory, or `chmod go-w {parent}`."
-        )
-    checks = ((directory, stat.S_IFDIR, "700"), (directory / KEY_FILE, stat.S_IFREG, "600"))
-    for path, kind, mode_text in checks:
-        try:
-            problem = _ownership_problem(path, kind=kind, mode_text=mode_text)
-        except FileNotFoundError:
-            return
-        if problem is not None:
-            _refuse_to_start(
-                f"{path} {problem}. It holds the private key of the demo's certificate;"
-                " deleting the directory has the next start write a new certificate and"
-                " key."
-            )
-
-
-def _certificate_reusable(
-    certfile: Path, keyfile: Path, hosts: list[str], now: datetime.datetime
-) -> bool:
-    """Whether the pair at `certfile` and `keyfile` may serve the demo again: both
-    load, the key is the certificate's, the certificate is valid now and for at
-    least `CERTIFICATE_RENEWAL_MARGIN` more, and its subject alternative names
-    include every one of `hosts`."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import serialization
-
-    try:
-        cert = x509.load_pem_x509_certificate(certfile.read_bytes())
-        key = serialization.load_pem_private_key(keyfile.read_bytes(), password=None)
-        names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except OSError, ValueError, TypeError, x509.ExtensionNotFound:
-        return False
-    public = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-    if cert.public_key().public_bytes(*public) != key.public_key().public_bytes(*public):
-        return False
-    renew_from = cert.not_valid_after_utc - CERTIFICATE_RENEWAL_MARGIN
-    if not (cert.not_valid_before_utc <= now <= renew_from):
-        return False
-    dns_names = {name.lower() for name in names.get_values_for_type(x509.DNSName)}
-    addresses = set(names.get_values_for_type(x509.IPAddress))
-    for host in hosts:
-        try:
-            covered = ipaddress.ip_address(host) in addresses
-        except ValueError:
-            covered = host in dns_names
-        if not covered:
-            return False
-    return True
-
-
-def kept_certificate(
-    directory: Path, extra: str, *, now: datetime.datetime | None = None
-) -> tuple[Path, Path, bool]:
-    """The certificate and key `make demo` serves, kept in `directory`: those already
-    there when `_certificate_reusable` accepts them for `certificate_hosts`, else a
-    new pair written there (`write_certificate`). The directory, and its parent when
-    that is not there either, are created with mode 700, then what
-    `refuse_unsafe_certificate_directory` refuses exits with status 2; checking
-    after creating refuses a directory another user made there first. A parent path
-    that cannot be made a directory (a file, or a symbolic link to nothing or to a
-    file, in the way) also exits with status 2, naming it. Returns (certificate,
-    key, whether the pair was reused)."""
-    try:
-        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        directory.mkdir(mode=0o700, exist_ok=True)
-    except FileExistsError as error:
-        if not os.path.lexists(directory):
-            _refuse_to_start(
-                f"{directory} cannot be created: {error.filename} is in the way, and is"
-                " not a directory (a symbolic link to nothing or to a file counts)."
-            )
-        # Something not a directory is at `directory` itself; refused just below.
-    refuse_unsafe_certificate_directory(directory)
-    certfile, keyfile = directory / CERTIFICATE_FILE, directory / KEY_FILE
-    moment = now or datetime.datetime.now(datetime.UTC)
-    if _certificate_reusable(certfile, keyfile, certificate_hosts(extra), moment):
-        return certfile, keyfile, True
-    certfile, keyfile = write_certificate(directory, extra)
-    return certfile, keyfile, False
 
 
 def request_host(scope: Scope) -> str | None:
@@ -658,37 +540,29 @@ def main(argv: list[str] | None = None) -> None:
         help="the port browsers reach the demo on, when it is not --port (a container's"
         " published port)",
     )
-    certificate = parser.add_mutually_exclusive_group()
-    certificate.add_argument(
-        "--certificate-directory",
-        type=Path,
-        help="the directory the certificate and its key are kept in and reused from"
-        " (default $XDG_CACHE_HOME/qiita-demo, else ~/.cache/qiita-demo; docs/testing.md)",
-    )
-    certificate.add_argument(
-        "--new-certificate",
-        action="store_true",
-        help="write a new certificate at each start into the demo's temporary directory,"
-        " removed when it stops, instead of keeping one (make demo-docker)",
-    )
     parser.add_argument("--migrations-dir", type=Path, default=Path("db/migrations"))
     parser.add_argument("--bibliography", type=Path, default=Path("../docs/web-ui-bibliography.md"))
     parser.add_argument(
         "--check-environment",
         action="store_true",
-        help="only check that this environment may run the demo, then exit",
+        help="only check that this environment has no deployed control plane's settings"
+        " (`production_markers`), then exit; this starts nothing, so it runs outside the"
+        " container too (`make demo` runs it on this machine first)",
+    )
+    parser.add_argument(
+        "--browser-test-tier",
+        action="store_true",
+        help="for the browser tier (tests/browser/test_demo.py) only: run outside the"
+        " demo's container",
     )
     args = parser.parse_args(argv)
+    if not args.check_environment:
+        refuse_outside_container(os.environ, browser_test_tier=args.browser_test_tier)
     refuse_if_production(os.environ)
     if args.check_environment:
         return
 
     hosts = allowed_hosts(args.allowed_hosts)
-    kept: tuple[Path, Path, bool] | None = None
-    if not args.new_certificate:
-        # Before the database, so a refused directory exits 2 having changed nothing.
-        kept_directory = args.certificate_directory or default_certificate_directory(os.environ)
-        kept = kept_certificate(kept_directory, args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))
     # uvicorn stops on SIGTERM, restores the handler it found and raises the signal
     # again; with the default handler the process would end there, before the
@@ -696,29 +570,23 @@ def main(argv: list[str] | None = None) -> None:
     # the handler found is put back on return.
     previous_handler = signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
-        # The control plane's scratch (also its ingest root) and, with
-        # `--new-certificate`, the certificate's directory sit side by side, so the
-        # key is under neither of the app's paths.
+        # The control plane's scratch (also its ingest root) and the certificate's
+        # directory sit side by side, so the key is under neither of the app's paths.
         work = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
         try:
-            if kept is None:
-                certfile, keyfile = write_certificate(work / "tls", args.allowed_hosts)
-                note = f"new, in {certfile.parent}, removed when the demo stops"
-            else:
-                certfile, keyfile, reused = kept
-                note = f"{'reused' if reused else 'new'}, kept in {certfile.parent}"
-            _serve(args, url, principals, hosts, work, (certfile, keyfile, note))
+            certificate = write_certificate(work / "tls", args.allowed_hosts)
+            _serve(args, url, principals, hosts, work, certificate)
         finally:
-            _remove_directory(work, holds_key=kept is None)
+            _remove_directory(work)
     finally:
         signal.signal(signal.SIGTERM, previous_handler)
 
 
-def _remove_directory(directory: Path, *, holds_key: bool) -> None:
-    """Remove `directory` and what is in it. Writes to stderr each path that could
-    not be removed; when `holds_key` (`--new-certificate` writes the key there), the
-    message adds that the certificate's key may be among them. A path already gone,
-    the directory itself included, is not reported."""
+def _remove_directory(directory: Path) -> None:
+    """Remove `directory` (`main`'s temporary directory, which holds the
+    certificate's key) and what is in it. Writes to stderr each path that could not
+    be removed, adding that the key may be among them. A path already gone, the
+    directory itself included, is not reported."""
     failures: list[str] = []
 
     def record(function: object, path: str, error: BaseException) -> None:
@@ -727,10 +595,10 @@ def _remove_directory(directory: Path, *, holds_key: bool) -> None:
 
     shutil.rmtree(directory, onexc=record)
     if failures:
-        key_note = " (the certificate's key may be among them)" if holds_key else ""
         sys.stderr.write(
             f"The demo could not remove all of its temporary directory {directory};"
-            f" remove these by hand{key_note}:\n" + "".join(f"{line}\n" for line in failures)
+            " remove these by hand (the certificate's key may be among them):\n"
+            + "".join(f"{line}\n" for line in failures)
         )
 
 
@@ -744,15 +612,15 @@ def _serve(
     principals: dict[str, tuple[int, list[str]]],
     hosts: list[str],
     work: Path,
-    certificate: tuple[Path, Path, str],
+    certificate: tuple[Path, Path],
 ) -> None:
-    """Run the control plane wrapped in `DemoApp` until it stops. `certificate` is
-    the (certificate, key) pair it serves and what the startup line says of it."""
+    """Run the control plane wrapped in `DemoApp` until it stops, serving the
+    (certificate, key) pair `certificate`."""
     import uvicorn
 
     from .local_stack import closed_grpc_url, local_env, local_process_env, reserve_closed_port
 
-    certfile, keyfile, note = certificate
+    certfile, keyfile = certificate
     # Kept open while the demo runs (`local_stack.reserve_closed_port`).
     data_plane = reserve_closed_port()
     settings = local_env(
@@ -776,7 +644,7 @@ def _serve(
 
     print(
         f"Qiita demo: {address}/  (https only, with a self-signed certificate the"
-        f" browser warns about: {note}; listening on"
+        " browser warns about, a new one at each start; listening on"
         f" {args.bind_address}:{args.port}, answering {', '.join(hosts)}; Ctrl-C stops"
         " it)",
         flush=True,

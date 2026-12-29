@@ -36,7 +36,7 @@ Run `make dev-setup` for exact install commands. Required tools:
 | Pure-unit tests on any component (`make test` for Python, `cargo test` in qiita-data-plane for Rust) | Steps 1–3 only. No env files. No Postgres. |
 | CP routes / schemas / DB-bound tests (`make test-control-plane-with-db`) | Add Postgres + `.env.control-plane` only. |
 | Cross-component / DB-bound Rust / `make test-integration` | Full setup below (both `.env.control-plane` *and* `.env.data-plane`; the DP needs its DuckLake catalog DB, which `make migrate` does not create). |
-| The web pages: browser tests (`make test-browser`) or a local preview with fake data (`make demo`) | Steps 1–3, Docker (or a host Postgres) and, for the tests, Playwright's browsers (`make dev-setup` prints the command). No env files: both make their own. |
+| The web pages: browser tests (`make test-browser`) or a preview with fake data (`make demo`) | Steps 1–3; for the tests, Docker (or a host Postgres) and Playwright's browsers (`make dev-setup` prints the command); for the preview, Docker. No env files: both make their own. |
 | Docs / scripts only | Step 1; `make lint` to check. |
 
 These are common entry points, not an exhaustive map — pick the closest fit and add what your change needs.
@@ -111,12 +111,10 @@ make test-integration
 # to tests/browser/artifacts/
 make test-browser
 
-# The web pages on this machine with fake data, already signed in, at
-# https://localhost:8765/ (same Postgres requirement; https for the app's Secure
-# cookies, with a self-signed certificate the browser warns about, kept and reused
-# across starts: where, and how to remove it, in docs/testing.md); `make demo-docker`
-# runs it in Docker, with a new certificate at each start; either can be made
-# reachable from a local network (docs/testing.md)
+# The web pages with fake data, already signed in, in Docker with a Postgres of their
+# own, at https://localhost:8765/ (https for the app's Secure cookies, with a
+# self-signed certificate the browser warns about, a new one at each start); it can be
+# made reachable from a local network (docs/testing.md)
 make demo
 
 # Lint

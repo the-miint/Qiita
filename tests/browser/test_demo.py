@@ -1,15 +1,15 @@
-"""`make demo` (`qiita_control_plane.testing.demo`) in Chromium, Firefox and WebKit:
+"""The demo (`qiita_control_plane.testing.demo`, `make demo`) in Chromium, Firefox and WebKit:
 it serves https only, with its own self-signed certificate, and an anonymous visitor's
 Settings save is kept as in the deployed app. Why https: which of the app's cookies
 each engine stores from a plain-http page, at `localhost` and at this machine's
 network address.
 
-The demo runs as a subprocess on a free port of this machine, against its own
-database on the test Postgres (`demo.DEMO_DATABASE`). Its `TMPDIR` and its
-`--certificate-directory` are directories of this test's, so the certificate it keeps
-there can be read: each request below checks that the server answering holds that
-certificate's key. Once the demo stops, its temporary directory is checked to be gone
-and the kept certificate to be still there.
+The demo runs as a subprocess on a free port of this machine, outside its container
+(`--browser-test-tier`), against its own database on the test Postgres
+(`demo.DEMO_DATABASE`). Its `TMPDIR` is a directory of this test's, so the
+certificate it writes there can be read: each request below checks that the server
+answering holds that certificate's key, and the directory is checked to be gone once
+the demo stops.
 """
 
 from __future__ import annotations
@@ -40,7 +40,12 @@ from qiita_control_plane.pages.preferences import (
     set_preferences_cookie,
 )
 from qiita_control_plane.root_paths import HEALTHZ_PATH
-from qiita_control_plane.testing.demo import ANONYMOUS, CERTIFICATE_FILE, DEMO_VIEW_PATH, KEY_FILE
+from qiita_control_plane.testing.demo import ANONYMOUS, DEMO_VIEW_PATH
+from qiita_control_plane.testing.local_stack import (
+    CERTIFICATE_FILE,
+    DEMO_CONTAINER_VARIABLE,
+    KEY_FILE,
+)
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
@@ -64,13 +69,15 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _wait_for_certificate(directory: Path, proc: subprocess.Popen, log_path: Path) -> Path:
-    """The certificate the demo keeps in `directory` (`demo.kept_certificate`)."""
+def _wait_for_certificate(tmpdir: Path, proc: subprocess.Popen, log_path: Path) -> Path:
+    """The certificate the demo wrote under `tmpdir` (`demo.write_certificate`), once
+    its key is there too."""
     deadline = time.monotonic() + STARTUP_TIMEOUT_S
-    certfile = directory / CERTIFICATE_FILE
     while True:
-        if certfile.exists() and (directory / KEY_FILE).exists():
-            return certfile
+        found = sorted(tmpdir.glob(f"qiita-demo-*/tls/{CERTIFICATE_FILE}"))
+        if found and (found[0].parent / KEY_FILE).exists():
+            assert len(found) == 1, found
+            return found[0]
         if proc.poll() is not None:
             raise RuntimeError(f"the demo exited at startup; see {log_path}")
         if time.monotonic() > deadline:
@@ -81,7 +88,6 @@ def _wait_for_certificate(directory: Path, proc: subprocess.Popen, log_path: Pat
 @pytest.fixture(scope="module")
 def demo_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Demo]:
     tmpdir = tmp_path_factory.mktemp("demo")
-    kept = tmp_path_factory.mktemp("demo-certificate") / "qiita-demo"
     port = _free_port()
     log_path = ARTIFACTS_DIR / "demo.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,15 +103,20 @@ def demo_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Demo]:
             str(MIGRATIONS_DIR),
             "--bibliography",
             str(BIBLIOGRAPHY),
-            "--certificate-directory",
-            str(kept),
+            "--browser-test-tier",
         ],
-        env={**os.environ, "TMPDIR": str(tmpdir)},
+        # Without the container's mark, so the switch is what lets the demo start.
+        env={
+            **{k: v for k, v in os.environ.items() if k != DEMO_CONTAINER_VARIABLE},
+            "TMPDIR": str(tmpdir),
+        },
         stdout=log,
         stderr=subprocess.STDOUT,
     )
     try:
-        demo = Demo(f"https://localhost:{port}", port, _wait_for_certificate(kept, proc, log_path))
+        demo = Demo(
+            f"https://localhost:{port}", port, _wait_for_certificate(tmpdir, proc, log_path)
+        )
         deadline = time.monotonic() + STARTUP_TIMEOUT_S
         while True:
             if proc.poll() is not None:
@@ -126,10 +137,8 @@ def demo_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Demo]:
         except subprocess.TimeoutExpired:
             proc.kill()
         log.close()
-    # Once stopped, the demo has removed the directory holding its scratch, and kept
-    # its certificate and key.
+    # Once stopped, the demo has removed the directory holding its key and scratch.
     assert not list(tmpdir.glob("qiita-demo-*")), f"the demo left {sorted(tmpdir.iterdir())}"
-    assert (kept / CERTIFICATE_FILE).exists() and (kept / KEY_FILE).exists()
 
 
 def test_the_demo_serves_its_own_certificate_and_no_plain_http(demo_server):

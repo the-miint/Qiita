@@ -1,4 +1,4 @@
-# The demo (`make demo-docker`, docs/testing.md): the web pages with fake data, every
+# The demo (`make demo`, docs/testing.md): the web pages with fake data, every
 # visitor signed in as a seeded user, admin view included, served over https only.
 # Built from the repo root.
 # The demo refuses to start when its environment has a deployed control plane's
@@ -25,7 +25,8 @@ WORKDIR /src/qiita-control-plane
 RUN uv sync --frozen \
     && uv run --no-sync python -m qiita_control_plane.pages.compile_catalogs
 
-# `testing.local_stack.DEMO_CONTAINER_VARIABLE`: the compose file's Postgres service
+# `testing.local_stack.DEMO_CONTAINER_VARIABLE`: the demo runs only where it is "1"
+# (`testing.demo.refuse_outside_container`), and the compose file's Postgres service
 # counts as local.
 ENV QIITA_DEMO_CONTAINER=1 PYTHONUNBUFFERED=1
 # The demo runs as an unprivileged user that owns nothing in the image: it only reads
