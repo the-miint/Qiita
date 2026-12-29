@@ -11,6 +11,7 @@ import os
 import socket
 import subprocess
 import sys
+from http.cookies import SimpleCookie
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from cryptography import x509
 from cryptography.x509.oid import NameOID
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
+from qiita_common.page_paths import PAGE_LOGOUT
 from starlette.responses import HTMLResponse
 
 from qiita_control_plane.testing import demo
@@ -28,6 +30,7 @@ from qiita_control_plane.testing.demo import (
     PRODUCTION_VARIABLES,
     DemoApp,
     allowed_hosts,
+    allowed_hosts_argument,
     production_markers,
     public_url,
     write_certificate,
@@ -144,6 +147,34 @@ async def test_a_view_link_sets_the_view_and_stays_on_this_host(next_path, locat
     assert response.headers["set-cookie"].startswith(f"{DEMO_COOKIE}=admin.es-MX;")
 
 
+def _demo_cookie(set_cookie: str) -> dict[str, str | bool]:
+    """The value and attributes of the demo's cookie in a `Set-Cookie` header."""
+    morsel = SimpleCookie(set_cookie)[DEMO_COOKIE]
+    return {
+        "value": morsel.value,
+        "path": morsel["path"],
+        "samesite": morsel["samesite"],
+        "httponly": morsel["httponly"],
+        "secure": morsel["secure"],
+    }
+
+
+async def test_the_view_cookie_is_secure_when_set_and_when_signing_out():
+    """Both places that set the demo's cookie, a view link and a sign-out, set it
+    `Secure`, `HttpOnly` and `SameSite=Lax` for the whole site."""
+    async with _client() as client:
+        chosen = await client.get(DEMO_VIEW_PATH, params={"as": "anonymous", "lang": "es-MX"})
+    async with _client() as client:
+        client.cookies.set(DEMO_COOKIE, "anonymous.es-MX")
+        signed_out = await client.post(PAGE_LOGOUT)
+    attributes = {"path": "/", "samesite": "Lax", "httponly": True, "secure": True}
+    assert _demo_cookie(chosen.headers["set-cookie"]) == {"value": "anonymous.es-MX", **attributes}
+    assert _demo_cookie(signed_out.headers["set-cookie"]) == {
+        "value": "anonymous.es-MX",
+        **attributes,
+    }
+
+
 async def test_an_unknown_view_is_refused():
     async with _client() as client:
         response = await client.get(DEMO_VIEW_PATH, params={"as": "root", "lang": "en-US"})
@@ -206,6 +237,48 @@ async def test_a_host_name_given_to_the_demo_is_answered(host):
         c.cookies.set(DEMO_COOKIE, "anonymous.en-US")
         response = await c.get("/about", headers={"host": host})
     assert response.status_code == 200
+
+
+def test_names_and_addresses_are_accepted_as_allowed_hosts():
+    value = " Demo-Box.lan, 192.168.1.20 ,, [FD00::20], fd00::21, xn--mnchen-3ya.lan, a"
+    assert allowed_hosts_argument(value) == value
+
+
+@pytest.mark.parametrize(
+    ("value", "named", "problem"),
+    [
+        ("demo-box.lan, host.lan:8765", "host.lan:8765", "leave out the port"),
+        ("192.168.1.20:8765", "192.168.1.20:8765", "leave out the port"),
+        ("münchen.lan", "münchen.lan", "not ASCII"),
+        ("*.lan", "*.lan", "a wildcard"),
+        ("user@host.lan", "user@host.lan", "leave out the port, user"),
+        ("fe80::1%en0", "fe80::1%en0", "with a zone"),
+        ("host_name.lan", "host_name.lan", "not a host name"),
+        ("-host.lan", "-host.lan", "not a host name"),
+        ("host..lan", "host..lan", "not a host name"),
+        ("a" * 64 + ".lan", "a" * 64 + ".lan", "not a host name"),
+    ],
+)
+def test_an_allowed_host_the_demo_cannot_answer_exits_2_before_the_database(
+    monkeypatch, tmp_path, capsys, value, named, problem
+):
+    """An `--allowed-hosts` entry with a port, a user, a wildcard, a zone, a name
+    that is not ASCII or not a host name: `main` exits with status 2, naming it,
+    before it recreates the database."""
+    monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
+    for variable in PRODUCTION_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+
+    async def prepare(migrations_dir):
+        raise AssertionError("the database was prepared")
+
+    monkeypatch.setattr(demo, "_prepare", prepare)
+    with pytest.raises(SystemExit) as exited:
+        demo.main([f"--allowed-hosts={value}"])
+    assert exited.value.code == 2
+    error = capsys.readouterr().err
+    assert f"argument --allowed-hosts: {named!r} is" in error
+    assert problem in error
 
 
 def test_the_allowed_hosts_are_the_loopback_names_then_the_given_ones():
@@ -299,6 +372,8 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
             app=application,
             certfile=Path(ssl_certfile),
             keyfile=Path(ssl_keyfile),
+            key_mode=Path(ssl_keyfile).stat().st_mode & 0o777,
+            names=_certificate_names(Path(ssl_certfile)),
         )
 
     monkeypatch.setattr(uvicorn, "run", run)
@@ -343,14 +418,65 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
     for path in (ran["certfile"], ran["keyfile"]):
         assert isinstance(path, Path)
         assert path.parent == tmp_path / "scratch" / "tls"
-    assert ran["keyfile"].stat().st_mode & 0o777 == 0o600
-    assert _certificate_names(ran["certfile"]) == (
+    assert ran["key_mode"] == 0o600
+    # The directory holding the key and the scratch is removed once the server stops.
+    assert not (tmp_path / "scratch").exists()
+    assert ran["names"] == (
         {"localhost", "demo-box.lan"},
         {"127.0.0.1", "::1", "192.168.1.20"},
     )
     assert (ran["host"], ran["port"]) == (LOOPBACK_HOST, 8765)
     assert isinstance(ran["app"], DemoApp)
     assert ran["app"].hosts == {*LOOPBACK_HOST_NAMES, "demo-box.lan", "192.168.1.20"}
+
+
+def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_path):
+    """uvicorn, stopped by SIGTERM, raises the signal again once it has restored the
+    handler it found (the stub below does just that): `main` then exits with status
+    143, having removed the directory holding the key and the scratch."""
+    import signal
+
+    import uvicorn
+
+    from qiita_control_plane.main import app
+
+    monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
+    for variable in PRODUCTION_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+
+    async def prepare(migrations_dir):
+        return "postgresql://qiita:qiita@localhost:5433/qiita_demo", {}
+
+    monkeypatch.setattr(demo, "_prepare", prepare)
+    work = tmp_path / "work"
+    monkeypatch.setattr(demo.tempfile, "mkdtemp", lambda prefix: str(work))
+    served: list[bool] = []
+
+    def run(application, **kwargs):
+        served.append(Path(kwargs["ssl_keyfile"]).exists())
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    saved_environ = dict(os.environ)
+    saved_bibliography = getattr(app.state, "bibliography_path", None)
+    saved_handler = signal.getsignal(signal.SIGTERM)
+
+    def not_replaced(signum, frame):
+        raise AssertionError("main left the SIGTERM handler it found")
+
+    # In place of the default handler, which would end this test's process.
+    signal.signal(signal.SIGTERM, not_replaced)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            demo.main(["--port", "8765"])
+    finally:
+        signal.signal(signal.SIGTERM, saved_handler)
+        os.environ.clear()
+        os.environ.update(saved_environ)
+        app.state.bibliography_path = saved_bibliography
+    assert served == [True]
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert not work.exists()
 
 
 @pytest.mark.parametrize(

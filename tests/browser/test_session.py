@@ -222,6 +222,32 @@ def test_escape_pressed_again_while_the_answer_is_pending_posts_once(stack, idle
     assert _last_use_age(stack, session.token_idx) < timedelta(minutes=1)
 
 
+def test_an_escape_held_since_before_the_warning_sends_nothing(stack, idle_page):
+    """An Escape pressed before the warning showed and still held when it shows: its
+    repeats, with no post pending, send nothing and leave the warning open. A new
+    press then keeps the session."""
+    page, session = idle_page
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    page.keyboard.down("Escape")
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    _open_warning(page)
+    # The key is still down, so each further keydown is a repeat.
+    for _ in range(3):
+        page.keyboard.down("Escape")
+    # A request to this host after the repeats: had one posted, the post would have
+    # been sent before it.
+    assert page.evaluate("() => fetch('/healthz').then((r) => r.status)") == 200
+    assert posts == []
+    assert _warning(page).is_visible()
+    page.keyboard.up("Escape")
+    with page.expect_response(lambda r: r.url.endswith("/stay-signed-in")) as answer:
+        page.keyboard.press("Escape")
+    assert answer.value.status == 204
+    _closed_and_page_given_back(page)
+    assert len(posts) == 1, posts
+
+
 def test_stay_signed_in_keeps_the_session_and_closes_the_warning(stack, idle_page):
     page, session = idle_page
     _set_last_use(stack, session.token_idx, timedelta(minutes=10))

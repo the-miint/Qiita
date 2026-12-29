@@ -113,6 +113,8 @@
   function onKeydown(event) {
     if (event.key === "Escape") {
       event.preventDefault();
+      // A repeat comes from a key held down since before, such as one pressed
+      // before the warning showed; only a new press keeps the session.
       if (!event.repeat) form.requestSubmit();
       return;
     }

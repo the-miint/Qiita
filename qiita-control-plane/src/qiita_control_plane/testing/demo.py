@@ -9,12 +9,15 @@ the deployed app (`qiita_control_plane.main.app`) wrapped in `DemoApp` at
 answers only requests whose `Host` is one of `allowed_hosts`.
 
 It serves https only, with a self-signed certificate for `allowed_hosts` that it
-writes at start into a temporary directory of its own (`write_certificate`); a
-visitor accepts the browser's certificate warning once. The app's cookies are
+writes at each start into a temporary directory of its own (`write_certificate`).
+The directory also holds the control plane's scratch, and the demo removes it when it
+stops (Ctrl-C or SIGTERM). A visitor accepts the browser's warning about the
+certificate, which is a new one each time the demo starts. The app's cookies are
 `Secure` and their names carry the `__Host-` prefix, and a browser stores neither
 from a plain-http page at a network address (nor, in WebKit, a `__Host-` one from
-http://localhost), so over http an anonymous form post would be refused for want of
-its CSRF cookie and the preferences would not be kept.
+http://localhost; `tests/browser/test_demo.py` checks each engine), so over http an
+anonymous form post would be refused for want of its CSRF cookie and the preferences
+would not be kept.
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
@@ -37,7 +40,11 @@ import argparse
 import asyncio
 import datetime
 import html
+import ipaddress
 import os
+import re
+import shutil
+import signal
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -91,6 +98,9 @@ DEMO_PREFIX = "/_demo/"
 DEMO_VIEW_PATH = "/_demo/view"
 DEMO_CSS_PATH = "/_demo/demo.css"
 DEMO_COOKIE = "qiita_demo_view"
+# The demo serves https only, so its cookie is `Secure` as well: a plain-http server
+# on another port of the same host never receives it.
+_DEMO_COOKIE_ATTRIBUTES = "Path=/; SameSite=Lax; HttpOnly; Secure"
 
 ANONYMOUS = "anonymous"
 VIEWS = (ANONYMOUS, "user", "wet_lab_admin", "admin")
@@ -143,6 +153,46 @@ def _extra_hosts(extra: str) -> list[str]:
     lowercased, an IPv6 address without brackets."""
     names = (name.strip().lower() for name in extra.split(","))
     return [name.removeprefix("[").removesuffix("]") for name in names if name]
+
+
+# One label of an ASCII host name: letters, digits and inner hyphens, 1 to 63 long.
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _host_problem(host: str) -> str | None:
+    """Why `host` (an entry of `_extra_hosts`) cannot be a name or address the demo
+    answers and its certificate names, or None when it can. An IP address without a
+    zone is accepted, and so is an ASCII host name (its labels `_HOST_LABEL`, at most
+    253 characters): `request_host` gives a `Host` header's name without its port,
+    and the certificate holds only an A-label name."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if isinstance(address, ipaddress.IPv6Address) and address.scope_id:
+            return "an IPv6 address with a zone, which a certificate cannot name"
+        return None
+    if not host.isascii():
+        return "not ASCII; give the name's A-label (xn--…) form"
+    if "*" in host:
+        return "a wildcard, which no Host header equals"
+    if ":" in host or "@" in host or "/" in host:
+        return "not a host name alone; leave out the port, user and path"
+    if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in host.split(".")):
+        return "not a host name (letters, digits, hyphens and dots)"
+    return None
+
+
+def allowed_hosts_argument(value: str) -> str:
+    """`--allowed-hosts`, checked: `value` unchanged when each of its entries
+    (`_extra_hosts`) passes `_host_problem`, else an argparse error naming the first
+    that does not, so `main` exits with status 2 before it touches the database."""
+    for host in _extra_hosts(value):
+        problem = _host_problem(host)
+        if problem is not None:
+            raise argparse.ArgumentTypeError(f"{host!r} is {problem}")
+    return value
 
 
 def allowed_hosts(extra: str) -> list[str]:
@@ -290,7 +340,7 @@ class DemoApp:
             if view not in VIEWS or language not in LANGUAGES:
                 await _respond(send, 400, [(b"content-type", b"text/plain")], b"unknown view")
                 return
-            cookie = f"{DEMO_COOKIE}={view}.{language}; Path=/; SameSite=Lax; HttpOnly"
+            cookie = f"{DEMO_COOKIE}={view}.{language}; {_DEMO_COOKIE_ATTRIBUTES}"
             location = _safe_next(query.get("next", [None])[0])
             await _respond(
                 send,
@@ -346,7 +396,7 @@ class DemoApp:
                 if signing_out:
                     response_headers.append(
                         "set-cookie",
-                        f"{DEMO_COOKIE}={ANONYMOUS}.{language}; Path=/; SameSite=Lax; HttpOnly",
+                        f"{DEMO_COOKIE}={ANONYMOUS}.{language}; {_DEMO_COOKIE_ATTRIBUTES}",
                     )
                 if response_headers.get("content-type", "").startswith("text/html"):
                     start = message
@@ -431,6 +481,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--allowed-hosts",
+        type=allowed_hosts_argument,
         default="",
         help=(
             "comma-separated host names or addresses that browsers reach the demo by,"
@@ -456,22 +507,42 @@ def main(argv: list[str] | None = None) -> None:
     if args.check_environment:
         return
 
-    import uvicorn
-
-    from .local_stack import closed_grpc_url, local_env, local_process_env, reserve_closed_port
-
     hosts = allowed_hosts(args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))
     # The control plane's scratch (also its ingest root) and the certificate's
     # directory sit side by side, so the key is under neither of the app's paths.
     work = Path(tempfile.mkdtemp(prefix="qiita-demo-"))
-    scratch = work / "scratch"
+    # uvicorn stops on SIGTERM, restores the handler it found and raises the signal
+    # again; with the default handler the process would end there, before the
+    # `finally` blocks below.
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        _serve(args, url, principals, hosts, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _exit_on_sigterm(signum: int, frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
+def _serve(
+    args: argparse.Namespace,
+    url: str,
+    principals: dict[str, tuple[int, list[str]]],
+    hosts: list[str],
+    work: Path,
+) -> None:
+    import uvicorn
+
+    from .local_stack import closed_grpc_url, local_env, local_process_env, reserve_closed_port
+
     certfile, keyfile = write_certificate(work / "tls", args.allowed_hosts)
     # Kept open while the demo runs (`local_stack.reserve_closed_port`).
     data_plane = reserve_closed_port()
     settings = local_env(
         database=url,
-        scratch=scratch,
+        scratch=work / "scratch",
         contact_email=DEMO_CONTACT_EMAIL,
         data_plane_url=closed_grpc_url(data_plane),
     )
@@ -489,8 +560,8 @@ def main(argv: list[str] | None = None) -> None:
     app.state.bibliography_path = args.bibliography
 
     print(
-        f"Qiita demo: {address}/  (https only, with a self-signed certificate:"
-        " the browser warns about it once; listening on"
+        f"Qiita demo: {address}/  (https only, with a self-signed certificate the"
+        " browser warns about, a new one at each start; listening on"
         f" {args.bind_address}:{args.port}, answering {', '.join(hosts)}; Ctrl-C stops"
         " it)",
         flush=True,

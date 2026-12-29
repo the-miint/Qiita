@@ -187,8 +187,8 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=list(TokenOrigin),
         help="Revoke only the principal's tokens of this origin (POST"
         " /admin/principal/{idx}/revoke-tokens). cli: the tokens `qiita login` /"
-        " `qiita-admin login` saved, and any minted by POST /auth/pat; browser: web"
-        " browser sessions; service: a service account's tokens",
+        " `qiita-admin login` saved and any minted by POST /auth/pat; browser: the"
+        " sessions of web sign-ins; service: a service account's tokens",
     )
     p_revoke_which.add_argument(
         "--all",
