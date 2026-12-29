@@ -18,6 +18,7 @@ from qiita_control_plane.testing.db_seeds import (
     disable_principal,
     retire_principal,
 )
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -70,14 +71,6 @@ async def _attach_service_account(pool, principal_idx: int) -> None:
     )
 
 
-async def _delete_principal(pool, principal_idx: int) -> None:
-    """FK-reverse cleanup helper for a principal seeded by these tests."""
-    # Subtype rows first (FK to principal is RESTRICT).
-    await pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
-    await pool.execute("DELETE FROM qiita.service_account WHERE principal_idx = $1", principal_idx)
-    await pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
-
-
 async def test_fetch_user_eligibility_returns_none_for_nonexistent_principal(
     postgres_pool,
 ):
@@ -96,7 +89,7 @@ async def test_fetch_user_eligibility_returns_full_eligibility_for_complete_user
             is_user=True, disabled=False, retired=False, profile_complete=True
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)
 
 
 async def test_fetch_user_eligibility_returns_is_user_false_for_service_account(
@@ -111,7 +104,7 @@ async def test_fetch_user_eligibility_returns_is_user_false_for_service_account(
             is_user=False, disabled=False, retired=False, profile_complete=False
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)
 
 
 async def test_fetch_user_eligibility_returns_is_user_false_for_bare_principal(
@@ -124,7 +117,7 @@ async def test_fetch_user_eligibility_returns_is_user_false_for_bare_principal(
             is_user=False, disabled=False, retired=False, profile_complete=False
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)
 
 
 async def test_fetch_user_eligibility_returns_disabled_true_for_disabled_user(
@@ -139,7 +132,7 @@ async def test_fetch_user_eligibility_returns_disabled_true_for_disabled_user(
             is_user=True, disabled=True, retired=False, profile_complete=True
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)
 
 
 async def test_fetch_user_eligibility_returns_retired_true_for_retired_user(
@@ -154,7 +147,7 @@ async def test_fetch_user_eligibility_returns_retired_true_for_retired_user(
             is_user=True, disabled=False, retired=True, profile_complete=True
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)
 
 
 async def test_fetch_user_eligibility_returns_profile_complete_false_for_incomplete_user(
@@ -168,4 +161,4 @@ async def test_fetch_user_eligibility_returns_profile_complete_false_for_incompl
             is_user=True, disabled=False, retired=False, profile_complete=False
         )
     finally:
-        await _delete_principal(postgres_pool, pidx)
+        await teardown_principals(postgres_pool, pidx)

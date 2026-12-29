@@ -18,13 +18,23 @@ import secrets
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from qiita_common.api_paths import URL_SEQUENCED_POOL_ALIGN_PLAN
+from qiita_common.models import ReferenceStatus
 
 from qiita_control_plane import align_planner
 from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 from qiita_control_plane.repositories.sequence_range import mint_sequence_range
-from qiita_control_plane.testing.db_seeds import seed_biosample_with_sequenced_prep_sample
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_seeds import (
+    retire_principal,
+    seed_biosample_with_sequenced_prep_sample,
+    seed_user_principal,
+)
+from qiita_control_plane.testing.db_teardown import (
+    delete_principal,
+    teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
+)
 
 pytestmark = pytest.mark.db
 
@@ -84,9 +94,10 @@ async def _seed_active_sharded_reference(db, owner, suffix) -> int:
     the reference must be ready for whichever it picks. Returns reference_idx."""
     reference_idx = await db.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"align-plan-ref-{suffix}",
         owner,
+        ReferenceStatus.ACTIVE.value,
     )
     await db.execute(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params, shard_id)"
@@ -223,13 +234,7 @@ async def planned(ctx, monkeypatch):
         "   WHERE bm.prep_sample_idx = ANY($1::bigint[]))",
         prep_samples,
     )
-    # Resolved through block_member, which the sweep clears, so it runs first.
-    await db.execute(
-        "DELETE FROM qiita.block WHERE block_idx IN"
-        " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = ANY($1::bigint[]))",
-        prep_samples,
-    )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         db, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=prep_samples
     )
     await db.execute(
@@ -531,13 +536,9 @@ async def test_align_plan_skips_sample_with_no_gate_row(ctx, planned):
             " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = $1)",
             ps,
         )
-        # Resolved through block_member, which the sweep clears, so it runs first.
-        await db.execute(
-            "DELETE FROM qiita.block WHERE block_idx IN"
-            " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = $1)",
-            ps,
+        await teardown_entity_graph_and_blocks(
+            db, study_idxs=[], biosample_idxs=[bs], prep_sample_idxs=[ps]
         )
-        await teardown_entity_graph(db, study_idxs=[], biosample_idxs=[bs], prep_sample_idxs=[ps])
 
 
 async def test_align_plan_flagged_sample_excluded_not_counted_no_reads(ctx, planned):
@@ -616,8 +617,9 @@ async def test_align_plan_reference_not_active_409(ctx, planned):
     """A reference that isn't ACTIVE + sharded fails 409 (AlignReferenceNotReady)."""
     await _seed_align_action(planned["db"])
     await planned["db"].execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         planned["reference_idx"],
+        ReferenceStatus.INDEXING.value,
     )
     resp = await ctx["wet"].post(_url(planned), json=_body(planned))
     assert resp.status_code == 409, resp.text
@@ -816,3 +818,30 @@ async def test_a_plan_whose_alignment_is_edited_before_every_hold_is_refused_409
     assert resp.status_code == 409, resp.text
     assert "edited between the mint and its hold" in resp.json()["detail"]
     assert await _alignments_of(planned["db"], planned["reference_idx"]) == 0
+
+
+async def test_align_plan_refuses_an_originator_retired_meanwhile(ctx, planned):
+    from qiita_control_plane.main import app
+
+    db = planned["db"]
+    await _seed_align_action(db)
+    originator = await seed_user_principal(db, prefix="align-plan", suffix="retired")
+    await retire_principal(db, originator)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await align_planner.plan_and_submit_alignments(
+                db,
+                app=app,
+                sequencing_run_idx=planned["run_idx"],
+                sequenced_pool_idx=planned["pool_idx"],
+                reference_idx=planned["reference_idx"],
+                mask_idx=planned["mask_idx"],
+                only_missing=False,
+                originator_principal_idx=originator,
+                align_action_id=align_planner.ALIGN_ACTION_ID,
+                align_action_version=align_planner.ALIGN_ACTION_VERSION,
+            )
+        assert exc.value.status_code == 401
+    finally:
+        # Fails on a ticket or an alignment left naming the originator.
+        await delete_principal(db, originator)

@@ -49,7 +49,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from qiita_common.api_paths import LOOPBACK_HOST
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph_and_blocks
 
 from conftest import ducklake_connect
 
@@ -334,12 +334,8 @@ async def align_block_pool(postgres_pool, human_admin_session):
             "DELETE FROM qiita.work_ticket WHERE block_idx = ANY($1::bigint[])",
             created_blocks,
         )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])",
-            created_blocks,
-        )
     await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         postgres_pool,
         study_idxs=[],
         biosample_idxs=[bs_a, bs_b],

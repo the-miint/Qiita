@@ -35,7 +35,7 @@ from qiita_common.api_paths import (
     URL_BIOSAMPLE_STUDY_LIST,
     URL_SEQUENCED_SAMPLE_FROM_RUN,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_ATTRIBUTE_FIELDS,
@@ -85,8 +85,8 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
-    delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.preflight import (
@@ -201,23 +201,10 @@ async def _cleanup_tracked(pool, created: dict) -> None:
     # A global field is referenced by the study-local fields the sweep removed.
     await delete_idxs(pool, "biosample_global_field", created["biosample_global_field"])
     await delete_idxs(pool, "metadata_checklist", created["metadata_checklist"])
-    # api_token has an ON DELETE RESTRICT FK to qiita.principal, so any
-    # tokens minted against per-test principals (currently only the
-    # service-account PATCH test does so) must go before the principal
-    # sweep. Tokens for the session-scoped fixtures never appear here
-    # because their principals are never tracked in `created`.
-    all_principals = created["user_principals"] + created["service_account_principals"]
-    if all_principals:
-        await pool.execute(
-            "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])",
-            all_principals,
-        )
-    if created["service_account_principals"]:
-        await pool.execute(
-            "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-            created["service_account_principals"],
-        )
-    await delete_principal(pool, all_principals)
+    # The session-scoped fixtures' principals are never tracked in `created`.
+    await teardown_principals(
+        pool, created["user_principals"] + created["service_account_principals"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2834,6 +2821,7 @@ async def test_patch_biosample_service_account_403_pending_restructure(ctx):
         principal_idx=svc_principal_idx,
         label=f"svc-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE],
+        origin=TokenOrigin.SERVICE,
     )
 
     bs_idx = await _seed_biosample_for_patch(ctx)
@@ -3032,6 +3020,7 @@ async def test_patch_biosample_owner_self_incomplete_profile_422(ctx):
         principal_idx=caller_idx,
         label=f"incomplete-wet-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE],
+        origin=TokenOrigin.CLI,
     )
 
     # Seed a biosample owned by the session-scoped wet_lab_admin so the
@@ -4074,6 +4063,7 @@ async def test_presubmit_preflight_route_incomplete_profile_422(ctx):
         principal_idx=caller_idx,
         label=f"presubmit-incomplete-{suffix}",
         scopes=[Scope.BIOSAMPLE_WRITE, Scope.STUDY_READ, Scope.STUDY_WRITE],
+        origin=TokenOrigin.CLI,
     )
 
     async with AsyncClient(

@@ -41,6 +41,7 @@ from qiita_common.api_paths import (
 from qiita_common.hashing import canonical_params_hash
 
 from .actions.reference import ReferenceNotFound
+from .auth.principal import hold_active_principal
 from .block_planner import (
     _BLOCK_TARGET_READS,
     _enumerate_pool_samples,
@@ -527,6 +528,7 @@ async def plan_and_submit_alignments(
             # it is persisted directly instead of block_planner's per-mask loop. An
             # empty `to_plan` (everything already gated) persists nothing.
             if to_plan:
+                await hold_active_principal(conn, originator_principal_idx)
                 samples = [s for (s, _m) in to_plan]
                 await create_alignment_sample_pending(
                     conn,

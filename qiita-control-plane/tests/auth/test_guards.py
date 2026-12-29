@@ -43,6 +43,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.tiers import TIER_RANK
 
@@ -80,7 +81,7 @@ def _anon():
 
 
 # ---------------------------------------------------------------------------
-# require_human / require_service
+# require_human / require_service / require_authenticated
 # ---------------------------------------------------------------------------
 
 
@@ -128,6 +129,28 @@ def test_require_service_403_on_human():
     with pytest.raises(HTTPException) as exc:
         require_service(_human())
     assert exc.value.status_code == 403
+
+
+def test_require_authenticated_returns_human():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    h = _human()
+    assert require_authenticated(h) is h
+
+
+def test_require_authenticated_returns_service():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    s = _service()
+    assert require_authenticated(s) is s
+
+
+def test_require_authenticated_401_on_anonymous():
+    from qiita_control_plane.auth.guards import require_authenticated
+
+    with pytest.raises(HTTPException) as exc:
+        require_authenticated(_anon())
+    assert exc.value.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -1437,7 +1460,7 @@ async def test_caller_metadata_tiers_service_account_reads_at_its_grants(study_a
     finally:
         # Ahead of the sweep: the grant references the principal deleted next.
         await pool.execute("DELETE FROM qiita.study_access WHERE principal_idx = $1", service_idx)
-        await delete_idxs(pool, "principal", service_idx)
+        await teardown_principals(pool, service_idx)
 
 
 # ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import pyarrow as pa
 import pytest
 from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
+from qiita_common.models import ReferenceStatus
 from qiita_common.sylph_constants import SYLPH_PROFILE_TABLE
 from qiita_common.taxonomy import RANK_COLUMNS
 
@@ -247,7 +248,9 @@ async def genome_reference(role_keyed_clients, sylph_run, monkeypatch):
         "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
     await db.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     with_members, _ = await seed_genome(db)
     without_members, _ = await seed_genome(db)

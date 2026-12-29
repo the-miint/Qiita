@@ -18,6 +18,7 @@ from qiita_common.models import (
     PlacementRunKey,
     ProcessingStatus,
     ReferenceIndexState,
+    ReferenceStatus,
 )
 from qiita_common.placement_constants import (
     PLACEMENT_PROCESSING_VERSION,
@@ -68,9 +69,10 @@ async def failed_ticket_on_build(postgres_pool, human_admin_session, monkeypatch
     owner = human_admin_session["principal_idx"]
     reference_idx = await pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"krepp-redrive-{secrets.token_hex(4)}",
         owner,
+        ReferenceStatus.ACTIVE.value,
     )
     await pool.execute(
         "INSERT INTO qiita.action"

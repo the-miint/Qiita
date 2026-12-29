@@ -34,10 +34,15 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY,
     URL_PREP_SAMPLE_STUDY_LIST,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
-from qiita_common.models import FieldDataType, StudyRecordView
-from qiita_common.models.reference import Tier
+from qiita_common.models import (
+    FieldDataType,
+    StudyRecordView,
+    WorkTicketFailureStage,
+    WorkTicketState,
+)
+from qiita_common.models.reference import ReferenceStatus, Tier
 
 from qiita_control_plane.auth.guards import no_read_path_detail, resource_not_found_detail
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec, SampleEntityKind
@@ -73,6 +78,7 @@ from qiita_control_plane.testing.db_seeds import (
 from qiita_control_plane.testing.db_teardown import (
     delete_output_equivalences,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.unique_names import unique_field_name
 
@@ -239,6 +245,7 @@ async def make_pat_client(postgres_pool, regular_user_session):
             principal_idx=regular_user_session["principal_idx"],
             label=label,
             scopes=scopes,
+            origin=TokenOrigin.CLI,
         )
         # Open the client and remember it for teardown.
         client = AsyncClient(
@@ -1779,3 +1786,230 @@ INVALIDATION_FIELDS = {
     "by": "invalidated_by_idx",
     "reason": "invalidation_reason",
 }
+
+
+# ---------------------------------------------------------------------------
+# Work tickets in any state, for the ticket read and dismissal tests
+# ---------------------------------------------------------------------------
+
+
+class TicketCaller(NamedTuple):
+    """A fresh human principal and a client carrying a token of its role's ceiling."""
+
+    principal_idx: int
+    client: AsyncClient
+
+
+# One container step, enough for `/run` to read the action's definition.
+_TICKET_ENV_STEPS = [
+    {
+        "kind": "step",
+        "name": "noop",
+        "step_type": "singleton",
+        "container": "qiita/noop:1.0.0",
+        "entrypoint": "/opt/qiita/noop.sh",
+        "inputs": [],
+        "outputs": [],
+        "baseline_resources": {"cpu": 1, "mem_gb": 1, "walltime": "PT1M"},
+    }
+]
+
+
+class TicketEnv:
+    """Seeds fresh principals, actions and work tickets, and deletes them at teardown.
+
+    Tickets are written directly in the state a test names, so a test of a read
+    route needs no dispatch. Principals are fresh per test, so a read of the caller's
+    own tickets sees only what the test seeded. A test that seeds study, prep_sample, pool
+    or block targets calls `delete_tickets` before tearing those down."""
+
+    def __init__(self, pool) -> None:
+        self.pool = pool
+        self.principals: list[int] = []
+        self.clients: list[AsyncClient] = []
+        self.actions: list[tuple[str, str]] = []
+        self.references: list[int] = []
+        self.tickets: list[int] = []
+
+    async def caller(
+        self, role: SystemRole = SystemRole.USER, *, scopes: list[Scope] | None = None
+    ) -> TicketCaller:
+        from qiita_control_plane.auth.scopes import ROLE_IMPLIED_SCOPES
+        from qiita_control_plane.auth.token import mint_api_token
+        from qiita_control_plane.main import app
+
+        principal_idx = await seed_user_principal(
+            self.pool, prefix="ticket-env", suffix=role.value, system_role=role
+        )
+        self.principals.append(principal_idx)
+        plaintext, _ = await mint_api_token(
+            self.pool,
+            principal_idx=principal_idx,
+            label="ticket-env",
+            scopes=list(ROLE_IMPLIED_SCOPES[role]) if scopes is None else scopes,
+            origin=TokenOrigin.CLI,
+        )
+        client = AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {plaintext}"},
+        )
+        await client.__aenter__()
+        self.clients.append(client)
+        return TicketCaller(principal_idx, client)
+
+    async def action(
+        self,
+        target_kind: str = "reference",
+        *,
+        human_roles: list[str] | None = None,
+        service: bool = False,
+        scopes: list[str] | None = None,
+        enabled: bool = True,
+        action_id: str = "ticket-env-action",
+        description: str | None = None,
+    ) -> tuple[str, str]:
+        """An action version; by default enabled, for every human role, requiring no
+        scope."""
+        version = f"v-{uuid.uuid4()}"
+        await self.pool.execute(
+            "INSERT INTO qiita.action"
+            " (action_id, version, target_kind, scopes, audience, steps, enabled,"
+            "  disabled_at, disabled_by_idx,"
+            "  description, cpu_ceiling, mem_ceiling_gb, walltime_ceiling)"
+            " VALUES ($1, $2, $3::qiita.scope_target_kind, $4::text[], $5::jsonb, $8::jsonb,"
+            "         $6, CASE WHEN $6 THEN NULL ELSE now() END,"
+            f"         CASE WHEN $6 THEN NULL ELSE {SYSTEM_PRINCIPAL_IDX} END,"
+            "         $7, 1, 1, '1 minute')",
+            action_id,
+            version,
+            target_kind,
+            scopes or [],
+            json.dumps(
+                {
+                    "service": service,
+                    "human_roles": (
+                        [role.value for role in SystemRole] if human_roles is None else human_roles
+                    ),
+                }
+            ),
+            enabled,
+            description,
+            json.dumps(_TICKET_ENV_STEPS),
+        )
+        self.actions.append((action_id, version))
+        return action_id, version
+
+    async def ticket(
+        self,
+        originator: int,
+        *,
+        state: str = WorkTicketState.COMPLETED.value,
+        failure_type: str | None = None,
+        follow_on_error: str | None = None,
+        target: dict | None = None,
+        action: tuple[str, str] | None = None,
+    ) -> int:
+        """A work ticket in `state`. `target` holds the scope_target_kind and its idx
+        columns; omitted, a fresh reference (one each, so in-flight tickets do not
+        collide on the per-reference unique index). A FAILED ticket needs
+        `failure_type`; `follow_on_error` also records the follow-on it refused."""
+        if target is None:
+            reference_idx = await self.pool.fetchval(
+                "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
+                " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
+                f"ticket-env-{uuid.uuid4()}",
+                originator,
+                ReferenceStatus.PENDING.value,
+            )
+            self.references.append(reference_idx)
+            target = {"scope_target_kind": "reference", "reference_idx": reference_idx}
+        if action is None:
+            action = await self.action(target["scope_target_kind"])
+        columns = {
+            "action_id": action[0],
+            "action_version": action[1],
+            "originator_principal_idx": originator,
+            "state": state,
+            **target,
+        }
+        if failure_type is not None:
+            columns |= {
+                "failure_type": failure_type,
+                "failure_stage": WorkTicketFailureStage.FINALIZE.value,
+                "failure_reason": "boom",
+            }
+        if follow_on_error is not None:
+            columns |= {
+                "on_success": json.dumps({"action_id": "next", "action_version": "1.0.0"}),
+                "follow_on_error": follow_on_error,
+            }
+        names = list(columns)
+        idx = await self.pool.fetchval(
+            f"INSERT INTO qiita.work_ticket ({', '.join(names)})"
+            f" VALUES ({', '.join(f'${i}' for i in range(1, len(names) + 1))})"
+            " RETURNING work_ticket_idx",
+            *columns.values(),
+        )
+        self.tickets.append(idx)
+        return idx
+
+    async def delete_tickets(self) -> None:
+        if self.tickets:
+            await self.pool.execute(
+                "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])",
+                self.tickets,
+            )
+            self.tickets.clear()
+
+    async def close(self) -> None:
+        for client in reversed(self.clients):
+            await client.__aexit__(None, None, None)
+        await self.delete_tickets()
+        # Tickets other code created for these principals (a follow-on, a resubmit).
+        if self.principals:
+            await self.pool.execute(
+                "DELETE FROM qiita.work_ticket WHERE originator_principal_idx = ANY($1::bigint[])",
+                self.principals,
+            )
+        for action_id, version in self.actions:
+            await self.pool.execute(
+                "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2",
+                action_id,
+                version,
+            )
+        if self.references:
+            await self.pool.execute(
+                "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])",
+                self.references,
+            )
+        await teardown_principals(self.pool, self.principals)
+
+
+@pytest_asyncio.fixture
+async def ticket_env(postgres_pool, monkeypatch):
+    """A `TicketEnv`, with the app set up for the ticket routes: `/run` finds a
+    compute backend client and its dispatch does nothing."""
+    from qiita_control_plane.dispatch import build_dispatch_semaphore
+    from qiita_control_plane.main import app
+    from qiita_control_plane.testing.dispatch import opened_data_plane_gate
+
+    async def _no_run(_app, _idx, **_kwargs):
+        return None
+
+    monkeypatch.setattr("qiita_control_plane.dispatch._run_and_log", _no_run)
+    app.state.pool = postgres_pool
+    saved_client = getattr(app.state, "compute_backend_client", None)
+    app.state.compute_backend_client = object()
+    app.state.running_dispatches = set()
+    app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.data_plane_gate = opened_data_plane_gate()
+    env = TicketEnv(postgres_pool)
+    try:
+        yield env
+    finally:
+        pending = list(app.state.running_dispatches)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        app.state.compute_backend_client = saved_client
+        await env.close()

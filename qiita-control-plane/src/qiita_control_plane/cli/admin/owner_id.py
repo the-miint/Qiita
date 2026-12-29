@@ -85,10 +85,8 @@ def _handle_owner_biosample_id(args: argparse.Namespace, parser: argparse.Argume
         print(f"error: output directory does not exist: {output.parent}", file=sys.stderr)
         return 2
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     path = (

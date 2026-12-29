@@ -23,7 +23,7 @@ from qiita_common.amplicon_constants import (
     AMPLICON_SEQUENCE_TABLE,
 )
 from qiita_common.api_paths import URL_FEATURE_TABLE
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.processing import ProcessingStatus
@@ -617,6 +617,7 @@ async def test_a_token_without_the_lookup_scope_is_refused_before_names_resolve(
         principal_idx=role_keyed_clients["wet_session"]["principal_idx"],
         label="prep-sample-read-only",
         scopes=[Scope.PREP_SAMPLE_READ],
+        origin=TokenOrigin.CLI,
     )
     body = (
         _body(study="QS999999999999") if cohort == "study" else _body(biosamples=["QB999999999999"])

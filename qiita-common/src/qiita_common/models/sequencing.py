@@ -156,9 +156,10 @@ class SequencedPoolCreateRequest(BaseModel):
 
     `sequenced_pool_idx` places the pool at an explicit idx in the reserved band
     below LEGACY_IDX_RESERVED_CEILING, for a legacy Qiita prep carried over under
-    its original id; who may send it is the route's decision. It requires the
-    pre-flight, whose content is what makes a resent body reuse its pool rather
-    than collide with it. `sequenced_pool_idx=None` mints one from the identity.
+    its original id; who may send it is the route's decision. A resent body reuses
+    its pool: matched by the pre-flight's content when there is one, by the idx when
+    there is none (an already-demultiplexed legacy prep has no pre-flight).
+    `sequenced_pool_idx=None` mints one from the identity.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -175,8 +176,6 @@ class SequencedPoolCreateRequest(BaseModel):
                 "run_preflight_blob and run_preflight_filename must both be"
                 " provided or both be omitted"
             )
-        if self.sequenced_pool_idx is not None and self.run_preflight_blob is None:
-            raise ValueError("sequenced_pool_idx requires run_preflight_blob")
         return self
 
 

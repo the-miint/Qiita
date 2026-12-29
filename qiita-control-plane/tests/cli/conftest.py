@@ -19,12 +19,14 @@ import json
 import httpx
 import pytest
 from qiita_common.api_paths import (
+    URL_AUTH_WHOAMI,
     URL_REFERENCE_PREFIX,
     URL_UPLOAD_PREFIX,
     URL_WORK_TICKET_PREFIX,
 )
+from qiita_common.models import TermsResponse
 
-from qiita_control_plane.cli import _common, _reference_handle
+from qiita_control_plane.cli import _common, _reference_handle, _terms
 from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
 
 # The (name, version) the faked reference lookups give reference N: a test names
@@ -49,6 +51,25 @@ def no_ambient_token(monkeypatch, tmp_path):
     fails on CI, which has none. A test that needs one sets `$QIITA_TOKEN`."""
     monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
     monkeypatch.setattr(_common, "TOKEN_FILE_DEFAULT", tmp_path / "no-token")
+
+
+# What the faked `GET /api/v1/terms` answers.
+FAKE_TERMS = TermsResponse(
+    version="test-1",
+    terms_url="https://qiita.test/terms",
+    terms="The test terms body.\n\nIts second paragraph.",
+    abs_statement="I confirm the test statement.",
+    data_user_notice="The test notice for data users.",
+)
+
+
+@pytest.fixture(autouse=True)
+def fake_terms(monkeypatch):
+    """Answer `_terms.fetch_terms` without HTTP, so a command that writes the
+    data-user notice beside its output (`qiita assembly export`, `qiita
+    feature-table build`) reaches its own calls. The CLI's terms tests exercise the
+    real fetch."""
+    monkeypatch.setattr(_terms, "fetch_terms", lambda base_url: FAKE_TERMS)
 
 
 @pytest.fixture(autouse=True)
@@ -313,7 +334,7 @@ def _stub_post(
         # Flat-shape mirror — last-wins so single-POST tests read the POST,
         # whoami-then-POST tests still see the POST as the "current" record.
         captured.update(record)
-        if url.endswith("/auth/whoami"):
+        if url.endswith(URL_AUTH_WHOAMI):
             assert whoami_idx is not None, (
                 "test triggered whoami without supplying whoami_idx in the stub"
             )

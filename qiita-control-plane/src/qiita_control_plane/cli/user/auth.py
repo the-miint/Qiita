@@ -1,11 +1,19 @@
-"""qiita user CLI — login / whoami / profile subcommands.
+"""qiita user CLI — login / whoami / profile / token subcommands.
 
 `login` stores the user's token, `whoami` prints the principal it resolves to,
-and `profile set` PATCHes only the profile fields given on the command line.
+`profile set` PATCHes only the profile fields given on the command line, and
+`token revoke-all --origin` revokes the user's own tokens of one origin.
 """
 
 import argparse
 
+from qiita_common.api_paths import (
+    PATH_AUTH_PREFIX,
+    PATH_AUTH_TOKEN_REVOKE_ALL,
+    PATH_USER_ME,
+    PATH_USER_PREFIX,
+)
+from qiita_common.auth_constants import TokenOrigin
 from qiita_common.models import (
     UserUpdate,
 )
@@ -28,7 +36,18 @@ def _patch_user_me(base_url: str, token: str, updates: dict) -> dict:
     "show" but argparse requires at least one --flag here so empty
     bodies don't slip through silently.
     """
-    return _common.call("PATCH", base_url, token, "/user/me", json=updates)
+    return _common.call("PATCH", base_url, token, f"{PATH_USER_PREFIX}{PATH_USER_ME}", json=updates)
+
+
+def _revoke_own_tokens(base_url: str, token: str, origin: TokenOrigin) -> dict:
+    """POST /auth/token/revoke-all?origin=: revoke the caller's tokens of `origin`."""
+    return _common.call(
+        "POST",
+        base_url,
+        token,
+        f"{PATH_AUTH_PREFIX}{PATH_AUTH_TOKEN_REVOKE_ALL}",
+        params={"origin": origin},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +73,12 @@ def _handle_profile_set(args: argparse.Namespace, parser: argparse.ArgumentParse
         parser.error(
             "qiita profile set requires at least one of"
             " --affiliation / --address / --phone / --orcid /"
-            " --receive-processing-emails / --no-receive-processing-emails"
+            " --receive-processing-emails / --no-receive-processing-emails /"
+            " --language / --color-scheme / --density /"
+            " --show-cli-commands / --no-show-cli-commands"
         )
     return _common.run_http_subcommand(lambda t: _patch_user_me(args.base_url, t, updates))
+
+
+def _handle_token_revoke_all(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    return _common.run_http_subcommand(lambda t: _revoke_own_tokens(args.base_url, t, args.origin))

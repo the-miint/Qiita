@@ -240,6 +240,45 @@ class Scope(StrEnum):
     SELF_TOKEN = "self:token"
 
 
+class TokenOrigin(StrEnum):
+    """Which mint path produced an `api_token` row: `qiita.api_token.origin`.
+
+    The column is TEXT with the CHECK `api_token_origin_check`, which lists
+    these values. `?origin=` on POST /auth/token/revoke-all and POST
+    /admin/principal/{idx}/revoke-tokens selects on it, so a caller can revoke
+    the tokens of one mint path and keep the others.
+    """
+
+    # Minted for a token file a command-line client reads: `qiita login` /
+    # `qiita-admin login` through /auth/handoff, and POST /auth/pat.
+    CLI = "cli"
+    # Minted for a browser session.
+    BROWSER = "browser"
+    # A service account's token, minted by POST /admin/service-account.
+    SERVICE = "service"
+
+
+class TokenRevokeReason(StrEnum):
+    """The `reason` in a `token_revoke` audit event's detail: why the token was
+    revoked.
+
+    Distinct from `AuthEventType`, which names the event itself.
+    `SYSTEM_ROLE_CHANGE` shares the spelling of `AuthEventType.SYSTEM_ROLE_CHANGE`
+    but names why a token was revoked, not an event.
+    """
+
+    # DELETE /auth/token/{idx}: the holder revokes one of its own tokens.
+    SELF_REVOKE = "self_revoke"
+    # POST /admin/principal/{idx}/revoke-all-tokens and .../revoke-tokens.
+    ADMIN_BULK = "admin_bulk"
+    # POST /auth/token/revoke-all.
+    SELF_BULK = "self_bulk"
+    # A change of the principal's system_role, which revokes its browser tokens.
+    SYSTEM_ROLE_CHANGE = "system_role_change"
+    # POST /admin/principal/{idx}/delete.
+    PRINCIPAL_DELETED = "principal_deleted"
+
+
 class AuthEventType(StrEnum):
     """Closed set of event_type values written to qiita.auth_event.
 
@@ -263,12 +302,18 @@ class AuthEventType(StrEnum):
     PRINCIPAL_DISABLED = "principal_disabled"
     PRINCIPAL_ENABLED = "principal_enabled"
     PRINCIPAL_RETIRED = "principal_retired"
+    # The user's account was deleted and the principal row kept. detail carries the
+    # reason, the role and status before, and the study access removed.
+    PRINCIPAL_DELETED = "principal_deleted"
     SYSTEM_ROLE_CHANGE = "system_role_change"
     # qiita.study_access writes (routes/study_access.py). principal_idx is the
     # grantee; detail carries study_idx and the tier(s).
     STUDY_ACCESS_GRANT = "study_access_grant"
     STUDY_ACCESS_TIER_CHANGE = "study_access_tier_change"
     STUDY_ACCESS_REVOKE = "study_access_revoke"
+    # POST /api/v1/terms/acceptance recorded a first acceptance of a terms version
+    # (routes/terms.py). detail carries the version.
+    TERMS_ACCEPT = "terms_accept"
 
 
 # The system principal occupies idx=1 in `qiita.principal`, seeded with
@@ -277,6 +322,22 @@ class AuthEventType(StrEnum):
 # forbidden from being disabled, retired, or having its role changed (CHECK
 # and route guards).
 SYSTEM_PRINCIPAL_IDX = 1
+
+
+# The user-CLI command that accepts the terms of use.
+TERMS_ACCEPT_COMMAND = "qiita terms accept"
+
+# The user-CLI command that prints the terms of use's full text.
+TERMS_SHOW_COMMAND = "qiita terms show"
+
+# The user-CLI command by which a study's owner answers the traditional-knowledge
+# question, and its answer flag.
+STUDY_TRADITIONAL_KNOWLEDGE_SET_COMMAND = "qiita study traditional-knowledge set"
+TRADITIONAL_KNOWLEDGE_ANSWER_FLAG = "--answer"
+
+# The user-CLI flag that names a study by its export_entity_id, on every
+# study-scoped command.
+STUDY_EXPORT_ID_FLAG = "--study-export-id"
 
 
 # REST API path prefix. The control plane mounts every route under this prefix

@@ -19,6 +19,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from qiita_common.actions import BCL_CONVERT_ACTION_ID, BCL_CONVERT_SAMPLE_MAP_KEY
 from qiita_common.host_filter_plan import PoolPlanRefusal
 from qiita_common.models import (
@@ -27,6 +28,7 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_RYPE,
     MISSING_REASON_CONTROL_SAMPLE,
     MISSING_REASON_NOT_PROVIDED,
+    ReferenceStatus,
 )
 
 from qiita_control_plane import block_planner
@@ -40,9 +42,11 @@ from qiita_control_plane.runner import AdapterSetHashes
 from qiita_control_plane.testing.db_seeds import (
     NCBI_TAXONOMY_HUMAN_TERM_ID,
     delete_action_if_created,
+    disable_principal,
     fetch_missing_value_reason_idx,
     fetch_ncbi_taxonomy_term,
     fetch_seeded_metagenome_term,
+    retire_principal,
     seed_action_if_absent,
     seed_biosample_with_sequenced_prep_sample,
     seed_host_filter_profile,
@@ -53,6 +57,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
 )
 
 pytestmark = pytest.mark.db
@@ -161,13 +166,8 @@ async def pooled(postgres_pool):
         "   WHERE bm.prep_sample_idx = ANY($1::bigint[]))",
         ps_arr,
     )
-    # Any ticketless blocks left (planner failed before ticket create, etc.).
-    await postgres_pool.execute(
-        "DELETE FROM qiita.block WHERE block_idx IN"
-        " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = ANY($1::bigint[]))",
-        ps_arr,
-    )
-    await teardown_entity_graph(
+    # Then any ticketless blocks left (planner failed before ticket create, etc.).
+    await teardown_entity_graph_and_blocks(
         postgres_pool, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=ps_arr
     )
     await delete_idxs(postgres_pool, "sequenced_pool", pool_idx)
@@ -254,7 +254,9 @@ async def hf(pooled):
         row is `pending` + index-less and would raise `HostReferenceNotReady`)."""
         ref_idx = await seed_host_reference(pool, name=name, created_by_idx=principal_idx)
         await pool.execute(
-            "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", ref_idx
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            ref_idx,
+            ReferenceStatus.ACTIVE.value,
         )
         await pool.execute(
             "INSERT INTO qiita.reference_index"
@@ -955,7 +957,9 @@ async def test_plan_forced_reference_not_ready_raises(hf, planapp):
         pool, name=f"blkhf-bare-{secrets.token_hex(4)}", created_by_idx=hf["principal_idx"]
     )
     await pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", bare_ref
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        bare_ref,
+        ReferenceStatus.ACTIVE.value,
     )
     try:
         with pytest.raises(block_planner.HostReferenceNotReady):
@@ -1037,4 +1041,17 @@ async def test_a_plan_whose_minted_mask_was_edited_before_its_hold_is_refused(
             pooled["pool_idx"],
         )
         == 0
+    )
+
+
+@pytest.mark.parametrize("deactivate", [disable_principal, retire_principal])
+async def test_plan_refuses_an_originator_deactivated_meanwhile(pooled, planapp, deactivate):
+    await pooled["add_sample"](reads=100)
+    await deactivate(pooled["pool"], pooled["principal_idx"])
+    with pytest.raises(HTTPException) as exc:
+        await _plan(pooled, planapp)
+    assert exc.value.status_code == 401
+    assert not await pooled["pool"].fetchval(
+        "SELECT count(*) FROM qiita.work_ticket WHERE originator_principal_idx = $1",
+        pooled["principal_idx"],
     )

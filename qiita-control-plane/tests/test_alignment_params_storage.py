@@ -23,6 +23,7 @@ from qiita_common.hashing import canonical_params_hash
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
 from qiita_control_plane.repositories.params_storage import ParamsDoNotSurviveStorageError
 from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -36,8 +37,7 @@ async def principal_idx(postgres_pool):
     await postgres_pool.execute(
         "DELETE FROM qiita.alignment_definition WHERE created_by_idx = $1", idx
     )
-    await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", idx)
+    await teardown_principals(postgres_pool, idx)
 
 
 async def test_the_planners_own_config_shape_round_trips(postgres_pool, principal_idx):

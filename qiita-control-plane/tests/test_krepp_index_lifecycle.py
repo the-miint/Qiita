@@ -20,6 +20,7 @@ from qiita_common.models import (
     INDEX_TYPE_KREPP,
     NODE_CACHED_INDEX_TYPES,
     ReferenceIndexState,
+    ReferenceStatus,
     ScopeTargetKind,
     WorkTicketState,
 )
@@ -61,9 +62,10 @@ async def world(postgres_pool):
     principal_idx = await pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
     reference_idx = await pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"krepp-lifecycle-{uuid.uuid4().hex[:8]}",
         principal_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     await pool.execute(
         "INSERT INTO qiita.action"

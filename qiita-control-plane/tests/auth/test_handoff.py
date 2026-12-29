@@ -12,9 +12,12 @@ from qiita_common.api_paths import URL_AUTH_HANDOFF
 from qiita_control_plane.auth.handoff import (
     LOGIN_COOKIE_NAME,
     CookieInvalid,
+    LoginRefusal,
     build_authrocket_login_url,
+    generate_login_nonce,
     generate_ot_code,
     hash_ot_code,
+    login_nonce_matches,
     sign_login_cookie,
     verify_login_cookie,
 )
@@ -31,7 +34,7 @@ def _secret() -> bytes:
 
 def test_cookie_roundtrip_yields_original_payload():
     secret = _secret()
-    payload = {"state": "abc123", "timestamp_ms": 1_700_000_000_000, "cli": True, "port": 9999}
+    payload = {"n": "abc123", "timestamp_ms": 1_700_000_000_000, "cli": True, "port": 9999}
     cookie = sign_login_cookie(payload, secret)
     assert "." in cookie  # body.sig shape
 
@@ -41,30 +44,46 @@ def test_cookie_roundtrip_yields_original_payload():
 
 def test_cookie_rejects_tampered_payload():
     secret = _secret()
-    cookie = sign_login_cookie({"state": "abc", "timestamp_ms": 1_700_000_000_000}, secret)
+    cookie = sign_login_cookie({"n": "abc", "timestamp_ms": 1_700_000_000_000}, secret)
     # Flip a character in the body half. Even a single-char change must
     # break the HMAC; this is the headline tamper defense.
     body, sig = cookie.split(".")
     tampered = body[:-1] + ("A" if body[-1] != "A" else "B") + "." + sig
 
-    with pytest.raises(CookieInvalid):
+    with pytest.raises(CookieInvalid) as excinfo:
         verify_login_cookie(tampered, secret, max_age_seconds=300)
+    assert excinfo.value.refusal == LoginRefusal.FORGED
 
 
 def test_cookie_rejects_wrong_secret():
-    cookie = sign_login_cookie({"state": "abc", "timestamp_ms": 1_700_000_000_000}, _secret())
-    with pytest.raises(CookieInvalid):
+    cookie = sign_login_cookie({"n": "abc", "timestamp_ms": 1_700_000_000_000}, _secret())
+    with pytest.raises(CookieInvalid) as excinfo:
         verify_login_cookie(cookie, _secret(), max_age_seconds=300)
+    assert excinfo.value.refusal == LoginRefusal.FORGED
+
+
+def test_cookie_signature_is_checked_before_age():
+    """A cookie signed under another key is FORGED even when its timestamp is
+    stale or in the future: the age is read only from a payload whose signature
+    verified."""
+    for timestamp_ms in (1_000_000_000_000, 3_000_000_000_000):
+        cookie = sign_login_cookie({"n": "abc", "timestamp_ms": timestamp_ms}, _secret())
+        with pytest.raises(CookieInvalid) as excinfo:
+            verify_login_cookie(cookie, _secret(), max_age_seconds=300, now_ms=2_000_000_000_000)
+        assert excinfo.value.refusal == LoginRefusal.FORGED
 
 
 def test_cookie_rejects_expired():
     secret = _secret()
-    cookie = sign_login_cookie({"state": "abc", "timestamp_ms": 1_700_000_000_000}, secret)
+    cookie = sign_login_cookie({"n": "abc", "timestamp_ms": 1_700_000_000_000}, secret)
     # 5 minutes + 1 ms past the timestamp → outside a 300s window.
     too_late = 1_700_000_000_000 + 300_001
 
-    with pytest.raises(CookieInvalid, match="stale"):
+    with pytest.raises(CookieInvalid, match="stale") as excinfo:
         verify_login_cookie(cookie, secret, max_age_seconds=300, now_ms=too_late)
+    assert excinfo.value.refusal == LoginRefusal.STALE
+    # The last millisecond of the window is still accepted.
+    verify_login_cookie(cookie, secret, max_age_seconds=300, now_ms=too_late - 1)
 
 
 def test_cookie_rejects_future_dated():
@@ -72,20 +91,33 @@ def test_cookie_rejects_future_dated():
     cookie. Without a symmetric guard, an attacker who could write cookies
     with a future timestamp could indefinitely extend the freshness window."""
     secret = _secret()
-    cookie = sign_login_cookie({"state": "abc", "timestamp_ms": 2_000_000_000_000}, secret)
+    cookie = sign_login_cookie({"n": "abc", "timestamp_ms": 2_000_000_000_000}, secret)
 
-    with pytest.raises(CookieInvalid, match="future"):
+    with pytest.raises(CookieInvalid, match="future") as excinfo:
         verify_login_cookie(cookie, secret, max_age_seconds=300, now_ms=1_000_000_000_000)
+    assert excinfo.value.refusal == LoginRefusal.FUTURE_DATED
 
 
 def test_cookie_rejects_malformed():
     secret = _secret()
-    with pytest.raises(CookieInvalid):
-        verify_login_cookie("not-a-cookie", secret, max_age_seconds=300)
-    with pytest.raises(CookieInvalid):
-        verify_login_cookie("a.b.c", secret, max_age_seconds=300)
-    with pytest.raises(CookieInvalid):
-        verify_login_cookie("a.!!", secret, max_age_seconds=300)
+    for malformed in ("not-a-cookie", "a.b.c", "a.!!"):
+        with pytest.raises(CookieInvalid) as excinfo:
+            verify_login_cookie(malformed, secret, max_age_seconds=300)
+        assert excinfo.value.refusal == LoginRefusal.FORGED
+
+
+@pytest.mark.parametrize("nonce", [None, "", 7])
+def test_cookie_rejects_genuine_payload_without_a_string_n(nonce):
+    """A signed payload whose `n` is missing, empty or not a string is FORGED:
+    the handoff has no value to compare with the return address's."""
+    secret = _secret()
+    payload = {"timestamp_ms": 1_700_000_000_000}
+    if nonce is not None:
+        payload["n"] = nonce
+    cookie = sign_login_cookie(payload, secret)
+    with pytest.raises(CookieInvalid, match="n missing") as excinfo:
+        verify_login_cookie(cookie, secret, max_age_seconds=300, now_ms=1_700_000_000_001)
+    assert excinfo.value.refusal == LoginRefusal.FORGED
 
 
 def test_sign_rejects_empty_secret():
@@ -94,13 +126,13 @@ def test_sign_rejects_empty_secret():
     dedicated cookie key whose leak must not forge cookies. The guard lives in
     the helper so it holds regardless of how Settings was constructed."""
     with pytest.raises(ValueError, match="empty"):
-        sign_login_cookie({"state": "abc", "timestamp_ms": 1_700_000_000_000}, b"")
+        sign_login_cookie({"n": "abc", "timestamp_ms": 1_700_000_000_000}, b"")
 
 
 def test_verify_rejects_empty_secret():
     """Symmetric with signing: an empty secret must never validate a
     signature."""
-    cookie = sign_login_cookie({"state": "abc", "timestamp_ms": 1_700_000_000_000}, _secret())
+    cookie = sign_login_cookie({"n": "abc", "timestamp_ms": 1_700_000_000_000}, _secret())
     with pytest.raises(ValueError, match="empty"):
         verify_login_cookie(cookie, b"", max_age_seconds=300)
 
@@ -110,7 +142,7 @@ def test_cookie_rejects_payload_without_timestamp():
     # Use sign helper to produce a valid signature over a payload that
     # nonetheless lacks `timestamp_ms`. Verify should reject after sig
     # passes (so we know it isn't accepting because of sig leniency).
-    cookie = sign_login_cookie({"state": "abc"}, secret)
+    cookie = sign_login_cookie({"n": "abc"}, secret)
     with pytest.raises(CookieInvalid, match="timestamp_ms"):
         verify_login_cookie(cookie, secret, max_age_seconds=300)
 
@@ -137,8 +169,30 @@ def test_cookie_rejects_non_dict_payload():
 def test_cookie_name_is_stable():
     """LOGIN_COOKIE_NAME is part of qiita's public client contract — the
     route layer sets it, the verifier reads it, and operators may filter
-    it in nginx logs. Renaming it is a breaking change."""
-    assert LOGIN_COOKIE_NAME == "qiita_login_state"
+    it in nginx logs. Renaming it is a breaking change. The `__Host-` prefix
+    keeps a sibling host under the parent domain from setting it."""
+    assert LOGIN_COOKIE_NAME == "__Host-qiita_login_state"
+
+
+# ---------------------------------------------------------------------------
+# Sign-in random value (`n`)
+# ---------------------------------------------------------------------------
+
+
+def test_generate_login_nonce_is_url_safe_and_distinct():
+    import string
+
+    url_safe = set(string.ascii_letters + string.digits + "-_")
+    a, b = generate_login_nonce(), generate_login_nonce()
+    assert a != b
+    assert set(a) <= url_safe
+
+
+def test_login_nonce_matches_only_the_same_value():
+    assert login_nonce_matches("abc", "abc")
+    assert not login_nonce_matches("abc", "abd")
+    assert not login_nonce_matches("abc", "ab")
+    assert not login_nonce_matches("abc", "")
 
 
 # ---------------------------------------------------------------------------

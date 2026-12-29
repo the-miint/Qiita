@@ -32,7 +32,7 @@ The live deployment partitions `study.idx`, `prep_sample.idx` and `sequenced_poo
 
 Schema migrations fast-forward the implicit identity sequences for `qiita.study.idx`, `qiita.prep_sample.idx` and `qiita.sequenced_pool.idx` past the reserved block; existing rows in `[1, 25000)` are untouched. The threshold itself is pinned on each column in the Postgres catalog via `COMMENT ON COLUMN`, so `\d+ qiita.study`, `\d+ qiita.prep_sample` and `\d+ qiita.sequenced_pool` surface the invariant without consulting the migration history. The bump is one-way: the down steps of the migrations that made it drop their column comments and leave the sequences where they are, because rewinding a sequence would reissue ids already minted.
 
-A study enters the reserved band through `POST /api/v1/study` with an explicit `study_idx` (`qiita study create --study-idx`), and a sequenced_pool through `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` with an explicit `sequenced_pool_idx`; only a system_admin may send either. The ceiling the API checks against is `LEGACY_IDX_RESERVED_CEILING` in `qiita_common.models.study`. No path writes an explicit `prep_sample.idx`.
+A study enters the reserved band through `POST /api/v1/study` with an explicit `study_idx` (`qiita study create --study-idx`), and a sequenced_pool through `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` with an explicit `sequenced_pool_idx` (`qiita sequenced-pool create`, `submit-bcl-convert` or `submit-golay-demux` with `--sequenced-pool-idx`); only a system_admin may send either. The ceiling the API checks against is `LEGACY_IDX_RESERVED_CEILING` in `qiita_common.models.study`. No path writes an explicit `prep_sample.idx`.
 
 The reservation is intentionally scoped to `study` and `prep_sample` — those are the identifiers legacy callers will continue to quote — and `sequenced_pool`, the closest analog of a legacy prep, so legacy preps can migrate into pools under their ids. Adjacent rows (`biosample`, `sequenced_sample`, `sequencing_run`, `prep_protocol`, the per-row `*_metadata` / `*_field_exception` tables, references) receive freshly-minted identifiers during the legacy import rather than preserving their originals, so their identity sequences are left on the default start.
 
@@ -345,7 +345,7 @@ study's record has three views:
 
 | View | Who | Fields |
 |---|---|---|
-| **full** | wet_lab_admin+ by role; the owner; a grant at or above the study's `default_tier` | every column of `StudyResponse`: title, alias, description, abstract, funding, notes, `extra_metadata`, accessions, submission state, owner / PI / creator idxs, tiers, timestamps |
+| **full** | wet_lab_admin+ by role; the owner; a grant at or above the study's `default_tier` | every column of `StudyResponse`: title, alias, description, abstract, funding, notes, `extra_metadata`, accessions, submission state, the owner's traditional-knowledge answer with who gave it and when, owner / PI / creator idxs, tiers, timestamps |
 | **summary** | any other grant: a tier below `default_tier` | `study_idx`, `export_entity_id`, title, alias, `bioproject_accession`, `ena_study_accession`, `default_tier`, `updated_at` |
 | **public** | no grant on a `public`-default study, which only its default admits the caller to | `export_entity_id`, title, alias, description, abstract, funding, `bioproject_accession`, `ena_study_accession`, `default_tier` |
 

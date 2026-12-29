@@ -42,7 +42,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCED_SAMPLE_METADATA_BY_STUDY,
     URL_WORK_TICKET_RUN,
 )
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
     BIOSAMPLE_DISPLAY_HOST_TAXON_ID,
@@ -96,8 +96,8 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
-    delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.postgres import until_advisory_lock_awaited
 from qiita_control_plane.testing.unique_names import unique_accession, unique_ena_accession
@@ -163,18 +163,9 @@ async def _cleanup_tracked(pool, created: dict) -> None:
     # Both are referenced only by metadata and study-field rows the sweep removed.
     await delete_idxs(pool, "prep_sample_global_field", created["prep_sample_global_field"])
     await delete_idxs(pool, "missing_value_reason", created["missing_value_reason"])
-    all_principals = created["user_principals"] + created["service_account_principals"]
-    if all_principals:
-        await pool.execute(
-            "DELETE FROM qiita.api_token WHERE principal_idx = ANY($1::bigint[])",
-            all_principals,
-        )
-    if created["service_account_principals"]:
-        await pool.execute(
-            "DELETE FROM qiita.service_account WHERE principal_idx = ANY($1::bigint[])",
-            created["service_account_principals"],
-        )
-    await delete_principal(pool, all_principals)
+    await teardown_principals(
+        pool, created["user_principals"] + created["service_account_principals"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2972,6 +2963,7 @@ async def test_patch_sequenced_sample_service_account_403_pending_restructure(ct
         principal_idx=svc_principal_idx,
         label=f"svc-{suffix}",
         scopes=[Scope.PREP_SAMPLE_WRITE],
+        origin=TokenOrigin.SERVICE,
     )
 
     seeded = await _seed_one_sequenced_sample(ctx, "patch-svc")

@@ -1,5 +1,4 @@
-"""SequencedPoolCreateRequest: the explicit sequenced_pool_idx band and its
-pre-flight requirement."""
+"""SequencedPoolCreateRequest: the explicit sequenced_pool_idx band."""
 
 import pytest
 from pydantic import ValidationError
@@ -23,9 +22,12 @@ def test_pool_create_rejects_idx_outside_reserved_band_or_not_an_int(sequenced_p
         SequencedPoolCreateRequest(sequenced_pool_idx=sequenced_pool_idx, **_PREFLIGHT)
 
 
-def test_pool_create_rejects_idx_without_preflight():
-    with pytest.raises(ValidationError, match="requires run_preflight_blob"):
-        SequencedPoolCreateRequest(sequenced_pool_idx=12)
+def test_pool_create_accepts_idx_without_preflight():
+    """An already-demultiplexed legacy prep has no pre-flight; its pool still takes
+    the prep's idx."""
+    body = SequencedPoolCreateRequest(sequenced_pool_idx=12)
+    assert body.sequenced_pool_idx == 12
+    assert body.run_preflight_blob is None
 
 
 def test_pool_create_idx_defaults_to_none():

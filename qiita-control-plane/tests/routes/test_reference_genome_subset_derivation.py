@@ -211,8 +211,9 @@ async def test_a_host_source_is_refused(ctx):
 
 async def test_a_source_that_is_not_active_is_refused(ctx):
     await ctx["pool"].execute(
-        "UPDATE qiita.reference SET status = 'indexing' WHERE reference_idx = $1",
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
         ctx["source_idx"],
+        ReferenceStatus.INDEXING.value,
     )
     resp = await _derive(ctx, _ids(ctx, "a"))
     assert resp.status_code == 409, resp.text

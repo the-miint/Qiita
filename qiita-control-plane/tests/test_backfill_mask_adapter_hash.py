@@ -35,6 +35,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_reference_with_sequences,
     seed_user_principal,
 )
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -125,8 +126,7 @@ async def seeded(postgres_pool):
     )
     for seeded_reference_idx in references:
         await delete_reference_with_sequences(postgres_pool, seeded_reference_idx)
-    await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
+    await teardown_principals(postgres_pool, principal_idx)
 
 
 async def _current_hash(seeded) -> str:

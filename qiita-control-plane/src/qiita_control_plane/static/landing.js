@@ -12,6 +12,10 @@
   // template change alongside.
   var SERVICES = ["cp", "co", "dp"];
 
+  // The health path comes from the page: the template sets it on this
+  // script's tag from root_paths.HEALTH_PATH.
+  var healthPath = document.currentScript.getAttribute("data-health-path");
+
   function findBadge(key) {
     return document.getElementById("status-badge-" + key);
   }
@@ -53,7 +57,7 @@
     });
   }
 
-  fetch("/health", { headers: { Accept: "application/json" } })
+  fetch(healthPath, { headers: { Accept: "application/json" } })
     .then(function (res) {
       if (!res.ok) throw new Error("status " + res.status);
       return res.json();

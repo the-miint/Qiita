@@ -1,6 +1,6 @@
 """Tests for the study and biosample mapping into ENA row bodies."""
 
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -9,15 +9,14 @@ from qiita_common.models import (
     FieldDataType,
     MetadataChecklistRef,
     MissingReasonRef,
-    StudyResponse,
     TerminologyTermRef,
-    Tier,
 )
 
 from qiita_control_plane.ena_submission.mapping import (
     EnaMappingError,
     EnaProjectRow,
     EnaSampleRow,
+    EnaSampleSource,
     map_biosample_to_ena_sample_row,
     map_study_to_ena_project_row,
 )
@@ -26,11 +25,13 @@ from qiita_control_plane.repositories._sample_helpers import (
     GlobalMetadataRow,
 )
 
+from .conftest import _STUDY_EXPORT_ENTITY_ID, _STUDY_TITLE, _deposit_study
+
+_STUDY = _deposit_study()
+
+
 _HUMAN_GUT = MetadataChecklistRef(idx=4, name="ERC000015")
 _ENA_DEFAULT = MetadataChecklistRef(idx=1, name="ERC000011")
-_STUDY_TITLE = "Gut microbiome of resident penguins"
-# Unrelated to any idx, so an alias composed from an idx cannot match by accident.
-_STUDY_EXPORT_ENTITY_ID = "QS903"
 _BIOSAMPLE_EXPORT_ENTITY_ID = "QB812"
 _TAXON_ID = 408170
 
@@ -94,38 +95,11 @@ def _expected_sample(
     )
 
 
-def _study(*, description: str | None) -> StudyResponse:
-    """A study carrying the three fields the project mapping reads; the rest
-    are the model's required columns, filled flatly."""
-    stamp = datetime(2026, 3, 11, tzinfo=UTC)
-    return StudyResponse(
-        study_idx=25001,
-        export_entity_id=_STUDY_EXPORT_ENTITY_ID,
-        owner_idx=1,
-        principal_investigator_idx=None,
-        title=_STUDY_TITLE,
-        alias=None,
-        description=description,
-        abstract=None,
-        funding=None,
-        ena_study_accession=None,
-        bioproject_accession=None,
-        notes=None,
-        last_submission_at=None,
-        submission_error=None,
-        extra_metadata=None,
-        default_tier=Tier.MEMBER,
-        created_by_idx=1,
-        created_at=stamp,
-        updated_at=stamp,
-    )
-
-
 def test_map_study_to_ena_project_row():
     """Tests the case where a study is mapped with no project type supplied:
     the alias is the study's export_entity_id and project_type stays unset
     rather than being given a placeholder."""
-    study = _study(description="Resident colony, sampled monthly")
+    study = _deposit_study(description="Resident colony, sampled monthly")
 
     result = map_study_to_ena_project_row(study)
 
@@ -155,11 +129,13 @@ def test_map_biosample_to_ena_sample_row():
     }
 
     result = map_biosample_to_ena_sample_row(
-        export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-        checklist=_HUMAN_GUT,
-        requirements=requirements,
-        metadata=metadata,
-        study_title=_STUDY_TITLE,
+        _STUDY,
+        EnaSampleSource(
+            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+            checklist=_HUMAN_GUT,
+            requirements=requirements,
+            metadata=metadata,
+        ),
     )
 
     expected = _expected_sample(
@@ -183,11 +159,13 @@ def test_map_biosample_to_ena_sample_row_root_checklist():
     }
 
     result = map_biosample_to_ena_sample_row(
-        export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-        checklist=_ENA_DEFAULT,
-        requirements=requirements,
-        metadata=metadata,
-        study_title=_STUDY_TITLE,
+        _STUDY,
+        EnaSampleSource(
+            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+            checklist=_ENA_DEFAULT,
+            requirements=requirements,
+            metadata=metadata,
+        ),
     )
 
     expected = _expected_sample(
@@ -211,11 +189,13 @@ def test_map_biosample_to_ena_sample_row_missing_value():
     }
 
     result = map_biosample_to_ena_sample_row(
-        export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-        checklist=_ENA_DEFAULT,
-        requirements=requirements,
-        metadata=metadata,
-        study_title=_STUDY_TITLE,
+        _STUDY,
+        EnaSampleSource(
+            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+            checklist=_ENA_DEFAULT,
+            requirements=requirements,
+            metadata=metadata,
+        ),
     )
 
     expected = _expected_sample(
@@ -236,11 +216,13 @@ def test_map_biosample_to_ena_sample_row_small_numeric():
     }
 
     result = map_biosample_to_ena_sample_row(
-        export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-        checklist=_ENA_DEFAULT,
-        requirements=requirements,
-        metadata=metadata,
-        study_title=_STUDY_TITLE,
+        _STUDY,
+        EnaSampleSource(
+            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+            checklist=_ENA_DEFAULT,
+            requirements=requirements,
+            metadata=metadata,
+        ),
     )
 
     expected = _expected_sample(
@@ -260,11 +242,13 @@ def test_map_biosample_to_ena_sample_row_date_value():
     }
 
     result = map_biosample_to_ena_sample_row(
-        export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-        checklist=_ENA_DEFAULT,
-        requirements=requirements,
-        metadata=metadata,
-        study_title=_STUDY_TITLE,
+        _STUDY,
+        EnaSampleSource(
+            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+            checklist=_ENA_DEFAULT,
+            requirements=requirements,
+            metadata=metadata,
+        ),
     )
 
     expected = _expected_sample(
@@ -279,11 +263,13 @@ def test_map_biosample_to_ena_sample_row_no_checklist():
     rather than passing an empty checklist."""
     with pytest.raises(EnaMappingError, match="claims no metadata checklist"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=None,
-            requirements=[],
-            metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=None,
+                requirements=[],
+                metadata=_taxon_metadata(),
+            ),
         )
 
 
@@ -293,11 +279,13 @@ def test_map_biosample_to_ena_sample_row_no_requirements():
     attributes is a gap in the seed rather than a biosample with nothing to say."""
     with pytest.raises(EnaMappingError, match="no seeded requirements"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=_HUMAN_GUT,
-            requirements=[],
-            metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=_HUMAN_GUT,
+                requirements=[],
+                metadata=_taxon_metadata(),
+            ),
         )
 
 
@@ -309,11 +297,13 @@ def test_map_biosample_to_ena_sample_row_missing_required_field():
 
     with pytest.raises(EnaMappingError, match="collection_date"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=_ENA_DEFAULT,
-            requirements=requirements,
-            metadata=_taxon_metadata(),
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=_ENA_DEFAULT,
+                requirements=requirements,
+                metadata=_taxon_metadata(),
+            ),
         )
 
 
@@ -322,15 +312,17 @@ def test_map_biosample_to_ena_sample_row_no_taxon():
     because ena.samples requires one of every sample whatever its checklist."""
     with pytest.raises(EnaMappingError, match="no taxon id"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=_ENA_DEFAULT,
-            requirements=[_COLLECTION_DATE],
-            metadata={
-                "collection_date": _metadata_row(
-                    "collection_date", "2026-03-11", FieldDataType.TEXT
-                )
-            },
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=_ENA_DEFAULT,
+                requirements=[_COLLECTION_DATE],
+                metadata={
+                    "collection_date": _metadata_row(
+                        "collection_date", "2026-03-11", FieldDataType.TEXT
+                    )
+                },
+            ),
         )
 
 
@@ -350,11 +342,13 @@ def test_map_biosample_to_ena_sample_row_taxon_not_resolved():
 
     with pytest.raises(EnaMappingError, match="not a resolved terminology term"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=_ENA_DEFAULT,
-            requirements=[_COLLECTION_DATE],
-            metadata=metadata,
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=_ENA_DEFAULT,
+                requirements=[_COLLECTION_DATE],
+                metadata=metadata,
+            ),
         )
 
 
@@ -368,9 +362,11 @@ def test_map_biosample_to_ena_sample_row_unrenderable_value():
 
     with pytest.raises(EnaMappingError, match="no ENA rendering"):
         map_biosample_to_ena_sample_row(
-            export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
-            checklist=_ENA_DEFAULT,
-            requirements=requirements,
-            metadata=metadata,
-            study_title=_STUDY_TITLE,
+            _STUDY,
+            EnaSampleSource(
+                export_entity_id=_BIOSAMPLE_EXPORT_ENTITY_ID,
+                checklist=_ENA_DEFAULT,
+                requirements=requirements,
+                metadata=metadata,
+            ),
         )

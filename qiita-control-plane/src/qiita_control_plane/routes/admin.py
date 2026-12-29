@@ -4,6 +4,8 @@ outside its grant.
 """
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -15,10 +17,12 @@ from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
     PATH_ADMIN_BIOSAMPLE_RETIRED,
     PATH_ADMIN_PREFIX,
+    PATH_ADMIN_PRINCIPAL_DELETE,
     PATH_ADMIN_PRINCIPAL_DISABLED,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_ADMIN_PRINCIPAL_RETIRED,
     PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     PATH_ADMIN_SERVICE_ACCOUNT,
     PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
@@ -31,12 +35,16 @@ from qiita_common.auth_constants import (
     AuthEventType,
     Scope,
     SystemRole,
+    TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import (
     AuthEventResponse,
     BiosampleRetiredUpdate,
     OwnerBiosampleIdExportResponse,
     OwnerBiosampleIdRow,
+    PrincipalDeleteRequest,
+    PrincipalDeleteResponse,
     PrincipalDisabledUpdate,
     PrincipalLookupRequest,
     PrincipalLookupResponse,
@@ -47,15 +55,17 @@ from qiita_common.models import (
     ServiceAccountCreateResponse,
 )
 
-from ..auth.audit import AuthEvent, record_event, record_event_bulk
+from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, hold_acting_admin
+from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
     validate_scopes_against_ceiling,
 )
-from ..auth.token import mint_api_token
+from ..auth.system_role import set_system_role
+from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..deps import (
     TxConnFactory,
     get_db_pool,
@@ -65,6 +75,7 @@ from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
 from ..repositories.study_access import fetch_grantee_by_email
+from ._helpers import raise_transient_retry
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 
@@ -72,6 +83,24 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _principal_change_tx(
+    tx: TxConnFactory, actor: HumanUser
+) -> AsyncIterator[asyncpg.Connection]:
+    """The transaction of a change to another principal's standing: holds the actor
+    (`hold_acting_admin`), and answers 503 for a deadlock, or for a lock wait that ran
+    out where the change bounds its waits (`auth.principal_delete`)."""
+    try:
+        async with tx() as conn:
+            await hold_acting_admin(conn, actor)
+            yield conn
+    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+        raise_transient_retry(
+            "another request, or an ENA import, is using that principal or changing your"
+            " account; nothing was changed, retry shortly"
+        )
 
 
 def _decode_detail(raw) -> dict:
@@ -143,6 +172,7 @@ async def create_service_account(
                 principal_idx=principal_idx,
                 label=body.label,
                 scopes=body.scopes,
+                origin=TokenOrigin.SERVICE,
                 expires_at=expires_at,
             )
             await record_event(
@@ -154,6 +184,7 @@ async def create_service_account(
                     "token_idx": token_idx,
                     "scopes": body.scopes,
                     "kind": "service_account_initial",
+                    "origin": TokenOrigin.SERVICE,
                 },
             )
         except asyncpg.UniqueViolationError as exc:
@@ -207,7 +238,7 @@ async def lookup_principal_by_email(
 
 
 @router.patch(
-    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422)
+    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422, 503)
 )
 async def set_principal_disabled(
     principal_idx: int,
@@ -222,10 +253,13 @@ async def set_principal_disabled(
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot disable system principal")
 
+    if body.disabled and actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot disable themselves")
+
     if body.disabled and not body.reason:
         raise HTTPException(status_code=422, detail="reason is required when disabling")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         if body.disabled:
             try:
                 result = await conn.execute(
@@ -286,7 +320,9 @@ async def set_principal_disabled(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409, 503)
+)
 async def retire_principal(
     principal_idx: int,
     body: PrincipalRetiredUpdate,
@@ -304,7 +340,7 @@ async def retire_principal(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot retire themselves")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         try:
             result = await conn.execute(
                 "UPDATE qiita.principal SET"
@@ -347,7 +383,9 @@ async def retire_principal(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404, 503)
+)
 async def set_principal_system_role(
     principal_idx: int,
     body: PrincipalSystemRoleUpdate,
@@ -355,34 +393,89 @@ async def set_principal_system_role(
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
 ) -> None:
-    """Set the principal's system_role. The DB enum validates the value;
-    Pydantic's SystemRole StrEnum narrows it before we hit the DB."""
+    """Set the principal's system_role through `auth.system_role.set_system_role`,
+    which also revokes its browser tokens when the role changes, and record a
+    `system_role_change` event. The DB enum validates the value; Pydantic's
+    SystemRole StrEnum narrows it before we hit the DB."""
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot modify system principal's role")
 
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
-    async with tx() as conn:
-        old_role = await conn.fetchval(
-            "SELECT system_role FROM qiita.principal WHERE idx = $1", principal_idx
+    async with _principal_change_tx(tx, actor) as conn:
+        change = await set_system_role(
+            conn,
+            principal_idx=principal_idx,
+            role=body.system_role,
+            actor_principal_idx=actor.principal_idx,
         )
-        if old_role is None:
+        if change is None:
             raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
-
-        await conn.execute(
-            "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
-            body.system_role,
-            principal_idx,
-        )
 
         await record_event(
             conn,
             event_type=AuthEventType.SYSTEM_ROLE_CHANGE,
             principal_idx=principal_idx,
             actor_principal_idx=actor.principal_idx,
-            detail={"from": old_role, "to": body.system_role, "reason": body.reason},
+            detail={"from": change.old_role, "to": body.system_role, "reason": body.reason},
         )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/delete
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409, 503))
+async def delete_principal(
+    principal_idx: int,
+    body: PrincipalDeleteRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalDeleteResponse:
+    """Delete a user's account: profile, login identity, tokens and study access.
+
+    What the user created stays, linked to the principal, which is kept retired
+    under the name `deleted user`. The same person can log in again and gets a new
+    account; retire the principal instead to keep them out. 409 listing the
+    records when the user owns a study, is admin on one, is a study's principal
+    investigator, owns a biosample, or has an unfinished work ticket or ENA
+    import. 404 when the principal has no user account. 503 with Retry-After when
+    another request holds the account."""
+    if principal_idx == SYSTEM_PRINCIPAL_IDX:
+        raise HTTPException(status_code=403, detail="cannot delete system principal")
+
+    if actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot delete themselves")
+
+    try:
+        async with _principal_change_tx(tx, actor) as conn:
+            deleted = await delete_user_principal(
+                conn,
+                principal_idx=principal_idx,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except PrincipalDeleteBlocked as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "principal_in_use",
+                "detail": f"principal {principal_idx} cannot be deleted: {exc}",
+                "blockers": {
+                    kind: {"count": b.count, "idxs": b.idxs} for kind, b in exc.blockers.items()
+                },
+            },
+        ) from exc
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalDeleteResponse(
+        principal_idx=principal_idx,
+        revoked_token_idxs=deleted.revoked_token_idxs,
+        removed_study_access_count=deleted.removed_study_access_count,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -431,30 +524,34 @@ async def get_audit_log(
 
 # ---------------------------------------------------------------------------
 # POST /admin/principal/{idx}/revoke-all-tokens
+# POST /admin/principal/{idx}/revoke-tokens?origin=
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
-async def revoke_all_principal_tokens(
+async def _admin_revoke_principal_tokens(
+    tx: TxConnFactory,
+    *,
     principal_idx: int,
-    tx: TxConnFactory = Depends(get_tx_conn_factory),
-    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    actor: HumanUser,
+    origin: TokenOrigin | None,
 ) -> RevokeAllTokensResponse:
-    """Bulk-revoke every active token belonging to the target principal.
+    """Bulk-revoke the target principal's active tokens of `origin`, or of every
+    origin when `origin` is None.
 
-    Scope policy: targeting a user-kind principal requires `admin:users`;
-    targeting a service-kind principal requires `admin:service_accounts`.
+    Scope policy: targeting a user-kind principal requires `admin:user`;
+    targeting any other kind (a service account, or a principal that is
+    neither) requires `admin:service_account`.
     The route resolves the target's kind first and demands the matching
     scope so an admin can be issued a narrower-than-full token (e.g. for
     a workflow that only manages workers) and have the route layer enforce
     the boundary.
 
-    Idempotent on already-revoked tokens (counted separately). Emits one
-    token_revoke audit event per newly-revoked token so the audit trail
-    records the bulk action atomically per token.
+    Idempotent on already-revoked tokens (counted separately, over the same
+    selection). Emits one token_revoke audit event per newly-revoked token so
+    the audit trail records the bulk action atomically per token.
     """
     async with tx() as conn:
-        kind = await conn.fetchval(
+        principal_kind = await conn.fetchval(
             "SELECT CASE"
             " WHEN EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1) THEN 'user'"
             " WHEN EXISTS (SELECT 1 FROM qiita.service_account WHERE principal_idx = $1)"
@@ -462,8 +559,10 @@ async def revoke_all_principal_tokens(
             " ELSE 'bare' END",
             principal_idx,
         )
-        required_scope = Scope.ADMIN_USER if kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
-        if kind == "bare":
+        required_scope = (
+            Scope.ADMIN_USER if principal_kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
+        )
+        if principal_kind == "bare":
             # No subtype row, so no tokens either — but still surface 404 instead
             # of silently succeeding so the caller's intent is verified.
             principal_exists = await conn.fetchval(
@@ -475,42 +574,51 @@ async def revoke_all_principal_tokens(
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"missing required scope {str(required_scope)!r} for {kind}-kind principal"
+                    f"missing required scope {str(required_scope)!r}"
+                    f" for {principal_kind}-kind principal"
                 ),
             )
 
-        rows = await conn.fetch(
-            "UPDATE qiita.api_token SET revoked_at = now()"
-            " WHERE principal_idx = $1 AND revoked_at IS NULL"
-            " RETURNING token_idx",
-            principal_idx,
-        )
-        revoked_idxs = [r["token_idx"] for r in rows]
-
-        already_revoked = await conn.fetchval(
-            "SELECT count(*) FROM qiita.api_token"
-            " WHERE principal_idx = $1 AND revoked_at IS NOT NULL"
-            "   AND token_idx <> ALL($2::bigint[])",
-            principal_idx,
-            revoked_idxs,
-        )
-
-        await record_event_bulk(
+        return await revoke_principal_tokens(
             conn,
-            events=[
-                AuthEvent(
-                    event_type=AuthEventType.TOKEN_REVOKE,
-                    principal_idx=principal_idx,
-                    actor_principal_idx=actor.principal_idx,
-                    detail={"token_idx": tidx, "reason": "admin_bulk"},
-                )
-                for tidx in revoked_idxs
-            ],
+            principal_idx=principal_idx,
+            origin=origin,
+            actor_principal_idx=actor.principal_idx,
+            reason=TokenRevokeReason.ADMIN_BULK,
         )
 
-    return RevokeAllTokensResponse(
-        revoked_token_idxs=revoked_idxs,
-        already_revoked_count=already_revoked or 0,
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
+async def revoke_all_principal_tokens(
+    principal_idx: int,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke every active token belonging to the target principal, of every
+    origin. Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=None
+    )
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS, responses=error_responses(404))
+async def revoke_principal_tokens_of_origin(
+    principal_idx: int,
+    origin: Annotated[
+        TokenOrigin,
+        Query(description="The origin of the tokens to revoke. Required."),
+    ],
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke the target principal's active tokens whose `origin` is
+    `origin`. `origin` is required: a request without it is refused with 422
+    rather than revoking every token, which is what `revoke-all-tokens` does.
+    Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=origin
     )
 
 

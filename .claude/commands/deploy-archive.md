@@ -14,7 +14,7 @@ The archive lives in its own directory precisely so `DEPLOY_CHECKLIST.md` stays 
 
 ## 2. Move the block
 
-1. **Write a new archive file** `docs/deploy-archive/<YYYY-MM-DD>-<short SHA>.md`, holding the entire current `## Pending deploy` body (every bucket + Notes). Copy the shape of the newest existing file in that directory: an H1 stamp, then each bucket demoted one level (`### 1. Env vars` in the checklist becomes `## 1. Env vars` in the archive). **Rewrite every relative link as you move it:** the checklist sits at the repo root, so `](docs/runbooks/redeploy.md)` is right there and resolves to `docs/deploy-archive/docs/runbooks/…` once archived — it becomes `](../runbooks/redeploy.md)`, and a link to a sibling archive becomes the bare filename. A line pointing at the archive that will hold it — `([archived](…))` — is a self-reference once moved; drop it. `qiita-common/tests/test_doc_link.py` fails the build on both.
+1. **Write a new archive file** `docs/deploy-archive/<YYYY-MM-DD>-<short SHA>.md`, holding the entire current `## Pending deploy` body (every bucket, If this deploy is rolled back, and Notes; the rollback steps stay in the archive, for a rollback after the archive is written). Copy the shape of the newest existing file in that directory: an H1 stamp, then each bucket demoted one level (`### 1. Env vars` in the checklist becomes `## 1. Env vars` in the archive). **Rewrite every relative link as you move it:** the checklist sits at the repo root, so `](docs/runbooks/redeploy.md)` is right there and resolves to `docs/deploy-archive/docs/runbooks/…` once archived — it becomes `](../runbooks/redeploy.md)`, and a link to a sibling archive becomes the bare filename. A line pointing at the archive that will hold it — `([archived](…))` — is a self-reference once moved; drop it. `qiita-common/tests/test_doc_link.py` fails the build on both.
    ```
    # Deployed YYYY-MM-DD — <short SHA>
 
@@ -22,7 +22,7 @@ The archive lives in its own directory precisely so `DEPLOY_CHECKLIST.md` stays 
    <the archived buckets, verbatim>
    ```
 2. **Add it to the index**, `docs/deploy-archive/README.md`, as the new top entry (newest first).
-3. **Empty `## Pending deploy` in place.** Keep every bucket sub-heading and `Notes` exactly as they already stand in the file, and replace only each bucket's *body* with `_None yet._`. Do **not** retype the bucket list from memory — the file is the source of truth for its own shape, and reconstructing it by hand is how bucket 6 (the irreversible-cleanup bucket, the costliest to lose) gets silently dropped. Leave `## Deployed history` as the pointer stub it is; do **not** put the block back there.
+3. **Empty `## Pending deploy` in place.** Keep every bucket sub-heading, `If this deploy is rolled back` and `Notes` exactly as they already stand in the file, and replace only each bucket's *body* with `_None yet._`. Do **not** retype the bucket list from memory — the file is the source of truth for its own shape, and reconstructing it by hand is how bucket 6 (the irreversible-cleanup bucket, the costliest to lose) gets silently dropped. Leave `## Deployed history` as the pointer stub it is; do **not** put the block back there.
 
 Preserve the `(#N)` tags in the archived copy — that's the per-deploy provenance record.
 

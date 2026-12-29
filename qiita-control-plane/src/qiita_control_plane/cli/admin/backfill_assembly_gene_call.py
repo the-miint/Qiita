@@ -115,10 +115,8 @@ def _handle(args: argparse.Namespace, parser: argparse.ArgumentParser, database_
         return EXIT_PRECONDITION_FAILED
     token = None
     if args.execute:
-        try:
-            token = _common.read_token()
-        except RuntimeError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+        token = _common.read_token_or_report()
+        if token is None:
             return 1
 
     try:

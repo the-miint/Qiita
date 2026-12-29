@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import asyncpg
 from fastapi import Depends, HTTPException
-from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, SystemRole
+from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope, SystemRole
 from qiita_common.models import StudyAccessVia, StudyRecordView, Tier
 
 from ..deps import get_db_pool
@@ -101,6 +101,17 @@ def require_service(
     if isinstance(p, ServiceAccount):
         return p
     raise _kind_guard_failure(p, "service accounts")
+
+
+@raises(401, 403)
+def require_authenticated(
+    p: Principal = Depends(get_current_principal),
+) -> HumanUser | ServiceAccount:
+    """Returns the principal if it's a HumanUser or a ServiceAccount; 401 if
+    Anonymous, 403 for any other principal kind."""
+    if isinstance(p, HumanUser | ServiceAccount):
+        return p
+    raise _kind_guard_failure(p, "authenticated principals")
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +539,30 @@ def study_record_view(
     return StudyRecordView.SUMMARY
 
 
+async def require_readable_study(
+    pool: asyncpg.Pool | asyncpg.Connection,
+    caller: Principal,
+    study_idx: int,
+    *,
+    named_as: int | str,
+) -> StudyRecordView:
+    """The view of the study's own record that `caller` reads (`study_record_view`),
+    or the refusal that `GET /study/{idx}` answers: 401 for Anonymous, 403 without
+    `study:read`, 404 for a missing study, 403 for a caller with no view of it.
+    `named_as` is how the refusals name the study: the identifier that the caller sent,
+    so a study named by its handle is not answered with its idx."""
+    check_scope(caller, Scope.STUDY_READ)
+    access = await fetch_caller_study_access(
+        pool, principal_idx=caller.principal_idx, study_idx=study_idx
+    )
+    if access is None:
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", named_as))
+    view = study_record_view(access, caller=caller)
+    if view is None:
+        raise HTTPException(status_code=403, detail=f"requires a grant on study {named_as}")
+    return view
+
+
 def caller_effective_tier(row: CallerStudyAccessRow, *, caller: Principal) -> Tier:
     """The caller's own tier on the study, as `_access_row_allows` ranks it:
     `admin` for the owner (who passes every tier, row or no row), else their
@@ -916,7 +951,7 @@ async def require_caller_has_admin_on_all_studies(
     )
 
 
-def resource_not_found_detail(resource_label: str, resource_idx: int) -> str:
+def resource_not_found_detail(resource_label: str, resource_idx: int | str) -> str:
     """The 404 detail for a resource that is missing, or hidden as if it were."""
     return f"{resource_label} {resource_idx} not found"
 

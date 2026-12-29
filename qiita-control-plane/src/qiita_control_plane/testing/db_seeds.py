@@ -26,6 +26,7 @@ from qiita_common.hashing import canonical_params_hash
 from qiita_common.models import (
     BIOSAMPLE_DISPLAY_QIITA_SAMPLE_TYPE,
     BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE,
+    LEGACY_IDX_RESERVED_CEILING,
     FieldDataType,
     GenomeSource,
     ReferenceStatus,
@@ -44,6 +45,7 @@ from qiita_common.models import NCBI_TAXONOMY_NAME as NCBI_TAXONOMY_NAME
 from qiita_control_plane.miint import connect_with_miint
 from qiita_control_plane.repositories.exported_entity import EntityKind, entity_idx_column
 from qiita_control_plane.repositories.host_filter_profile import insert_host_filter_profile
+from qiita_control_plane.terms import TermsUnavailable, load_terms, packaged_terms_file
 
 from ..repositories._sample_helpers import (
     EntityMetadataSpec,
@@ -481,8 +483,13 @@ async def seed_user_principal(
     suffix: str,
     profile_complete: bool = True,
     system_role: SystemRole = SystemRole.USER,
+    accept_terms: bool = True,
 ) -> int:
     """Insert a principal + qiita.user row; return the principal_idx.
+
+    With accept_terms=True (the default) the user has also accepted the current
+    terms of use (`record_terms_acceptance`), so the API's terms gate lets their
+    requests through; a test of the gate itself passes False.
 
     `prefix` and `suffix` form the display_name as f"{prefix}-{suffix}-{token}";
     the token defends against name collisions across re-runs. With
@@ -501,7 +508,32 @@ async def seed_user_principal(
             pidx = await _insert_user_principal(conn, name, profile_complete, system_role)
     else:
         pidx = await _insert_user_principal(pool_or_conn, name, profile_complete, system_role)
+    if accept_terms:
+        await record_terms_acceptance(pool_or_conn, pidx)
     return pidx
+
+
+def current_terms_version() -> str:
+    """The version of the packaged terms file, which the test app serves. Raises when
+    the file is unusable, since every route the terms gate covers would then refuse
+    every human."""
+    terms = load_terms(packaged_terms_file())
+    if isinstance(terms, TermsUnavailable):
+        raise RuntimeError(f"packaged terms file unusable ({terms.cause}): {terms.detail}")
+    return terms.version
+
+
+async def record_terms_acceptance(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, principal_idx: int
+) -> None:
+    """Record that this user accepted the current terms version; a repeat is a no-op.
+    `db_teardown.delete_principal` removes the row."""
+    await pool_or_conn.execute(
+        "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)"
+        " ON CONFLICT (principal_idx, version) DO NOTHING",
+        principal_idx,
+        current_terms_version(),
+    )
 
 
 async def _insert_user_principal(
@@ -1500,3 +1532,16 @@ async def flag_contigs_committed(pool: asyncpg.Pool, **kwargs) -> list[asyncpg.R
 
     async with pool.acquire() as conn, conn.transaction():
         return await flag_contigs(conn, **kwargs)
+
+
+async def free_reserved_pool_idx(pool: asyncpg.Pool) -> int:
+    """An idx in the legacy reserved band that no sequenced_pool holds. Picked at random
+    rather than lowest-free so tests running at once do not reach for the same one."""
+    idx = await pool.fetchval(
+        "SELECT i FROM generate_series(1, $1::int - 1) AS i"
+        " WHERE NOT EXISTS (SELECT 1 FROM qiita.sequenced_pool WHERE idx = i)"
+        " ORDER BY random() LIMIT 1",
+        LEGACY_IDX_RESERVED_CEILING,
+    )
+    assert idx is not None, "every sequenced_pool_idx in the reserved band is taken"
+    return idx

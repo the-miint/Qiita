@@ -354,7 +354,8 @@ did.
 A control-plane restart re-drives every item still `pending`, `resolving` or
 `registered`, unless the batch's submitter has since been disabled or retired: those
 items fail with that reason instead, and a re-import by an active admin picks
-them up.
+them up. An import already running when its submitter is disabled or retired fails each
+item with the same reason at the next download ticket it submits.
 
 `qiita submit-ena-import ACCESSION [ACCESSION ...]` (or `--from-file FILE`, one accession
 per line — blank lines and whole-line `#` comments are skipped, but a line may not
