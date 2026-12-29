@@ -45,7 +45,7 @@ def _resolve_studies(base_url: str, token: str, export_ids: list[str]) -> list[i
 
 
 @contextlib.contextmanager
-def _say_when_outcome_is_unknown(from_idx: int) -> Iterator[None]:
+def _say_when_outcome_is_unknown(from_idx: int, to_idx: int) -> Iterator[None]:
     """When the transfer sent inside fails without saying whether it was committed, print
     how to find out. Not for the route's 503, which says that nothing was changed, nor
     for a request that never reached the server. The server finishes a request whose
@@ -59,12 +59,12 @@ def _say_when_outcome_is_unknown(from_idx: int) -> Iterator[None]:
             unknown = not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
         if unknown:
             print(
-                "the transfer may have been committed, or may still be running. Before you run"
-                " it again, look for its event, by the time and by the studies in `detail`:"
-                f" GET {URL_ADMIN_AUDIT}"
+                "the transfer may have been committed, or may still be running. To find out, look"
+                " for its event, dated since you started this command and with to_principal_idx"
+                f" {to_idx} in its detail: GET {URL_ADMIN_AUDIT}"
                 f"?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx={from_idx}"
-                f" (requires {Scope.ADMIN_AUDIT_READ}). With no such event, it may still be"
-                " running.",
+                f" (requires {Scope.ADMIN_AUDIT_READ}). If there is none, look again later or run"
+                " the command again: nothing moves twice.",
                 file=sys.stderr,
             )
         raise
@@ -86,7 +86,7 @@ def _principal_transfer_ownership(
         ALL_STUDIES if export_ids is None else _resolve_studies(base_url, token, export_ids)
     )
     path = PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP.format(principal_idx=source.principal_idx)
-    with _say_when_outcome_is_unknown(source.principal_idx):
+    with _say_when_outcome_is_unknown(source.principal_idx, target.principal_idx):
         moved = _common.call(
             "POST",
             base_url,
