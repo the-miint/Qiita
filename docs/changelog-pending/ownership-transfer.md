@@ -28,3 +28,8 @@
   that lands during the request is a 403 when it came before that read, and otherwise no
   longer fails the request with a 500. All of them answer 503 with `Retry-After`, and
   write nothing, when another request holds the study for more than a few seconds.
+
+### Fixed
+
+- **A sequenced_sample create whose `primary_study_idx` names no study answers 422
+  (#1139).** For a caller below wet_lab_admin it was a 500.

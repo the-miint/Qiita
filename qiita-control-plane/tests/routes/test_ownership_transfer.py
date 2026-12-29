@@ -840,21 +840,22 @@ async def test_an_import_by_another_admin_can_still_name_the_user_as_owner(env, 
     assert await _owner(env, "biosample", created["biosample_idx"]) == env.old
 
 
-async def _create_request(env, primary_idx, *secondary_idxs, missing_idx=None):
-    """A request by `old` to create a sequenced_sample in the studies, and in one that
-    does not exist if `missing_idx` names it."""
+async def _create_request(env, primary_idx, *secondary_idxs, linked=None):
+    """A request by `old` to create a sequenced_sample in the studies. Its biosample is
+    in those that `linked` lists, or in all of them."""
+    linked = [primary_idx, *secondary_idxs] if linked is None else linked
     run_idx, pool_idx = await _run_and_pool(env)
     headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.PREP_SAMPLE_WRITE)}"}
     url = URL_SEQUENCED_SAMPLE_FROM_RUN.format(
         sequencing_run_idx=run_idx, sequenced_pool_idx=pool_idx
     )
     body = {
-        "biosample_idx": await _biosample(env, env.other, primary_idx, *secondary_idxs),
+        "biosample_idx": await _biosample(env, env.other, *linked),
         "prep_protocol_idx": await env.pool.fetchval("SELECT min(idx) FROM qiita.prep_protocol"),
         "owner_idx": env.old,
         "sequenced_pool_item_id": "item",
         "primary_study_idx": primary_idx,
-        "secondary_study_idxs": [*secondary_idxs, *([missing_idx] if missing_idx else [])],
+        "secondary_study_idxs": secondary_idxs,
     }
     return lambda: env.client.post(url, headers=headers, json=body)
 
@@ -916,12 +917,14 @@ async def test_access_lost_during_an_import_is_403_or_too_late(
             made.extend([created[key]] if key in created else [])
 
 
-async def test_a_create_naming_a_study_that_does_not_exist_is_422(env):
-    """Not the 403 of a study on which the caller has no admin."""
-    study_idx = await _study(env, env.old)
-    request = await _create_request(env, study_idx, missing_idx=2**40)
+@pytest.mark.parametrize("as_primary", [True, False], ids=["primary", "secondary"])
+async def test_a_create_naming_a_study_that_does_not_exist_is_422(env, as_primary):
+    study_idx, missing_idx = await _study(env, env.old), 2**40
+    named = [missing_idx, study_idx] if as_primary else [study_idx, missing_idx]
+    request = await _create_request(env, *named, linked=[study_idx])
     resp = await request()
     assert resp.status_code == 422, resp.text
+    assert str(missing_idx) in resp.json()["detail"]
 
 
 async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):

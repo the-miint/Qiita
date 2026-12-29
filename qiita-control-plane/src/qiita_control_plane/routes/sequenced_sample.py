@@ -303,13 +303,18 @@ async def import_sequenced_sample_from_run(
     bounded below the CLI's HTTP timeout.
     """
     async with tx() as conn:
-        # As `hold_study_as_admin` does for one study, except that a study that does not
-        # exist is the insert's 422.
+        # As `hold_study_as_admin` does for one study, with a 422 for one that does not exist.
         study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
         held = await hold_studies_or_503(conn, study_idxs)
         tiers = await caller_tiers_with_admin_on(
             conn, caller=user, study_idxs=[idx for idx in study_idxs if idx in held]
         )
+        missing_idx = next((idx for idx in study_idxs if idx not in held), None)
+        if missing_idx is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"study_idx {missing_idx} does not reference an existing study",
+            )
 
         # Owner eligibility pre-flight inside the transaction; collapses
         # every ineligibility case to one 422 and shares the lookup with
