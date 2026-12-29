@@ -24,8 +24,7 @@ def walk_routes(app: FastAPI | APIRouter) -> Iterator[RouteContext]:
     `matches`, is read from that included route, which the router matches and the
     OpenAPI spec is built from. `original_route` is the route object the router's
     decorator made, and the one the router puts in a dispatched request's
-    `scope["route"]`. `tests/test_fastapi_route_walk_contract.py` pins what this
-    module's callers use.
+    `scope["route"]`.
     """
     return iter_route_contexts(app.routes)
 

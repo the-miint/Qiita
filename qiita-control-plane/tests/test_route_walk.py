@@ -1,6 +1,7 @@
-"""`route_walk.dispatched_route_path` on routes added after a lookup and on a route
-object included twice. What it reads from fastapi is pinned in
-`test_fastapi_route_walk_contract.py`."""
+"""`route_walk.dispatched_route_path` on a route added, or a router included again,
+after a lookup, on a route object included twice, on a route the app does not answer
+with at the request's path, and on the release of an app it has looked a route up
+in."""
 
 import gc
 import weakref

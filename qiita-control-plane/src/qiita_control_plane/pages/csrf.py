@@ -11,10 +11,10 @@ carries the wrong value: the route's own answer, when it declares one
 Settings: `settings.render_form_again`); else, when the session the form was
 rendered for has ended since (`session.session_ended`), a redirect to sign in that
 comes back to the form's return page (`_sign_in_again`). A request whose header
-carries the wrong value is refused the same way, except when its session has ended
-since: then it gets a 401 (`_session_ended_status`). A body that is not a form,
-or is over the form limits, is the 400 page. A method and path no route answers pass
-through to the router's 404 or 405 page, since no handler runs.
+carries the wrong value gets the 403 page, or a 401 when its session has ended
+since (`_session_ended_status`). A body that is not a form, or is over the form
+limits, is the 400 page. A method and path no route answers pass through to the
+router's 404 or 405 page, since no handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
 Under `/api/v1` the session cookie counts only with the header carrying the

@@ -266,7 +266,6 @@ app = FastAPI(
 )
 app.router.route_class = DeclaredMethodsRoute
 app.include_router(api_router)
-declare_dependency_errors(app)
 
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap
@@ -365,3 +364,6 @@ async def healthz() -> HealthResponse:
     to report.
     """
     return HealthResponse(status=HealthStatus.OK.value, service="qiita-control-plane")
+
+
+declare_dependency_errors(app)
