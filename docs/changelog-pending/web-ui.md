@@ -128,6 +128,13 @@
 
 ### Fixed
 
+- **A token revoke and an admin's delete of the token holder's account no longer
+  deadlock (#TBD).** `DELETE /api/v1/auth/token/{idx}`,
+  `POST /api/v1/auth/token/revoke-current` (the pages' sign-out),
+  `POST /api/v1/auth/token/revoke-all` and the admin's token revokes lock the
+  holder's account before its tokens, in the order the delete takes them, so the one
+  that starts second waits for the first. Before, Postgres could abort one of the two
+  as a deadlock.
 - **`qiita` and `qiita-admin` treat a host name that starts with `127.` as a name,
   not a loopback address (#TBD).** Plain `http://` to such a name now needs
   `--insecure`, as for any other host; addresses in `127.0.0.0/8` stay loopback.

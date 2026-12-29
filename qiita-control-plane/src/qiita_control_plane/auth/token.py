@@ -214,8 +214,9 @@ async def revoke_principal_tokens(
     `already_revoked_count` counts the principal's tokens of the same selection
     that were revoked before this call. `actor_principal_idx` is None when no
     principal performed the action. Runs on the caller's connection, inside its
-    transaction.
+    transaction, which it requires.
     """
+    await _lock_holder(conn, principal_idx)
     rows = await conn.fetch(
         "UPDATE qiita.api_token SET revoked_at = now()"
         " WHERE principal_idx = $1 AND revoked_at IS NULL"
@@ -276,7 +277,8 @@ async def revoke_token(
     """Revoke one active token of the principal's and record a `token_revoke` event
     with `reason`, the principal as its own actor. False, with nothing written, when
     the token is not the principal's or is already revoked. Runs on the caller's
-    connection, inside its transaction."""
+    connection, inside its transaction, which it requires."""
+    await _lock_holder(conn, principal_idx)
     revoked = await conn.fetchval(
         "UPDATE qiita.api_token SET revoked_at = now()"
         " WHERE token_idx = $1 AND principal_idx = $2 AND revoked_at IS NULL"
@@ -308,22 +310,16 @@ async def revoke_replaced_browser_token(
     is of another origin or is already revoked, which includes a token whose holder
     was deleted while this waited (the delete revokes and removes it). Runs on the
     caller's connection, inside its transaction, which it requires.
-
-    The holder's principal row is locked (FOR KEY SHARE) before the token row, in
-    the order `auth.principal_delete.delete_user_principal` takes them. The event's
-    foreign key locks that row too, but after the token: a delete of the holder
-    that holds the row and waits for the token would then deadlock with it.
     """
     require_transaction(conn)
     holder = await conn.fetchval(
-        "SELECT p.idx FROM qiita.api_token t JOIN qiita.principal p ON p.idx = t.principal_idx"
-        " WHERE t.token_idx = $1 AND t.origin = $2"
-        " FOR KEY SHARE OF p",
+        "SELECT principal_idx FROM qiita.api_token WHERE token_idx = $1 AND origin = $2",
         token_idx,
         TokenOrigin.BROWSER,
     )
     if holder is None:
         return False
+    await _lock_holder(conn, holder)
     revoked = await conn.fetchval(
         "UPDATE qiita.api_token SET revoked_at = now()"
         " WHERE token_idx = $1 AND revoked_at IS NULL RETURNING token_idx",
@@ -339,6 +335,17 @@ async def revoke_replaced_browser_token(
         reason=TokenRevokeReason.SESSION_REPLACED,
     )
     return True
+
+
+async def _lock_holder(conn: asyncpg.Connection, principal_idx: int) -> None:
+    """Lock the principal row of the holder of the tokens about to be revoked (FOR
+    KEY SHARE), before their token rows, in the order
+    `auth.principal_delete.delete_user_principal` takes them. The `token_revoke`
+    event's foreign key locks that row too, but after the token: a delete of the
+    holder that holds the row and waits for the token would then deadlock with the
+    revoke. Requires the caller's transaction, which holds the lock."""
+    require_transaction(conn)
+    await conn.execute("SELECT 1 FROM qiita.principal WHERE idx = $1 FOR KEY SHARE", principal_idx)
 
 
 async def _record_token_revokes(
