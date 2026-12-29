@@ -496,20 +496,30 @@ async def test_transfer_needs_system_admin_and_its_scope(env, role, scope, missi
     assert await _owner(env, "study", study_idx) == env.old
 
 
-async def _transfer_while_held(env, sql, *args, study_idxs="all"):
-    """Run the transfer while another transaction holds what `sql` wrote; commit that
-    once the transfer waits on it, and return the transfer's answer."""
+async def _respond_while_held(env, hold, request, *, once_waiting=None):
+    """Start `request` while another transaction holds what `hold(conn)` wrote or
+    locked. Once the request waits on it, run `once_waiting(conn)` if given, commit, and
+    return what the request answered. Fails if the request never waits."""
     task = None
     async with env.pool.acquire() as conn:
         try:
             async with conn.transaction():
-                await conn.execute(sql, *args)
-                task = asyncio.create_task(_transfer(env, study_idxs))
+                await hold(conn)
+                task = asyncio.create_task(request())
                 await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
-                assert not task.done()
+                assert not task.done(), "the request ended without waiting"
+                if once_waiting is not None:
+                    await once_waiting(conn)
             return await asyncio.wait_for(task, 10)
         finally:
             await cancel_unfinished(task)
+
+
+async def _transfer_while_held(env, sql, *args, study_idxs="all"):
+    """The answer of a transfer that waited for a transaction that ran `sql`."""
+    return await _respond_while_held(
+        env, lambda conn: conn.execute(sql, *args), lambda: _transfer(env, study_idxs)
+    )
 
 
 async def test_a_grant_to_the_recipient_made_meanwhile_becomes_admin(env):
@@ -578,26 +588,19 @@ async def test_a_study_created_meanwhile_is_not_moved(env):
 
 
 async def _respond_during_transfer(env, study_idxs, request):
-    """Start `request` while an uncommitted transfer from `old` to `new` holds its
-    rows, commit the transfer once the request waits on it, and return the answer."""
-    task = None
-    async with env.pool.acquire() as conn:
-        try:
-            async with conn.transaction():
-                await transfer_ownership(
-                    conn,
-                    from_idx=env.old,
-                    to_idx=env.new,
-                    study_idxs=study_idxs,
-                    actor_principal_idx=env.admin,
-                    reason="test",
-                )
-                task = asyncio.create_task(request())
-                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
-                assert not task.done(), "the request ended without waiting for the transfer"
-            return await asyncio.wait_for(task, 10)
-        finally:
-            await cancel_unfinished(task)
+    """The answer of a request that waited for a transfer from `old` to `new`."""
+    return await _respond_while_held(
+        env,
+        lambda conn: transfer_ownership(
+            conn,
+            from_idx=env.old,
+            to_idx=env.new,
+            study_idxs=study_idxs,
+            actor_principal_idx=env.admin,
+            reason="test",
+        ),
+        request,
+    )
 
 
 @pytest.mark.parametrize("with_row", [True, False], ids=["with a row", "owner without a row"])
@@ -661,20 +664,13 @@ async def test_the_user_cannot_link_a_biosample_into_the_study_meanwhile(env, bu
 @_SINGLE_AND_BULK
 async def test_a_biosample_link_to_a_study_deleted_meanwhile_is_404(env, bulk):
     study_idx = await _study(env, env.old, with_row=False)
+
+    async def delete_study(conn):
+        await conn.execute("DELETE FROM qiita.exported_entity WHERE study_idx = $1", study_idx)
+        await conn.execute("DELETE FROM qiita.study WHERE idx = $1", study_idx)
+
     request = await _link_request(env, study_idx, await _biosample(env, env.old), bulk=bulk)
-    task = None
-    async with env.pool.acquire() as conn:
-        try:
-            async with conn.transaction():
-                await conn.execute(
-                    "DELETE FROM qiita.exported_entity WHERE study_idx = $1", study_idx
-                )
-                await conn.execute("DELETE FROM qiita.study WHERE idx = $1", study_idx)
-                task = asyncio.create_task(request())
-                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
-            resp = await asyncio.wait_for(task, 10)
-        finally:
-            await cancel_unfinished(task)
+    resp = await _respond_while_held(env, delete_study, request)
     assert resp.status_code == 404, resp.text
 
 
@@ -684,20 +680,14 @@ async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bu
     the biosample. A link that locked the biosample first would deadlock with it."""
     study_idx = await _study(env, env.old)
     biosample_idx = await _biosample(env, env.old)
-    request = await _link_request(env, study_idx, biosample_idx, bulk=bulk)
-    task = None
-    async with env.pool.acquire() as conn:
-        try:
-            async with conn.transaction():
-                await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
-                task = asyncio.create_task(request())
-                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
-                await conn.execute(
-                    "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT", biosample_idx
-                )
-            resp = await asyncio.wait_for(task, 10)
-        finally:
-            await cancel_unfinished(task)
+    resp = await _respond_while_held(
+        env,
+        lambda conn: conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx),
+        await _link_request(env, study_idx, biosample_idx, bulk=bulk),
+        once_waiting=lambda conn: conn.execute(
+            "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT", biosample_idx
+        ),
+    )
     assert resp.status_code == 201, resp.text
 
 
@@ -743,23 +733,20 @@ async def test_biosamples_are_locked_in_idx_order(env):
             )
     else:
         pytest.fail("the lower row never came to lie after the higher one")
-    task = None
-    async with env.pool.acquire() as conn:
-        try:
-            async with conn.transaction():
-                await conn.execute("SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE", low)
-                task = asyncio.create_task(_transfer(env))
-                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
-                await conn.execute(
-                    "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT", high
-                )
-            resp = await asyncio.wait_for(task, 10)
-        finally:
-            await cancel_unfinished(task)
+    lock = "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT"
+    resp = await _respond_while_held(
+        env,
+        lambda conn: conn.execute(lock, low),
+        lambda: _transfer(env),
+        once_waiting=lambda conn: conn.execute(lock, high),
+    )
     assert (resp.status_code, resp.json()["biosample_count"]) == (200, 2)
 
 
-async def test_the_creator_of_a_run_and_pool_still_reads_them(env):
+async def test_what_creating_a_run_and_a_pool_allows_stays(env):
+    """A run's creator reads the run and its pools. The gate on a pool's jobs is on
+    `sequenced_pool.created_by_idx`
+    (test_submit_pool_its_creator_passes_without_study_access)."""
     run_idx = await env.pool.fetchval(
         "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
         " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
@@ -787,6 +774,9 @@ async def test_the_creator_of_a_run_and_pool_still_reads_them(env):
             headers = {"Authorization": f"Bearer {token}"}
             answers.append([(await env.client.get(u, headers=headers)).status_code for u in urls])
         assert answers == [[200, 200], [403, 403]]
+        assert env.old == await env.pool.fetchval(
+            "SELECT created_by_idx FROM qiita.sequenced_pool WHERE idx = $1", pool_idx
+        )
     finally:
         await delete_idxs(env.pool, "sequenced_pool", pool_idx)
         await delete_idxs(env.pool, "sequencing_run", run_idx)
