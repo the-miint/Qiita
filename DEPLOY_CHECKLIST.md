@@ -64,6 +64,10 @@ _None yet._
 
 _None yet._
 
+### If this deploy is rolled back
+
+_None yet._
+
 ### Notes (no host action)
 
 - (#TBD) The client-facing changes are in [`docs/changelog-pending/web-ui.md`](docs/changelog-pending/web-ui.md). What an operator relays to users: the web pages are at `https://qiita-miint.ucsd.edu/`, where anyone can browse the public studies and references and a signed-in user sees their studies and work tickets; the browser sign-in no longer shows a token to copy, so a user who needs one for `qiita` installs it and runs `qiita login`; the work-ticket digest email's subject prefix changes from `[qiita-miint]` to `[Qiita]`, so a mail filter on the old prefix stops matching.
