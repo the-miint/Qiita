@@ -17,6 +17,7 @@ import duckdb
 import httpx
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.auth_constants import MSG_PRINCIPAL_DISABLED_OR_RETIRED, SystemRole
 from qiita_common.models import (
@@ -66,6 +67,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import (
+    delete_auth_events,
     delete_principal,
     resolve_ena_study_idxs,
     teardown_ena_import_batch,
@@ -406,6 +408,31 @@ async def test_create_ena_import_batch_rejects_invalid_accession_writes_nothing(
     assert count == 0
 
 
+async def test_create_ena_import_batch_refuses_an_account_deleted_meanwhile(
+    postgres_pool, admin_principal
+):
+    from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
+
+    with pytest.raises(HTTPException) as exc:
+        await respond_during_principal_delete(
+            postgres_pool,
+            admin_principal.principal_idx,
+            lambda: create_ena_import_batch(
+                postgres_pool,
+                accessions=[unique_ena_accession("PRJNA")],
+                principal=admin_principal,
+            ),
+        )
+    try:
+        assert exc.value.status_code == 401
+        assert not await postgres_pool.fetchval(
+            "SELECT count(*) FROM qiita.ena_import_batch WHERE submitted_by_principal_idx = $1",
+            admin_principal.principal_idx,
+        )
+    finally:
+        await delete_auth_events(postgres_pool, [admin_principal.principal_idx])
+
+
 # ---------------------------------------------------------------------------
 # Resolve + register + submit ONE download ticket per pool
 # ---------------------------------------------------------------------------
@@ -454,6 +481,30 @@ async def test_process_one_study_registers_and_submits_download_ticket(
     context = json.loads(ticket_row["action_context"])
     assert context["ena_study_accession"] == accession
 
+    await _cleanup_study(postgres_pool, accession)
+
+
+async def test_process_one_study_fails_when_its_submitter_is_disabled_meanwhile(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup
+):
+    """The driver holds the principal it loaded at submission; the ticket re-checks it."""
+    accession = unique_ena_accession("PRJNA")
+    batch_idx, items = await create_ena_import_batch(
+        postgres_pool, accessions=[accession], principal=admin_principal
+    )
+    batch_cleanup.append(batch_idx)
+    await disable_principal(postgres_pool, admin_principal.principal_idx)
+
+    await schedule_ena_import_batch(batch_app, items=items, principal=admin_principal)
+
+    item = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason, download_work_ticket_idxs"
+        " FROM qiita.ena_import_batch_item WHERE batch_idx = $1",
+        batch_idx,
+    )
+    assert item["state"] == BatchItemState.FAILED.value
+    assert MSG_PRINCIPAL_DISABLED_OR_RETIRED in item["failure_reason"]
+    assert item["download_work_ticket_idxs"] == []
     await _cleanup_study(postgres_pool, accession)
 
 

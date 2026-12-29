@@ -33,14 +33,16 @@ from qiita_common.auth_constants import (
     MSG_PRINCIPAL_NOT_FOUND,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
+    SystemRole,
     role_at_least,
 )
 
 from ..deps import get_db_pool
 from ..error_responses import raises
+from ..repositories import require_transaction
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
-from .db import insert_principal
+from .db import insert_principal, rows_affected
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
 from .terms_gate import TermsGateOutcome, gate_human
@@ -416,11 +418,13 @@ async def _handle_email_drift(pool: asyncpg.Pool, principal_idx: int, jwt_email:
     if current is None or str(current).lower() == jwt_email.lower():
         return  # no drift (CITEXT compares case-insensitively at the DB; we mirror)
     try:
-        await pool.execute(
+        result = await pool.execute(
             "UPDATE qiita.user SET email = $1 WHERE principal_idx = $2",
             jwt_email,
             principal_idx,
         )
+        if rows_affected(result) == 0:
+            return  # the account was deleted since the read above; nothing changed
         await record_event(
             pool,
             event_type=AuthEventType.EMAIL_DRIFT,
@@ -475,6 +479,46 @@ async def load_human_user(pool: asyncpg.Pool, principal_idx: int) -> HumanUser:
     if row["disabled"] or row["retired"]:
         raise PrincipalUnusableError(principal_idx, MSG_PRINCIPAL_DISABLED_OR_RETIRED)
     return _human_user_from_row(row, scopes=role_ceiling(row["system_role"]))
+
+
+async def hold_active_principal(conn: asyncpg.Connection, principal_idx: int) -> None:
+    """Keep the principal from being deleted until the caller's transaction ends;
+    401 when it is already disabled, retired or deleted.
+
+    For a request that authenticated earlier and now writes a row naming its own
+    principal (a token, a ticket). The foreign key alone does not refuse one: a
+    delete keeps the principal row (`auth.principal_delete`), so an insert that
+    waited for it succeeds afterwards. FOR KEY SHARE waits for a delete in progress
+    and then reads what it wrote; it does not conflict with a disable or a retire.
+    """
+    require_transaction(conn)
+    row = await conn.fetchrow(
+        "SELECT disabled, retired FROM qiita.principal WHERE idx = $1 FOR KEY SHARE",
+        principal_idx,
+    )
+    if row is None or row["disabled"] or row["retired"]:
+        raise HTTPException(status_code=401, detail=MSG_PRINCIPAL_DISABLED_OR_RETIRED)
+
+
+async def hold_acting_admin(conn: asyncpg.Connection, actor: HumanUser) -> None:
+    """Keep `actor` a system_admin until the caller's transaction ends; 401 when they
+    are already disabled, retired or deleted, 403 when they no longer hold the role.
+
+    For a change that can take an admin's standing away. Without it two admins could
+    each remove the other, both on standing read before either change, and leave
+    none. FOR SHARE conflicts with a disable, retire, role change and delete of the
+    actor, so of two crossing changes one waits and is refused, or Postgres aborts
+    it as a deadlock.
+    """
+    require_transaction(conn)
+    row = await conn.fetchrow(
+        "SELECT system_role, disabled, retired FROM qiita.principal WHERE idx = $1 FOR SHARE",
+        actor.principal_idx,
+    )
+    if row is None or row["disabled"] or row["retired"]:
+        raise HTTPException(status_code=401, detail=MSG_PRINCIPAL_DISABLED_OR_RETIRED)
+    if row["system_role"] != SystemRole.SYSTEM_ADMIN:
+        raise HTTPException(status_code=403, detail="you are no longer a system_admin")
 
 
 async def _build_human_user(pool: asyncpg.Pool, principal_idx: int) -> HumanUser:

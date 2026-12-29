@@ -11,11 +11,13 @@ argparse wiring on the admin entry point.
 """
 
 import argparse
+import json
 
 import asyncpg
 import httpx
 import pytest
 from qiita_common.api_paths import (
+    URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
     URL_ADMIN_PRINCIPAL_REVOKE_TOKENS,
@@ -356,6 +358,38 @@ def test_principal_set_role_unknown_email_does_not_patch(monkeypatch, capsys):
     )
     assert rc == 1
     assert methods == ["POST"]
+
+
+def test_principal_delete_looks_up_then_posts(monkeypatch, capsys):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    calls = []
+    deleted = {"principal_idx": 42, "revoked_token_idxs": [7], "removed_study_access_count": 1}
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        calls.append((method, url, json))
+        found = {"principal_idx": 42, "system_role": "user", "disabled": False, "retired": False}
+        body = deleted if url.endswith("/delete") else found
+        return httpx.Response(200, json=body, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+    argv = ["principal", "delete", "--email", "x@example.com", "--reason", "left"]
+    assert cli.main(["--base-url", "http://localhost:8080", *argv]) == 0
+    assert calls == [
+        (
+            "POST",
+            f"http://localhost:8080{URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL}",
+            {"email": "x@example.com"},
+        ),
+        (
+            "POST",
+            f"http://localhost:8080{URL_ADMIN_PRINCIPAL_DELETE.format(principal_idx=42)}",
+            {"reason": "left"},
+        ),
+    ]
+    assert json.loads(capsys.readouterr().out) == {"email": "x@example.com", **deleted}
 
 
 def test_main_login_dispatches_to_do_login(monkeypatch):

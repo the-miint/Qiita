@@ -449,3 +449,15 @@ async def test_a_service_account_is_never_asked(
         "/as-anonymous": (200, "service"),
         "/refusing": (200, "service"),
     }
+
+
+async def test_acceptance_refused_for_an_account_deleted_meanwhile(unaccepted):
+    from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
+
+    client = unaccepted["client"]
+    resp = await respond_during_principal_delete(
+        unaccepted["pool"],
+        unaccepted["idx"],
+        lambda: client.post(URL_TERMS_ACCEPTANCE, json={"version": current_terms_version()}),
+    )
+    assert resp.status_code == 401, resp.text
