@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import http.server
+import ipaddress
 import json
 import os
 import stat
@@ -198,6 +199,17 @@ def add_token_file_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_LOOPBACK_IPV4_NETWORK = ipaddress.ip_network("127.0.0.0/8")
+
+
+def _is_loopback_ipv4(hostname: str) -> bool:
+    """Whether `hostname` is an IPv4 address in 127.0.0.0/8."""
+    try:
+        return ipaddress.ip_address(hostname) in _LOOPBACK_IPV4_NETWORK
+    except ValueError:
+        return False
+
+
 def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """Refuse plain http:// to non-localhost hosts unless --insecure was
     passed. Call after parse_args(); errors via parser.error (exit 2)."""
@@ -209,8 +221,9 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if hostname in LOOPBACK_HOST_NAMES:
         return
     # The kernel routes all of 127.0.0.0/8 to the loopback interface, and operators
-    # sometimes bind 127.0.0.2 etc. to dodge port collisions.
-    if hostname.startswith("127."):
+    # sometimes bind 127.0.0.2 etc. to dodge port collisions. A host name such as
+    # 127.example.com is not an address, so it is not counted.
+    if _is_loopback_ipv4(hostname):
         return
     if args.insecure:
         print(

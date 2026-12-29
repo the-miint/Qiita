@@ -2967,17 +2967,21 @@ def test_response_failing_its_model_prints_one_line_and_exits_1(monkeypatch, cap
 # ---------------------------------------------------------------------------
 
 
-def test_http_to_non_localhost_refused_without_insecure(capsys):
+@pytest.mark.parametrize(
+    "host", ["qiita.example.com", "127.attacker.example", "127.0.0.1.attacker.example"]
+)
+def test_http_to_non_localhost_refused_without_insecure(capsys, host):
     """Plain http:// to a non-localhost host would send the PAT in
-    cleartext. The CLI refuses (exit 2) unless --insecure is set."""
+    cleartext. The CLI refuses (exit 2) unless --insecure is set. A host name
+    that begins with "127." is a name, not a loopback address."""
     from qiita_control_plane.cli.user import main
 
     with pytest.raises(SystemExit) as exc_info:
-        main(["--base-url", "http://qiita.example.com", "whoami"])
+        main(["--base-url", f"http://{host}", "whoami"])
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert "cleartext" in err
-    assert "qiita.example.com" in err
+    assert host in err
     assert "--insecure" in err
 
 
