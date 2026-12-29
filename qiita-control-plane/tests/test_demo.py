@@ -53,22 +53,31 @@ from qiita_control_plane.testing.local_stack import (
 )
 
 
+@pytest.mark.parametrize(
+    ("entry_environment", "entry_arguments"),
+    [({DEMO_CONTAINER_VARIABLE: "1"}, []), ({}, ["--browser-test-tier"])],
+    ids=["in-container", "browser-test-tier"],
+)
 @pytest.mark.parametrize("name", PRODUCTION_VARIABLES)
-def test_each_production_variable_refuses_the_demo(tmp_path, monkeypatch, capsys, name):
+def test_each_production_variable_refuses_the_demo(
+    tmp_path, monkeypatch, capsys, name, entry_environment, entry_arguments
+):
     env_file = tmp_path / "control-plane.env"
     assert production_markers({name: "x"}, env_file) == [name]
     monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", env_file)
     for variable in PRODUCTION_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv(name, "set-by-the-deploy")
-    monkeypatch.setenv(DEMO_CONTAINER_VARIABLE, "1")
+    monkeypatch.delenv(DEMO_CONTAINER_VARIABLE, raising=False)
+    for variable, value in entry_environment.items():
+        monkeypatch.setenv(variable, value)
 
     def must_not_run(*args, **kwargs):
         raise AssertionError("the demo touched the database before refusing")
 
     monkeypatch.setattr(demo, "_prepare", must_not_run)
     with pytest.raises(SystemExit) as exit_info:
-        demo.main([])
+        demo.main(entry_arguments)
     assert exit_info.value.code == 2
     assert name in capsys.readouterr().err
 

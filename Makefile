@@ -171,7 +171,7 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 # deployed control plane's settings are present (`testing.demo.production_markers`),
 # a check it runs in the container at start.
 DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
-demo: build-control-plane
+demo:
 	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \
 	  (cd $(DEMO_COMPOSE_DIR) && docker compose down); \
 	  exit $$EC
