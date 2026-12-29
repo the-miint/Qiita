@@ -25,6 +25,7 @@ qiita/
 │           ├── __init__.py
 │           ├── models/                     # work-ticket / API schemas, principal + action types (domain submodules re-exported via models/__init__.py)
 │           ├── api_paths.py                # canonical REST path constants (shared CP↔CO)
+│           ├── page_paths.py               # web page path constants, outside /api/v1
 │           ├── auth_constants.py           # scope names, token prefixes
 │           ├── config.py                   # env-var loading helpers
 │           ├── log.py                      # structured-logging setup
@@ -52,7 +53,11 @@ qiita/
 │   │       ├── actions/            # action library + sync from workflows/
 │   │       ├── cli/                # qiita-admin CLI surface
 │   │       ├── repositories/       # asyncpg query layer per resource (biosample, study, user, ...)
-│   │       ├── testing/            # shared test fixtures (postgres, sessions, JWKS harness)
+│   │       ├── testing/            # shared test fixtures (postgres, sessions, JWKS harness), the demo and its seed data
+│   │       ├── pages/              # the web pages: routes, languages, session, CSRF, security headers (docs/web-ui.md)
+│   │       ├── templates/          # Jinja templates: pages/ and email/
+│   │       ├── locale/             # the pages' gettext catalogs (en_US, es_MX); the .mo files are compiled, not committed
+│   │       ├── static/             # the pages' stylesheets, scripts and images, and the API docs' vendored bundles (THIRD_PARTY_NOTICES.md)
 │   │       └── routes/
 │   │           ├── _helpers.py              # response shaping shared by sibling route modules
 │   │           ├── admin.py                 # admin endpoints (service-account mint, role grants, ...)
@@ -77,8 +82,10 @@ qiita/
 │   └── tests/
 │       ├── conftest.py
 │       ├── _postgres/              # docker-compose.yml + initdb for Postgres harness (shared with tests/integration)
+│       ├── _demo/                  # make demo's Dockerfile and docker-compose.yml
 │       ├── auth/
 │       ├── cli/
+│       ├── pages/
 │       ├── repositories/
 │       └── routes/
 ├── qiita-data-plane/
@@ -117,6 +124,7 @@ qiita/
 │   └── tests/
 │       └── conftest.py
 ├── tests/
+│   ├── browser/                    # make test-browser: the web pages in Chromium, Firefox and WebKit (docs/testing.md)
 │   └── integration/
 │       ├── conftest.py             # cross-component fixtures: postgres, services, dataplane binary
 │       ├── _pg_env.py              # postgres connection helpers (Docker vs host mode)
@@ -322,6 +330,6 @@ clean:
 
 CI is two workflows. [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) lints, builds and tests. [`.github/workflows/review-loop-check.yml`](../../.github/workflows/review-loop-check.yml) checks the pull request description. Where a workflow's comments give the reason for a job or step, that comment is the one place it is written, so this section does not copy it. What the files cannot say about themselves:
 
-- **Jobs.** In `ci.yml`, the `config` job runs first and picks the OS list and the Rust integration shards. `test-python`, `test-control-plane-with-db`, `test-integration-python` (two shards) and `test-integration-rust` (two shards on Ubuntu, one on macOS) each need only `config`; `lint-python`, `rust`, `test-workflows`, `deploy-note-check` and `changelog-check` need nothing. No test job waits on a lint job or on another test job. `deploy-note-check` and `changelog-check` run on pull requests only. `review-loop-check.yml` has the one job of that name, also on pull requests only. It requires the `## Reviewer loop` block in the description (see "Reviewing a branch" in `CLAUDE.md`).
-- **OS matrix.** A pull request runs the matrix jobs on Ubuntu only. A push to `main` runs them on Ubuntu and macOS. `lint-python`, `rust` and `test-workflows` are always Ubuntu-only; on macOS, `make lint-rust test-rust` runs in the second `test-integration-python` shard, which keeps the macOS side to five jobs (the `config` job's comment says why).
+- **Jobs.** In `ci.yml`, the `config` job runs first and picks the OS list and the Rust integration shards. `test-python`, `test-control-plane-with-db`, `test-integration-python` (two shards) and `test-integration-rust` (two shards on Ubuntu, one on macOS) each need only `config`; `lint-python`, `rust`, `test-workflows`, `test-browser`, `deploy-note-check` and `changelog-check` need nothing. No test job waits on a lint job or on another test job. `deploy-note-check` and `changelog-check` run on pull requests only. `review-loop-check.yml` has the one job of that name, also on pull requests only. It requires the `## Reviewer loop` block in the description (see "Reviewing a branch" in `CLAUDE.md`).
+- **OS matrix.** A pull request runs the matrix jobs on Ubuntu only. A push to `main` runs them on Ubuntu and macOS. `lint-python`, `rust`, `test-workflows` and `test-browser` are always Ubuntu-only; on macOS, `make lint-rust test-rust` runs in the second `test-integration-python` shard, which keeps the macOS side to five jobs (the `config` job's comment says why).
 - **Labels.** `ci-macos` adds macOS to a pull request's matrix. `no-deploy-note` skips `deploy-note-check`, `no-changelog` skips `changelog-check`, and `no-agent-review` skips `review-loop-check`.

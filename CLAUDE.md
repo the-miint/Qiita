@@ -313,6 +313,7 @@ every file; grep it, then read the one file it names.
 | how a `container:` filename resolves to a SIF, the generic builder, spec forms, idempotency | [`docs/container-images.md`](docs/container-images.md) |
 | deploy invariants and the operator helper scripts | [`docs/deployments.md`](docs/deployments.md) |
 | the four test tiers and what infrastructure each needs | [`docs/testing.md`](docs/testing.md) |
+| the web pages: how a page is built, its text, languages, headers and identifiers | [`docs/web-ui.md`](docs/web-ui.md) |
 | how reference databases are ingested | [`docs/reference-data-staging.md`](docs/reference-data-staging.md) |
 | the auth surface — principals, OIDC, scopes, admin endpoints | [`docs/auth.md`](docs/auth.md) |
 | the duckdb-miint SQL extension | [`docs/duckdb-miint.md`](docs/duckdb-miint.md) |

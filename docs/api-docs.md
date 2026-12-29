@@ -18,8 +18,8 @@ All three are reachable through nginx's catch-all `location /` (`deploy/nginx/qi
 The spec is **not** a checked-in file. FastAPI builds it at request time by
 walking the live router tree (`app.openapi()`), so any endpoint added to a
 router shows up in `/docs` the moment the service restarts — no regeneration
-step, no YAML to maintain. Routes marked `include_in_schema=False` (the
-landing page, the docs routes themselves) are deliberately excluded.
+step, no YAML to maintain. Routes marked `include_in_schema=False` (the web
+pages, `/` included, and the docs routes themselves) are deliberately excluded.
 
 ## Error statuses in the spec
 
