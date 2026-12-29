@@ -826,14 +826,21 @@ def _submit_two(catalog: EnaSubmissionCatalog, path: str):
 
 
 class _EventHandler(logging.Handler):
-    """Sets `event` on the first record it handles."""
+    """Sets `event` on the first record from the logger named `name`.
 
-    def __init__(self, event: threading.Event) -> None:
+    Added to the root logger after `caplog`'s handler, it runs after that handler
+    has stored the record: a logger calls its handlers in the order they were
+    added.
+    """
+
+    def __init__(self, event: threading.Event, name: str) -> None:
         super().__init__()
         self.event = event
+        self.name_wanted = name
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.event.set()
+        if record.name == self.name_wanted:
+            self.event.set()
 
 
 @pytest.mark.parametrize(
@@ -904,8 +911,8 @@ async def test_a_submit_cancelled_mid_insert_logs_its_failure(
 
     conn = _BlockingConn(returned, failures=failures)
     catalog = _catalog_over(monkeypatch, password_file, conn)
-    handler = _EventHandler(failure_logged)
-    deposit_module._log.addHandler(handler)
+    handler = _EventHandler(failure_logged, deposit_module.__name__)
+    logging.getLogger().addHandler(handler)
     try:
         with caplog.at_level("INFO"):
             task = asyncio.create_task(_submit_two(catalog, path))
@@ -917,7 +924,7 @@ async def test_a_submit_cancelled_mid_insert_logs_its_failure(
             release.set()
             assert await asyncio.to_thread(failure_logged.wait, 5)
     finally:
-        deposit_module._log.removeHandler(handler)
+        logging.getLogger().removeHandler(handler)
 
     assert _assigned_log(caplog) == expected_returned_log
     assert _failure_log(caplog) == [expected_failure_log]
