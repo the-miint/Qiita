@@ -42,7 +42,7 @@ from ..error_responses import raises
 from ..repositories import require_transaction
 from . import TOKEN_PREFIX
 from .audit import record_event, sha256_hex
-from .db import insert_principal
+from .db import insert_principal, rows_affected
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
 from .terms_gate import TermsGateOutcome, gate_human
@@ -418,11 +418,13 @@ async def _handle_email_drift(pool: asyncpg.Pool, principal_idx: int, jwt_email:
     if current is None or str(current).lower() == jwt_email.lower():
         return  # no drift (CITEXT compares case-insensitively at the DB; we mirror)
     try:
-        await pool.execute(
+        result = await pool.execute(
             "UPDATE qiita.user SET email = $1 WHERE principal_idx = $2",
             jwt_email,
             principal_idx,
         )
+        if rows_affected(result) == 0:
+            return  # the account was deleted since the read above; nothing changed
         await record_event(
             pool,
             event_type=AuthEventType.EMAIL_DRIFT,

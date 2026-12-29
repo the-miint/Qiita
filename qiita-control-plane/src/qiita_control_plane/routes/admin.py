@@ -90,16 +90,16 @@ async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
     """The transaction of a change to another principal's standing: holds the actor
-    (`hold_acting_admin`), and answers 503 for a deadlock or a lock wait that ran
-    out."""
+    (`hold_acting_admin`), and answers 503 for a deadlock, or for a lock wait that ran
+    out where the change bounds its waits (`auth.principal_delete`)."""
     try:
         async with tx() as conn:
             await hold_acting_admin(conn, actor)
             yield conn
     except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
         raise_transient_retry(
-            "that principal is in use by another request or an ENA import;"
-            " nothing was changed, retry shortly"
+            "another request, or an ENA import, is using that principal or changing your"
+            " account; nothing was changed, retry shortly"
         )
 
 

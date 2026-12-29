@@ -7,6 +7,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ADMIN_AUDIT,
+    URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_DISABLED,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_RETIRED,
@@ -1362,3 +1363,56 @@ async def test_an_admin_who_loses_standing_meanwhile_changes_nobody(
             await cancel_unfinished(task)
     assert resp.status_code == expected, resp.text
     assert await postgres_pool.fetchrow(_STANDING_SQL, target) == before
+
+
+@pytest.mark.parametrize(
+    "method, url, body, done",
+    [
+        *[pytest.param("PATCH", *p.values, 204, id=p.id) for p in _STANDING_CHANGES],
+        pytest.param("POST", URL_ADMIN_PRINCIPAL_DELETE, {"reason": "r"}, 200, id="delete"),
+    ],
+)
+async def test_two_admins_removing_each_other_leave_one(
+    admin_client, postgres_pool, monkeypatch, method, url, body, done
+):
+    """Both have passed the check of their own standing before either changes the other."""
+    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.routes import admin
+
+    first_token, first = await _admin_token(postgres_pool, admin_client)
+    second = await _seed_human(
+        postgres_pool, email="crossing@example.com", role=SystemRole.SYSTEM_ADMIN
+    )
+    _track(admin_client, second)
+    second_token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=second,
+        label="crossing",
+        scopes=[Scope.ADMIN_USER],
+        origin=TokenOrigin.CLI,
+    )
+    both_checked = asyncio.Barrier(2)
+    hold = admin.hold_acting_admin
+
+    async def hold_then_meet(conn, actor):
+        await hold(conn, actor)
+        await both_checked.wait()
+
+    monkeypatch.setattr(admin, "hold_acting_admin", hold_then_meet)
+
+    def change(token, target):
+        return admin_client.request(
+            method,
+            url.format(principal_idx=target),
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+        )
+
+    responses = await asyncio.wait_for(
+        asyncio.gather(change(first_token, second), change(second_token, first)), 20
+    )
+    assert sorted(r.status_code for r in responses) == [done, 503]
+    assert all("Retry-After" in r.headers for r in responses if r.status_code == 503)
+    standing = [await postgres_pool.fetchrow(_STANDING_SQL, idx) for idx in (first, second)]
+    active = [s for s in standing if tuple(s) == (SystemRole.SYSTEM_ADMIN, False, False)]
+    assert len(active) == 1

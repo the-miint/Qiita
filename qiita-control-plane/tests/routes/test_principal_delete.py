@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import asyncpg
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_ADMIN_PRINCIPAL_DELETE, URL_STUDY_ACCESS
 from qiita_common.auth_constants import (
@@ -457,6 +458,27 @@ async def test_an_admin_demoted_meanwhile_cannot_delete(env):
     )
     assert resp.status_code == 403, resp.text
     assert await _user_exists(env)
+
+
+async def test_a_login_with_a_new_email_records_no_drift_on_a_deleted_account(env):
+    subject = secrets.token_hex(8)
+    await env.pool.execute(
+        "INSERT INTO qiita.user_identity (principal_idx, issuer, subject) VALUES ($1, 'iss', $2)",
+        env.target,
+        subject,
+    )
+    identity = SimpleNamespace(issuer="iss", subject=subject, email="new@test.local")
+    verifier = SimpleNamespace(verify=lambda bearer: identity)
+    with pytest.raises(HTTPException) as exc:
+        await respond_during_principal_delete(
+            env.pool, env.target, lambda: resolve_oidc(env.pool, verifier, "jwt")
+        )
+    assert exc.value.status_code == 401
+    assert not await env.pool.fetchval(
+        "SELECT count(*) FROM qiita.auth_event"
+        " WHERE principal_idx = $1 AND event_type = 'email_drift'",
+        env.target,
+    )
 
 
 async def test_receipts_and_past_events_keep_the_address(env):

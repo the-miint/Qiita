@@ -484,6 +484,30 @@ async def test_process_one_study_registers_and_submits_download_ticket(
     await _cleanup_study(postgres_pool, accession)
 
 
+async def test_process_one_study_fails_when_its_submitter_is_disabled_meanwhile(
+    batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup
+):
+    """The driver holds the principal it loaded at submission; the ticket re-checks it."""
+    accession = unique_ena_accession("PRJNA")
+    batch_idx, items = await create_ena_import_batch(
+        postgres_pool, accessions=[accession], principal=admin_principal
+    )
+    batch_cleanup.append(batch_idx)
+    await disable_principal(postgres_pool, admin_principal.principal_idx)
+
+    await schedule_ena_import_batch(batch_app, items=items, principal=admin_principal)
+
+    item = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason, download_work_ticket_idxs"
+        " FROM qiita.ena_import_batch_item WHERE batch_idx = $1",
+        batch_idx,
+    )
+    assert item["state"] == BatchItemState.FAILED.value
+    assert MSG_PRINCIPAL_DISABLED_OR_RETIRED in item["failure_reason"]
+    assert item["download_work_ticket_idxs"] == []
+    await _cleanup_study(postgres_pool, accession)
+
+
 async def test_process_one_study_carries_configured_run_concurrency_into_the_ticket(
     batch_app, postgres_pool, admin_principal, download_ena_study_action, batch_cleanup, monkeypatch
 ):
