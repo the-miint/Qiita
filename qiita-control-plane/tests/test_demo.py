@@ -31,6 +31,8 @@ from qiita_control_plane.testing.demo import (
     DemoApp,
     allowed_hosts,
     allowed_hosts_argument,
+    default_certificate_directory,
+    kept_certificate,
     production_markers,
     public_url,
     write_certificate,
@@ -352,6 +354,8 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
     monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
     for variable in PRODUCTION_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
+    # A kept certificate never lands in this user's own cache directory.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("HOME", "/home/demo-test")
     monkeypatch.setenv("CONTENT_LANGUAGE", "es-MX")
     monkeypatch.setenv("DUCKLAKE_CATALOG_CONNSTR", "postgres://elsewhere/x")
@@ -388,6 +392,8 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
                 "9000",
                 "--allowed-hosts",
                 "Demo-Box.lan,192.168.1.20",
+                "--certificate-directory",
+                str(tmp_path / "kept"),
             ]
         )
     finally:
@@ -413,14 +419,16 @@ def test_main_runs_the_app_with_only_the_allowed_environment(monkeypatch, tmp_pa
     assert environ["DATABASE_URL"] == "postgresql://qiita:qiita@localhost:5433/qiita_demo"
     assert environ["PATH_SCRATCH"] == str(tmp_path / "scratch" / "scratch")
     assert environ["QIITA_ENDPOINT_URL"] == "https://demo-box.lan:9000"
-    # The certificate and key the server is given sit outside the app's scratch and
-    # ingest root, and the key is readable by its owner only.
-    for path in (ran["certfile"], ran["keyfile"]):
-        assert isinstance(path, Path)
-        assert path.parent == tmp_path / "scratch" / "tls"
+    # The certificate and key the server is given are the kept ones, outside the
+    # app's scratch and ingest root, and the key is readable by its owner only.
+    assert (ran["certfile"], ran["keyfile"]) == (
+        tmp_path / "kept" / demo.CERTIFICATE_FILE,
+        tmp_path / "kept" / demo.KEY_FILE,
+    )
     assert ran["key_mode"] == 0o600
-    # The directory holding the key and the scratch is removed once the server stops.
+    # The scratch is removed once the server stops; the kept certificate stays.
     assert not (tmp_path / "scratch").exists()
+    assert ran["certfile"].exists() and ran["keyfile"].exists()
     assert ran["names"] == (
         {"localhost", "demo-box.lan"},
         {"127.0.0.1", "::1", "192.168.1.20"},
@@ -443,6 +451,8 @@ def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_pa
     monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
     for variable in PRODUCTION_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
+    # A kept certificate never lands in this user's own cache directory.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
     async def prepare(migrations_dir):
         return "postgresql://qiita:qiita@localhost:5433/qiita_demo", {}
@@ -450,10 +460,10 @@ def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_pa
     monkeypatch.setattr(demo, "_prepare", prepare)
     work = tmp_path / "work"
     monkeypatch.setattr(demo.tempfile, "mkdtemp", lambda prefix: str(work))
-    served: list[bool] = []
+    served: list[Path] = []
 
     def run(application, **kwargs):
-        served.append(Path(kwargs["ssl_keyfile"]).exists())
+        served.append(Path(kwargs["ssl_keyfile"]))
         signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(uvicorn, "run", run)
@@ -468,15 +478,276 @@ def test_on_sigterm_main_removes_its_directory_and_exits_143(monkeypatch, tmp_pa
     signal.signal(signal.SIGTERM, not_replaced)
     try:
         with pytest.raises(SystemExit) as exited:
-            demo.main(["--port", "8765"])
+            demo.main(["--port", "8765", "--new-certificate"])
     finally:
         signal.signal(signal.SIGTERM, saved_handler)
         os.environ.clear()
         os.environ.update(saved_environ)
         app.state.bibliography_path = saved_bibliography
-    assert served == [True]
+    assert served == [work / "tls" / demo.KEY_FILE]
     assert exited.value.code == 128 + signal.SIGTERM
     assert not work.exists()
+
+
+def _stub_main(monkeypatch, tmp_path) -> dict[str, object]:
+    """Stub `main`'s database preparation and server, and point its temporary
+    directory at `tmp_path / "work"`; the returned dict gets the server's
+    certificate and key paths, names and serial number, and whether `_prepare`
+    ran."""
+    import uvicorn
+
+    monkeypatch.setattr(demo, "PRODUCTION_ENV_FILE", tmp_path / "absent.env")
+    for variable in PRODUCTION_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    # A kept certificate never lands in this user's own cache directory.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    ran: dict[str, object] = {"prepared": False}
+
+    async def prepare(migrations_dir):
+        ran["prepared"] = True
+        return "postgresql://qiita:qiita@localhost:5433/qiita_demo", {}
+
+    def run(application, *, ssl_certfile, ssl_keyfile, **kwargs):
+        ran.update(certfile=Path(ssl_certfile), keyfile=Path(ssl_keyfile))
+        ran["names"] = _certificate_names(Path(ssl_certfile))
+        ran["serial"] = _serial(Path(ssl_certfile))
+
+    monkeypatch.setattr(demo, "_prepare", prepare)
+    monkeypatch.setattr(demo.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "work"))
+    monkeypatch.setattr(uvicorn, "run", run)
+    return ran
+
+
+def _run_main(argv: list[str]) -> None:
+    """`demo.main(argv)`, restoring the environment and the app state it changes."""
+    from qiita_control_plane.main import app
+
+    saved_environ = dict(os.environ)
+    saved_bibliography = getattr(app.state, "bibliography_path", None)
+    try:
+        demo.main(argv)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_environ)
+        app.state.bibliography_path = saved_bibliography
+
+
+def test_the_docker_demo_writes_a_new_certificate_into_its_temporary_directory(
+    monkeypatch, tmp_path
+):
+    """With `--new-certificate` (the compose file's command), the certificate is
+    written into the temporary directory, a new one at each start, and removed with
+    it; the per-user directory is not touched."""
+    ran = _stub_main(monkeypatch, tmp_path)
+    serials = []
+    for _ in range(2):
+        _run_main(["--new-certificate"])
+        assert ran["certfile"] == tmp_path / "work" / "tls" / demo.CERTIFICATE_FILE
+        assert ran["keyfile"] == tmp_path / "work" / "tls" / demo.KEY_FILE
+        assert not (tmp_path / "work").exists()
+        serials.append(ran["serial"])
+    assert serials[0] != serials[1]
+    assert not (tmp_path / "cache").exists()
+
+
+def test_the_compose_file_asks_for_a_new_certificate():
+    import yaml
+
+    compose_file = Path(__file__).parent / "_demo" / "docker-compose.yml"
+    compose = yaml.safe_load(compose_file.read_text())
+    assert "--new-certificate" in compose["services"]["demo"]["command"]
+
+
+def test_new_certificate_and_a_certificate_directory_exclude_each_other(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exited:
+        demo.main(["--new-certificate", "--certificate-directory", str(tmp_path)])
+    assert exited.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("environ", "relative"),
+    [
+        ({"XDG_CACHE_HOME": "/var/cache/me"}, None),
+        ({"XDG_CACHE_HOME": "relative/cache"}, ".cache/qiita-demo"),
+        ({}, ".cache/qiita-demo"),
+    ],
+)
+def test_the_kept_certificate_is_under_the_users_cache_directory(environ, relative):
+    expected = Path.home() / relative if relative else Path("/var/cache/me/qiita-demo")
+    assert default_certificate_directory(environ) == expected
+
+
+def _serial(certfile: Path) -> int:
+    return x509.load_pem_x509_certificate(certfile.read_bytes()).serial_number
+
+
+def test_a_kept_certificate_is_written_with_owner_only_modes(tmp_path):
+    directory = tmp_path / "cache" / "qiita-demo"
+    certfile, keyfile, reused = kept_certificate(directory, "")
+    assert not reused
+    assert (certfile, keyfile) == (directory / demo.CERTIFICATE_FILE, directory / demo.KEY_FILE)
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert keyfile.stat().st_mode & 0o777 == 0o600
+    assert _certificate_names(certfile) == ({"localhost"}, {"127.0.0.1", "::1"})
+
+
+def test_a_kept_certificate_valid_for_the_hosts_is_reused(tmp_path):
+    """The same hosts, a host already named, or fewer hosts: the kept pair is
+    reused, unchanged."""
+    directory = tmp_path / "qiita-demo"
+    certfile, keyfile, _ = kept_certificate(directory, "Demo-Box.lan,192.168.1.20")
+    serial, key = _serial(certfile), keyfile.read_bytes()
+    for extra in ("Demo-Box.lan,192.168.1.20", "192.168.1.20", "DEMO-BOX.LAN", ""):
+        again, again_key, reused = kept_certificate(directory, extra)
+        assert reused, extra
+        assert (_serial(again), again_key.read_bytes()) == (serial, key)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["Demo-Box.lan,192.168.1.21", "other.lan", "fd00::20"],
+)
+def test_a_new_host_gets_a_new_kept_certificate(tmp_path, extra):
+    directory = tmp_path / "qiita-demo"
+    certfile, _, _ = kept_certificate(directory, "Demo-Box.lan,192.168.1.20")
+    serial = _serial(certfile)
+    again, _, reused = kept_certificate(directory, extra)
+    assert not reused
+    assert _serial(again) != serial
+    dns_names, addresses = _certificate_names(again)
+    for host in demo.certificate_hosts(extra):
+        assert host in dns_names | addresses
+
+
+@pytest.mark.parametrize(
+    ("later", "reused"),
+    [
+        (
+            demo.CERTIFICATE_VALIDITY
+            - demo.CERTIFICATE_RENEWAL_MARGIN
+            - datetime.timedelta(hours=1),
+            True,
+        ),
+        (
+            demo.CERTIFICATE_VALIDITY
+            - demo.CERTIFICATE_RENEWAL_MARGIN
+            + datetime.timedelta(hours=1),
+            False,
+        ),
+        (demo.CERTIFICATE_VALIDITY + datetime.timedelta(days=1), False),
+        (-datetime.timedelta(days=1), False),
+    ],
+)
+def test_a_kept_certificate_near_or_past_its_end_is_replaced(tmp_path, later, reused):
+    """Reused while valid for at least `CERTIFICATE_RENEWAL_MARGIN` more; replaced
+    once that is not so, once expired, and when not yet valid."""
+    directory = tmp_path / "qiita-demo"
+    certfile, _, _ = kept_certificate(directory, "")
+    serial = _serial(certfile)
+    now = datetime.datetime.now(datetime.UTC) + later
+    again, _, was_reused = kept_certificate(directory, "", now=now)
+    assert was_reused is reused
+    assert (_serial(again) == serial) is reused
+
+
+@pytest.mark.parametrize("missing", [demo.CERTIFICATE_FILE, demo.KEY_FILE])
+def test_a_missing_kept_file_gets_a_new_pair(tmp_path, missing):
+    directory = tmp_path / "qiita-demo"
+    certfile, _, _ = kept_certificate(directory, "")
+    serial = _serial(certfile)
+    (directory / missing).unlink()
+    again, keyfile, reused = kept_certificate(directory, "")
+    assert not reused
+    assert _serial(again) != serial
+    assert keyfile.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_kept_key_that_is_not_the_certificates_gets_a_new_pair(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    kept_certificate(first, "")
+    kept_certificate(second, "")
+    (first / demo.KEY_FILE).write_bytes((second / demo.KEY_FILE).read_bytes())
+    _, _, reused = kept_certificate(first, "")
+    assert not reused
+
+
+@pytest.mark.parametrize(
+    ("target", "mode"),
+    [("directory", 0o750), ("directory", 0o701), ("key", 0o640), ("key", 0o604)],
+)
+def test_a_kept_directory_or_key_open_to_others_is_refused(tmp_path, capsys, target, mode):
+    """Exit 2 naming the path, and the key is neither used nor replaced."""
+    directory = tmp_path / "qiita-demo"
+    kept_certificate(directory, "")
+    key = (directory / demo.KEY_FILE).read_bytes()
+    path = directory if target == "directory" else directory / demo.KEY_FILE
+    path.chmod(mode)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            kept_certificate(directory, "")
+    finally:
+        directory.chmod(0o700)
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert str(path) in err and f"mode {mode:o}" in err
+    assert (directory / demo.KEY_FILE).read_bytes() == key
+
+
+def test_a_kept_directory_of_another_user_is_refused(tmp_path, monkeypatch, capsys):
+    directory = tmp_path / "qiita-demo"
+    kept_certificate(directory, "")
+    other_uid = os.getuid() + 1
+    monkeypatch.setattr(demo.os, "getuid", lambda: other_uid)
+    with pytest.raises(SystemExit) as exited:
+        kept_certificate(directory, "")
+    assert exited.value.code == 2
+    assert "not by this user" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["directory", "key"])
+def test_a_kept_path_that_is_a_symbolic_link_is_refused(tmp_path, capsys, target):
+    real = tmp_path / "real"
+    kept_certificate(real, "")
+    if target == "directory":
+        directory = tmp_path / "linked"
+        directory.symlink_to(real)
+    else:
+        directory = tmp_path / "qiita-demo"
+        directory.mkdir(mode=0o700)
+        (directory / demo.KEY_FILE).symlink_to(real / demo.KEY_FILE)
+    with pytest.raises(SystemExit) as exited:
+        kept_certificate(directory, "")
+    assert exited.value.code == 2
+    assert "symbolic link" in capsys.readouterr().err
+
+
+def test_a_refused_kept_directory_stops_main_before_the_database(monkeypatch, tmp_path):
+    ran = _stub_main(monkeypatch, tmp_path)
+    directory = tmp_path / "qiita-demo"
+    directory.mkdir(mode=0o700)
+    directory.chmod(0o755)
+    with pytest.raises(SystemExit) as exited:
+        _run_main(["--certificate-directory", str(directory)])
+    assert exited.value.code == 2
+    assert ran["prepared"] is False
+
+
+def test_main_reuses_the_kept_certificate_across_starts(monkeypatch, tmp_path):
+    """Two starts with the same hosts serve the same certificate; a start with a
+    host added serves a new one naming it."""
+    ran = _stub_main(monkeypatch, tmp_path)
+    kept = tmp_path / "cache" / "qiita-demo"
+    _run_main([])
+    first = _serial(ran["certfile"])
+    assert ran["certfile"] == kept / demo.CERTIFICATE_FILE
+    _run_main([])
+    assert _serial(ran["certfile"]) == first
+    _run_main(["--allowed-hosts", "demo-box.lan"])
+    assert _serial(ran["certfile"]) != first
+    assert "demo-box.lan" in ran["names"][0]
+    assert not (tmp_path / "work").exists()
 
 
 @pytest.mark.parametrize(

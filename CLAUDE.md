@@ -26,8 +26,8 @@ make test-system                   # real GG2 backbone data; slow (~10 min); nee
 make test-workflows                # requires apptainer (Linux-only — macOS skips gracefully); CI runs this on ubuntu only
 make test-browser                  # the web pages in Chromium, Firefox and WebKit (Playwright); Postgres as the DB tier; browsers via `make dev-setup`
 make browser-screenshots           # on demand: one HTML page of screenshots of every page, written to tests/browser/artifacts/
-make demo                          # the web pages on this machine with fake data, signed in, at https://localhost:8765/ (self-signed certificate, new at each start: the browser warns about it)
-make demo-docker                   # the same in Docker with its own Postgres; can be made reachable from a local network (docs/testing.md)
+make demo                          # the web pages on this machine with fake data, signed in, at https://localhost:8765/ (self-signed certificate kept in ~/.cache/qiita-demo and reused while valid for the allowed hosts: the browser warns again only when it changes; delete the directory to remove it and its key)
+make demo-docker                   # the same in Docker with its own Postgres and a new certificate at each start; can be made reachable from a local network (docs/testing.md)
 
 # Lint
 make lint
