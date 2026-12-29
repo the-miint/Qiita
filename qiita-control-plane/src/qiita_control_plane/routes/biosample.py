@@ -223,8 +223,9 @@ global_field_router = APIRouter(prefix=PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX, tags=
 _MSG_OWNER_NOT_ELIGIBLE = "owner is not eligible to own biosamples"
 # The role that both the study gate and the ownership check of a biosample-study
 # link let through, so the wet lab can link a plate's controls into every study
-# that shared the plate.
-_BIOSAMPLE_LINK_BYPASS_ROLE = SystemRole.WET_LAB_ADMIN
+# that shared the plate. It is the role that `hold_study_as_admin` lets through when it
+# checks the study again.
+_BIOSAMPLE_LINK_BYPASS_ROLE = METADATA_BYPASS_ROLE
 # Each refusal of one value of a bulk link, worded around the phrase that names its
 # biosample by that value.
 _BULK_LINK_REFUSAL_MESSAGES: dict[OwnedResourceRefusal, str] = {

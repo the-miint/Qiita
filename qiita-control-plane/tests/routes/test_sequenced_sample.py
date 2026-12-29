@@ -6,7 +6,7 @@ Exercises happy paths (single-study and multi-study via primary +
 secondary), the scope guard, the caller-creator guard on the path's
 sequenced_pool (`require_caller_owns_pool`, wet_lab_admin+ bypass),
 the body-level multi-study admin-access check
-(`require_caller_has_admin_on_all_studies` — every listed study must
+(`caller_tiers_with_admin_on` — every listed study must
 admit the caller at Tier.ADMIN, owner / wet_lab_admin+ bypass),
 Pydantic body validation including the primary-in-secondary rejection,
 the (run, pool) path-consistency 422, owner eligibility 422,

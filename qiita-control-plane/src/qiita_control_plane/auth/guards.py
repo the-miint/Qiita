@@ -474,9 +474,8 @@ def _access_row_allows(
     too, in the same PR.
 
     A non-existent study returns True: it is not this predicate's job to 404.
-    The authoring gates' composers surface a missing study as one 422 from their
-    own FK violation, and `require_study_access` 404s on the `None` row itself
-    before calling here, so neither loses the error — they just own it.
+    `require_study_access` 404s on the `None` row itself before calling here, so the
+    error is not lost — the caller just owns it.
 
     **That fail-open branch is only safe while every caller reads its
     `study_idx` from a column that references `qiita.study`, or answers a
@@ -887,12 +886,8 @@ async def require_caller_has_tier_on_all_studies(
     short-circuits with no DB lookup; 401 on Anonymous (defense in depth);
     then each study passes if `_access_row_allows` admits the caller at
     `min_tier`, and the first that does not answers 403, naming the study. A
-    non-existent study row is silently skipped — the composer's FK violation
-    surfaces as 422 from one source.
-    Precedence: when the body has both a missing study and a no-access
-    study, the 403 fires on whichever appears first in the input, not
-    422. Iteration is deduped because secondary_study_idxs may repeat
-    the primary on misuse paths the composer rejects later.
+    study that does not exist is skipped: a caller of this function whose idxs
+    can name one answers for it (`_access_row_allows`).
 
     This policy has a second implementation: the gate-roster reads
     restate it as a SQL predicate
@@ -902,7 +897,8 @@ async def require_caller_has_tier_on_all_studies(
     the treatment of a missing study, the orphan case — has to land there
     in the same PR, or a gate-roster read and ticket submission disagree
     about the same prep_sample. That copy has no public-default arm; `_sample_scope`
-    says why.
+    says why. `caller_tiers_with_admin_on` decides the `admin` case from the caller's
+    tiers, whose rule is `caller_effective_tier`, as here.
 
     ONE query for the whole set, then the decision per study in input order.
     Short-circuiting on the first refusal saved nothing on the path that
@@ -937,9 +933,9 @@ async def require_caller_has_admin_on_all_studies(
 ) -> None:
     """`Tier.ADMIN` form of `require_caller_has_tier_on_all_studies`.
 
-    The authoring routes' gate. Kept as a named entry point rather than folded into
-    its callers so the ADMIN policy stays greppable and its call sites read
-    as a policy, not a parameter.
+    The gate of a ticket submission on a prep_sample. Kept as a named entry point
+    rather than folded into its caller so the ADMIN policy stays greppable and its
+    call site reads as a policy, not a parameter.
     """
     await require_caller_has_tier_on_all_studies(
         pool_or_conn,
@@ -953,8 +949,10 @@ async def require_caller_has_admin_on_all_studies(
 async def caller_tiers_with_admin_on(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, study_idxs: list[int]
 ) -> CallerMetadataTiers:
-    """`caller_metadata_tiers`, or a 403 naming the first of `study_idxs`, which exist,
-    on which the caller does not have admin.
+    """`caller_metadata_tiers`, or a 403 naming the first of `study_idxs` on which the
+    caller does not have admin. A caller at or above METADATA_BYPASS_ROLE has it on
+    every study. Pass only studies that exist: a missing one is refused as one without
+    admin.
 
     For a request that checks its access and then uses the tiers. One read serves both:
     a change that another admin commits between two reads could pass the check and leave

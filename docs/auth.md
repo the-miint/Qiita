@@ -388,7 +388,7 @@ Guards compose: a route can `Depends(require_role_at_least("system_admin"))` AND
 
 ### Resource-access guards
 
-Beyond the kind / role / scope guards above, `auth.guards` carries resource-access guards that consult the DB to evaluate the caller's relationship to a specific resource named in the path or body. Each takes a `bypass_role` (default `WET_LAB_ADMIN` for the authoring guards, `SYSTEM_ADMIN` for `require_study_access`) — a caller at or above the bypass role passes with no DB lookup.
+Beyond the kind / role / scope guards above, `auth.guards` carries resource-access guards that consult the DB to evaluate the caller's relationship to a specific resource named in the path or body. Each takes a `bypass_role` unless its row says otherwise (default `WET_LAB_ADMIN` for the authoring guards, `SYSTEM_ADMIN` for `require_study_access`) — a caller at or above the bypass role passes with no DB lookup.
 
 | Guard | Predicate |
 |---|---|
@@ -398,7 +398,7 @@ Beyond the kind / role / scope guards above, `auth.guards` carries resource-acce
 | `require_caller_owns_pool(bypass_role)` | factory; `sequenced_pool.created_by_idx == caller`. |
 | `require_caller_has_tier_on_all_studies(min_tier, ...)` | body-time helper (not a `Depends`); caller passes `min_tier` (or bypasses) on **every** study in a list — used where the studies come from the request body, not the path. Comparison goes through `_TIER_ORDER`, never the `Tier` members, which are a `StrEnum` and compare *lexically* (`'admin' < 'member' < 'public' < 'viewer'`). |
 | `require_caller_has_admin_on_all_studies(...)` | the `Tier.ADMIN` form of the above, kept named so the ADMIN policy stays greppable at its call sites. |
-| `caller_tiers_with_admin_on(study_idxs)` | the same rule for a request that goes on to use the caller's metadata tiers: returns them, from the read that the check used. The biosample imports and links and the sequenced_sample create call it once they hold the study. |
+| `caller_tiers_with_admin_on(study_idxs)` | body-time helper; the caller has `admin` on every study listed, all of which must exist. Returns the caller's metadata tiers from the read that the check used. Takes no `bypass_role`: a caller has `admin` everywhere from `METADATA_BYPASS_ROLE` (`WET_LAB_ADMIN`) up. The biosample imports and links and the sequenced_sample create call it once they hold the study. |
 | `filter_studies_caller_can_read(min_tier, ...)` | the **narrowing** counterpart: returns the subset of a study list the caller may read, rather than raising. One query for the whole set. Anonymous narrows to nothing. |
 | `filter_prep_samples_caller_can_read(min_tier, ...)` | resolves a **prep_sample** cohort: readable / unlinked / blocked-by-study. A prep_sample survives when the caller passes `min_tier` on *any* study it is still linked to. |
 
