@@ -226,9 +226,9 @@ async def transfer_ownership(
     lock wait runs out.
 
     Waits for a transaction that holds one of the studies, and so moves the biosamples of
-    the user's that it creates; it can miss one that a transaction not holding the study
-    is creating. A study that is being created is not seen, and stays with the user. Runs
-    inside the caller's transaction, which it requires.
+    the user's that such a transaction creates; can miss one created by a transaction that
+    does not hold the study. A study that is being created is not seen, and stays with the
+    user. Runs inside the caller's transaction, which it requires.
     """
     require_transaction(conn)
     if from_idx == to_idx:

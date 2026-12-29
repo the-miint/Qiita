@@ -11,8 +11,9 @@
   incomplete or who is disabled or retired. A study's principal investigator does not
   change, and neither does what the user created: the creator of a sequencing run or pool
   keeps what that allows. The answer lists the studies moved, counts the biosamples, and
-  says what still refuses `principal delete` for the user; an `ownership_transfer` audit event records the
-  studies and biosamples moved.
+  says what still refuses `principal delete` for the user; an `ownership_transfer` audit
+  event records the studies and biosamples moved. When a failed call leaves open whether
+  the transfer was committed, the command says so and names the audit query that tells.
 
 ### Changed
 
@@ -25,9 +26,10 @@
   `/api/v1/study/{study_idx}/access`) also take the study before they check the caller's
   access, and answer 403 when a transfer has moved it. Once they hold the study, the
   imports and the create read that access once: a revoke, or a change to a tier below
-  `admin`, that lands before the read is a 403, where it could be a 500, and after one
-  that lands later the request completes. All of them answer 503 with `Retry-After`, and write nothing, when
-  another request holds the study for more than a few seconds.
+  `admin`, that lands before the read is a 403, where it could be a 500, and one that
+  lands after the read lets the request complete. All of them answer 503 with
+  `Retry-After`, and write nothing, when another request holds the study for more than a
+  few seconds.
 - **Disabling, retiring or deleting a principal, or changing their role, answers 503 with
   `Retry-After` when it waits too long for another request (#1139).** A wait that reached
   the 10 s limit of a database statement was a 500.
