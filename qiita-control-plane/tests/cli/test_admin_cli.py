@@ -480,7 +480,7 @@ def test_principal_transfer_ownership_unknown_study_moves_nothing(monkeypatch, c
         (httpx.ConnectError("probe"), False),
         (httpx.ConnectTimeout("probe"), False),
     ],
-    ids=str,
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value),
 )
 def test_principal_transfer_ownership_says_when_its_outcome_is_unknown(
     monkeypatch, capsys, failure, unknown
@@ -503,7 +503,7 @@ def test_principal_transfer_ownership_says_when_its_outcome_is_unknown(
     assert cli.main([*_TRANSFER_ARGV, "--studies", "all", "--reason", "left"]) == 1
     query = f"{URL_ADMIN_AUDIT}?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx=1"
     err = capsys.readouterr().err
-    assert ("may have been committed" in err, query in err) == (unknown, unknown), err
+    assert ("may still be running" in err, query in err) == (unknown, unknown), err
     assert "probe" in err
 
 

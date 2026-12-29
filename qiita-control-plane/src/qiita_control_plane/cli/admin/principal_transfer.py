@@ -13,7 +13,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_PREFIX,
     URL_ADMIN_AUDIT,
 )
-from qiita_common.auth_constants import AuthEventType
+from qiita_common.auth_constants import AuthEventType, Scope
 from qiita_common.models import ALL_STUDIES, StudyLookupRequest, StudySelection
 
 from .. import _common
@@ -48,7 +48,8 @@ def _resolve_studies(base_url: str, token: str, export_ids: list[str]) -> list[i
 def _say_when_outcome_is_unknown(from_idx: int) -> Iterator[None]:
     """When the transfer sent inside fails without saying whether it was committed, print
     how to find out. Not for the route's 503, which says that nothing was changed, nor
-    for a request that never reached the server."""
+    for a request that never reached the server. The server finishes a request whose
+    client gave up, so the transfer can also still be running."""
     try:
         yield
     except httpx.HTTPError as exc:
@@ -58,9 +59,12 @@ def _say_when_outcome_is_unknown(from_idx: int) -> Iterator[None]:
             unknown = not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
         if unknown:
             print(
-                "the transfer may have been committed. Before you run it again, look for its"
-                f" event: GET {URL_ADMIN_AUDIT}"
-                f"?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx={from_idx}",
+                "the transfer may have been committed, or may still be running. Before you run"
+                " it again, look for its event, by the time and by the studies in `detail`:"
+                f" GET {URL_ADMIN_AUDIT}"
+                f"?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx={from_idx}"
+                f" (requires {Scope.ADMIN_AUDIT_READ}). With no such event, it may still be"
+                " running.",
                 file=sys.stderr,
             )
         raise

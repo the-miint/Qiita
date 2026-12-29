@@ -13,7 +13,8 @@
   keeps what that allows. The answer lists the studies moved, counts the biosamples, and
   says what still refuses `principal delete` for the user; an `ownership_transfer` audit
   event records the studies and biosamples moved. When a failed call leaves open whether
-  the transfer was committed, the command says so and names the audit query that tells.
+  the transfer was committed or is still running, the command says so and prints the
+  audit query to look for its event with.
 
 ### Changed
 
