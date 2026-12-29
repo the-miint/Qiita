@@ -292,7 +292,7 @@ async def test_finished_work_does_not_refuse(env):
 @pytest.mark.parametrize("status", ["disabled", "retired"])
 async def test_delete_accepts_an_inactive_user(env, status):
     await env.pool.execute(
-        f"UPDATE qiita.principal SET {status} = true, {status}_at = now(),"
+        f"UPDATE qiita.principal SET {status} = true, {status}_at = '2026-01-01',"
         f" {status}_by_idx = $2, {status.removesuffix('d')}_reason = 'earlier' WHERE idx = $1",
         env.target,
         env.other,
@@ -300,12 +300,13 @@ async def test_delete_accepts_an_inactive_user(env, status):
     resp = await _delete(env)
     assert resp.status_code == 200, resp.text
     row = await env.pool.fetchrow(
-        "SELECT disabled, retired, retired_by_idx, retire_reason"
+        "SELECT disabled, retired, retired_by_idx, retire_reason,"
+        " retired_at = '2026-01-01' AS kept_date"
         " FROM qiita.principal WHERE idx = $1",
         env.target,
     )
     by = env.other if status == "retired" else env.admin
-    assert tuple(row) == (False, True, by, DELETED_USER_RETIRE_REASON)
+    assert tuple(row) == (False, True, by, DELETED_USER_RETIRE_REASON, status == "retired")
 
 
 async def test_the_same_identity_can_log_in_again_as_a_new_user(env):
