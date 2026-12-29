@@ -80,7 +80,7 @@ from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
 from ..repositories.study_access import fetch_grantee_by_email
-from ._helpers import raise_transient_retry
+from ._helpers import LOCK_WAIT_ERRORS, raise_transient_retry
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 
@@ -95,14 +95,18 @@ async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
     """The transaction of an admin's change to a principal's standing or to what they
-    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, or
-    for a lock wait that ran out where the change bounds its waits
-    (`auth.db.bound_lock_waits`)."""
+    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock or for a
+    wait that ran out: one lock's (`auth.db.bound_lock_waits`, where the change calls
+    it), or a statement's, which can wait for several locks in turn."""
     try:
         async with tx() as conn:
             await hold_acting_admin(conn, actor)
             yield conn
-    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+    except (
+        asyncpg.DeadlockDetectedError,
+        asyncpg.LockNotAvailableError,
+        *LOCK_WAIT_ERRORS,
+    ):
         raise_transient_retry(
             "another request, or an ENA import, is using that principal, your account or a"
             " record this would change; nothing was changed, retry shortly"

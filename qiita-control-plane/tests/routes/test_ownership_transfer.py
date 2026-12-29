@@ -3,8 +3,10 @@
 import asyncio
 import json
 import secrets
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
@@ -29,8 +31,10 @@ from qiita_common.models import ALL_STUDIES, Platform, Tier, TraditionalKnowledg
 from qiita_control_plane.auth import db, guards
 from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.db import get_pool
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import _helpers as route_helpers
+from qiita_control_plane.routes import admin as admin_routes
 from qiita_control_plane.routes import biosample as biosample_routes
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
@@ -1127,6 +1131,55 @@ async def test_transfer_answers_503_when_a_lock_is_not_released(env, monkeypatch
     assert resp.status_code == 503, resp.text
     assert "Retry-After" in resp.headers
     assert await _owner(env, "study", study_idx) == env.old
+
+
+async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
+    env, monkeypatch, postgres_url
+):
+    """The lock timeout bounds each wait of a statement, not their sum: one that waits
+    for several studies in turn can reach the pool's command_timeout first. Here that
+    is shorter than the one wait."""
+    from qiita_control_plane.main import app
+
+    study_idx = await _study(env, env.old)
+    short_pool = await get_pool(postgres_url, command_timeout=0.5)
+    monkeypatch.setattr(app.state, "pool", short_pool)
+    try:
+        async with env.pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
+            resp = await asyncio.wait_for(_transfer(env), 5)
+    finally:
+        await short_pool.close()
+    assert (resp.status_code, "Retry-After" in resp.headers) == (503, True), resp.text
+    assert await _owner(env, "study", study_idx) == env.old
+
+
+@pytest.mark.parametrize(
+    "exc, transient",
+    [
+        (TimeoutError, True),
+        (asyncpg.QueryCanceledError, True),
+        (asyncpg.LockNotAvailableError, True),
+        (asyncpg.DeadlockDetectedError, True),
+        (asyncpg.UniqueViolationError, False),
+    ],
+)
+async def test_only_a_wait_or_a_deadlock_in_a_principal_change_is_a_503(
+    monkeypatch, exc, transient
+):
+    async def fail(*args):
+        raise exc("probe")
+
+    @asynccontextmanager
+    async def tx():
+        yield None
+
+    monkeypatch.setattr(admin_routes, "hold_acting_admin", fail)
+    with pytest.raises(HTTPException if transient else exc) as raised:
+        async with admin_routes._principal_change_tx(tx, None):
+            pass
+    if transient:
+        assert raised.value.status_code == 503
 
 
 async def test_an_admin_deleted_meanwhile_cannot_transfer(env):
