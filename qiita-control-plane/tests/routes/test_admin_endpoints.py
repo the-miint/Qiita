@@ -1416,3 +1416,14 @@ async def test_two_admins_removing_each_other_leave_one(
     standing = [await postgres_pool.fetchrow(_STANDING_SQL, idx) for idx in (first, second)]
     active = [s for s in standing if tuple(s) == (SystemRole.SYSTEM_ADMIN, False, False)]
     assert len(active) == 1
+
+
+async def test_admin_cannot_disable_themselves(admin_client, postgres_pool):
+    token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    resp = await admin_client.patch(
+        URL_ADMIN_PRINCIPAL_DISABLED.format(principal_idx=admin_idx),
+        headers={"Authorization": f"Bearer {token}"},
+        json={"disabled": True, "reason": "self"},
+    )
+    assert resp.status_code == 403
+    assert not (await postgres_pool.fetchrow(_STANDING_SQL, admin_idx))["disabled"]

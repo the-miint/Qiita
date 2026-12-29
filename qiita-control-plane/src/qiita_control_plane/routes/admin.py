@@ -253,6 +253,10 @@ async def set_principal_disabled(
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot disable system principal")
 
+    # Re-enabling is not refused here: a disabled admin does not get this far.
+    if actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot disable themselves")
+
     if body.disabled and not body.reason:
         raise HTTPException(status_code=422, detail="reason is required when disabling")
 

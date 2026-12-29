@@ -29,3 +29,6 @@
   `/retired` and `/system-role` re-check the acting admin in their transaction: 401 when
   the admin was disabled, retired or deleted meanwhile, 403 when demoted, and 503 with
   `Retry-After` when two such changes cross.
+- **A system admin can no longer disable their own account (#TBD).**
+  `PATCH /api/v1/admin/principal/{idx}/disabled` answers 403 for the caller's own
+  principal, as `/retired` and `/system-role` do.
