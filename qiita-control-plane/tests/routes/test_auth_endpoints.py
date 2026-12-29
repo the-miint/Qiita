@@ -23,6 +23,7 @@ from qiita_common.api_paths import (
     URL_AUTH_WHOAMI,
 )
 from qiita_common.auth_constants import (
+    MSG_PRINCIPAL_DISABLED_OR_RETIRED,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
     Scope,
@@ -2209,6 +2210,50 @@ async def test_no_token_is_minted_for_an_account_deleted_meanwhile(
 
     resp = await respond_during_principal_delete(postgres_pool, pidx, request)
     assert resp.status_code == 401, resp.text
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+    )
+
+
+_INACTIVE = {
+    "retired": "retired = true, retired_at = now(), retired_by_idx = 1",
+    "disabled": "disabled = true, disabled_at = now(), disabled_by_idx = 1",
+}
+
+
+@pytest.mark.parametrize("change", list(_INACTIVE))
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+async def test_no_token_is_minted_for_an_account_disabled_or_retired_meanwhile(
+    auth_client, postgres_pool, jwks_harness, monkeypatch, flow, change
+):
+    """The account changes after the handoff resolved it and before the mint."""
+    from qiita_control_plane.main import app
+    from qiita_control_plane.routes import auth as auth_routes
+
+    who = {"sub": f"{change}-{flow}", "email": f"{change}-{flow}@example.com"}
+    pidx = await _seed_user(
+        postgres_pool, email=who["email"], issuer=jwks_harness.issuer, subject=who["sub"]
+    )
+    _track(auth_client, pidx)
+    resolve = auth_routes.resolve_oidc
+
+    async def resolve_then_change(*args, **kwargs):
+        principal = await resolve(*args, **kwargs)
+        await postgres_pool.execute(
+            f"UPDATE qiita.principal SET {_INACTIVE[change]} WHERE idx = $1", pidx
+        )
+        return principal
+
+    monkeypatch.setattr(auth_routes, "resolve_oidc", resolve_then_change)
+    monkeypatch.setattr(app.state, "oidc_verifier", _lr_verifier(jwks_harness))
+    cookie = _make_login_cookie(cli=flow == "cli", port=14077 if flow == "cli" else None)
+    resp = await auth_client.get(
+        _handoff_url(jwks_harness.sign(_lr_claims(jwks_harness, **who))),
+        cookies=_cookie_jar(cookie),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 401, resp.text
+    assert resp.json()["detail"] == MSG_PRINCIPAL_DISABLED_OR_RETIRED
     assert not await postgres_pool.fetchval(
         "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
     )

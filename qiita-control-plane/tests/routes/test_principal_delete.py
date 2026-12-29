@@ -17,17 +17,24 @@ from qiita_common.auth_constants import (
     Scope,
     SystemRole,
     TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import Tier, UploadStatus
 
 from qiita_control_plane.auth import principal_delete
+from qiita_control_plane.auth import token as auth_token
 from qiita_control_plane.auth.audit import record_event
 from qiita_control_plane.auth.principal import resolve_oidc
 from qiita_control_plane.auth.principal_delete import (
     DELETED_USER_DISPLAY_NAME,
     DELETED_USER_RETIRE_REASON,
+    delete_user_principal,
 )
-from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.auth.token import (
+    mint_api_token,
+    mint_browser_token,
+    revoke_replaced_browser_token,
+)
 from qiita_control_plane.testing.db_seeds import (
     seed_bare_reference,
     seed_biosample,
@@ -467,6 +474,74 @@ async def test_delete_does_not_deadlock_with_a_study_about_to_be_created(env):
             await cancel_unfinished(task)
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["blockers"]["study_owner"]["idxs"] == [study_idx]
+
+
+async def test_a_sign_in_replacing_a_session_does_not_deadlock_with_a_delete_of_its_holder(
+    env, monkeypatch
+):
+    """The sign-in has revoked the session it replaces and not yet written the event
+    on the session's holder when the delete of that holder starts. The sign-in locked
+    the holder before the token, as the delete does, so the delete waits for it."""
+    replaced = await mint_browser_token(env.pool, principal_idx=env.target, label="b", scopes=[])
+    record = auth_token.record_event_bulk
+    reached, release = asyncio.Event(), asyncio.Event()
+    sign_in = delete = None
+    async with env.pool.acquire() as conn:
+
+        async def record_once_released(pool_or_conn, **kwargs):
+            if pool_or_conn is conn:
+                reached.set()
+                await release.wait()
+            return await record(pool_or_conn, **kwargs)
+
+        monkeypatch.setattr(auth_token, "record_event_bulk", record_once_released)
+
+        async def replace():
+            async with conn.transaction():
+                return await revoke_replaced_browser_token(
+                    conn, token_idx=replaced.token_idx, actor_principal_idx=env.other
+                )
+
+        async def delete_holder():
+            async with env.pool.acquire() as other, other.transaction():
+                return await delete_user_principal(
+                    other, principal_idx=env.target, actor_principal_idx=env.admin, reason="r"
+                )
+
+        try:
+            sign_in = asyncio.create_task(replace())
+            await asyncio.wait_for(reached.wait(), 10)
+            delete = asyncio.create_task(delete_holder())
+            await asyncio.wait_for(until_blocked_by(env.pool, conn, delete), 10)
+            release.set()
+            revoked, deleted = await asyncio.wait_for(asyncio.gather(sign_in, delete), 10)
+        finally:
+            release.set()
+            await cancel_unfinished(sign_in, delete)
+    assert revoked
+    assert deleted is not None
+    assert replaced.token_idx not in deleted.revoked_token_idxs
+
+
+async def test_a_sign_in_replacing_a_session_of_a_user_being_deleted_revokes_nothing(env):
+    """The delete revokes and removes the session itself; the sign-in waits for it
+    and finds nothing left to revoke."""
+    replaced = await mint_browser_token(env.pool, principal_idx=env.target, label="b", scopes=[])
+
+    async def replace():
+        async with env.pool.acquire() as conn, conn.transaction():
+            return await revoke_replaced_browser_token(
+                conn, token_idx=replaced.token_idx, actor_principal_idx=env.other
+            )
+
+    assert await respond_during_principal_delete(env.pool, env.target, replace) is False
+    reasons = await env.pool.fetch(
+        "SELECT detail->>'reason' AS reason FROM qiita.auth_event"
+        " WHERE event_type = $1 AND (detail->>'token_idx')::bigint = $2",
+        AuthEventType.TOKEN_REVOKE,
+        replaced.token_idx,
+    )
+    assert [r["reason"] for r in reasons] == [TokenRevokeReason.PRINCIPAL_DELETED]
 
 
 async def test_an_admin_deleted_meanwhile_cannot_delete(env):

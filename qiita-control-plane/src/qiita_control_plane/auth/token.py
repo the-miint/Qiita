@@ -24,6 +24,7 @@ from qiita_common.auth_constants import (
 )
 from qiita_common.models import RevokeAllTokensResponse
 
+from ..repositories import require_transaction
 from . import TOKEN_BODY_BYTES, TOKEN_HASH_BYTES, TOKEN_PREFIX, TOKEN_TOTAL_LEN
 from .audit import AuthEvent, record_event_bulk
 from .scopes import VALID_SCOPES
@@ -313,16 +314,31 @@ async def revoke_replaced_browser_token(
     """Revoke one active `browser` token, whichever principal holds it, and record
     a `token_revoke` event (`reason: session_replaced`) on its holder, with
     `actor_principal_idx` as the actor. False, with nothing written, when the token
-    is of another origin or is already revoked. Runs on the caller's connection,
-    inside its transaction."""
+    is of another origin or is already revoked, which includes a token whose holder
+    was deleted while this waited (the delete revokes and removes it). Runs on the
+    caller's connection, inside its transaction, which it requires.
+
+    The holder's principal row is locked (FOR KEY SHARE) before the token row, in
+    the order `auth.principal_delete.delete_user_principal` takes them. The event's
+    foreign key locks that row too, but after the token: a delete of the holder
+    that holds the row and waits for the token would then deadlock with it.
+    """
+    require_transaction(conn)
     holder = await conn.fetchval(
-        "UPDATE qiita.api_token SET revoked_at = now()"
-        " WHERE token_idx = $1 AND origin = $2 AND revoked_at IS NULL"
-        " RETURNING principal_idx",
+        "SELECT p.idx FROM qiita.api_token t JOIN qiita.principal p ON p.idx = t.principal_idx"
+        " WHERE t.token_idx = $1 AND t.origin = $2 AND t.revoked_at IS NULL"
+        " FOR KEY SHARE OF p",
         token_idx,
         TokenOrigin.BROWSER,
     )
     if holder is None:
+        return False
+    revoked = await conn.fetchval(
+        "UPDATE qiita.api_token SET revoked_at = now()"
+        " WHERE token_idx = $1 AND revoked_at IS NULL RETURNING token_idx",
+        token_idx,
+    )
+    if revoked is None:
         return False
     await record_event_bulk(
         conn,
