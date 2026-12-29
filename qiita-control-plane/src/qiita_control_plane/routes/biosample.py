@@ -326,10 +326,13 @@ async def import_biosample(
     non-existent study_idx rather than slipping through to an FK violation.
     An owner biosample id held by a retired biosample in the study is a 409
     naming that biosample's handle. Access is checked again once the transaction
-    holds the study (`hold_study_as_admin`).
+    holds the study (`hold_study_as_admin`); a retryable 503 when another request
+    holds it for too long.
     """
     async with tx() as conn:
-        await hold_study_as_admin(conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE)
+        tiers = await hold_study_as_admin(
+            conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE
+        )
         await _require_eligible_import_owner(conn, body.owner_idx)
         owner_fields = await fetch_study_fields_by_display_names(
             conn,
@@ -347,7 +350,7 @@ async def import_biosample(
             study_idx=study_idx,
             body=body,
             caller_idx=user.principal_idx,
-            tiers=await caller_metadata_tiers(conn, user),
+            tiers=tiers,
             metadata_checklist_idx=await resolve_metadata_checklist_idx(
                 conn, body.metadata_checklist_name
             ),
@@ -839,7 +842,8 @@ async def import_biosamples_bulk(
     for each column that the report lists as new, in the same transaction.
 
     A row whose owner biosample id is held by a retired biosample in the study is a
-    409 naming that biosample's handle, before anything is reported or created.
+    409 naming that biosample's handle, before anything is reported or created. A
+    retryable 503 when another request holds the study for too long.
     """
     # Two rows naming the same owner biosample id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
@@ -857,9 +861,10 @@ async def import_biosamples_bulk(
             )
 
     async with tx() as conn:
-        await hold_study_as_admin(conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE)
+        tiers = await hold_study_as_admin(
+            conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE
+        )
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
-        tiers = await caller_metadata_tiers(conn, user)
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
@@ -1570,12 +1575,11 @@ async def link_biosamples_bulk(
     request ran, or when another request holds the study for too long.
     """
     async with tx() as conn:
-        await hold_study_as_admin(
+        tiers = await hold_study_as_admin(
             conn, study_idx, caller=user, bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE
         )
 
         # Resolve every value to the idx of the biosample it names, if any
-        tiers = await caller_metadata_tiers(conn, user)
         idx_by_value = await resolve_biosample_idxs_by_kind(
             conn,
             study_idx=study_idx,

@@ -19,10 +19,11 @@
 - **A biosample import or link takes the study before it writes, and checks the caller's
   access again (#1139).** `POST /api/v1/study/{study_idx}/biosample`, its `/bulk` form,
   `/biosample/{biosample_idx}/link` and `/biosample/bulk-link` answer 403 when the caller
-  lost their access after the request started, where an import answered 500 and a link was
+  lost their access since the first check, where an import answered 500 and a link was
   written, and 404 when the study was deleted meanwhile. The sequenced_sample create and
   the study access routes (`POST`, `PATCH` and `DELETE` under
   `/api/v1/study/{study_idx}/access`) also take the study before they check the caller's
-  access, and answer 403 when a transfer has moved it. All of them answer 503 with
+  access, and answer 403 when a transfer has moved it; the create answered 500 when a
+  revoke or a tier change took it during the request, and answers 403 then too. All of them answer 503 with
   `Retry-After`, and write nothing, when another request holds the study for more than a
   few seconds.

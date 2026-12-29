@@ -146,7 +146,7 @@ async def grant_study_access(
     403 when the caller may not grant that tier; 422 when no account uses the
     email or it is disabled or retired; 409 when the grantee already has a
     row (change it with PATCH), or when a concurrent access change got in the
-    way (retry).
+    way (retry); a retryable 503 when another request holds the study for too long.
     """
     async with _mutation_tx(tx) as conn:
         standing = await _locked_standing(conn, caller=caller, study_idx=study_idx)

@@ -32,6 +32,7 @@ from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import biosample as biosample_routes
+from qiita_control_plane.routes import sequenced_sample as sequenced_sample_routes
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
     fetch_export_entity_id,
@@ -786,9 +787,10 @@ async def test_an_import_that_holds_the_study_first_is_waited_for_and_moved(env,
     hold = biosample_routes.hold_study_as_admin
 
     async def hold_then_pause(*args, **kwargs):
-        await hold(*args, **kwargs)
+        tiers = await hold(*args, **kwargs)
         held.set()
         await resume.wait()
+        return tiers
 
     monkeypatch.setattr(biosample_routes, "hold_study_as_admin", hold_then_pause)
     importing = asyncio.create_task(request())
@@ -862,6 +864,35 @@ async def test_a_sequenced_sample_create_waits_for_the_study(env):
     study_idx, kept = await _study(env, env.old), await _study(env, env.old)
     request = await _create_request(env, kept, study_idx)
     resp = await _respond_during_transfer(env, [study_idx], request)
+    assert resp.status_code == 403, resp.text
+
+
+@pytest.mark.parametrize("tier", [None, Tier.MEMBER], ids=["revoke", "tier change"])
+@pytest.mark.parametrize("kind", ["import", "bulk import", "sequenced_sample create"])
+async def test_access_lost_between_the_tier_read_and_the_check_is_403(env, monkeypatch, kind, tier):
+    """The study lock does not hold off another admin's revoke or tier change."""
+    study_idx = await _study(env, env.other)
+    await _grant(env, study_idx, env.old, Tier.ADMIN)
+    module = route_helpers
+    if kind == "sequenced_sample create":
+        module, request = sequenced_sample_routes, await _create_request(env, study_idx)
+    else:
+        request = await _import_request(env, study_idx, bulk=kind == "bulk import")
+    read_tiers = module.caller_metadata_tiers
+
+    async def read_then_lose_access(*args):
+        tiers = await read_tiers(*args)
+        await env.pool.execute(
+            "DELETE FROM qiita.study_access WHERE study_idx = $1 AND principal_idx = $2",
+            study_idx,
+            env.old,
+        )
+        if tier is not None:
+            await _grant(env, study_idx, env.old, tier)
+        return tiers
+
+    monkeypatch.setattr(module, "caller_metadata_tiers", read_then_lose_access)
+    resp = await request()
     assert resp.status_code == 403, resp.text
 
 

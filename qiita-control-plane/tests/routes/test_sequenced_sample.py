@@ -4815,15 +4815,25 @@ def test_study_and_roster_lock_waits_are_bounded_below_the_cli_http_timeout():
     assert waits < CLI_HTTP_TIMEOUT_SECONDS
 
 
-@pytest.mark.parametrize("exc", route_helpers.LOCK_WAIT_ERRORS)
-async def test_each_form_of_a_run_lock_timeout_is_a_503(monkeypatch, exc):
-    async def run_out(*args, **kwargs):
+@pytest.mark.parametrize(
+    "module, lock, take",
+    [
+        (sequenced_sample_routes, "lock_sequencing_run", "_lock_run_or_503"),
+        (route_helpers, "hold_studies", "hold_studies_or_503"),
+    ],
+    ids=["run", "studies"],
+)
+@pytest.mark.parametrize("exc", [*route_helpers.LOCK_WAIT_ERRORS, asyncpg.DeadlockDetectedError])
+async def test_only_a_lock_timeout_is_a_503(monkeypatch, module, lock, take, exc):
+    async def fail(*args, **kwargs):
         raise exc("probe")
 
-    monkeypatch.setattr(sequenced_sample_routes, "lock_sequencing_run", run_out)
-    with pytest.raises(HTTPException) as refused:
-        await sequenced_sample_routes._lock_run_or_503(None, 1)
-    assert refused.value.status_code == 503
+    monkeypatch.setattr(module, lock, fail)
+    timed_out = exc in route_helpers.LOCK_WAIT_ERRORS
+    with pytest.raises(HTTPException if timed_out else exc) as raised:
+        await getattr(module, take)(None, 1)
+    if timed_out:
+        assert raised.value.status_code == 503
 
 
 async def test_import_lock_timeout_maps_to_503(ctx, monkeypatch):

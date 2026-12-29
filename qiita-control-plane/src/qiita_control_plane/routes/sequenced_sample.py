@@ -203,9 +203,9 @@ _SEQUENCED_SAMPLE_PATCH_UNIQUE_MESSAGES: dict[str, str] = {
 }
 _SEQUENCED_SAMPLE_GENERIC_UNIQUE_VIOLATION = "conflicts with an existing sequenced_sample"
 
-# Together with `_helpers._STUDY_HOLD_TIMEOUT_S`, which the create may wait first,
-# bounded under the CLI's CLI_HTTP_TIMEOUT_SECONDS (10s), so that a lock wait this
-# route loses still answers before the client's own socket read times out.
+# The create can wait `_helpers._STUDY_HOLD_TIMEOUT_S` for its studies and then this
+# long for its run. The two together stay under the CLI's CLI_HTTP_TIMEOUT_SECONDS
+# (10s), so that the 503 arrives before the client's own socket read times out.
 _ROSTER_LOCK_WAIT_TIMEOUT_S = 5.0
 _ROSTER_LOCK_RETRY_AFTER_S = str(int(_ROSTER_LOCK_WAIT_TIMEOUT_S))
 
@@ -303,10 +303,11 @@ async def import_sequenced_sample_from_run(
     bounded below the CLI's HTTP timeout.
     """
     async with tx() as conn:
-        # Held before the check, so that the caller's tiers cannot change between the
-        # check and the read below. A study that does not exist is the insert's 422.
+        # As `hold_study_as_admin` does for one study: hold, read the tiers, check. A
+        # study that does not exist is the insert's 422.
         study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
         await hold_studies_or_503(conn, study_idxs)
+        tiers = await caller_metadata_tiers(conn, user)
         await require_caller_has_admin_on_all_studies(
             conn,
             caller=user,
@@ -348,7 +349,6 @@ async def import_sequenced_sample_from_run(
 
         # Map known composer-side errors and DB-level violations to user-
         # friendly responses. Typed catches first so their detail wins.
-        tiers = await caller_metadata_tiers(conn, user)
         try:
             result = await import_sequenced_prep_sample(
                 conn,
