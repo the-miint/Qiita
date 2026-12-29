@@ -296,7 +296,7 @@ jobs:
   # files listed in the step below: the demo's own (its directory, its module, the
   # root `.dockerignore`) and the lock its `uv sync --frozen` installs. Otherwise the
   # job passes without building. It needs no other job and no other job needs it.
-  demo-image:
+  demo-image-build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
