@@ -180,7 +180,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_delete.add_argument("--email", required=True, type=_common.lookup_email_arg)
     p_delete.add_argument(
-        "--reason", required=True, type=_nonblank_reason, help="Recorded in the audit event"
+        "--reason",
+        required=True,
+        type=_nonblank_reason,
+        help="Recorded in the audit event, which cannot be edited or deleted afterwards:"
+        " leave out the person's name, email or other identifying text",
     )
     p_delete.set_defaults(handler=_handle_principal_delete)
 

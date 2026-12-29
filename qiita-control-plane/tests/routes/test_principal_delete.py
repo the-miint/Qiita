@@ -3,6 +3,7 @@
 import asyncio
 import json
 import secrets
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import asyncpg
@@ -35,7 +36,11 @@ from qiita_control_plane.testing.db_seeds import (
     seed_study_access,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
+from qiita_control_plane.testing.db_teardown import (
+    teardown_ena_import_batch,
+    teardown_entity_graph,
+    teardown_principals,
+)
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
 
@@ -45,7 +50,7 @@ pytestmark = pytest.mark.db
 @pytest.fixture
 async def env(postgres_pool):
     """The app, a system_admin's client, a target user, and a second user who owns
-    what the target must not. Teardown sweeps `studies` and `biosamples`, then runs
+    what the target must not. Teardown sweeps `batches`, `studies` and `biosamples`, then runs
     `cleanup`'s (sql, args) last-in first-out."""
     from qiita_control_plane.config import Settings
     from qiita_control_plane.main import app
@@ -69,6 +74,7 @@ async def env(postgres_pool):
         cleanup=[],
         studies=[],
         biosamples=[],
+        batches=[],
         extra_principals=[],
     )
     token, _ = await mint_api_token(
@@ -85,6 +91,7 @@ async def env(postgres_pool):
     ) as client:
         ns.client = client
         yield ns
+    await teardown_ena_import_batch(postgres_pool, ns.batches)
     await teardown_entity_graph(
         postgres_pool, study_idxs=ns.studies, biosample_idxs=ns.biosamples, prep_sample_idxs=[]
     )
@@ -219,7 +226,7 @@ async def _batch(env, state):
         "INSERT INTO qiita.ena_import_batch (submitted_by_principal_idx) VALUES ($1) RETURNING idx",
         env.target,
     )
-    env.cleanup.append(("DELETE FROM qiita.ena_import_batch WHERE idx = $1", (idx,)))
+    env.batches.append(idx)
     await env.pool.execute(
         "INSERT INTO qiita.ena_import_batch_item (batch_idx, ena_study_accession, state)"
         " VALUES ($1, 'PRJEB1', $2)",
@@ -287,6 +294,26 @@ async def test_finished_work_does_not_refuse(env):
     await _batch(env, "failed")
     resp = await _delete(env)
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("status", ["pending", "ready"])
+async def test_uploads_do_not_refuse_and_stay(env, status):
+    """An upload cannot be cancelled, so one that refused the delete would for good."""
+    idx = await env.pool.fetchval(
+        "INSERT INTO qiita.upload (created_by_idx, source_filename, status, completed_at)"
+        " VALUES ($1, 'reads.fastq.gz', $2, $3) RETURNING upload_idx",
+        env.target,
+        status,
+        None if status == "pending" else datetime.now(UTC),
+    )
+    env.cleanup.append(("DELETE FROM qiita.upload WHERE upload_idx = $1", (idx,)))
+    resp = await _delete(env)
+    assert resp.status_code == 200, resp.text
+    kept = await env.pool.fetchrow(
+        "SELECT created_by_idx, status, source_filename FROM qiita.upload WHERE upload_idx = $1",
+        idx,
+    )
+    assert tuple(kept) == (env.target, status, "reads.fastq.gz")
 
 
 @pytest.mark.parametrize("status", ["disabled", "retired"])
@@ -521,7 +548,7 @@ async def test_delete_sees_a_batch_submitted_as_it_starts(env):
             " VALUES ($1, 'PRJEB1')",
             env.batch,
         )
-        env.cleanup.append(("DELETE FROM qiita.ena_import_batch WHERE idx = $1", (env.batch,)))
+        env.batches.append(env.batch)
 
     resp = await _delete_while_held(env, submit)
     assert resp.status_code == 409, resp.text

@@ -201,7 +201,8 @@ class PrincipalSystemRoleUpdate(BaseModel):
 
 class PrincipalDeleteRequest(BaseModel):
     """Body for POST /api/v1/admin/principal/{idx}/delete. `reason` must not be
-    blank; it is recorded in the audit event."""
+    blank; it is recorded in the audit event, which cannot be edited or deleted
+    afterwards, so it should not identify the person."""
 
     model_config = ConfigDict(extra="forbid")
 

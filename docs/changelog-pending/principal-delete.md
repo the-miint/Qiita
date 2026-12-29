@@ -6,7 +6,8 @@
   acceptance and study access, whatever their system role. References, runs, work
   tickets and audit events stay linked to the principal, which is kept retired under
   the name `deleted user`; sent-email receipts and past audit events keep the addresses
-  they recorded. The delete is refused with a 409 that lists the records
+  they recorded. Their uploads stay too, and an admin can still rerun their failed tickets.
+  The delete is refused with a 409 that lists the records
   while the user owns a study or has `admin` on one, is a study's principal
   investigator, owns a biosample, or has an unfinished work ticket or ENA import. An
   admin cannot delete themselves. The same person can log in again and gets a new,

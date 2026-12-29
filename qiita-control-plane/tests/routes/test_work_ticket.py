@@ -52,6 +52,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_study,
     seed_study_access,
+    seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.dispatch import (
@@ -2942,6 +2943,46 @@ async def test_run_on_failed_resets_to_pending(
     assert row["failure_stage"] is None
     assert row["failure_step_name"] is None
     assert row["failure_reason"] is None
+
+
+async def test_an_admin_reruns_a_deleted_users_failed_ticket(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx
+):
+    """The ticket keeps the deleted principal, whose uploads only it may use
+    (`runner._upload._resolve_upload_handles`)."""
+    from qiita_control_plane.auth.principal_delete import delete_user_principal
+
+    token, admin_idx = admin_token
+    originator = await seed_user_principal(postgres_pool, prefix="wt", suffix="deleted")
+    idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket"
+        " (action_id, action_version, originator_principal_idx, scope_target_kind,"
+        "  reference_idx, state, failure_type, failure_stage, failure_reason)"
+        " VALUES ($1, $2, $3, 'reference', $4, 'failed', 'permanent', 'submission', 'x')"
+        " RETURNING work_ticket_idx",
+        *reference_action,
+        originator,
+        reference_idx,
+    )
+    try:
+        async with postgres_pool.acquire() as conn, conn.transaction():
+            await delete_user_principal(
+                conn, principal_idx=originator, actor_principal_idx=admin_idx, reason="left"
+            )
+        resp = await wt_client.post(
+            URL_WORK_TICKET_RUN.format(work_ticket_idx=idx),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 202, resp.text
+        row = await postgres_pool.fetchrow(
+            "SELECT state, originator_principal_idx FROM qiita.work_ticket"
+            " WHERE work_ticket_idx = $1",
+            idx,
+        )
+        assert tuple(row) == (WorkTicketState.PENDING.value, originator)
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx)
+        await teardown_principals(postgres_pool, originator)
 
 
 async def test_run_on_cancelled_resets_to_pending(
