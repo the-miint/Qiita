@@ -10,7 +10,9 @@ carries the wrong value: the route's own answer, when it declares one
 (`refused_form_answer`) and that answer applies (sign-out: `sign_out.ended_sign_out`;
 Settings: `settings.render_form_again`); else, when the session the form was
 rendered for has ended since (`session.session_ended`), a redirect to sign in that
-comes back to the form's return page (`_sign_in_again`). A body that is not a form,
+comes back to the form's return page (`_sign_in_again`). A request whose header
+carries the wrong value is refused the same way, except when its session has ended
+since: then it gets a 401 (`_session_ended_status`). A body that is not a form,
 or is over the form limits, is the 400 page. A method and path no route answers pass
 through to the router's 404 or 405 page, since no handler runs.
 
@@ -58,7 +60,7 @@ _REFUSED_FORM_ANSWER = "refused_form_answer"
 
 def refused_form_answer[E: Callable[..., object]](answer: RefusedFormAnswer) -> Callable[[E], E]:
     """Declare, on a page route's endpoint, what the check answers when the route's
-    form carries a wrong or no `csrf_token` (a wrong header is always the 403 page).
+    form carries a wrong or no `csrf_token` (a wrong header is answered without it).
     The check runs before the route, so the answer must not act on the form."""
 
     def declare(endpoint: E) -> E:
@@ -108,6 +110,8 @@ class CsrfMiddleware:
         if header_value is not None:
             if csrf_values_match(expected, header_value):
                 await self.app(scope, receive, send)
+            elif await session_ended(request):
+                await _session_ended_status()(scope, receive, send)
             else:
                 await self._refuse(request, scope, receive, send)
             return
@@ -140,6 +144,14 @@ class CsrfMiddleware:
     async def _refuse(request: Request, scope: Scope, receive: Receive, send: Send) -> None:
         response = await render_error_page(request, 403, headers={"Cache-Control": "no-store"})
         await response(scope, receive, send)
+
+
+def _session_ended_status() -> Response:
+    """The answer to a header-sent request (a page's script) posted after its
+    session ended: 401 with no body, nothing processed. A script cannot follow the
+    form's redirect to sign in; it reads the status, as it reads an `/api/v1`
+    answer."""
+    return Response(status_code=401, headers={"Cache-Control": "no-store"})
 
 
 def _sign_in_again(request: Request, form_return_to: object) -> Response:

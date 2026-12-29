@@ -304,6 +304,40 @@ async def revoke_token(
     return True
 
 
+async def revoke_replaced_browser_token(
+    conn: asyncpg.Connection,
+    *,
+    token_idx: int,
+    actor_principal_idx: int,
+) -> bool:
+    """Revoke one active `browser` token, whichever principal holds it, and record
+    a `token_revoke` event (`reason: session_replaced`) on its holder, with
+    `actor_principal_idx` as the actor. False, with nothing written, when the token
+    is of another origin or is already revoked. Runs on the caller's connection,
+    inside its transaction."""
+    holder = await conn.fetchval(
+        "UPDATE qiita.api_token SET revoked_at = now()"
+        " WHERE token_idx = $1 AND origin = $2 AND revoked_at IS NULL"
+        " RETURNING principal_idx",
+        token_idx,
+        TokenOrigin.BROWSER,
+    )
+    if holder is None:
+        return False
+    await record_event_bulk(
+        conn,
+        events=[
+            AuthEvent(
+                event_type=AuthEventType.TOKEN_REVOKE,
+                principal_idx=holder,
+                actor_principal_idx=actor_principal_idx,
+                detail={"token_idx": token_idx, "reason": TokenRevokeReason.SESSION_REPLACED},
+            )
+        ],
+    )
+    return True
+
+
 async def verify_api_token(
     pool: asyncpg.Pool,
     plaintext: str,

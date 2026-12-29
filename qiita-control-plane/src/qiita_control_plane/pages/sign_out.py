@@ -12,8 +12,9 @@
     (`auth.token.BROWSER_SESSION_IDLE_LIMIT`). The handler makes an in-process
     `whoami` with the session's token to answer whether the session lives. The idle
     warning (`static/pages/session.js`) posts it with the CSRF header and gets 204
-    while the session lives, 401 once it has ended; a plain form post goes back to
-    its return page.
+    while the session lives, 401 once it has ended (`pages.csrf._session_ended_status`
+    answers that before the handler runs); a plain form post goes back to its
+    return page.
 
 Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs. A
 sign-out form posted after its session ended is not refused: it signs the browser

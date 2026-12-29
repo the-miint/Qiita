@@ -109,6 +109,7 @@ from ..auth.token import (
     mint_api_token,
     mint_browser_token,
     revoke_principal_tokens,
+    revoke_replaced_browser_token,
     revoke_token,
 )
 from ..config import Settings
@@ -799,8 +800,8 @@ async def _handoff_browser(
     """The browser branch: a session token in the session cookie, on a page that
     moves on to the page the sign-in carried, or to the terms prompt first. The
     session the browser held when it started the sign-in (`LOGIN_REPLACES_KEY`) is
-    revoked with the mint when it is the same principal's; another principal's is
-    left as it is (`revoke_token` revokes only the principal's own)."""
+    revoked with the mint, whichever principal held it: the new cookie overwrites
+    the old one, so no browser holds that token any more."""
     replaced = cookie_payload.get(LOGIN_REPLACES_KEY)
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -808,11 +809,8 @@ async def _handoff_browser(
                 conn, principal_idx=principal.principal_idx, label=_LABEL_BROWSER, scopes=scopes
             )
             if isinstance(replaced, int):
-                await revoke_token(
-                    conn,
-                    token_idx=replaced,
-                    principal_idx=principal.principal_idx,
-                    reason=TokenRevokeReason.SESSION_REPLACED,
+                await revoke_replaced_browser_token(
+                    conn, token_idx=replaced, actor_principal_idx=principal.principal_idx
                 )
             await record_event(
                 conn,

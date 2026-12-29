@@ -26,11 +26,12 @@
   refresh does not count as use. "Sign out" (`POST /logout`) revokes the session's
   token through the new `POST /api/v1/auth/token/revoke-current` (`self:token`;
   400 for a request authenticated by a JWT), and Settings offers signing out of
-  every browser. Signing in again in a browser that holds a live session of the
-  same user revokes the old session (a `token_revoke` event with `reason:
-  session_replaced`). Every page form carries a CSRF value; a form posted after
-  its session ended signs the browser out (Sign out) or goes to sign in (any other
-  form) instead of the 403 page. The session cookie is also accepted on
+  every browser. Signing in in a browser that holds a live session revokes that
+  session, the same user's or another's (a `token_revoke` event on the session's
+  holder with `reason: session_replaced`, the user signing in as the actor). Every
+  page form carries a CSRF value; a form posted after its session ended signs the
+  browser out (Sign out) or goes to sign in (any other form) instead of the 403
+  page, and "Stay signed in" gets 401. The session cookie is also accepted on
   `/api/v1`, only with the `X-Qiita-CSRF` header carrying the session's CSRF
   value, on every method.
 - **Settings for everyone (#TBD).** Language (en-US or es-MX, or follow the

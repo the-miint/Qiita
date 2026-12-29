@@ -69,8 +69,8 @@ LOGIN_RETURN_TO_KEY = "next"
 
 # The `token_idx` of the live browser session a browser held when it started a
 # browser sign-in, in the cookie payload. The handoff revokes that token in the
-# transaction that mints the new one when the sign-in is the same principal's, so
-# the session the new cookie replaces does not stay live until it expires. It
+# transaction that mints the new one, whichever principal signs in, so the session
+# the new cookie replaces does not stay live until it expires. It
 # travels in the login cookie because the handoff cannot read the session cookie:
 # the handoff arrives from AuthRocket's site, and the session cookie is
 # SameSite=Strict.

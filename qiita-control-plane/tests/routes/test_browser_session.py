@@ -688,23 +688,67 @@ async def test_a_sign_in_without_a_live_session_carries_nothing_to_replace(clien
     assert LOGIN_REPLACES_KEY not in payload
 
 
-async def test_a_sign_in_as_another_user_leaves_the_replaced_session_alone(
+async def test_a_sign_in_as_another_user_revokes_the_replaced_session(
     client, postgres_pool, jwks_harness
 ):
+    """Another user signing in on a browser that holds a live session revokes that
+    session too: the event is on the session's holder, with the user signing in as
+    the actor."""
     other = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, other.token)
+    login = await client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    login_cookie = login.cookies[LOGIN_COOKIE_NAME]
+    payload = verify_login_cookie(login_cookie, _LOGIN_SECRET, max_age_seconds=60)
+    assert payload[LOGIN_REPLACES_KEY] == other.token_idx
+    client.cookies.clear()
+    subject = f"replace-other-{time.time_ns()}"
+    response = await _handoff(
+        client, jwks_harness, login_cookie, subject=subject, nonce=payload[LOGIN_NONCE_KEY]
+    )
+    signer = await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    assert signer is not None and signer != other.principal_idx
+    assert await verify_api_token(postgres_pool, _session_token(response), record_use=False)
+    assert await verify_api_token(postgres_pool, other.token, record_use=False) is None
+    event = await postgres_pool.fetchrow(
+        "SELECT principal_idx, actor_principal_idx, detail FROM qiita.auth_event"
+        " WHERE event_type = $1 AND (detail->>'token_idx')::bigint = $2",
+        AuthEventType.TOKEN_REVOKE,
+        other.token_idx,
+    )
+    detail = json.loads(event["detail"]) if isinstance(event["detail"], str) else event["detail"]
+    assert (event["principal_idx"], event["actor_principal_idx"], detail["reason"]) == (
+        other.principal_idx,
+        signer,
+        TokenRevokeReason.SESSION_REPLACED,
+    )
+
+
+async def test_a_sign_in_naming_a_cli_token_to_replace_leaves_it_alone(
+    client, postgres_pool, jwks_harness
+):
+    """Only a browser token is revoked as a replaced session; a `token_idx` of
+    another origin in the login cookie is left as it is."""
+    holder = await _session(client, postgres_pool)
+    cli_token, cli_token_idx = await mint_api_token(
+        postgres_pool,
+        principal_idx=holder.principal_idx,
+        label="cli",
+        scopes=[],
+        origin=TokenOrigin.CLI,
+    )
     payload = {
         "timestamp_ms": int(time.time() * 1000),
         LOGIN_NONCE_KEY: _NONCE,
         "cli": False,
-        LOGIN_REPLACES_KEY: other.token_idx,
+        LOGIN_REPLACES_KEY: cli_token_idx,
     }
-    subject = f"replace-other-{time.time_ns()}"
+    subject = f"replace-cli-{time.time_ns()}"
     response = await _handoff(
         client, jwks_harness, sign_login_cookie(payload, _LOGIN_SECRET), subject=subject
     )
     await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
     assert SESSION_COOKIE_NAME in _cookies(response)
-    assert await verify_api_token(postgres_pool, other.token, record_use=False) is not None
+    assert await verify_api_token(postgres_pool, cli_token, record_use=False)
 
 
 async def test_sign_in_carries_a_page_path_in_the_login_cookie(client):
@@ -1175,6 +1219,64 @@ async def test_a_form_with_a_live_sessions_wrong_value_is_still_refused(client, 
         follow_redirects=False,
     )
     assert response.status_code == 403
+
+
+async def test_a_settings_post_after_its_session_ended_goes_to_sign_in(client, postgres_pool):
+    """A Settings form from a page loaded before the session ended, in a browser
+    that also has a preferences cookie: the browser signs in and comes back to
+    Settings, rather than getting the anonymous form again."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:es-MX|csrf:{new_csrf_value()}")
+    response = await client.post(
+        PAGE_SETTINGS,
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_LANGUAGE: "en-US"},
+        headers={"Referer": f"https://test{PAGE_SETTINGS}"},
+        follow_redirects=False,
+    )
+    assert (response.status_code, response.headers["location"]) == (
+        303,
+        sign_in_location(PAGE_SETTINGS),
+    )
+    _assert_session_cookie_cleared(response)
+
+
+async def test_stay_signed_in_from_the_script_after_the_session_ended_answers_401(
+    client, postgres_pool
+):
+    """The idle warning's background post, sent with the ended session's cookie and
+    its value in the header, gets 401, not the 403 page."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:es-MX|csrf:{new_csrf_value()}")
+    response = await client.post(
+        PAGE_STAY_SIGNED_IN,
+        data={CSRF_FORM_FIELD: session.csrf_value, FIELD_RETURN_TO: PAGE_HOME},
+        headers={CSRF_HEADER: session.csrf_value},
+        follow_redirects=False,
+    )
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+    # The API reads the same cookie and header as no session (`/api/v1` is not a
+    # page path, so the pages' check does not answer it).
+    assert await _whoami_kind(
+        client, cookie=session.token, headers={CSRF_HEADER: session.csrf_value}
+    ) == (200, "anonymous")
+
+
+async def test_a_header_post_with_a_live_sessions_wrong_value_or_no_session_is_refused(
+    client, postgres_pool
+):
+    session = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, session.token)
+    live = await client.post(PAGE_STAY_SIGNED_IN, headers={CSRF_HEADER: new_csrf_value()})
+    assert live.status_code == 403
+    client.cookies.clear()
+    client.cookies.set(PREFERENCES_COOKIE_NAME, f"lang:es-MX|csrf:{new_csrf_value()}")
+    no_session = await client.post(PAGE_STAY_SIGNED_IN, headers={CSRF_HEADER: session.csrf_value})
+    assert no_session.status_code == 403
 
 
 async def test_sign_out_of_all_browsers_revokes_only_browser_tokens(client, postgres_pool):
