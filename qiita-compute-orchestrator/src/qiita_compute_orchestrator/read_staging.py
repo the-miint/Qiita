@@ -69,7 +69,11 @@ def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) ->
 class Mates(StrEnum):
     """Which mates `write_read_parts` keeps. `KEEP`: every row as staged.
     `PAIRS_ONLY`: only rows with a `sequence2`, renumbered densely in
-    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL."""
+    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL.
+
+    A source that gives pairs and unpaired reads together is stored as one kind,
+    because the rest of the system assumes a prep_sample is all single-end or all
+    paired (a sharded alignment refuses a mixed batch)."""
 
     KEEP = "keep"
     PAIRS_ONLY = "pairs_only"

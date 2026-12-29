@@ -16,7 +16,9 @@ description: >
 
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
   writes the reads as a directory of parts (with prep_sample_idx) — then a register-files step loads
-  those full reads into the DuckLake `read` table. The reads are stored ONCE per
+  those full reads into the DuckLake `read` table. With `interleaved` (one file
+  holding both mates) it stores the pairs, and a read whose mate is not in the
+  file is not stored. The reads are stored ONCE per
   prep_sample, independent of any mask; a new host reference is a new mask over the
   same `read` rows, never a re-run of fastq.
 
@@ -141,7 +143,8 @@ context_schema:
         anyOf:
           - required: [fastq_path]
           - required: [reverse_fastq_path]
-  # Both mates in the forward file leave no reverse file to name.
+  # With `interleaved: true` the forward file holds both mates, so a reverse file
+  # is refused.
   if:
     properties: {interleaved: {const: true}}
     required: [interleaved]

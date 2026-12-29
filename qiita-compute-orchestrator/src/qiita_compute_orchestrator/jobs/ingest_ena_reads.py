@@ -525,10 +525,9 @@ def _stores_pairs_only(library_layout: str, spots: int, paired: int) -> bool:
     """Whether a run stores only its pairs, of the `spots` its source returned, `paired`
     of them with a mate. Otherwise it stores every spot single-end, mates dropped.
 
-    The rest of the system assumes a prep_sample is all single-end or all paired (a
-    sharded alignment refuses a mixed batch), and SRA's `split_3` returns a run's
-    unpaired spots beside its pairs, with `sequence2` NULL. A run the Portal calls
-    PAIRED stores its pairs. A SINGLE run, the only other layout read
+    A prep_sample is stored as one kind (`read_staging.Mates` says why), and SRA's
+    `split_3` returns a run's unpaired spots beside its pairs, with `sequence2` NULL.
+    A run the Portal calls PAIRED stores its pairs. A SINGLE run, the only other layout read
     (`_checked_layout`), stores them only when they outnumber its unpaired spots: the
     Portal calls some runs SINGLE whose FASTQs hold mostly pairs (SRR30783722; 85 of
     20,000 Illumina SINGLE runs made public since 2025-06-01 list three FASTQs, probed

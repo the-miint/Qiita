@@ -6,7 +6,9 @@ contiguous bigint range from the control plane (`POST /sequence-range`
 via the sibling client in ../sequence_range.py), and writes a Parquet
 with one row per input read (or one row per read PAIR when an R2 file
 is supplied, or when one file holds both mates). No deduplication —
-every read (pair) becomes one row, including duplicate sequences.
+every read (pair) becomes one row, including duplicate sequences. The
+only reads that become no row are `interleaved` reads whose mate is not
+in the file.
 
 Paired-end: pass `reverse_fastq_path` to read both files in lockstep
 (`read_fastx(?, sequence2:=?)`). miint emits a single row per pair, so
@@ -21,9 +23,9 @@ read ids ending in `/1` and `/2`, in any order. miint pairs them by read id
 (`read_fastx(?, interleaved_shuffled := true)`; "Read one file that holds
 both mates" at https://the-miint.github.io/duckdb-miint/reading/). A read
 whose mate is not in the file comes back single-end, and this step drops
-it: a prep_sample is stored all paired or all single-end, for the reason
-`ingest_ena_reads._stores_pairs_only` states. The range is minted for the
-pairs alone. `interleaved` with `reverse_fastq_path` is BAD_INPUT.
+it, since a prep_sample is stored all paired or all single-end
+(`read_staging.Mates`). The range is minted for the pairs alone.
+`interleaved` with `reverse_fastq_path` is BAD_INPUT.
 
 Input-immutability assumption: `fastq_path` and (when set)
 `reverse_fastq_path` MUST NOT be modified, renamed, or replaced
@@ -34,7 +36,11 @@ whose read count differs from the original mint surfaces as
 BAD_INPUT, but a swap with the *same* count would silently produce a
 Parquet whose rows mismatch the prior attempt's assignment. Workflow
 authors stage inputs onto an immutable shared filesystem region (the
-orchestrator never writes back to the input path).
+orchestrator never writes back to the input path). With `interleaved`,
+miint's output order sets the assignment, and miint gives rows in no
+particular order, so two attempts over the same file may number the pairs
+differently. Nothing keeps an attempt's numbering: a retry reuses only
+the minted range, and writes its parts afresh.
 
 Schema (each part sorted by sequence_idx, and every part's range below the next's —
 prep_sample_idx is a per-prep_sample constant, so it adds nothing to the sort; this is the
@@ -53,9 +59,9 @@ The reads are written into the step workspace as `read/part_*.parquet`
 (`read_staging.write_read_parts`), and the workspace is exposed as the
 `read_staging_dir` binding so a downstream `register-files` step loads them into the
 DuckLake `read` table (the same
-DoPut → register path reference data uses). The full reads are stored
-ONCE per sample, independent of any mask; downstream masking never
-re-runs this step.
+DoPut → register path reference data uses). The full reads (with
+`interleaved`, the full pairs) are stored ONCE per sample, independent
+of any mask; downstream masking never re-runs this step.
 
 No `sequence_length` column: Parquet row-group metadata stores the
 uncompressed size of every column in bytes per row group, so a
@@ -66,10 +72,11 @@ storage cost without a query-speed win.
 
 **sequence_idx gap note.** The minted range is sized to the rows this step writes
 (every parsed read, or with `interleaved` every pair) and is contiguous HERE, and
-stays so in the `read` table: the reads `interleaved` drops are dropped before the
-mint, and nothing else drops a row. Downstream masking (`qc`, `host_filter`) never
-drops a `read` row — it emits a separate `read_mask` row per `sequence_idx`
-instead — so `read` carries the full contiguous range. Even so, `sequence_idx` is only a
+stays so in the `read` table: the reads `interleaved` drops are left out of the
+count before the mint and out of the parts after it, and nothing else drops a row.
+Downstream masking (`qc`, `host_filter`) never drops a `read` row — it emits a
+separate `read_mask` row per `sequence_idx` instead — so `read` carries the full
+contiguous range. Even so, `sequence_idx` is only a
 unique, sorted join key, not a dense row counter; a consumer must never assume
 `row count == (max sequence_idx − min + 1)`. (Sparseness doesn't hurt DuckLake
 pruning / Parquet predicate pushdown, and the uint64 space isn't a concern.)
@@ -97,15 +104,17 @@ Pipeline (B-staged-Parquet):
   4. POST /api/v1/sequence-range with the exact count. The CP
      function holds an advisory lock for the nextval/setval/INSERT
      critical section and returns the minted (start, stop) range.
-     count > 0 guaranteed by step 1.
+     count > 0 guaranteed by step 1 (with `interleaved`, by the
+     no-pairs check after step 3).
 
   5. Read intermediate + assign sequence_idx via
      `sequence_index + start - 1` (miint's per-file 1-based index is
      carried through the intermediate), write the final parts
-     (`read_staging.write_read_parts`). Assignment is deterministic by
-     construction — no window function needed. With `interleaved`,
-     `write_read_parts` keeps the pairs and renumbers them densely
-     (`Mates.PAIRS_ONLY`), since dropping the single-end rows leaves gaps
+     (`read_staging.write_read_parts`). The assignment follows
+     `sequence_index` — the file's order, or with `interleaved` miint's
+     output order — so no window function is needed. With `interleaved`
+     and a read dropped, `write_read_parts` keeps the pairs and renumbers
+     them densely (`Mates.PAIRS_ONLY`), since the dropped rows leave gaps
      in `sequence_index`.
 
   6. (try/finally) cleanup intermediate + DuckDB temp_directory
@@ -155,7 +164,9 @@ YAML_STEP_NAME = "fastq"
 # above-limit overshoot (a workflow test pins both). The limit itself is sized
 # from the real cgroup by `resolve_duckdb_memory_gb`, so a `--mem-gb` override
 # and the runner's OOM escalation reach DuckDB; `_DUCKDB_MEMORY_GB` is the
-# off-SLURM ceiling.
+# off-SLURM ceiling. An `interleaved` read also holds reads waiting for their
+# mate outside the limit; what that costs is measured at its read clause in
+# execute().
 _DUCKDB_MEMORY_GB = 7
 # 8 threads because the final write compresses at the at-rest zstd level, one row
 # group per thread. On an unsorted COPY of synthetic paired reads, whose row groups
@@ -299,10 +310,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # A read with no mate in the file is a row with `sequence2` NULL, so the
         # same six columns carry both kinds into the intermediate. Reads wait for
         # their mate in memory outside DuckDB's memory_limit (miint's reading docs,
-        # linked in the module docstring). Measured on a 3.39 GB gzip FASTQ with 5.3M
-        # of its 67.7M reads unpaired: 3.5 GB peak RSS for the COPY below, against
-        # 0.57 GB reading the same file without it (DuckDB 2.0.0, threads 8,
-        # memory_limit 7 GB).
+        # linked in the module docstring), so the COPY's peak depends on how far
+        # apart mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB 2.0.0,
+        # miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB):
+        # a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate, peaked
+        # at 3.5 GB in its own order, and at 0.57 GB read without
+        # `interleaved_shuffled`. Its first 5M reads peaked at 0.99 GB in their own
+        # order and at 1.98 GB with every /1 read first, about 0.47 KB per waiting
+        # read. At that rate the whole file with every /1 read first would hold
+        # about 16 GB of waiting reads, past the step's YAML baseline, which it
+        # would reach through the runner's OOM escalation.
         read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
         read_fastx_args = [str(fastq_path)]
     else:
@@ -338,7 +355,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 read_fastx_args,
             )
 
-        # Count via Parquet footer (no scan); with `interleaved`, the pairs.
+        # Count the rows from the Parquet footer (no scan). With `interleaved`,
+        # also scan for the pairs: `count(sequence2)` counts the rows
+        # `Mates.PAIRS_ONLY` keeps (`sequence2 IS NOT NULL`), so the range
+        # minted for them is the range the write fills.
         with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
             apply_duckdb_settings(
                 conn,
@@ -355,17 +375,22 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 count = conn.execute(
                     "SELECT count(*) FROM read_parquet(?)", [str(intermediate)]
                 ).fetchone()[0]
+        mates = Mates.KEEP
         if inputs.interleaved:
             if count == 0:
                 raise ValueError(
                     f"interleaved FASTQ has no read pairs among its {total} reads:"
                     f" {inputs.fastq_path}"
                 )
-            print(
-                f"{YAML_STEP_NAME}: interleaved: dropping {total - count} reads with no"
-                f" mate in the file, of {total}; storing {count} pairs",
-                file=sys.stderr,
-            )
+            if count < total:
+                mates = Mates.PAIRS_ONLY
+                # A pair is one row holding two reads, so the file held
+                # total + count reads.
+                print(
+                    f"{YAML_STEP_NAME}: interleaved: dropping {total - count} reads with"
+                    f" no mate in the file, of {total + count} reads; storing {count} pairs",
+                    file=sys.stderr,
+                )
 
         # Mint the sequence_idx range from the CP. count > 0 by the
         # empty-input pre-check (and, with `interleaved`, the no-pairs check
@@ -394,7 +419,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
 
         # Rewrite intermediate -> final parts with sequence_idx assigned
-        # (sequence_index + start - 1: file order IS the assignment order).
+        # (sequence_index + start - 1, or with `Mates.PAIRS_ONLY` the kept rows
+        # renumbered in sequence_index order: pipeline step 5).
         with duckdb_tmp_dir(workspace) as duckdb_tmp:
             write_read_parts(
                 intermediate,
@@ -404,7 +430,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 duckdb_tmp,
                 memory_gb,
                 _DUCKDB_THREADS,
-                mates=Mates.PAIRS_ONLY if inputs.interleaved else Mates.KEEP,
+                mates=mates,
             )
         # Emit the raw read count: the reads out of bcl-convert, before
         # qc/host_filter. write_read_count only does a footer-level count.

@@ -1066,6 +1066,37 @@ _READ_INGEST_ROUTE_CASES = [
         {"fastq_path": "/seq/a_R1.fastq", "reverse_fastq_upload_idx": 5},
         False,
     ),
+    # `interleaved`: the forward file holds both mates, so a reverse file is
+    # refused by either route; off, a reverse file is ordinary paired-end.
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
+    ("fastq-to-parquet", "1.3.0", {"fastq_upload_idx": 4, "interleaved": True}, True),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": True,
+        },
+        False,
+    ),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {"fastq_upload_idx": 4, "reverse_fastq_upload_idx": 5, "interleaved": True},
+        False,
+    ),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": False,
+        },
+        True,
+    ),
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": "yes"}, False),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam"}, True),
     ("bam-to-parquet", "1.0.0", {"bam_upload_idx": 2}, True),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam", "bam_upload_idx": 2}, False),
@@ -1077,7 +1108,8 @@ _READ_INGEST_ROUTE_CASES = [
 def test_read_ingest_accepts_exactly_one_route(action_id, version, context, accepted):
     """A sample's reads reach the ingest workflows by a host path or by an
     upload handle, never both and never neither — and for paired-end, both
-    mates take the same route.
+    mates take the same route, and with fastq-to-parquet's `interleaved` there
+    is no reverse file at all.
 
     Both spellings resolve to the same step input — the runner rewrites
     `{prefix}_upload_idx` into the `{prefix}_path` binding — so a context
@@ -1098,47 +1130,22 @@ def test_read_ingest_accepts_exactly_one_route(action_id, version, context, acce
     assert (not errors) is accepted, errors
 
 
-# (action_context, accepted?) for fastq-to-parquet 1.3.0's `interleaved`.
-_INTERLEAVED_CASES = [
-    ({"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
-    ({"fastq_upload_idx": 4, "interleaved": True}, True),
-    (
-        {
-            "fastq_path": "/seq/a_R1.fastq",
-            "reverse_fastq_path": "/seq/a_R2.fastq",
-            "interleaved": True,
-        },
-        False,
-    ),
-    ({"fastq_upload_idx": 4, "reverse_fastq_upload_idx": 5, "interleaved": True}, False),
-    # Off, a reverse file is the ordinary paired-end submission.
-    (
-        {
-            "fastq_path": "/seq/a_R1.fastq",
-            "reverse_fastq_path": "/seq/a_R2.fastq",
-            "interleaved": False,
-        },
-        True,
-    ),
-    ({"fastq_path": "/seq/a.fastq", "interleaved": "yes"}, False),
-]
-
-
-@pytest.mark.parametrize(("context", "accepted"), _INTERLEAVED_CASES)
-def test_fastq_to_parquet_interleaved_refuses_a_reverse_file(context, accepted):
-    """`interleaved` says the forward file holds both mates, so a context that
-    also names a reverse file, by either route, is refused at submit."""
+def test_fastq_to_parquet_v130_binds_interleaved_into_the_fastq_step():
+    """`interleaved` reaches the job only through the `fastq` step's `params:`;
+    without it a ticket that sets the key would pass submit and read the file
+    single-end."""
     from pathlib import Path
 
     from qiita_control_plane.actions import load_actions
-    from qiita_control_plane.actions.context_validator import validate_context
 
-    actions = {
-        (a.action_id, a.version): a
-        for a in load_actions(Path(__file__).resolve().parents[2] / "workflows")
-    }
-    errors = validate_context(actions[("fastq-to-parquet", "1.3.0")].context_schema, context)
-    assert (not errors) is accepted, errors
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    fastq = next(s for s in ftp_130.steps if s.name == "fastq")
+    assert fastq.params == {"interleaved": "interleaved"}
 
 
 def test_every_shipped_host_path_property_is_pinned_absolute():

@@ -371,11 +371,13 @@ _INTERLEAVED_FASTQ_CONTENT = (
 )
 
 
-def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(fake_mint, tmp_path):
+def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(
+    fake_mint, tmp_path, capsys
+):
     """One file holding both mates in any order: each pair becomes one row with
     its /1 read in sequence1 and its /2 read in sequence2, the reads whose mate
-    is not in the file are dropped, and the range is minted for the pairs alone
-    and assigned densely."""
+    is not in the file are dropped and counted on stderr, and the range is minted
+    for the pairs alone and assigned densely."""
     fastq = tmp_path / "both.fastq"
     fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
 
@@ -384,6 +386,10 @@ def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(fak
         tmp_path / "ws",
     )
 
+    assert (
+        "dropping 2 reads with no mate in the file, of 6 reads; storing 2 pairs"
+        in capsys.readouterr().err
+    )
     assert fake_mint == [(42, 2)]
     rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
     assert (rc.read_pairs, rc.read_count_r1r2, rc.layout) == (2, 4, "paired")
@@ -401,9 +407,38 @@ def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(fak
     }
 
 
+def test_execute_interleaved_with_every_read_paired_keeps_them_all(fake_mint, tmp_path, capsys):
+    """An interleaved file in which every read finds its mate drops nothing: both
+    pairs are stored, numbered from the minted start, and nothing is reported
+    dropped."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(
+        "@p1/2\nCCATG\n+\n#####\n"
+        "@p2/1\nAACGT\n+\n!!!!!\n"
+        "@p1/1\nACGTA\n+\n!!!!!\n"
+        "@p2/2\nTTGCA\n+\n#####\n"
+    )
+
+    outputs = _run(
+        Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+        tmp_path / "ws",
+    )
+
+    assert "dropping" not in capsys.readouterr().err
+    assert fake_mint == [(42, 2)]
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            "SELECT sequence_idx, read_id, sequence1, sequence2"
+            " FROM read_parquet(?) ORDER BY sequence_idx",
+            [parquet_source(outputs["reads"])],
+        ).fetchall()
+    assert [r[0] for r in rows] == [1000, 1001]
+    assert {r[1]: r[2:] for r in rows} == {"p1": ("ACGTA", "CCATG"), "p2": ("AACGT", "TTGCA")}
+
+
 def test_execute_interleaved_with_a_reverse_fastq_is_bad_input(fake_mint, tmp_path):
-    """Both mates in the forward file leave nothing for a reverse file to be; the
-    pair is refused before anything is read (the dispatcher maps ValueError to
+    """With `interleaved` the forward file holds both mates, so a reverse file as
+    well is refused before anything is read (the dispatcher maps ValueError to
     BAD_INPUT)."""
     fastq = tmp_path / "both.fastq"
     fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
@@ -425,7 +460,7 @@ def test_execute_interleaved_with_a_reverse_fastq_is_bad_input(fake_mint, tmp_pa
 def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
     """A file flagged interleaved in which no read finds its mate (here, a forward
     file alone) stores nothing and mints nothing: it fails naming the read count,
-    rather than ending as an empty sample."""
+    rather than ending NO_DATA as an empty prep_sample does."""
     fastq = tmp_path / "r1_only.fastq"
     fastq.write_text("@a/1\nACGTA\n+\n!!!!!\n@b/1\nTTGCA\n+\n!!!!!\n")
 
@@ -440,8 +475,8 @@ def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
 
 @pytest.mark.parametrize(("raw", "expected"), [("True", True), ("False", False)])
 def test_inputs_reads_interleaved_as_the_runner_sends_it(raw, expected, tmp_path):
-    """The runner sends a `params:` value as `str()` of the action_context value
-    (`runner._dispatch._bind_step_inputs`), so a JSON `true` arrives as "True"."""
+    """A `params:` value arrives as a string (docs/writing-a-job.md, "Scalar build
+    params"), so a JSON `true` in the action_context arrives as "True"."""
     inputs = Inputs(
         fastq_path=tmp_path / "in.fastq", interleaved=raw, prep_sample_idx=42, work_ticket_idx=1
     )
