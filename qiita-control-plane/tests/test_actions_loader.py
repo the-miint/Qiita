@@ -1106,7 +1106,7 @@ _READ_INGEST_ROUTE_CASES = [
 
 @pytest.mark.parametrize(("action_id", "version", "context", "accepted"), _READ_INGEST_ROUTE_CASES)
 def test_read_ingest_accepts_exactly_one_route(action_id, version, context, accepted):
-    """A sample's reads reach the ingest workflows by a host path or by an
+    """A prep_sample's reads reach the ingest workflows by a host path or by an
     upload handle, never both and never neither — and for paired-end, both
     mates take the same route, and with fastq-to-parquet's `interleaved` there
     is no reverse file at all.

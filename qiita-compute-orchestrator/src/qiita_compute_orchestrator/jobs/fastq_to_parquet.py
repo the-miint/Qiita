@@ -47,8 +47,8 @@ prep_sample_idx is a per-prep_sample constant, so it adds nothing to the sort; t
 DuckLake `read` table's join key) — uses miint's native column names so the file
 round-trips through read_fastx-shaped consumers without aliasing:
 
-    prep_sample_idx   BIGINT      NOT NULL  -- the sample these reads belong to (lake scope/prune)
-    sequence_idx      BIGINT      NOT NULL  -- CP-minted, contiguous within this sample
+    prep_sample_idx   BIGINT      NOT NULL  -- prep_sample of these reads (lake scope/prune)
+    sequence_idx      BIGINT      NOT NULL  -- CP-minted, contiguous within this prep_sample
     read_id           VARCHAR     NOT NULL  -- FASTQ/A record id (label, no longer the join key)
     sequence1         VARCHAR     NOT NULL  -- R1 sequence
     qual1             UTINYINT[]            -- R1 phred-decoded; NULL for FASTA
@@ -60,7 +60,7 @@ The reads are written into the step workspace as `read/part_*.parquet`
 `read_staging_dir` binding so a downstream `register-files` step loads them into the
 DuckLake `read` table (the same
 DoPut → register path reference data uses). The full reads (with
-`interleaved`, the full pairs) are stored ONCE per sample, independent
+`interleaved`, the full pairs) are stored ONCE per prep_sample, independent
 of any mask; downstream masking never re-runs this step.
 
 No `sequence_length` column: Parquet row-group metadata stores the
@@ -81,7 +81,7 @@ unique, sorted join key, not a dense row counter; a consumer must never assume
 `row count == (max sequence_idx − min + 1)`. (Sparseness doesn't hurt DuckLake
 pruning / Parquet predicate pushdown, and the uint64 space isn't a concern.)
 
-Pipeline (B-staged-Parquet):
+Pipeline:
 
   1. Detect empty input as a terminal no-data outcome. A decompressed-
      stream peek (handles plain and .gz) catches zero-record FASTQs
@@ -188,8 +188,7 @@ class Inputs(BaseModel):
     of the same name, bound through the step's `params:`). `prep_sample_idx`
     and `work_ticket_idx` are framework-injected scope scalars merged
     by `flatten_native_inputs`; `prep_sample_idx` is also the key the
-    CP's sequence-range allocator uses, so it's load-bearing here
-    (not just provenance as the comment used to imply).
+    CP's sequence-range allocator mints the range under.
 
     `work_ticket_idx` is what proves an orphaned range belongs to THIS
     step before the retry path reuses it.
@@ -203,7 +202,7 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """B-staged-Parquet pipeline. See module docstring for the
+    """The pipeline the module docstring describes; see it for the
     full pipeline description."""
     if inputs.interleaved and inputs.reverse_fastq_path is not None:
         raise ValueError(
@@ -298,7 +297,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # miint reads both streams in lockstep and emits one row per pair
     # (shared read_id, shared eventual sequence_idx) — `SequenceReader::
     # read_pe` calls `check_ids` per pair, so mate-id parity is asserted
-    # at parse time. Unpaired: sequence2/quality2 come back NULL from
+    # at parse time. Unpaired: sequence2/qual2 come back NULL from
     # miint, so the same SELECT works for both shapes.
     if reverse_fastq_path is not None:
         read_fastx_clause = "read_fastx(?, sequence2:=?)"

@@ -292,7 +292,7 @@ def test_execute_empty_input_is_no_data(fake_mint, tmp_path):
             tmp_path / "ws",
         )
     assert excinfo.value.step_name == YAML_STEP_NAME
-    # No mint call for an empty sample (no_data happens before phase 3).
+    # No mint call for an empty prep_sample (no_data happens before the mint).
     assert fake_mint == []
     # No reads emitted — workspace contains no Parquet artifact.
     workspace = tmp_path / "ws"

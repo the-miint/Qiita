@@ -55,12 +55,12 @@ description: >
   (or omitted) host_filter's index inputs stay unbound and it masks no read as
   host.
 
-  Per-sample scope (target_kind: prep_sample); the route's submit-time check
+  Per-prep_sample scope (target_kind: prep_sample); the route's submit-time check
   rejects tickets pointing at non-sequenced preps. The orchestrator authenticates
   sequence-range mint with the compute service-account PAT, so the submitter does
   not need sequence_range:mint on their own token.
 
-# persist-read-metrics writes the per-stage read counts onto the sample's
+# persist-read-metrics writes the per-stage read counts onto the prep_sample's
 # sequenced_sample (prep_sample subtype) row, so submitters must hold
 # prep_sample:write (in the USER ceiling, so the audience below is unaffected).
 scopes:
@@ -102,7 +102,7 @@ context_schema:
     interleaved:
       type: boolean
       default: false
-    # Sequencing instrument model (e.g. "NextSeq 550"), forwarded per sample from
+    # Sequencing instrument model (e.g. "NextSeq 550"), forwarded per prep_sample from
     # qiita.sequencing_run. The qc step gates polyG trimming on a 2-color model
     # (NextSeq/NovaSeq/MiniSeq); absent/unknown → polyG OFF. Passed to the qc job
     # via the step's `params:` (instrument_model -> qc.Inputs.instrument_model),
@@ -130,7 +130,7 @@ context_schema:
   # `reverse_fastq_path`, or the mirror) all leave zero branches matching and
   # `oneOf` fails. A crossed pair would otherwise run: the runner rewrites the
   # handle and leaves the path alone, and both halves are gated. It is refused
-  # because R1 and R2 of one sample coming from two provenances is a submit
+  # because R1 and R2 of one prep_sample coming from two provenances is a submit
   # slip, and a mis-paired mate is silent in the output.
   oneOf:
     - required: [fastq_path]
@@ -252,7 +252,7 @@ steps:
     inputs: [read_mask_staging_dir]
     outputs: []
 
-  # Terminal: record this sample's masking as completed in the qiita.mask_sample
+  # Terminal: record this prep_sample's masking as completed in the qiita.mask_sample
   # gate (state='completed' for this ticket's mask_idx + prep_sample). Identical to
   # read-mask/1.0.0's terminal step — this mask-model ingest path mints a mask_idx
   # and writes read_mask exactly like read-mask, so it owes the same first-class
