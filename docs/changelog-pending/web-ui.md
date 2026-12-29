@@ -1,16 +1,15 @@
 ### Added
 
-- **Web pages, served by the control plane (#TBD).** Home (`/`: needs your
-  attention, running now, and counts by state; the landing page for a visitor
-  without a session), the studies (`/study`, `/study/QS<n>` or a classic study id),
-  the work tickets (`/ticket`, `/ticket/<n>`), "What can I run" (`/workflow`), the
-  references (`/reference`), Settings (`/settings`), About (`/about`), the prompt
-  to accept the terms of use (`/terms/accept`), and the missing-translations
-  report for wet_lab_admin+ (`/admin/translation`). Each page reads the REST API
-  in process as the visitor, so it shows only what the API returns to them. The
-  landing page, About, References, Settings and the public studies' public view
-  open without signing in; every other page sends a visitor to sign in, and a
-  user who has not accepted the current terms to the terms prompt. A ticket page
+- **Web pages, served by the control plane (#TBD).** The studies (`/study`,
+  `/study/QS<n>` or a classic study id), the work tickets (`/ticket`,
+  `/ticket/<n>`), "What can I run" (`/workflow`), the references (`/reference`),
+  Settings (`/settings`), About (`/about`), the prompt to accept the terms of use
+  (`/terms/accept`), and the missing-translations report for wet_lab_admin+
+  (`/admin/translation`); what `/` answers now is under Changed. Each page reads
+  the REST API in process as the visitor, so it shows only what the API returns to
+  them. About, References, Settings and the public studies' public view open
+  without signing in; the other pages above send a visitor to sign in, and a user
+  who has not accepted the current terms to the terms prompt. A ticket page
   refreshes its status every 5 s during the first minute after the ticket started
   running and every minute after that, until the ticket ends, with a button that
   pauses it. Small actions go through the existing routes: rerun a ticket, dismiss
@@ -40,7 +39,9 @@
   signed-in user's are kept in their profile; a visitor's in the
   `__Host-qiita_prefs` cookie. At a user's first browser session, the Settings
   chosen before signing in fill the profile's empty settings once, through
-  `PATCH /api/v1/user/me` with `fill_empty: true` (under Changed).
+  `PATCH /api/v1/user/me` with `fill_empty: true` (under Changed); the fill runs
+  only while the profile's `ui_preferences_settled_at` is null (the COMMENT on
+  `qiita.user.ui_preferences_settled_at` says when it is set).
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
   es-MX catalogs. A string the es-MX catalog lacks shows in English, marked
   `lang="en"`. `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
@@ -55,9 +56,9 @@
   page's last study; `GET /api/v1/study/handle/{handle}` reads one study by its `QS`
   handle or classic id. Both answer an anonymous caller, and a study that is not
   public answers it 404, as an unknown one does. `qiita study list --public` (with
-  `--after-study-export-id`) and `qiita study get --study-export-id` call them
-  without a token. Against an older control plane, `qiita study list --public`
-  fails with a 401 and `qiita study get --study-export-id` with a 404.
+  `--after-study-export-id`) calls the first without a token; against an older
+  control plane it fails with a 401. `qiita study get --study-export-id` reads the
+  second (under Changed).
 - **`make demo` (#TBD):** the web pages with fake data, already signed in, in Docker
   with a Postgres of its own (`qiita-control-plane/tests/_demo/`), at
   `https://localhost:8765/` with a self-signed certificate that is new at each
@@ -104,8 +105,15 @@
   --language`, `--color-scheme` or `--density` does, now also sets
   `ui_preferences_settled_at`, which says when either happened. The deploy's
   migration sets it for every user whose profile then holds a UI setting.
-- **`/` is the web pages' home (#TBD):** Home for a signed-in user who has accepted
-  the terms, the landing page otherwise, with "Sign in" and the `qiita` CLI.
+- **`qiita study get --study-export-id` reads `GET /api/v1/study/handle/{handle}`
+  (#TBD),** where it resolved the id through `POST /api/v1/study/lookup` and then
+  read `GET /api/v1/study/{study_idx}`. It sends the token when one is set and
+  none otherwise, so a public study's public view needs no `qiita login`, and a
+  value of digits only is a classic study id. Against a control plane from before
+  this change it answers 404, where the earlier `qiita` read the study.
+- **`/` is the web pages' home (#TBD):** Home (needs your attention, running now,
+  and counts by state) for a signed-in user who has accepted the terms, the
+  landing page otherwise, with "Sign in" and the `qiita` CLI.
 - **The terms page renders the terms, the ABS statement and the notice for data
   users from their Markdown (#TBD),** with the version, or a page saying they are
   unavailable, with 503, while the terms file is unavailable.

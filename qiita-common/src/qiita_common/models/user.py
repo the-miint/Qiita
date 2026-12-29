@@ -153,12 +153,9 @@ class UserResponse(BaseModel):
     ui_color_scheme: UiColorScheme
     ui_density: UiDensity
     ui_show_cli_commands: bool
-    # When the Settings chosen before sign-in stopped being able to fill the
-    # profile: when their once-only fill of the UI settings ran
-    # (`UserUpdate.fill_empty`), set even when it filled nothing, or when the user
-    # first set a UI setting themselves (`qiita_control_plane.routes.user.patch_me`),
-    # or, for a user whose profile held one when the column was added, when it was
-    # added; None until then. Once set, no fill runs.
+    # When the Settings chosen before sign-in stopped being able to fill the profile
+    # (`UserUpdate.fill_empty`); None until then. When it is set: the COMMENT on
+    # `qiita.user.ui_preferences_settled_at`.
     ui_preferences_settled_at: AwareDatetime | None
     created_at: AwareDatetime
     updated_at: AwareDatetime

@@ -7,30 +7,33 @@
 -- that adds api_token.origin.
 SET LOCAL lock_timeout = '3s';
 
--- When the Settings chosen before sign-in stopped being able to fill the profile:
--- when the once-only fill of the UI settings ran, or the user first set a UI
--- setting themselves; NULL until then. What the fill is and why it runs once:
--- `routes.user._fill_empty`; why the user's own write sets it:
--- `routes.user.patch_me`.
+-- What the column holds and when it is set: its COMMENT below. What the fill is
+-- and why it runs once: `routes.user._fill_empty`; why the user's own write sets
+-- it: `routes.user.patch_me`.
 ALTER TABLE qiita.user
     ADD COLUMN ui_preferences_settled_at TIMESTAMPTZ;
 
--- The PATCH /user/me before this column wrote a UI setting without a stamp, so a
--- user who set one then is stamped here, for the reason `routes.user.patch_me`
--- gives. A setting set then and cleared back to '' cannot be told from one never
--- set, and gets no stamp.
+-- The PATCH /user/me before this column wrote a UI setting without a stamp; the
+-- users who set one then are stamped here, as the COMMENT below says, for the
+-- reason `routes.user.patch_me` gives.
 UPDATE qiita.user
    SET ui_preferences_settled_at = now()
  WHERE ui_language <> '' OR ui_color_scheme <> '' OR ui_density <> '';
 
 COMMENT ON COLUMN qiita.user.ui_preferences_settled_at IS
     'When the Settings chosen before sign-in stopped being able to fill the'
-    ' profile: when the once-only fill of the UI settings (PATCH /user/me with'
-    ' fill_empty) ran, set even when it filled nothing, or when a PATCH /user/me without it'
-    ' first wrote ui_language, ui_color_scheme or ui_density; NULL until then.'
-    ' Once set, no fill runs. A control plane from before this column writes those'
-    ' settings without setting it; the migration that added the column set it for'
-    ' every user whose profile then held one.';
+    ' profile; NULL until then. Once set, no fill runs. It is set by the once-only'
+    ' fill of the UI settings (PATCH /user/me with fill_empty), even when that'
+    ' filled nothing; by a PATCH /user/me without fill_empty that writes'
+    ' ui_language, ui_color_scheme or ui_density while it is NULL; and by the'
+    ' migration that added the column, for every user whose profile then held one'
+    ' of those three settings. That migration leaves it NULL for a user whose three'
+    ' settings were all empty, one who had set a setting and cleared it back to'
+    ' empty included, as that cannot be told from never having set one. A control'
+    ' plane from before this column writes those settings without setting it,'
+    ' after that migration too (before the restart onto the new code, or after a'
+    ' rollback): when it writes the settings of a user whose stamp is NULL, the'
+    ' stamp stays NULL, so their empty settings can still be filled once.';
 
 -- migrate:down
 

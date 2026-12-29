@@ -60,9 +60,9 @@ _STATE_VIEWER = "page_viewer"
 
 _WHOAMI_HUMAN = TypeAdapter(WhoAmIHumanResponse)
 
-# The profile field `GET /user/me` answers with the time the once-only fill of the
-# UI settings ran, whether or not it filled anything, or the user first set a UI
-# setting themselves (`routes.user.patch_me`); null until then.
+# The profile field `GET /user/me` answers with the time the Settings chosen before
+# sign-in stopped being able to fill the profile; null until then. When it is set:
+# the COMMENT on `qiita.user.ui_preferences_settled_at`.
 SETTLED_STAMP_FIELD = "ui_preferences_settled_at"
 
 
@@ -99,12 +99,10 @@ class PageViewer:
         """Whether the page's language, color scheme and density come from the
         profile alone: a setting it leaves `''` follows the browser (language, color
         scheme) or the default (density), and the preferences cookie is not read.
-        True once `SETTLED_STAMP_FIELD` is set (the once-only fill ran, whether or not
-        it filled anything, or the user set a UI setting themselves), or once the
-        fill answered 409 (`stamped_unread`): after that the cookie is a copy from
-        before sign-in that a signed-in save never updates. Before it (no profile
-        read, or the stamp not yet set) the cookie still applies after the
-        profile."""
+        True once `SETTLED_STAMP_FIELD` is set, or once the fill answered 409
+        (`stamped_unread`): after that the cookie is a copy from before sign-in that
+        a signed-in save never updates. Before it (no profile read, or the stamp not
+        yet set) the cookie still applies after the profile."""
         return self.profile is not None and (
             self.stamped_unread or self.profile[SETTLED_STAMP_FIELD] is not None
         )

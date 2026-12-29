@@ -176,7 +176,7 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
         status_code=409,
         detail=(
             f"{FILL_EMPTY_FIELD} applies once, and not after a UI setting was set"
-            " without it; the once-only fill ran, or a UI setting was set, at"
+            " without it; this profile's UI settings were settled at"
             f" {row['ui_preferences_settled_at'].isoformat()}; nothing was changed"
         ),
     )
