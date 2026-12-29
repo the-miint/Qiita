@@ -99,7 +99,7 @@ Pipeline:
      size here; the final output stays on zstd.
 
   3. Count via Parquet footer (sub-second; no data scan). With
-     `interleaved`, count the pairs instead (a scan of `sequence2`).
+     `interleaved`, also count the pairs (a scan of `sequence2`).
 
   4. POST /api/v1/sequence-range with the exact count. The CP
      function holds an advisory lock for the nextval/setval/INSERT
@@ -202,8 +202,7 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """The pipeline the module docstring describes; see it for the
-    full pipeline description."""
+    """The pipeline the module docstring describes."""
     if inputs.interleaved and inputs.reverse_fastq_path is not None:
         raise ValueError(
             "interleaved names one file holding both mates; got a reverse_fastq_path"
@@ -311,14 +310,16 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # their mate in memory outside DuckDB's memory_limit (miint's reading docs,
         # linked in the module docstring), so the COPY's peak depends on how far
         # apart mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB 2.0.0,
-        # miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB):
-        # a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate, peaked
-        # at 3.5 GB in its own order, and at 0.57 GB read without
-        # `interleaved_shuffled`. Its first 5M reads peaked at 0.99 GB in their own
-        # order and at 1.98 GB with every /1 read first, about 0.47 KB per waiting
-        # read. At that rate the whole file with every /1 read first would hold
-        # about 16 GB of waiting reads, past the step's YAML baseline, which it
-        # would reach through the runner's OOM escalation.
+        # miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB;
+        # GB = 10^9 bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them
+        # without a mate, peaked at 3.54 GB in its own order, and at 0.57 GB read
+        # without `interleaved_shuffled`. Its first 5M reads (2.30M pairs) peaked
+        # at 0.99 GB in their own order and at 1.98 GB with every /1 read first:
+        # 0.99 GB more for 2.30M waiting /1 reads, about 430 bytes each. At that
+        # rate the whole file's 31.2M pairs with every /1 read first would take
+        # about 13.4 GB more than its own order, a peak near 17 GB. That is above
+        # the step's `mem_gb` baseline in the workflow YAML, so the runner's OOM
+        # escalation would supply it.
         read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
         read_fastx_args = [str(fastq_path)]
     else:
@@ -338,8 +339,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             # `sequence_index` (miint's 1-based per-file row index) is
             # carried through the intermediate so the sequence_idx rewrite
             # below can compute `sequence_index + start - 1` without a
-            # window function (with `interleaved` it renumbers instead:
-            # pipeline step 5). Reset-per-file isn't a concern: we
+            # window function (with `Mates.PAIRS_ONLY` it renumbers
+            # instead: pipeline step 5). Reset-per-file isn't a concern: we
             # always pass exactly one file (or one R1/R2 pair) per
             # execute() call.
             conn.execute(

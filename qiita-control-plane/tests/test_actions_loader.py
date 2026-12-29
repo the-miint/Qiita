@@ -1067,7 +1067,8 @@ _READ_INGEST_ROUTE_CASES = [
         False,
     ),
     # `interleaved`: the forward file holds both mates, so a reverse file is
-    # refused by either route; off, a reverse file is ordinary paired-end.
+    # refused by either route; off, a reverse file is ordinary paired-end. The
+    # last case is refused by the key's boolean type, not by a route rule.
     ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
     ("fastq-to-parquet", "1.3.0", {"fastq_upload_idx": 4, "interleaved": True}, True),
     (
