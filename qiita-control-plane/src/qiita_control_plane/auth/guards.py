@@ -348,10 +348,13 @@ def require_complete_profile(
 # ---------------------------------------------------------------------------
 # Resource-access guards
 # ---------------------------------------------------------------------------
-# Unlike the kind/role/scope guards above, resource-access guards consult
-# the DB to evaluate the caller's relationship to a specific resource
-# named in the path. A caller at or above a guard's bypass role passes with
-# no lookup; a study gate otherwise decides through `_access_row_allows`.
+# Unlike the kind/role/scope guards above, resource-access guards consult the DB
+# about what the path or the body names, such as whether a resource exists or how the
+# caller relates to it. A gate that requires a tier on a study passes a caller at or
+# above its bypass role with no lookup, and otherwise decides through
+# `_access_row_allows`, or, in `caller_tiers_with_admin_on`, by the caller's tiers.
+# `require_readable_study` reads the study before it checks the caller's role, and
+# decides through `study_record_view`.
 
 
 # Strict ordering by privilege; mirrors the qiita.tier enum order, which is how
@@ -470,13 +473,13 @@ def _access_row_allows(
     would come to disagree about who may read what, which shows up as a
     discovery route advertising something the mint then 403s. One SQL copy
     exists, `repositories._sample_scope._CALLER_MAY_SEE_SAMPLE`, which restates
-    it at `admin`; a change to an arm here that applies at `admin` lands there
-    too, in the same PR.
+    it at `admin`, and `caller_tiers_with_admin_on` decides at `admin` from the
+    caller's tiers; a change to an arm here that applies at `admin` lands in both,
+    in the same PR.
 
     A non-existent study returns True: it is not this predicate's job to 404.
-    The authoring gates' composers surface a missing study as one 422 from their
-    own FK violation, and `require_study_access` 404s on the `None` row itself
-    before calling here, so neither loses the error — they just own it.
+    `require_study_access` 404s on the `None` row itself before calling here, so the
+    error is not lost — the caller just owns it.
 
     **That fail-open branch is only safe while every caller reads its
     `study_idx` from a column that references `qiita.study`, or answers a
@@ -887,12 +890,8 @@ async def require_caller_has_tier_on_all_studies(
     short-circuits with no DB lookup; 401 on Anonymous (defense in depth);
     then each study passes if `_access_row_allows` admits the caller at
     `min_tier`, and the first that does not answers 403, naming the study. A
-    non-existent study row is silently skipped — the composer's FK violation
-    surfaces as 422 from one source.
-    Precedence: when the body has both a missing study and a no-access
-    study, the 403 fires on whichever appears first in the input, not
-    422. Iteration is deduped because secondary_study_idxs may repeat
-    the primary on misuse paths the composer rejects later.
+    study that does not exist is skipped: a caller of this function whose idxs
+    can name one answers for it (`_access_row_allows`).
 
     This policy has a second implementation: the gate-roster reads
     restate it as a SQL predicate
@@ -921,12 +920,11 @@ async def require_caller_has_tier_on_all_studies(
     for study_idx in study_idxs:
         if _access_row_allows(rows.get(study_idx), caller=caller, min_tier=min_tier):
             continue
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"requires study access at tier {str(min_tier)!r} or higher on study {study_idx}"
-            ),
-        )
+        raise HTTPException(status_code=403, detail=_tier_required_detail(min_tier, study_idx))
+
+
+def _tier_required_detail(min_tier: Tier, study_idx: int) -> str:
+    return f"requires study access at tier {str(min_tier)!r} or higher on study {study_idx}"
 
 
 async def require_caller_has_admin_on_all_studies(
@@ -938,9 +936,8 @@ async def require_caller_has_admin_on_all_studies(
 ) -> None:
     """`Tier.ADMIN` form of `require_caller_has_tier_on_all_studies`.
 
-    The authoring routes' gate. Kept as a named entry point rather than folded into
-    its callers so the ADMIN policy stays greppable and its call sites read
-    as a policy, not a parameter.
+    Kept as a named entry point rather than folded into its caller so the ADMIN
+    policy stays greppable and its call site reads as a policy, not a parameter.
     """
     await require_caller_has_tier_on_all_studies(
         pool_or_conn,
@@ -949,6 +946,26 @@ async def require_caller_has_admin_on_all_studies(
         min_tier=Tier.ADMIN,
         bypass_role=bypass_role,
     )
+
+
+async def caller_tiers_with_admin_on(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, study_idxs: list[int]
+) -> CallerMetadataTiers:
+    """`caller_metadata_tiers`, or a 403 naming the first of `study_idxs` on which the
+    caller does not have admin. A caller at or above METADATA_BYPASS_ROLE has it on
+    every study. Pass only studies that exist: a missing one passes for that role, and
+    is refused for anyone else as one without admin.
+
+    For a request that checks its access and then uses the tiers. One read serves both:
+    a change that another admin commits between two reads could pass the check and leave
+    an import with tiers that it cannot use (`require_tiers_read_every_value`)."""
+    tiers = await caller_metadata_tiers(pool_or_conn, caller)
+    for study_idx in study_idxs:
+        if tiers.tier_on(study_idx) is not Tier.ADMIN:
+            raise HTTPException(
+                status_code=403, detail=_tier_required_detail(Tier.ADMIN, study_idx)
+            )
+    return tiers
 
 
 def resource_not_found_detail(resource_label: str, resource_idx: int | str) -> str:

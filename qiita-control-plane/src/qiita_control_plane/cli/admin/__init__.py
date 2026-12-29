@@ -14,7 +14,8 @@ reaches the system and whether the auth model can gate it:
                  auth system can't help (no admin exists yet, the API is
                  down, or you're recovering state).
 
-`token revoke-all`, `principal set-role / delete`, `reference exclusion add / remove`,
+`token revoke-all`, `principal set-role / delete / transfer-ownership`,
+`reference exclusion add / remove`,
 `reference host-contig-flag add / remove` and `host-filter-profile repoint /
 mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
@@ -106,6 +107,7 @@ from .owner_id import (
     _write_owner_biosample_id_tsv,
 )
 from .principal_delete import _handle_principal_delete
+from .principal_transfer import _handle_principal_transfer_ownership
 from .reference_feature_genome import add_feature_genome_parser
 from .reference_list import add_reference_list_parser
 from .role import (
@@ -173,7 +175,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Delete a user's account via POST /admin/principal/{idx}/delete"
         " (system_admin, admin:user; audited). Removes the profile, login identity,"
         " tokens and study access; what the user created stays. Cannot be undone."
-        " Refused, listing what to move first, while the user owns or is admin on a"
+        " Refused, listing what to move first (`principal transfer-ownership` moves"
+        " studies, admin rights and biosamples), while the user owns or is admin on a"
         " study, is a study's principal investigator, owns a biosample, or has an"
         " unfinished work ticket or ENA import. The person can log in again and gets"
         " a new, empty account.",
@@ -187,6 +190,49 @@ def _build_parser() -> argparse.ArgumentParser:
         " leave out the person's name, email or other identifying text",
     )
     p_delete.set_defaults(handler=_handle_principal_delete)
+    p_transfer = p_principal_sub.add_parser(
+        "transfer-ownership",
+        help="Move a user's studies and biosamples to another user via POST"
+        " /admin/principal/{idx}/transfer-ownership (system_admin, admin:user;"
+        " audited). Moves the studies the user owns, their admin right on studies"
+        " others own, and the biosamples they own. The user keeps no access row on a"
+        " study moved, but still what creating a sequencing run or pool allows there."
+        " The principal investigator is not changed. Prints what moved, and what still"
+        " refuses a `principal delete` of the user.",
+    )
+    p_transfer.add_argument(
+        "--from",
+        dest="from_email",
+        metavar="EMAIL",
+        required=True,
+        type=_common.lookup_email_arg,
+        help="The user to take them from, who may be disabled or retired",
+    )
+    p_transfer.add_argument(
+        "--to",
+        dest="to_email",
+        metavar="EMAIL",
+        required=True,
+        type=_common.lookup_email_arg,
+        help="The recipient, who must have a complete profile and be neither disabled nor retired",
+    )
+    p_transfer.add_argument(
+        "--studies",
+        nargs="+",
+        required=True,
+        metavar="STUDY",
+        help="`all`, or the studies to move by QS<n> (needs study:read). A list moves the"
+        " user's biosamples linked to those studies; `all` moves every biosample the user"
+        " owns, in a study or not",
+    )
+    p_transfer.add_argument(
+        "--reason",
+        required=True,
+        type=_nonblank_reason,
+        help="Recorded in the audit event, which cannot be edited or deleted afterwards:"
+        " leave out the person's name, email or other identifying text",
+    )
+    p_transfer.set_defaults(handler=_handle_principal_transfer_ownership)
 
     p_whoami = sub.add_parser("whoami", help="Print the authenticated principal")
     p_whoami.set_defaults(handler=_handle_whoami)

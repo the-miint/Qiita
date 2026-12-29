@@ -11,7 +11,7 @@ Every write handler gates on caller scope (Scope.PREP_SAMPLE_WRITE) plus
 require_complete_profile (humans-only); the import composer adds
 caller-creator semantics on the path's `sequenced_pool` (via
 `require_caller_owns_pool()`) and per-study ADMIN access across every study
-listed in the body (via `require_caller_has_admin_on_all_studies`), both with
+listed in the body (via `caller_tiers_with_admin_on`), both with
 a wet_lab_admin+ bypass. The run-scoped and single-resource reads gate on
 Scope.PREP_SAMPLE_READ + wet_lab_admin role unconditionally; the study-scoped
 reads require the study to exist and viewer access to it, or the wet_lab_admin
@@ -68,7 +68,7 @@ from qiita_common.models import (
 from ..auth.guards import (
     METADATA_BYPASS_ROLE,
     caller_metadata_tiers,
-    require_caller_has_admin_on_all_studies,
+    caller_tiers_with_admin_on,
     require_caller_owns_pool,
     require_complete_profile,
     require_eligible_owner,
@@ -125,10 +125,12 @@ from ._field_exception import (
 )
 from ._helpers import (
     GENERIC_FK_VIOLATION,
+    LOCK_WAIT_ERRORS,
     SAMPLE_METADATA_WRITE_ERRORS,
     build_idxs_list_response,
     cap_rows,
     detail_for_biosample_link_rejection,
+    hold_studies_or_503,
     metadata_entries_from_rows,
     parse_kv_detail,
     raise_http_for_sample_metadata_write_error,
@@ -187,7 +189,6 @@ _SEQUENCED_SAMPLE_FK_MESSAGES: dict[str, str] = {
     "sequenced_sample_sequenced_pool_idx_fkey": (
         "sequenced_pool_idx does not reference an existing sequenced_pool"
     ),
-    "prep_sample_to_study_study_idx_fkey": ("study_idx does not reference an existing study"),
 }
 _GENERIC_SEQ_UNIQUE_VIOLATION = "conflicts with an existing prep_sample / sequenced_sample"
 
@@ -201,8 +202,9 @@ _SEQUENCED_SAMPLE_PATCH_UNIQUE_MESSAGES: dict[str, str] = {
 }
 _SEQUENCED_SAMPLE_GENERIC_UNIQUE_VIOLATION = "conflicts with an existing sequenced_sample"
 
-# Bounded under the CLI's CLI_HTTP_TIMEOUT_SECONDS (10s) so a lock wait this
-# route loses still answers before the client's own socket read times out.
+# The create can wait `db.LOCK_WAIT_TIMEOUT_MS` for its studies and then this
+# long for its run. The two together stay under the CLI's CLI_HTTP_TIMEOUT_SECONDS
+# (10s), so that the 503 arrives before the client's own socket read times out.
 _ROSTER_LOCK_WAIT_TIMEOUT_S = 5.0
 _ROSTER_LOCK_RETRY_AFTER_S = str(int(_ROSTER_LOCK_WAIT_TIMEOUT_S))
 
@@ -213,15 +215,12 @@ async def _lock_run_or_503(conn: asyncpg.Connection, sequencing_run_idx: int) ->
         await lock_sequencing_run(
             conn, sequencing_run_idx=sequencing_run_idx, timeout=_ROSTER_LOCK_WAIT_TIMEOUT_S
         )
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"sequencing_run {sequencing_run_idx} is busy with an ENA import"
-                " or roster read; retry shortly"
-            ),
-            headers={"Retry-After": _ROSTER_LOCK_RETRY_AFTER_S},
-        ) from exc
+    except LOCK_WAIT_ERRORS:
+        raise_transient_retry(
+            f"sequencing_run {sequencing_run_idx} is busy with an ENA import"
+            " or roster read; retry shortly",
+            retry_after=_ROSTER_LOCK_RETRY_AFTER_S,
+        )
 
 
 async def _refuse_run_accession_change_once_staged(
@@ -282,9 +281,9 @@ async def import_sequenced_sample_from_run(
     The composer write runs inside one connection-scoped transaction;
     composer-side validation errors and DB-level constraint / trigger
     violations are mapped to 422 / 409 with user-friendly detail
-    strings; a retired biosample is a 409. The body-level multi-study admin-access check runs first
-    inside the transaction so a forbidden study fails before the
-    owner-eligibility lookup pulls more data.
+    strings; a retired biosample is a 409. Inside the transaction the route
+    holds the body's studies, then checks admin access on them, so a forbidden
+    study fails before the owner-eligibility lookup pulls more data.
 
     After the authz/state gates the route takes the sequencing_run advisory
     lock (`lock_sequencing_run`, validated against the path's run by the
@@ -295,17 +294,23 @@ async def import_sequenced_sample_from_run(
     with a 409 naming the pool, ticket, state, and run: a sample added after
     the roster read would be left out of the download. The proxy rationale
     for judging the read by the ticket's state lives in
-    `download_ticket_read_roster`'s docstring. A lock wait bounded below the
-    CLI's HTTP timeout that exhausts answers 503 with Retry-After instead of
-    surfacing the wait's TimeoutError as a 500.
+    `download_ticket_read_roster`'s docstring. A wait for the studies or for
+    the run that runs out answers 503 with Retry-After; the two together are
+    bounded below the CLI's HTTP timeout.
     """
     async with tx() as conn:
-        await require_caller_has_admin_on_all_studies(
-            conn,
-            caller=user,
-            study_idxs=[body.primary_study_idx, *body.secondary_study_idxs],
-            bypass_role=METADATA_BYPASS_ROLE,
+        # As `hold_study_as_admin` does for one study, with a 422 for one that does not exist.
+        study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
+        held = await hold_studies_or_503(conn, study_idxs)
+        tiers = await caller_tiers_with_admin_on(
+            conn, caller=user, study_idxs=[idx for idx in study_idxs if idx in held]
         )
+        missing_idx = next((idx for idx in study_idxs if idx not in held), None)
+        if missing_idx is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"study_idx {missing_idx} does not reference an existing study",
+            )
 
         # Owner eligibility pre-flight inside the transaction; collapses
         # every ineligibility case to one 422 and shares the lookup with
@@ -341,7 +346,6 @@ async def import_sequenced_sample_from_run(
 
         # Map known composer-side errors and DB-level violations to user-
         # friendly responses. Typed catches first so their detail wins.
-        tiers = await caller_metadata_tiers(conn, user)
         try:
             result = await import_sequenced_prep_sample(
                 conn,

@@ -20,6 +20,7 @@ from qiita_common.models import (
 )
 from qiita_common.models.ena_import import RUNNING_BATCH_ITEM_STATES
 
+from ..db import bound_lock_waits
 from ..repositories import require_transaction
 from .audit import record_event
 from .token import revoke_principal_tokens
@@ -28,10 +29,6 @@ DELETED_USER_DISPLAY_NAME = "deleted user"
 # Written in place of the admin's reason, which may name the user and goes to the
 # audit event only.
 DELETED_USER_RETIRE_REASON = "account deleted"
-
-# Below the app pool's command_timeout (`db.get_pool`), which would end the request
-# in a 500: a first ENA import holds its submitter's lock until it has registered.
-_LOCK_TIMEOUT_MS = 3_000
 
 # How many idxs of one kind a refusal lists; its count covers all of them.
 BLOCKER_LIST_LIMIT = 20
@@ -94,7 +91,9 @@ class DeletedPrincipal:
     removed_study_access_count: int = 0
 
 
-async def _find_blockers(conn: asyncpg.Connection, principal_idx: int) -> dict[str, Blocker]:
+async def find_delete_blockers(conn: asyncpg.Connection, principal_idx: int) -> dict[str, Blocker]:
+    """What refuses the delete of this user's account, by kind; empty when nothing
+    does."""
     found: dict[str, Blocker] = {}
     for kind, (query, args) in _BLOCKER_QUERIES.items():
         rows = await conn.fetch(
@@ -117,11 +116,10 @@ async def delete_user_principal(
     such principal, a service account, or an account already deleted). Raises
     PrincipalDeleteBlocked when `_BLOCKER_QUERIES` finds anything. A disabled or
     retired user can be deleted. Runs inside the caller's transaction, which it
-    requires, and raises asyncpg.LockNotAvailableError when a lock wait passes
-    `_LOCK_TIMEOUT_MS`.
+    requires, and raises what `db.bound_lock_waits` says when a lock wait runs out.
     """
     require_transaction(conn)
-    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
+    await bound_lock_waits(conn)
     # The key `qiita.tg_principal_must_be_user` locks before it checks a new owner
     # or PI. Taken before the row lock, the order in which that trigger's INSERT
     # takes the two: the delete of the user row takes it too, after the row lock, and
@@ -145,7 +143,7 @@ async def delete_user_principal(
         " WHERE principal_idx = $1 ORDER BY study_idx FOR UPDATE",
         principal_idx,
     )
-    blockers = await _find_blockers(conn, principal_idx)
+    blockers = await find_delete_blockers(conn, principal_idx)
     if blockers:
         raise PrincipalDeleteBlocked(blockers)
 

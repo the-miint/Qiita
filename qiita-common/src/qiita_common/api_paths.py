@@ -898,6 +898,8 @@ PATH_ADMIN_PRINCIPAL_RETIRED = "/principal/{principal_idx}/retired"
 PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE = "/principal/{principal_idx}/system-role"
 # Delete a user's account (system_admin). POST: the body carries the reason.
 PATH_ADMIN_PRINCIPAL_DELETE = "/principal/{principal_idx}/delete"
+# Move a user's studies and biosamples to another user (system_admin): POST.
+PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP = "/principal/{principal_idx}/transfer-ownership"
 PATH_ADMIN_AUDIT = "/audit"
 PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = "/principal/{principal_idx}/revoke-all-tokens"
 # Revoke one principal's tokens of one origin (POST, `?origin=` required).
@@ -924,6 +926,9 @@ URL_ADMIN_PRINCIPAL_DISABLED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_DISABLE
 URL_ADMIN_PRINCIPAL_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_RETIRED}"
 URL_ADMIN_PRINCIPAL_SYSTEM_ROLE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE}"
 URL_ADMIN_PRINCIPAL_DELETE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_DELETE}"
+URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP = (
+    f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP}"
+)
 URL_ADMIN_AUDIT = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_AUDIT}"
 URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = (
     f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS}"

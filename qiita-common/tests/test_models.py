@@ -21,6 +21,7 @@ from qiita_common.models import (
     BiosampleImportRequest,
     BiosampleLookupRequest,
     FieldDataType,
+    PrincipalTransferOwnershipRequest,
     SequencingRunLookupByInstrumentRunIdRequest,
     StudyLookupRequest,
     TerminologyManifestFile,
@@ -67,6 +68,12 @@ _LOOKUP_REQUEST_CAP_CASES = [
         lambda i: f"{i + 1}",
     ),
     (SequencingRunLookupByInstrumentRunIdRequest, {}, "instrument_run_ids", lambda i: f"RUN{i}"),
+    (
+        PrincipalTransferOwnershipRequest,
+        {"to_principal_idx": 1, "reason": "left"},
+        "study_idxs",
+        lambda i: i + 1,
+    ),
 ]
 
 
@@ -1933,10 +1940,10 @@ def test_bulk_import_request_refuses_malformed_approval_code(code):
     _LOOKUP_REQUEST_CAP_CASES,
     ids=[case[0].__name__ for case in _LOOKUP_REQUEST_CAP_CASES],
 )
-def test_max_natural_key_lookup_values_bounds_lookup_requests(
+def test_max_natural_key_lookup_values_bounds_the_requests_that_use_it(
     model, fixed_fields, list_field, make_value
 ):
-    """Tests the case where a lookup request carries exactly
+    """Tests the case where a request carries exactly
     MAX_NATURAL_KEY_LOOKUP_VALUES values (accepted) and one more (refused)."""
     at_cap = [make_value(i) for i in range(MAX_NATURAL_KEY_LOOKUP_VALUES)]
     at_cap_body = {**fixed_fields, list_field: at_cap}

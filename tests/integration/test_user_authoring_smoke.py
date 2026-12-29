@@ -247,7 +247,7 @@ async def test_user_authoring_smoke_via_cli(
         created_sequenced_pool_idxs.append(pool_idx)
 
         # 5. sequenced-sample create — require_caller_owns_pool +
-        #    require_caller_has_admin_on_all_studies (owner-bypass on the
+        #    caller_tiers_with_admin_on (owner-bypass on the
         #    primary study).
         protocol_idx = await _fetch_prep_protocol_idx(postgres_pool)
         # --pool-item-id anchors the filename-prefix rule: it must be the

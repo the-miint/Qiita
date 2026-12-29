@@ -46,12 +46,12 @@ from qiita_common.models import (
     TraditionalKnowledgeAnswer,
 )
 
+from qiita_control_plane import db
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.study import (
     get_or_create_study_by_ena_accessions,
     lock_study_accession,
 )
-from qiita_control_plane.routes import study as study_routes
 from qiita_control_plane.testing.db_seeds import (
     fetch_export_entity_id,
     seed_service_principal,
@@ -1337,7 +1337,7 @@ async def test_write_naming_an_accession_an_import_holds_answers_409(ctx, monkey
     """Whether the import commits (and the write is then a 409) or rolls back (and
     the write then lands) is not known while it runs; the answer is a 409 (why:
     `routes.study._accession_held`), sent while the import still holds the study."""
-    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
     accessions = _accession_pair()
     async with _import_creating_study(
         ctx,
@@ -1363,7 +1363,7 @@ async def test_patch_waiting_on_a_concurrent_patch_of_the_row_still_answers_412(
     """The bound starts after the FOR UPDATE preflight, so a PATCH queued behind another
     edit of the same row outwaits it and then reads the stale If-Match as 412; only
     the write itself is bounded."""
-    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", _HOLDER_WAIT_BOUND_MS)
     created = await _post_study(ctx["user"], ctx, title=_unique_title("patch-queued"))
     assert created.status_code == 201, created.text
     study_idx = created.json()["study_idx"]
@@ -1396,7 +1396,7 @@ async def test_post_naming_an_accession_lands_once_the_import_holding_it_rolls_b
 ):
     """The bound only ends a wait that outlasts it: a create waiting on an import
     that rolls back in time creates the study, as it would have with no import."""
-    monkeypatch.setattr(study_routes, "_ACCESSION_WRITE_LOCK_TIMEOUT_MS", 10_000)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", 10_000)
     accessions = _accession_pair()
     task = None
     try:
