@@ -5,9 +5,10 @@ repos:
       # Files kept BYTE-FOR-BYTE as vendored from upstream, exempt from these
       # three hooks:
       #
-      #  - Swagger UI / ReDoc docs assets (see docs/api-docs.md). Minified, so a
-      #    whitespace fixer would corrupt them, and large by nature (the 500 KB
-      #    cap catches accidental blobs, not deliberate bundles).
+      #  - Swagger UI / ReDoc docs assets and their license files (see
+      #    THIRD_PARTY_NOTICES.md). Minified, so a whitespace fixer would corrupt
+      #    them, and large by nature (the 500 KB cap catches accidental blobs, not
+      #    deliberate bundles); the license files are kept as the packages ship them.
       #    landing.js and pages/ in the same dir are NOT exempt.
       #  - The Twist adapter FASTA the lima image bakes in. Its md5 is pinned
       #    into the read-mask identity hash (`_LIMA_ADAPTER_SET_MD5`), and
@@ -18,7 +19,7 @@ repos:
       #    the pages (tests/browser/vendor/README.md). Minified and over 500 KB;
       #    kept byte-exact so its sha256 matches the published package.
       - id: trailing-whitespace
-        exclude: &vendored_verbatim ^(qiita-control-plane/src/qiita_control_plane/static/(swagger-ui-bundle\.js|swagger-ui\.css|redoc\.standalone\.js)|workflows/read-mask/twist_adapters_231010\.fasta|tests/browser/vendor/(axe\.min\.js|axe-core-LICENSE(-3RD-PARTY)?\.txt))$
+        exclude: &vendored_verbatim ^(qiita-control-plane/src/qiita_control_plane/static/(swagger-ui-bundle\.js(\.LICENSE\.txt)?|swagger-ui\.css|redoc\.standalone\.js(\.LICENSE\.txt)?|swagger-ui-dist-(LICENSE|NOTICE)\.txt|redoc-LICENSE\.txt)|workflows/read-mask/twist_adapters_231010\.fasta|tests/browser/vendor/(axe\.min\.js|axe-core-LICENSE(-3RD-PARTY)?\.txt))$
       - id: end-of-file-fixer
         exclude: *vendored_verbatim
       - id: check-yaml

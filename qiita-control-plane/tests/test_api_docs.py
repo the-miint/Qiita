@@ -13,6 +13,7 @@ app is driven without lifespan via httpx + ASGITransport (same pattern as
 test_landing.py).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -154,3 +155,38 @@ def test_vendored_assets_contain_no_cdn_references():
         body = (_STATIC_DIR / name).read_text(encoding="utf-8", errors="ignore")
         for marker in _ASSET_HOST_MARKERS:
             assert marker not in body, f"{name} references external host: {marker!r}"
+
+
+_NOTICES = _STATIC_DIR.parents[3] / "THIRD_PARTY_NOTICES.md"
+
+
+def test_each_vendored_bundle_has_the_license_file_its_header_names():
+    """Each minified bundle opens with a pointer to its license file; that file is
+    beside it, so `/static/` serves it too."""
+    bundles = [name for name in _VENDORED_ASSETS if name.endswith(".js")]
+    assert bundles
+    for name in bundles:
+        head = (_STATIC_DIR / name).read_text(encoding="utf-8", errors="ignore")[:200]
+        match = re.match(r"/\*! For license information please see (\S+) \*/", head)
+        assert match is not None, name
+        assert (_STATIC_DIR / match.group(1)).is_file(), match.group(1)
+
+
+def test_the_third_party_notice_names_every_vendored_file_and_its_license_files():
+    """THIRD_PARTY_NOTICES.md lists each vendored asset, and each license file it
+    names is in static/ and holds the license its row names."""
+    rows = {}
+    for line in _NOTICES.read_text().splitlines():
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) == 6 and cells[0].startswith("`"):
+            for name in re.findall(r"`([^`]+)`", cells[0]):
+                rows[name] = (cells[3], re.findall(r"`([^`]+)`", cells[4]))
+    assert set(rows) == set(_VENDORED_ASSETS)
+    first_line = {"Apache-2.0": "Apache License", "MIT": "The MIT License (MIT)"}
+    for name, (license_name, files) in rows.items():
+        assert files, name
+        for license_file in files:
+            assert (_STATIC_DIR / license_file).is_file(), (name, license_file)
+        package_license = next(f for f in files if f.endswith("-LICENSE.txt"))
+        text = (_STATIC_DIR / package_license).read_text()
+        assert text.lstrip().startswith(first_line[license_name]), (name, package_license)
