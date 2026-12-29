@@ -32,6 +32,7 @@ from qiita_control_plane import db
 from qiita_control_plane.auth import guards
 from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.deps import get_tx_conn_factory
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import admin as admin_routes
@@ -1188,6 +1189,31 @@ async def test_what_a_principal_change_answers_503_for(monkeypatch, exc, at, sta
             fail_at("body")
     if status:
         assert raised.value.status_code == status
+
+
+async def test_a_transfer_whose_commit_times_out_is_not_answered_as_nothing_changed(
+    env, monkeypatch
+):
+    """The COMMIT is applied here before the timeout is raised."""
+    from qiita_control_plane.main import app
+
+    @asynccontextmanager
+    async def commit_then_time_out():
+        async with env.pool.acquire() as conn:
+            async with conn.transaction():
+                yield conn
+            raise TimeoutError
+
+    monkeypatch.setitem(app.dependency_overrides, get_tx_conn_factory, lambda: commit_then_time_out)
+    study_idx = await _study(env, env.old)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", headers=env.client.headers
+    ) as client:
+        monkeypatch.setattr(env, "client", client)
+        resp = await _transfer(env)
+    assert resp.status_code == 500, resp.text
+    assert await _owner(env, "study", study_idx) == env.new
 
 
 async def test_an_admin_deleted_meanwhile_cannot_transfer(env):
