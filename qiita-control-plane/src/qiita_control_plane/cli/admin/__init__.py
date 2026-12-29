@@ -14,7 +14,7 @@ reaches the system and whether the auth model can gate it:
                  auth system can't help (no admin exists yet, the API is
                  down, or you're recovering state).
 
-`token revoke-all`, `principal set-role`, `reference exclusion add / remove`,
+`token revoke-all`, `principal set-role / delete`, `reference exclusion add / remove`,
 `reference host-contig-flag add / remove` and `host-filter-profile repoint /
 mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
@@ -105,6 +105,7 @@ from .owner_id import (
     _handle_owner_biosample_id,
     _write_owner_biosample_id_tsv,
 )
+from .principal_delete import _handle_principal_delete
 from .reference_feature_genome import add_feature_genome_parser
 from .reference_list import add_reference_list_parser
 from .role import (
@@ -168,6 +169,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--reason", required=True, type=_nonblank_reason, help="Recorded in the audit event"
     )
     p_set_role.set_defaults(handler=_handle_principal_set_role)
+    p_delete = p_principal_sub.add_parser(
+        "delete",
+        help="Delete a user's account via POST /admin/principal/{idx}/delete"
+        " (system_admin, admin:user; audited). Removes the profile, login identity,"
+        " tokens and study access; what the user created stays. Cannot be undone."
+        " Refused, listing what to move first, while the user owns or is admin on a"
+        " study, is a study's principal investigator, owns a biosample, or has an"
+        " unfinished work ticket or ENA import. The person can log in again and gets"
+        " a new, empty account.",
+    )
+    p_delete.add_argument("--email", required=True, type=_common.lookup_email_arg)
+    p_delete.add_argument(
+        "--reason",
+        required=True,
+        type=_nonblank_reason,
+        help="Recorded in the audit event, which cannot be edited or deleted afterwards:"
+        " leave out the person's name, email or other identifying text",
+    )
+    p_delete.set_defaults(handler=_handle_principal_delete)
 
     p_whoami = sub.add_parser("whoami", help="Print the authenticated principal")
     p_whoami.set_defaults(handler=_handle_whoami)

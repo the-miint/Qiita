@@ -7,6 +7,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import (
     URL_ADMIN_AUDIT,
+    URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_DISABLED,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_RETIRED,
@@ -1306,3 +1307,122 @@ async def test_post_service_account_rolls_back_when_audit_fails(
         {"principal_count": 0, "service_account_count": 0, "api_token_count": 0},
     )
     assert actual == expected
+
+
+_STANDING_CHANGES = [
+    pytest.param(URL_ADMIN_PRINCIPAL_DISABLED, {"disabled": True, "reason": "r"}, id="disable"),
+    pytest.param(URL_ADMIN_PRINCIPAL_RETIRED, {"reason": "r"}, id="retire"),
+    pytest.param(
+        URL_ADMIN_PRINCIPAL_SYSTEM_ROLE, {"system_role": "user", "reason": "r"}, id="role"
+    ),
+]
+_STANDING_SQL = "SELECT system_role, disabled, retired FROM qiita.principal WHERE idx = $1"
+
+
+@pytest.mark.parametrize("url, body", _STANDING_CHANGES)
+@pytest.mark.parametrize(
+    "removed, expected",
+    [
+        ("retired = true, retired_at = now(), retired_by_idx = 1", 401),
+        ("disabled = true, disabled_at = now(), disabled_by_idx = 1", 401),
+        ("system_role = 'user'", 403),
+    ],
+    ids=["retired", "disabled", "demoted"],
+)
+async def test_an_admin_who_loses_standing_meanwhile_changes_nobody(
+    admin_client, postgres_pool, url, body, removed, expected
+):
+    """The other admin's uncommitted change of the actor is waited for, then seen."""
+    token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    target = await _seed_human(
+        postgres_pool, email="standing@example.com", role=SystemRole.SYSTEM_ADMIN
+    )
+    _track(admin_client, target)
+    before = await postgres_pool.fetchrow(_STANDING_SQL, target)
+    task = None
+    async with postgres_pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    f"UPDATE qiita.principal SET {removed} WHERE idx = $1", admin_idx
+                )
+                task = asyncio.create_task(
+                    admin_client.patch(
+                        url.format(principal_idx=target),
+                        headers={"Authorization": f"Bearer {token}"},
+                        json=body,
+                    )
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, conn, task), 10)
+                assert not task.done()
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    assert resp.status_code == expected, resp.text
+    assert await postgres_pool.fetchrow(_STANDING_SQL, target) == before
+
+
+@pytest.mark.parametrize(
+    "method, url, body, done",
+    [
+        *[pytest.param("PATCH", *p.values, 204, id=p.id) for p in _STANDING_CHANGES],
+        pytest.param("POST", URL_ADMIN_PRINCIPAL_DELETE, {"reason": "r"}, 200, id="delete"),
+    ],
+)
+async def test_two_admins_removing_each_other_leave_one(
+    admin_client, postgres_pool, monkeypatch, method, url, body, done
+):
+    """Both have passed the check of their own standing before either changes the other."""
+    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.routes import admin
+
+    first_token, first = await _admin_token(postgres_pool, admin_client)
+    second = await _seed_human(
+        postgres_pool, email="crossing@example.com", role=SystemRole.SYSTEM_ADMIN
+    )
+    _track(admin_client, second)
+    second_token, _ = await mint_api_token(
+        postgres_pool,
+        principal_idx=second,
+        label="crossing",
+        scopes=[Scope.ADMIN_USER],
+        origin=TokenOrigin.CLI,
+    )
+    both_checked = asyncio.Barrier(2)
+    hold = admin.hold_acting_admin
+
+    async def hold_then_meet(conn, actor):
+        await hold(conn, actor)
+        await both_checked.wait()
+
+    monkeypatch.setattr(admin, "hold_acting_admin", hold_then_meet)
+
+    def change(token, target):
+        return admin_client.request(
+            method,
+            url.format(principal_idx=target),
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+        )
+
+    responses = await asyncio.wait_for(
+        asyncio.gather(change(first_token, second), change(second_token, first)), 20
+    )
+    assert sorted(r.status_code for r in responses) == [done, 503]
+    assert all("Retry-After" in r.headers for r in responses if r.status_code == 503)
+    standing = [await postgres_pool.fetchrow(_STANDING_SQL, idx) for idx in (first, second)]
+    active = [s for s in standing if tuple(s) == (SystemRole.SYSTEM_ADMIN, False, False)]
+    assert len(active) == 1
+
+
+@pytest.mark.parametrize("disabled, expected", [(True, 403), (False, 204)])
+async def test_admin_cannot_disable_themselves(admin_client, postgres_pool, disabled, expected):
+    """Setting `disabled=false` on oneself stays the no-op it is on any active principal."""
+    token, admin_idx = await _admin_token(postgres_pool, admin_client)
+    resp = await admin_client.patch(
+        URL_ADMIN_PRINCIPAL_DISABLED.format(principal_idx=admin_idx),
+        headers={"Authorization": f"Bearer {token}"},
+        json={"disabled": disabled, "reason": "self"},
+    )
+    assert resp.status_code == expected
+    assert not (await postgres_pool.fetchrow(_STANDING_SQL, admin_idx))["disabled"]

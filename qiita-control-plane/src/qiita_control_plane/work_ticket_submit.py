@@ -54,7 +54,7 @@ from .auth.guards import (
     require_caller_has_admin_on_all_studies,
     resource_not_found_detail,
 )
-from .auth.principal import HumanUser, Principal, ServiceAccount
+from .auth.principal import HumanUser, Principal, ServiceAccount, hold_active_principal
 from .config import Settings
 from .dispatch import schedule_dispatch
 from .error_responses import raises
@@ -1074,6 +1074,7 @@ async def submit_work_ticket_core(
     # `schedule_dispatch` stays OUTSIDE: it is fire-and-forget, post-commit.
     try:
         async with pool.acquire() as conn, conn.transaction():
+            await hold_active_principal(conn, principal.principal_idx)
             work_ticket_idx = await conn.fetchval(
                 "INSERT INTO qiita.work_ticket ("
                 "  action_id, action_version, originator_principal_idx,"

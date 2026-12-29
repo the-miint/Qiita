@@ -4,6 +4,8 @@ outside its grant.
 """
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -15,6 +17,7 @@ from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
     PATH_ADMIN_BIOSAMPLE_RETIRED,
     PATH_ADMIN_PREFIX,
+    PATH_ADMIN_PRINCIPAL_DELETE,
     PATH_ADMIN_PRINCIPAL_DISABLED,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_ADMIN_PRINCIPAL_RETIRED,
@@ -40,6 +43,8 @@ from qiita_common.models import (
     BiosampleRetiredUpdate,
     OwnerBiosampleIdExportResponse,
     OwnerBiosampleIdRow,
+    PrincipalDeleteRequest,
+    PrincipalDeleteResponse,
     PrincipalDisabledUpdate,
     PrincipalLookupRequest,
     PrincipalLookupResponse,
@@ -53,7 +58,8 @@ from qiita_common.models import (
 from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, hold_acting_admin
+from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
     validate_scopes_against_ceiling,
@@ -69,6 +75,7 @@ from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
 from ..repositories.study_access import fetch_grantee_by_email
+from ._helpers import raise_transient_retry
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 
@@ -76,6 +83,24 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _principal_change_tx(
+    tx: TxConnFactory, actor: HumanUser
+) -> AsyncIterator[asyncpg.Connection]:
+    """The transaction of a change to another principal's standing: holds the actor
+    (`hold_acting_admin`), and answers 503 for a deadlock, or for a lock wait that ran
+    out where the change bounds its waits (`auth.principal_delete`)."""
+    try:
+        async with tx() as conn:
+            await hold_acting_admin(conn, actor)
+            yield conn
+    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+        raise_transient_retry(
+            "another request, or an ENA import, is using that principal or changing your"
+            " account; nothing was changed, retry shortly"
+        )
 
 
 def _decode_detail(raw) -> dict:
@@ -213,7 +238,7 @@ async def lookup_principal_by_email(
 
 
 @router.patch(
-    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422)
+    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422, 503)
 )
 async def set_principal_disabled(
     principal_idx: int,
@@ -228,10 +253,13 @@ async def set_principal_disabled(
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot disable system principal")
 
+    if body.disabled and actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot disable themselves")
+
     if body.disabled and not body.reason:
         raise HTTPException(status_code=422, detail="reason is required when disabling")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         if body.disabled:
             try:
                 result = await conn.execute(
@@ -292,7 +320,9 @@ async def set_principal_disabled(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409, 503)
+)
 async def retire_principal(
     principal_idx: int,
     body: PrincipalRetiredUpdate,
@@ -310,7 +340,7 @@ async def retire_principal(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot retire themselves")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         try:
             result = await conn.execute(
                 "UPDATE qiita.principal SET"
@@ -353,7 +383,9 @@ async def retire_principal(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404, 503)
+)
 async def set_principal_system_role(
     principal_idx: int,
     body: PrincipalSystemRoleUpdate,
@@ -371,7 +403,7 @@ async def set_principal_system_role(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         change = await set_system_role(
             conn,
             principal_idx=principal_idx,
@@ -388,6 +420,62 @@ async def set_principal_system_role(
             actor_principal_idx=actor.principal_idx,
             detail={"from": change.old_role, "to": body.system_role, "reason": body.reason},
         )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/delete
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409, 503))
+async def delete_principal(
+    principal_idx: int,
+    body: PrincipalDeleteRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalDeleteResponse:
+    """Delete a user's account: profile, login identity, tokens and study access.
+
+    What the user created stays, linked to the principal, which is kept retired
+    under the name `deleted user`. The same person can log in again and gets a new
+    account; retire the principal instead to keep them out. 409 listing the
+    records when the user owns a study, is admin on one, is a study's principal
+    investigator, owns a biosample, or has an unfinished work ticket or ENA
+    import. 404 when the principal has no user account. 503 with Retry-After when
+    another request holds the account."""
+    if principal_idx == SYSTEM_PRINCIPAL_IDX:
+        raise HTTPException(status_code=403, detail="cannot delete system principal")
+
+    if actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot delete themselves")
+
+    try:
+        async with _principal_change_tx(tx, actor) as conn:
+            deleted = await delete_user_principal(
+                conn,
+                principal_idx=principal_idx,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except PrincipalDeleteBlocked as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "principal_in_use",
+                "detail": f"principal {principal_idx} cannot be deleted: {exc}",
+                "blockers": {
+                    kind: {"count": b.count, "idxs": b.idxs} for kind, b in exc.blockers.items()
+                },
+            },
+        ) from exc
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalDeleteResponse(
+        principal_idx=principal_idx,
+        revoked_token_idxs=deleted.revoked_token_idxs,
+        removed_study_access_count=deleted.removed_study_access_count,
+    )
 
 
 # ---------------------------------------------------------------------------

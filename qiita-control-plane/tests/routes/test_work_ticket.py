@@ -52,6 +52,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_study,
     seed_study_access,
+    seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
 from qiita_control_plane.testing.dispatch import (
@@ -751,6 +752,27 @@ async def test_submit_happy_path(
         "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx
     )
     assert state == WorkTicketState.PENDING.value
+
+
+async def test_submit_refused_for_an_account_deleted_meanwhile(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx
+):
+    from qiita_control_plane.testing.principal_delete import respond_during_principal_delete
+
+    token, admin_idx = admin_token
+    resp = await respond_during_principal_delete(
+        postgres_pool,
+        admin_idx,
+        lambda: wt_client.post(
+            URL_WORK_TICKET_PREFIX,
+            json=_body(*reference_action, reference_idx),
+            headers={"Authorization": f"Bearer {token}"},
+        ),
+    )
+    assert resp.status_code == 401, resp.text
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.work_ticket WHERE originator_principal_idx = $1", admin_idx
+    )
 
 
 async def test_submit_resets_failed_reference_scope_to_pending(
@@ -2921,6 +2943,57 @@ async def test_run_on_failed_resets_to_pending(
     assert row["failure_stage"] is None
     assert row["failure_step_name"] is None
     assert row["failure_reason"] is None
+
+
+@pytest.mark.parametrize(
+    "state, failure",
+    [
+        (
+            WorkTicketState.FAILED,
+            (FailureType.PERMANENT.value, WorkTicketFailureStage.SUBMISSION.value, "x"),
+        ),
+        (WorkTicketState.CANCELLED, (None, None, None)),
+    ],
+)
+async def test_an_admin_reruns_a_deleted_users_ticket(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, state, failure
+):
+    """The rerun keeps the deleted principal as the ticket's originator."""
+    from qiita_control_plane.auth.principal_delete import delete_user_principal
+
+    token, admin_idx = admin_token
+    originator = await seed_user_principal(postgres_pool, prefix="wt", suffix="deleted")
+    wt_client._created_principals.append(originator)
+    idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.work_ticket"
+        " (action_id, action_version, originator_principal_idx, scope_target_kind,"
+        "  reference_idx, state, failure_type, failure_stage, failure_reason)"
+        " VALUES ($1, $2, $3, 'reference', $4, $5::qiita.work_ticket_state,"
+        "         $6::qiita.failure_type, $7::qiita.work_ticket_failure_stage, $8)"
+        " RETURNING work_ticket_idx",
+        *reference_action,
+        originator,
+        reference_idx,
+        state.value,
+        *failure,
+    )
+    wt_client._created_tickets.append(idx)
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        await delete_user_principal(
+            conn, principal_idx=originator, actor_principal_idx=admin_idx, reason="left"
+        )
+
+    resp = await wt_client.post(
+        URL_WORK_TICKET_RUN.format(work_ticket_idx=idx),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 202, resp.text
+    row = await postgres_pool.fetchrow(
+        "SELECT state, originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+        idx,
+    )
+    assert tuple(row) == (WorkTicketState.PENDING.value, originator)
 
 
 async def test_run_on_cancelled_resets_to_pending(
@@ -6328,6 +6401,54 @@ async def test_follow_on_refused_when_the_originator_is_disabled(
             " disabled_by_idx = NULL, disable_reason = NULL WHERE idx = $1",
             admin_idx,
         )
+
+    created, error = await _follow_on_outcome(postgres_pool, parent_idx)
+    assert created is None
+    assert error.startswith("the submitting user can no longer submit")
+    assert await _pool_tickets(postgres_pool, sequenced_pool_for_wt, follow_on_action[0]) == []
+
+
+async def test_follow_on_refused_when_the_originator_was_deleted(
+    wt_client,
+    postgres_pool,
+    admin_token,
+    sequenced_pool_action,
+    follow_on_action,
+    sequenced_pool_for_wt,
+    ingest_dir,
+):
+    """A failed or cancelled ticket does not refuse its originator's delete, so its rerun can
+    complete with a follow-on and no user to submit it as."""
+    from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
+
+    from qiita_control_plane.auth.principal_delete import delete_user_principal
+    from qiita_control_plane.follow_on import submit_follow_on
+    from qiita_control_plane.main import app
+
+    token, admin_idx = admin_token
+    resp = await _submit_with_follow_on(
+        wt_client,
+        token,
+        sequenced_pool_action,
+        follow_on_action,
+        sequenced_pool_for_wt,
+        ingest_dir,
+        {"trim": 150},
+    )
+    parent_idx = resp.json()["work_ticket_idx"]
+    await postgres_pool.execute(
+        "UPDATE qiita.work_ticket SET state = $2::qiita.work_ticket_state"
+        " WHERE work_ticket_idx = $1",
+        parent_idx,
+        WorkTicketState.CANCELLED.value,
+    )
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        await delete_user_principal(
+            conn, principal_idx=admin_idx, actor_principal_idx=SYSTEM_PRINCIPAL_IDX, reason="left"
+        )
+    await _complete(postgres_pool, parent_idx)
+
+    await submit_follow_on(app, parent_idx)
 
     created, error = await _follow_on_outcome(postgres_pool, parent_idx)
     assert created is None
