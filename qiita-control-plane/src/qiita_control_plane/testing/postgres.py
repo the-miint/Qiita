@@ -237,11 +237,17 @@ async def until_blocked_by(
     """Return once some session is waiting on a lock that `blocker` holds (a row, a
     table, any kind), or once `task` has ended without that happening; the caller then
     asserts on what the task did. Wrap it in `asyncio.wait_for`: a task that neither
-    waits nor ends hangs here."""
+    waits nor ends hangs here.
+
+    The background `last_used_at` write of a request's token does not count: it can
+    wait on a blocker that holds the token's row while the request itself has more
+    to read before its own wait."""
     await _until(
         pool,
         task,
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
+        " WHERE $1 = ANY(pg_blocking_pids(pid))"
+        "   AND query NOT LIKE 'UPDATE qiita.api_token SET last_used_at%')",
         blocker.get_server_pid(),
     )
 
