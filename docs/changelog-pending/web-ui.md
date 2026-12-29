@@ -1,0 +1,127 @@
+### Added
+
+- **Web pages, served by the control plane (#TBD).** Home (`/`: needs your
+  attention, running now, and counts by state; the landing page for a visitor
+  without a session), the studies (`/study`, `/study/QS<n>` or a classic study id),
+  the work tickets (`/ticket`, `/ticket/<n>`), "What can I run" (`/workflow`), the
+  references (`/reference`), Settings (`/settings`), About (`/about`), the terms of
+  use (`/terms`, and the prompt `/terms/accept`), and the missing-translations
+  report for wet_lab_admin+ (`/admin/translation`). Each page reads the REST API
+  in process as the visitor, so it shows only what the API returns to them. The
+  landing page, About, References, Terms, Settings and the public studies' public
+  view open without signing in; every other page sends a visitor to sign in, and a
+  user who has not accepted the current terms to the terms prompt. A ticket page
+  refreshes its status every 5 s during the first minute after the ticket started
+  running and every minute after that, until the ticket ends, with a button that
+  pauses it. Small actions go through the existing routes: rerun a ticket, dismiss
+  it from "needs your attention", grant, change and revoke study access, answer a
+  study's traditional-knowledge question, edit the profile, accept the terms.
+  `docs/web-ui.md` says how the pages are built.
+- **Signing in to the web pages (#TBD).** "Sign in" goes through AuthRocket's hosted
+  page, as `qiita login` does, and `/auth/login` takes `next=<path>`, the page to
+  come back to. The sign-in ends with a session in the `__Host-qiita_session`
+  cookie (`Secure`, `HttpOnly`, `SameSite=Strict`): an opaque `browser` token that
+  lasts 8 hours and ends after 30 minutes without use. A signed-in page warns 2
+  minutes before the idle limit, with "Stay signed in"; a ticket page's background
+  refresh does not count as use. "Sign out" (`POST /logout`) revokes the session's
+  token through the new `POST /api/v1/auth/token/revoke-current` (`self:token`;
+  400 for a request authenticated by a JWT), and Settings offers signing out of
+  every browser. Every page form carries a CSRF value. The session cookie is also
+  accepted on `/api/v1`, only with the `X-Qiita-CSRF` header carrying the
+  session's CSRF value, on every method.
+- **Settings for everyone (#TBD).** Language (en-US or es-MX, or follow the
+  browser), color scheme (Match my device, Light, Dark, High contrast, Classic) and
+  density, and, signed in, whether each page shows the matching `qiita` command. A
+  signed-in user's are kept in their profile; a visitor's in the
+  `__Host-qiita_prefs` cookie. At a user's first browser session, the Settings
+  chosen before signing in fill the profile's empty settings once: `PATCH
+  /user/me` with `fill_empty: true`, which answers 409 once that fill ran or the
+  user set a UI setting themselves; `ui_preferences_merged_at` in `GET /user/me`
+  says when. `qiita profile set --language`, `--color-scheme` or `--density` also
+  marks it.
+- **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
+  es-MX catalogs. A string the es-MX catalog lacks shows in English, marked
+  `lang="en"`. `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
+  `admin:translation_read` on the wet_lab_admin and system_admin roles) lists, per
+  language, the messages with no translation, and the translations whose
+  placeholders differ from the English text or that fail to format. `CONTENT_LANGUAGE` in
+  `control-plane.env` (`en-US` or `es-MX`; `en-US` when unset; any other value
+  keeps the control plane down) names the language of user-entered text, such as
+  study titles and abstracts, which the pages mark with it.
+- **Public studies without signing in (#TBD).** `GET /api/v1/study/public` lists the
+  public studies in their public view, paged by `after`, the handle of the previous
+  page's last study; `GET /api/v1/study/handle/{handle}` reads one study by its `QS`
+  handle or classic id. Both answer an anonymous caller, and a study that is not
+  public answers it 404, as an unknown one does. `qiita study list --public` (with
+  `--after-study-export-id`) and `qiita study get --study-export-id` call them
+  without a token. Against an older control plane, `qiita study list --public`
+  fails with a 401 and `qiita study get --study-export-id` with a 404.
+- **`make demo` (#TBD):** the web pages with fake data, already signed in, in Docker
+  with a Postgres of its own (`qiita-control-plane/tests/_demo/`), at
+  `https://localhost:8765/` with a self-signed certificate that is new at each
+  start, and a switcher above each page for who it is viewed as and its language.
+  It is published on `127.0.0.1` by default; `QIITA_DEMO_PUBLISH_ADDRESS` and
+  `QIITA_DEMO_ALLOWED_HOSTS` make it reachable from a local network. It runs only in
+  its container: `python -m qiita_control_plane.testing.demo` exits 2 anywhere else,
+  unless the browser tier starts it with `--browser-test-tier`, and it refuses to
+  start where a deployed control plane's settings are present.
+- **`make test-browser` (#TBD):** the pages in Chromium, Firefox and WebKit
+  (Playwright), with axe-core, keyboard, Tab-order and accessibility-tree checks;
+  a CI job of the same name uploads its reports as the `browser-pages` artifact.
+  `make browser-screenshots` writes, on demand, one page with a screenshot of every
+  page for each view, language and light and dark scheme. `make dev-setup` prints
+  the command that installs the browsers.
+- **nginx serves the control plane's static files from disk and sends HSTS (#TBD).**
+  `/static/` is read from the deployed control plane's source tree with
+  `X-Content-Type-Options: nosniff`, and every answer of the 443 server carries
+  `Strict-Transport-Security: max-age=86400`.
+- **Deploy checks for the pages (#TBD).** The deploy copies
+  `docs/web-ui-bibliography.md` to `/opt/qiita/docs/`, which the About page
+  renders, and compiles the pages' catalogs before the restart. `make
+  verify-deploy` gains the rows `about`, `es-mx`, `nginx-static`, `page-headers`
+  and `hsts`, with the hatches `SKIP_ABOUT`, `SKIP_ES_MX` and `SKIP_NGINX_HEADERS`.
+- **The license files of the vendored Swagger UI and ReDoc bundles (#TBD),** beside
+  the bundles in the control plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which
+  lists every file copied from another project with its version, license and
+  source.
+
+### Changed
+
+- **A browser sign-in no longer shows a token to copy (#TBD).** `/auth/handoff`'s
+  browser branch sets the session cookie and ends on a page that moves on to the
+  page the sign-in returns to (or the terms prompt first), sending no referrer. A
+  user who needs a token for `qiita` installs it and runs `qiita login`. A browser
+  sign-in that took too long, or whose login cookie is forged or missing its `n`,
+  ends on an HTML page (401) in place of the JSON error.
+- **`/` is the web pages' home (#TBD):** Home for a signed-in user who has accepted
+  the terms, the landing page otherwise, with "Sign in" and the `qiita` CLI.
+- **The terms page renders the terms, the ABS statement and the notice for data
+  users from their Markdown (#TBD),** with the version, or a page saying they are
+  unavailable, with 503, while the terms file is unavailable.
+- **The pages, the work-ticket digest email and the demo say "Qiita" where they
+  said "qiita-miint" (#TBD).** The digest's subject prefix is now `[Qiita]`, was
+  `[qiita-miint]`: a mail filter that matches the old prefix stops matching, so
+  change it to `[Qiita]`.
+- **The work-ticket digest's templates are read once, at startup (#TBD),** so a
+  control plane that is still running while a deploy copies new templates keeps
+  sending the old ones until it restarts.
+- **`qiita token revoke-all --origin` and `qiita-admin token revoke-all --origin`
+  help (#TBD):** `browser` is the web sign-in's sessions; the web sign-in no longer
+  mints a `cli` token.
+- **The control plane's `fastapi` is capped below 0.136 (#TBD)** (on 0.169.1 the
+  terms gate's route-coverage check fails); [#1132](https://github.com/the-miint/Qiita/issues/1132)
+  tracks lifting it.
+
+### Fixed
+
+- **`qiita` and `qiita-admin` treat a host name that starts with `127.` as a name,
+  not a loopback address (#TBD).** Plain `http://` to such a name now needs
+  `--insecure`, as for any other host; addresses in `127.0.0.0/8` stay loopback.
+- **An empty `QIITA_TOKEN` or token file counts as no token, and a token file that
+  cannot be read is named (#TBD).** Before, an empty token was sent and refused with
+  a 401, a token file behind a directory that cannot be traversed read as no token,
+  and an unreadable one failed with a bare `PermissionError`.
+- **The test Postgres's healthcheck names an existing database (#TBD)**
+  (`pg_isready -d qiita_test`, in `qiita-control-plane/tests/_postgres/` and the
+  demo's compose file), so Postgres no longer logs a `FATAL: database "qiita" does
+  not exist` line at each check.
