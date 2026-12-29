@@ -921,12 +921,11 @@ async def require_caller_has_tier_on_all_studies(
     for study_idx in study_idxs:
         if _access_row_allows(rows.get(study_idx), caller=caller, min_tier=min_tier):
             continue
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"requires study access at tier {str(min_tier)!r} or higher on study {study_idx}"
-            ),
-        )
+        raise HTTPException(status_code=403, detail=_tier_required_detail(min_tier, study_idx))
+
+
+def _tier_required_detail(min_tier: Tier, study_idx: int) -> str:
+    return f"requires study access at tier {str(min_tier)!r} or higher on study {study_idx}"
 
 
 async def require_caller_has_admin_on_all_studies(
@@ -949,6 +948,24 @@ async def require_caller_has_admin_on_all_studies(
         min_tier=Tier.ADMIN,
         bypass_role=bypass_role,
     )
+
+
+async def caller_tiers_with_admin_on(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, *, caller: Principal, study_idxs: list[int]
+) -> CallerMetadataTiers:
+    """`caller_metadata_tiers`, or a 403 naming the first of `study_idxs`, which exist,
+    on which the caller does not have admin.
+
+    For a request that checks its access and then uses the tiers. One read serves both:
+    a change that another admin commits between two reads could pass the check and leave
+    an import with tiers that it cannot use (`require_tiers_read_every_value`)."""
+    tiers = await caller_metadata_tiers(pool_or_conn, caller)
+    for study_idx in study_idxs:
+        if tiers.tier_on(study_idx) is not Tier.ADMIN:
+            raise HTTPException(
+                status_code=403, detail=_tier_required_detail(Tier.ADMIN, study_idx)
+            )
+    return tiers
 
 
 def resource_not_found_detail(resource_label: str, resource_idx: int | str) -> str:

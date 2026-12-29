@@ -11,7 +11,7 @@ Every write handler gates on caller scope (Scope.PREP_SAMPLE_WRITE) plus
 require_complete_profile (humans-only); the import composer adds
 caller-creator semantics on the path's `sequenced_pool` (via
 `require_caller_owns_pool()`) and per-study ADMIN access across every study
-listed in the body (via `require_caller_has_admin_on_all_studies`), both with
+listed in the body (via `caller_tiers_with_admin_on`), both with
 a wet_lab_admin+ bypass. The run-scoped and single-resource reads gate on
 Scope.PREP_SAMPLE_READ + wet_lab_admin role unconditionally; the study-scoped
 reads require the study to exist and viewer access to it, or the wet_lab_admin
@@ -68,7 +68,7 @@ from qiita_common.models import (
 from ..auth.guards import (
     METADATA_BYPASS_ROLE,
     caller_metadata_tiers,
-    require_caller_has_admin_on_all_studies,
+    caller_tiers_with_admin_on,
     require_caller_owns_pool,
     require_complete_profile,
     require_eligible_owner,
@@ -303,16 +303,12 @@ async def import_sequenced_sample_from_run(
     bounded below the CLI's HTTP timeout.
     """
     async with tx() as conn:
-        # As `hold_study_as_admin` does for one study: hold, read the tiers, check. A
-        # study that does not exist is the insert's 422.
+        # As `hold_study_as_admin` does for one study, except that a study that does not
+        # exist is the insert's 422.
         study_idxs = [body.primary_study_idx, *body.secondary_study_idxs]
-        await hold_studies_or_503(conn, study_idxs)
-        tiers = await caller_metadata_tiers(conn, user)
-        await require_caller_has_admin_on_all_studies(
-            conn,
-            caller=user,
-            study_idxs=study_idxs,
-            bypass_role=METADATA_BYPASS_ROLE,
+        held = await hold_studies_or_503(conn, study_idxs)
+        tiers = await caller_tiers_with_admin_on(
+            conn, caller=user, study_idxs=[idx for idx in study_idxs if idx in held]
         )
 
         # Owner eligibility pre-flight inside the transaction; collapses

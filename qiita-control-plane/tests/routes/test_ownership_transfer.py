@@ -26,13 +26,12 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import AuthEventType, Scope, SystemRole, TokenOrigin
 from qiita_common.models import ALL_STUDIES, Platform, Tier, TraditionalKnowledgeAnswer
 
-from qiita_control_plane.auth import db
+from qiita_control_plane.auth import db, guards
 from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import biosample as biosample_routes
-from qiita_control_plane.routes import sequenced_sample as sequenced_sample_routes
 from qiita_control_plane.testing.db_seeds import (
     disable_principal,
     fetch_export_entity_id,
@@ -841,8 +840,9 @@ async def test_an_import_by_another_admin_can_still_name_the_user_as_owner(env, 
     assert await _owner(env, "biosample", created["biosample_idx"]) == env.old
 
 
-async def _create_request(env, primary_idx, *secondary_idxs):
-    """A request by `old` to create a sequenced_sample in the studies."""
+async def _create_request(env, primary_idx, *secondary_idxs, missing_idx=None):
+    """A request by `old` to create a sequenced_sample in the studies, and in one that
+    does not exist if `missing_idx` names it."""
     run_idx, pool_idx = await _run_and_pool(env)
     headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.PREP_SAMPLE_WRITE)}"}
     url = URL_SEQUENCED_SAMPLE_FROM_RUN.format(
@@ -854,7 +854,7 @@ async def _create_request(env, primary_idx, *secondary_idxs):
         "owner_idx": env.old,
         "sequenced_pool_item_id": "item",
         "primary_study_idx": primary_idx,
-        "secondary_study_idxs": secondary_idxs,
+        "secondary_study_idxs": [*secondary_idxs, *([missing_idx] if missing_idx else [])],
     }
     return lambda: env.client.post(url, headers=headers, json=body)
 
@@ -867,32 +867,71 @@ async def test_a_sequenced_sample_create_waits_for_the_study(env):
     assert resp.status_code == 403, resp.text
 
 
-@pytest.mark.parametrize("tier", [None, Tier.MEMBER], ids=["revoke", "tier change"])
-@pytest.mark.parametrize("kind", ["import", "bulk import", "sequenced_sample create"])
-async def test_access_lost_between_the_tier_read_and_the_check_is_403(env, monkeypatch, kind, tier):
-    """The study lock does not hold off another admin's revoke or tier change."""
-    study_idx = await _study(env, env.other)
-    await _grant(env, study_idx, env.old, Tier.ADMIN)
-    module = route_helpers
-    if kind == "sequenced_sample create":
-        module, request = sequenced_sample_routes, await _create_request(env, study_idx)
-    else:
-        request = await _import_request(env, study_idx, bulk=kind == "bulk import")
-    read_tiers = module.caller_metadata_tiers
+async def _respond_when_access_changes(env, monkeypatch, study_idx, request, *, to, when):
+    """The answer of a request of `old`'s when another admin sets their tier on the study,
+    or revokes it (None), just before or just after the request reads it."""
+    read_tiers = guards.caller_metadata_tiers
 
-    async def read_then_lose_access(*args):
-        tiers = await read_tiers(*args)
+    async def change():
         await env.pool.execute(
             "DELETE FROM qiita.study_access WHERE study_idx = $1 AND principal_idx = $2",
             study_idx,
             env.old,
         )
-        if tier is not None:
-            await _grant(env, study_idx, env.old, tier)
+        if to is not None:
+            await _grant(env, study_idx, env.old, to)
+
+    async def read_around_the_change(*args):
+        if when == "before":
+            await change()
+        tiers = await read_tiers(*args)
+        if when == "after":
+            await change()
         return tiers
 
-    monkeypatch.setattr(module, "caller_metadata_tiers", read_then_lose_access)
+    monkeypatch.setattr(guards, "caller_metadata_tiers", read_around_the_change)
+    return await request()
+
+
+@pytest.mark.parametrize("when, status", [("before", 403), ("after", 201)])
+@pytest.mark.parametrize("to", [None, Tier.MEMBER], ids=["revoke", "tier change"])
+@pytest.mark.parametrize("kind", ["import", "bulk import", "sequenced_sample create"])
+async def test_access_lost_during_an_import_is_403_or_too_late(
+    env, monkeypatch, kind, to, when, status
+):
+    """The study lock does not hold off another admin's revoke or tier change."""
+    study_idx = await _study(env, env.other)
+    await _grant(env, study_idx, env.old, Tier.ADMIN)
+    if kind == "sequenced_sample create":
+        request = await _create_request(env, study_idx)
+    else:
+        request = await _import_request(env, study_idx, bulk=kind == "bulk import")
+    resp = await _respond_when_access_changes(
+        env, monkeypatch, study_idx, request, to=to, when=when
+    )
+    assert resp.status_code == status, resp.text
+    if status == 201:
+        created = resp.json()["results"][0] if kind == "bulk import" else resp.json()
+        for key, made in (("prep_sample_idx", env.prep_samples), ("biosample_idx", env.biosamples)):
+            made.extend([created[key]] if key in created else [])
+
+
+async def test_a_create_naming_a_study_that_does_not_exist_is_422(env):
+    """Not the 403 of a study on which the caller has no admin."""
+    study_idx = await _study(env, env.old)
+    request = await _create_request(env, study_idx, missing_idx=2**40)
     resp = await request()
+    assert resp.status_code == 422, resp.text
+
+
+async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):
+    """The create has no access check before its transaction, so a member gets that far."""
+    study_idx = await _study(env, env.other)
+    await _grant(env, study_idx, env.old, Tier.MEMBER)
+    request = await _create_request(env, study_idx)
+    resp = await _respond_when_access_changes(
+        env, monkeypatch, study_idx, request, to=Tier.ADMIN, when="after"
+    )
     assert resp.status_code == 403, resp.text
 
 

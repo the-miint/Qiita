@@ -62,9 +62,8 @@ from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 from ..auth.guards import (
     COHORT_MIN_TIER,
     PrepSampleReadAccess,
-    caller_metadata_tiers,
+    caller_tiers_with_admin_on,
     filter_prep_samples_caller_can_read,
-    require_caller_has_admin_on_all_studies,
     resource_not_found_detail,
     resource_retired_detail,
     tier_at_least,
@@ -2115,11 +2114,7 @@ async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[i
 
 
 async def hold_study_as_admin(
-    conn: asyncpg.Connection,
-    study_idx: int,
-    *,
-    caller: Principal,
-    bypass_role: SystemRole = SystemRole.WET_LAB_ADMIN,
+    conn: asyncpg.Connection, study_idx: int, *, caller: Principal
 ) -> CallerMetadataTiers:
     """Hold the study and check that the caller has admin on it, for a transaction that
     goes on to create something in it. Returns the caller's tiers.
@@ -2128,18 +2123,10 @@ async def hold_study_as_admin(
     delete of the study may have committed since. Taken first, it leaves two orders:
     a transfer waits for this transaction, or this waits for the transfer and checks the
     access that it left. 404 when the study is gone, 403 when the caller no longer has
-    admin.
-
-    A revoke or a tier change by another admin is not held off. The tiers are read
-    before the check, so that one committing between the two is a 403, not tiers below
-    the admin that an import requires (`require_tiers_read_every_value`)."""
+    admin."""
     if not await hold_studies_or_503(conn, [study_idx]):
         raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
-    tiers = await caller_metadata_tiers(conn, caller)
-    await require_caller_has_admin_on_all_studies(
-        conn, caller=caller, study_idxs=[study_idx], bypass_role=bypass_role
-    )
-    return tiers
+    return await caller_tiers_with_admin_on(conn, caller=caller, study_idxs=[study_idx])
 
 
 def raise_all_or_nothing_failure(

@@ -4823,13 +4823,19 @@ def test_study_and_roster_lock_waits_are_bounded_below_the_cli_http_timeout():
     ],
     ids=["run", "studies"],
 )
-@pytest.mark.parametrize("exc", [*route_helpers.LOCK_WAIT_ERRORS, asyncpg.DeadlockDetectedError])
-async def test_only_a_lock_timeout_is_a_503(monkeypatch, module, lock, take, exc):
+@pytest.mark.parametrize(
+    "exc, timed_out",
+    [
+        (TimeoutError, True),
+        (asyncpg.QueryCanceledError, True),
+        (asyncpg.DeadlockDetectedError, False),
+    ],
+)
+async def test_only_a_lock_timeout_is_a_503(monkeypatch, module, lock, take, exc, timed_out):
     async def fail(*args, **kwargs):
         raise exc("probe")
 
     monkeypatch.setattr(module, lock, fail)
-    timed_out = exc in route_helpers.LOCK_WAIT_ERRORS
     with pytest.raises(HTTPException if timed_out else exc) as raised:
         await getattr(module, take)(None, 1)
     if timed_out:

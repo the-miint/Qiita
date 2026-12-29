@@ -330,9 +330,7 @@ async def import_biosample(
     holds it for too long.
     """
     async with tx() as conn:
-        tiers = await hold_study_as_admin(
-            conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE
-        )
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
         await _require_eligible_import_owner(conn, body.owner_idx)
         owner_fields = await fetch_study_fields_by_display_names(
             conn,
@@ -861,9 +859,7 @@ async def import_biosamples_bulk(
             )
 
     async with tx() as conn:
-        tiers = await hold_study_as_admin(
-            conn, study_idx, caller=user, bypass_role=METADATA_BYPASS_ROLE
-        )
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
@@ -1475,9 +1471,7 @@ async def create_biosample_study_link(
     another request holds the study for too long.
     """
     async with tx() as conn:
-        await hold_study_as_admin(
-            conn, study_idx, caller=user, bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE
-        )
+        await hold_study_as_admin(conn, study_idx, caller=user)
         # The share lock holds from the ownership check through commit, so an
         # owner change or retirement cannot land between the check and the
         # insert; it leaves other inserts that reference the biosample unblocked.
@@ -1575,9 +1569,7 @@ async def link_biosamples_bulk(
     request ran, or when another request holds the study for too long.
     """
     async with tx() as conn:
-        tiers = await hold_study_as_admin(
-            conn, study_idx, caller=user, bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE
-        )
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
 
         # Resolve every value to the idx of the biosample it names, if any
         idx_by_value = await resolve_biosample_idxs_by_kind(
