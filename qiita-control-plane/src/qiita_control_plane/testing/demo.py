@@ -136,12 +136,11 @@ def refuse_if_production(environ: Mapping[str, str], env_file: Path | None = Non
     anything."""
     found = production_markers(environ, env_file)
     if found:
-        sys.stderr.write(
-            "The demo refuses to start: this environment has a deployed control"
-            f" plane's settings ({', '.join(found)}). The demo signs users in without"
-            " a password and must run only on a development machine.\n"
+        _refuse_to_start(
+            f"this environment has a deployed control plane's settings ({', '.join(found)})."
+            " The demo signs users in without a password and must run only on a"
+            " development machine."
         )
-        raise SystemExit(2)
 
 
 def _refuse_to_start(reason: str) -> NoReturn:
