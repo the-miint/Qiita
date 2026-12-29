@@ -167,12 +167,11 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 # QIITA_DEMO_PORT (default 8765) of QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1;
 # this machine's address on a local network lets that network reach it, with
 # QIITA_DEMO_ALLOWED_HOSTS naming the host names or addresses used; docs/testing.md).
-# Every visitor is signed in as a seeded user. The refusal where a deployed control
-# plane's settings are present runs here first (`--check-environment`, which starts
-# nothing and so runs outside the container), then again inside the container.
+# Every visitor is signed in as a seeded user. The demo refuses to start where a
+# deployed control plane's settings are present (`testing.demo.production_markers`),
+# a check it runs in the container at start.
 DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
 demo: build-control-plane
-	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.testing.demo --check-environment
 	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \
 	  (cd $(DEMO_COMPOSE_DIR) && docker compose down); \
 	  exit $$EC

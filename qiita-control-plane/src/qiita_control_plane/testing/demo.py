@@ -543,24 +543,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--migrations-dir", type=Path, default=Path("db/migrations"))
     parser.add_argument("--bibliography", type=Path, default=Path("../docs/web-ui-bibliography.md"))
     parser.add_argument(
-        "--check-environment",
-        action="store_true",
-        help="only check that this environment has no deployed control plane's settings"
-        " (`production_markers`), then exit; this starts nothing, so it runs outside the"
-        " container too (`make demo` runs it on this machine first)",
-    )
-    parser.add_argument(
         "--browser-test-tier",
         action="store_true",
         help="for the browser tier (tests/browser/test_demo.py) only: run outside the"
         " demo's container",
     )
     args = parser.parse_args(argv)
-    if not args.check_environment:
-        refuse_outside_container(os.environ, browser_test_tier=args.browser_test_tier)
+    refuse_outside_container(os.environ, browser_test_tier=args.browser_test_tier)
     refuse_if_production(os.environ)
-    if args.check_environment:
-        return
 
     hosts = allowed_hosts(args.allowed_hosts)
     url, principals = asyncio.run(_prepare(args.migrations_dir))

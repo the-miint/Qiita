@@ -718,22 +718,6 @@ def test_refuse_outside_container_reads_only_the_mark_and_the_switch(capsys):
     assert DEMO_CONTAINER_VARIABLE in capsys.readouterr().err
 
 
-def test_the_environment_check_runs_outside_the_container(monkeypatch, tmp_path, capsys):
-    """`--check-environment` (which `make demo` runs on this machine before it
-    builds the image) starts nothing, so it runs without the container's mark: it
-    returns when no production marker is found, and still exits 2 on one."""
-    ran = _stub_main(monkeypatch, tmp_path)
-    monkeypatch.delenv(DEMO_CONTAINER_VARIABLE, raising=False)
-    demo.main(["--check-environment"])
-    assert capsys.readouterr().err == ""
-    assert ran["prepared"] is False
-    monkeypatch.setenv("DATABASE_URL", "postgresql://deployed/qiita")
-    with pytest.raises(SystemExit) as exited:
-        demo.main(["--check-environment"])
-    assert exited.value.code == 2
-    assert "DATABASE_URL" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(
     "url",
     [
