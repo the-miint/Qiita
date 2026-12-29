@@ -15,18 +15,16 @@ from dataclasses import dataclass
 
 import asyncpg
 import pytest
-from qiita_common.models import BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE
 
-from qiita_control_plane.repositories._sample_helpers import (
-    insert_entity_to_study,
-    write_sample_metadata,
+from qiita_control_plane.testing.db_seeds import (
+    seed_biosample,
+    seed_biosample_sample_type,
+    seed_biosample_to_study_link,
+    seed_study,
+    seed_user_principal,
 )
-from qiita_control_plane.repositories.biosample import insert_biosample
-from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
-from qiita_control_plane.testing.db_seeds import seed_study, seed_user_principal
 from qiita_control_plane.testing.migrations import MIGRATIONS_DIR, migrate_down, migrate_up
 from qiita_control_plane.testing.postgres import rolled_back
-from qiita_control_plane.testing.tiers import ADMIN_EVERYWHERE
 
 pytestmark = pytest.mark.db
 
@@ -131,25 +129,14 @@ async def _version(conn: asyncpg.Connection) -> str:
     )
 
 
-async def _terms(conn: asyncpg.Connection, term_ids: list[str]) -> list[tuple[str, str]]:
+async def _all_terms(conn: asyncpg.Connection) -> dict[str, str]:
+    """Every Qiita Sample Type term, term_id -> label."""
     rows = await conn.fetch(
         "SELECT tt.term_id, tt.label FROM qiita.terminology_term tt"
         " JOIN qiita.terminology t ON t.idx = tt.terminology_idx"
-        " WHERE t.name = 'Qiita Sample Type' AND tt.term_id = ANY($1::text[])",
-        term_ids,
-    )
-    # Sorted here, not by ORDER BY: ORDER BY follows the database's collation, which
-    # need not match the code-point order of sorted() below.
-    return sorted((r["term_id"], r["label"]) for r in rows)
-
-
-async def _all_term_ids(conn: asyncpg.Connection) -> set[str]:
-    rows = await conn.fetch(
-        "SELECT tt.term_id FROM qiita.terminology_term tt"
-        " JOIN qiita.terminology t ON t.idx = tt.terminology_idx"
         " WHERE t.name = 'Qiita Sample Type'"
     )
-    return {r["term_id"] for r in rows}
+    return {r["term_id"]: r["label"] for r in rows}
 
 
 def _sql(m: _TermsMigration) -> str:
@@ -159,44 +146,35 @@ def _sql(m: _TermsMigration) -> str:
 @_by_file
 async def test_down_removes_the_terms_and_up_adds_them_back(postgres_pool, m):
     async with rolled_back(postgres_pool) as conn:
-        before = await _all_term_ids(conn)
+        before = await _all_terms(conn)
 
         await conn.execute(migrate_down(_sql(m)))
         assert await _version(conn) == m.from_version
-        assert await _all_term_ids(conn) == before - set(m.terms)
+        assert (await _all_terms(conn)).keys() == before.keys() - set(m.terms)
 
         await conn.execute(migrate_up(_sql(m)))
         assert await _version(conn) == m.to_version
-        assert await _all_term_ids(conn) == before
-        assert await _terms(conn, list(m.terms)) == sorted(m.terms.items())
+        after = await _all_terms(conn)
+        assert after == before
+        assert {t: after.get(t) for t in m.terms} == m.terms
 
 
 @_by_file
-async def test_down_refuses_a_term_a_biosample_holds(postgres_pool, m):
+async def test_down_refuses_while_a_biosample_holds_a_term(postgres_pool, m):
     term_id = next(iter(m.terms))
     async with rolled_back(postgres_pool) as conn:
         caller_idx = await seed_user_principal(conn, prefix="terms", suffix="down")
         study_idx = await seed_study(conn, owner_idx=caller_idx, title="terms migration down")
-        biosample_idx = await insert_biosample(
-            conn, owner_idx=caller_idx, created_by_idx=caller_idx
+        biosample_idx = await seed_biosample(conn, owner_idx=caller_idx, created_by_idx=caller_idx)
+        await seed_biosample_to_study_link(
+            conn, biosample_idx=biosample_idx, study_idx=study_idx, created_by_idx=caller_idx
         )
-        await insert_entity_to_study(
+        await seed_biosample_sample_type(
             conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            entity_idx=biosample_idx,
+            biosample_idx=biosample_idx,
             study_idx=study_idx,
             created_by_idx=caller_idx,
-        )
-        await write_sample_metadata(
-            conn,
-            spec=BIOSAMPLE_METADATA_SPEC,
-            entity_idx=biosample_idx,
-            study_idx=study_idx,
-            metadata={BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: term_id},
-            caller_idx=caller_idx,
-            allow_local=False,
-            tiers=ADMIN_EVERYWHERE,
-            global_internal_names=True,
+            term_id=term_id,
         )
         with pytest.raises(asyncpg.ForeignKeyViolationError) as excinfo:
             await conn.execute(migrate_down(_sql(m)))
