@@ -21,7 +21,9 @@
 # Hatches, one per row: SKIP_HEALTH, SKIP_ACTIONS, SKIP_COMPUTE_READINESS,
 # SKIP_SLURM_PROBE, SKIP_CP_MIINT, SKIP_DP_POOL, SKIP_DP_UNITS,
 # SKIP_DP_MEMORY_MAX, SKIP_CATALOG_CONNECTIONS, SKIP_ENA_REACHABILITY,
-# SKIP_TERMS, SKIP_ABOUT, SKIP_PREFLIGHT (the last passes through to preflight.sh).
+# SKIP_TERMS, SKIP_ABOUT, SKIP_ES_MX, SKIP_NGINX_HEADERS, SKIP_PREFLIGHT (the last
+# passes through to preflight.sh). SKIP_NGINX_HEADERS skips nginx-static,
+# page-headers and hsts.
 # SKIP_ENA_REACHABILITY skips the CONTROL-PLANE row only; its compute-node
 # counterpart (probe/ena-from-compute) rides the SLURM probe job and goes with
 # SKIP_SLURM_PROBE, which also drops sra-from-compute, native-import, the miint
@@ -376,10 +378,40 @@ fi
 # (qiita_verify_about_row in _common.sh judges the answer).
 if [ -n "${SKIP_ABOUT:-}" ]; then
     skip "about" "SKIP_ABOUT=1"
-elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}/about" 2>&1); then
-    fail "about" "${QIITA_CP_LOCAL_URL}/about unreachable: ${resp%$'\n'*}"
+elif ! resp=$(curl -sS -m 10 -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}${VERIFY_PAGE}" 2>&1); then
+    fail "about" "${QIITA_CP_LOCAL_URL}${VERIFY_PAGE} unreachable: ${resp%$'\n'*}"
 else
     qiita_verify_about_row "$resp"
+fi
+
+# --- 4f. A page in es-MX ----------------------------------------------------
+# The same page in the other language, read from the catalog activate.sh compiled
+# (qiita_verify_es_mx_row in _common.sh judges the answer).
+if [ -n "${SKIP_ES_MX:-}" ]; then
+    skip "es-mx" "SKIP_ES_MX=1"
+elif ! resp=$(curl -sS -m 10 -H 'Accept-Language: es-MX' -w '\n%{http_code}' "${QIITA_CP_LOCAL_URL}${VERIFY_PAGE}" 2>&1); then
+    fail "es-mx" "${QIITA_CP_LOCAL_URL}${VERIFY_PAGE} unreachable: ${resp%$'\n'*}"
+else
+    qiita_verify_es_mx_row "$resp"
+fi
+
+# --- 4g. nginx: static files, the pages' headers, HSTS ----------------------
+# Through https://$QIITA_HOSTNAME, so through the nginx config activate.sh rendered:
+# a static file served from disk, a page with the control plane's security headers
+# once each, and HSTS on both (the qiita_verify_*_row functions in _common.sh).
+if [ -n "${SKIP_NGINX_HEADERS:-}" ]; then
+    for row in nginx-static page-headers hsts; do skip "$row" "SKIP_NGINX_HEADERS=1"; done
+elif [ -z "${QIITA_HOSTNAME:-}" ]; then
+    for row in nginx-static page-headers hsts; do skip "$row" "QIITA_HOSTNAME unset: nothing to reach nginx at"; done
+elif ! static_headers=$(curl -sS -m 10 -o /dev/null -D - "https://${QIITA_HOSTNAME}${VERIFY_STATIC_FILE}" 2>&1); then
+    for row in nginx-static page-headers hsts; do fail "$row" "https://${QIITA_HOSTNAME}${VERIFY_STATIC_FILE} unreachable: ${static_headers}"; done
+elif ! page_headers=$(curl -sS -m 10 -o /dev/null -D - "https://${QIITA_HOSTNAME}${VERIFY_PAGE}" 2>&1); then
+    qiita_verify_static_row "$static_headers"
+    for row in page-headers hsts; do fail "$row" "https://${QIITA_HOSTNAME}${VERIFY_PAGE} unreachable: ${page_headers}"; done
+else
+    qiita_verify_static_row "$static_headers"
+    qiita_verify_page_headers_row "$page_headers"
+    qiita_verify_hsts_row "$page_headers" "$static_headers"
 fi
 
 # --- 5. Config/secret fingerprint summary (preflight) -----------------------

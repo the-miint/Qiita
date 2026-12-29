@@ -413,3 +413,52 @@ def test_the_deployed_path_and_the_verify_marker_match_the_deploy_scripts():
     marker = re.search(r"^ABOUT_BIBLIOGRAPHY_RENDERED='(.*)'$", common, re.M)
     assert marker is not None
     assert marker.group(1) in (TEMPLATES_DIR / "about.html").read_text()
+
+
+def _deploy_common() -> str:
+    from .conftest import REPO_BIBLIOGRAPHY
+
+    return (REPO_BIBLIOGRAPHY.parents[1] / "deploy" / "_common.sh").read_text()
+
+
+def _common_value(name: str) -> str:
+    import re
+
+    match = re.search(rf"^{name}=(?:'(.*)'|(\S+))$", _deploy_common(), re.M)
+    assert match is not None, name
+    return match.group(1) if match.group(1) is not None else match.group(2)
+
+
+async def test_the_es_mx_verify_marker_is_on_the_page_in_es_mx_only(main_app):
+    """verify-deploy's `es-mx` row fetches its page with `Accept-Language: es-MX` and
+    looks for ES_MX_PAGE_MARKER; the same page in en-US does not carry it."""
+    marker = _common_value("ES_MX_PAGE_MARKER")
+    page = _common_value("VERIFY_PAGE")
+    assert page == PAGE_ABOUT
+    async with client_for(main_app) as client:
+        es = await client.get(page, headers={"accept-language": "es-MX"})
+        en = await client.get(page, headers={"accept-language": "en-US"})
+    assert es.status_code == 200 and en.status_code == 200
+    assert marker in es.text
+    assert marker not in en.text
+
+
+def test_nginx_serves_the_static_directory_that_the_app_mounts():
+    """deploy/nginx/qiita.conf's static location takes the app's STATIC_PATH and
+    aliases the deployed copy of the package's static directory, and the file
+    verify-deploy's `nginx-static` row fetches is in it, as a stylesheet."""
+    import re
+
+    from qiita_control_plane.main import _STATIC_DIR
+    from qiita_control_plane.root_paths import STATIC_PATH
+
+    from .conftest import REPO_BIBLIOGRAPHY
+
+    conf = (REPO_BIBLIOGRAPHY.parents[1] / "deploy" / "nginx" / "qiita.conf").read_text()
+    location = rf"(?m)^\s*location \^~ {re.escape(STATIC_PATH)}/ \{{\n\s*alias (\S+);"
+    (alias,) = re.findall(location, conf)
+    package = _STATIC_DIR.parent
+    assert alias == f"/opt/qiita/control-plane/src/{package.name}/{_STATIC_DIR.name}/"
+    static_file = _common_value("VERIFY_STATIC_FILE")
+    assert static_file.startswith(f"{STATIC_PATH}/") and static_file.endswith(".css")
+    assert (_STATIC_DIR / static_file.removeprefix(f"{STATIC_PATH}/")).is_file()

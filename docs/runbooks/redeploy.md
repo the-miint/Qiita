@@ -352,7 +352,22 @@ env file it actually needs:
   green when the page carries the design references the control plane rendered
   from `/opt/qiita/docs/web-ui-bibliography.md` at startup. Red when that file
   could not be read (the journal names the cause and the path): put the file
-  back (re-run the deploy) and restart the service.
+  back (re-run the deploy) and restart the service;
+- **es-mx** — the same page with `Accept-Language: es-MX`; green when it renders
+  in es-MX, from the catalog the deploy compiled. A 500 means the control plane
+  could not read that catalog (the journal names the path): re-run the deploy,
+  which compiles the catalogs, and restart the service;
+- **nginx-static**, **page-headers**, **hsts** — through
+  `https://$QIITA_HOSTNAME`, so through the nginx config the deploy rendered
+  (skipped when `QIITA_HOSTNAME` is unset). `nginx-static`: nginx serves
+  `/static/pages/app.css` from disk (`/opt/qiita/control-plane/src/qiita_control_plane/static/`)
+  as `text/css` with `X-Content-Type-Options: nosniff`; a 403 or 404 means nginx's
+  user cannot read that directory, and a 200 without the header means the request
+  reached the control plane instead (is `/etc/nginx/conf.d/qiita.conf` the rendered
+  one, and was nginx reloaded?). `page-headers`: `/about` carries the control
+  plane's `Content-Security-Policy`, `X-Content-Type-Options` and
+  `Referrer-Policy` once each. `hsts`: both answers carry the same
+  `Strict-Transport-Security` with a `max-age` above 0.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
 `terms-file` row loads the checkout's copy of the terms file with the control
@@ -372,7 +387,8 @@ cannot search.
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_TERMS`, `SKIP_ABOUT`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS`, `SKIP_ABOUT`, `SKIP_ES_MX`, `SKIP_NGINX_HEADERS` (the three nginx
+rows), `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the
