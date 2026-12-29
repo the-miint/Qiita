@@ -620,7 +620,7 @@ async def retire_principal(pool: asyncpg.Pool, principal_idx: int) -> None:
 
 
 async def seed_biosample(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     owner_idx: int,
     created_by_idx: int,
@@ -633,7 +633,7 @@ async def seed_biosample(
     default. Sufficient for tests that need a biosample idx without exercising
     metadata checklists or the import composer.
     """
-    return await pool.fetchval(
+    return await pool_or_conn.fetchval(
         "INSERT INTO qiita.biosample (owner_idx, created_by_idx, biosample_accession)"
         " VALUES ($1, $2, $3) RETURNING idx",
         owner_idx,
@@ -902,15 +902,27 @@ async def seed_biosample_global_field(
 
 
 async def seed_biosample_sample_type(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     study_idx: int,
     created_by_idx: int,
     term_id: str,
 ) -> None:
-    """Write `qiita_sample_type = term_id` on a biosample, linking the study field if absent."""
-    async with pool.acquire() as conn, conn.transaction():
+    """Write `qiita_sample_type = term_id` on a biosample, linking the study field if absent.
+    On a connection inside a transaction, the rows roll back with that transaction."""
+    if isinstance(pool_or_conn, asyncpg.Pool):
+        async with pool_or_conn.acquire() as conn:
+            await seed_biosample_sample_type(
+                conn,
+                biosample_idx=biosample_idx,
+                study_idx=study_idx,
+                created_by_idx=created_by_idx,
+                term_id=term_id,
+            )
+        return
+    conn = pool_or_conn
+    async with conn.transaction():
         row = await conn.fetchrow(
             "SELECT bgf.idx AS field_idx, tt.idx AS term_idx"
             "  FROM qiita.biosample_global_field bgf"
@@ -1190,7 +1202,7 @@ async def seed_globally_linked_study_field(
 
 
 async def seed_biosample_to_study_link(
-    pool: asyncpg.Pool,
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
     biosample_idx: int,
     study_idx: int,
@@ -1202,7 +1214,7 @@ async def seed_biosample_to_study_link(
     fresh row, so they have no place in a create call; created_at
     defaults to now().
     """
-    await pool.execute(
+    await pool_or_conn.execute(
         "INSERT INTO qiita.biosample_to_study"
         "  (biosample_idx, study_idx, created_by_idx)"
         " VALUES ($1, $2, $3)",
