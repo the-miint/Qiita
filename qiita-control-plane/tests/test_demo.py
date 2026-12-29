@@ -646,6 +646,31 @@ def test_a_removal_failure_mentions_the_key_only_when_the_directory_holds_it(
     assert ("the certificate's key may be among them" in err) is holds_key
 
 
+@pytest.mark.parametrize(
+    ("argv", "holds_key"),
+    [([], False), (["--new-certificate"], True)],
+    ids=["kept certificate", "new certificate"],
+)
+def test_main_mentions_the_key_in_a_removal_failure_only_with_a_new_certificate(
+    monkeypatch, tmp_path, capsys, argv, holds_key
+):
+    """With the kept certificate, the key is not in `main`'s temporary directory, so
+    what `main` could not remove of it is named without the key note; with
+    `--new-certificate` the note is there."""
+    _stub_main(monkeypatch, tmp_path)
+    left = tmp_path / "work" / "scratch"
+
+    def rmtree(path, *, onexc):
+        onexc(os.unlink, str(left), PermissionError(13, "Permission denied"))
+
+    monkeypatch.setattr(demo.shutil, "rmtree", rmtree)
+    _run_main(argv)
+    err = capsys.readouterr().err
+    assert f"The demo could not remove all of its temporary directory {tmp_path / 'work'}" in err
+    assert f"  {left}: " in err
+    assert ("the certificate's key may be among them" in err) is holds_key
+
+
 def test_a_temporary_directory_already_gone_is_not_reported(tmp_path, capsys):
     """`shutil.rmtree` hands `onexc` a `FileNotFoundError` when the directory itself
     is missing (someone removed it while the demo ran); that is not reported."""
@@ -863,6 +888,77 @@ def test_a_kept_path_that_is_not_a_directory_is_refused(tmp_path, capsys, kind):
     err = capsys.readouterr().err
     assert f"The demo refuses to start: {directory} is not a directory" in err
     assert not (tmp_path / "absent").exists()
+
+
+@pytest.mark.parametrize("kind", ["dangling symbolic link", "symbolic link to a file", "file"])
+def test_a_parent_path_that_cannot_be_a_directory_is_refused(tmp_path, capsys, kind):
+    """A file or a symbolic link to nothing or to a file where the kept directory's
+    parent goes: exit 2 naming both paths, not a traceback, nothing written."""
+    parent = tmp_path / "cache"
+    if kind == "file":
+        parent.write_bytes(b"")
+    else:
+        target = tmp_path / "target"
+        if kind == "symbolic link to a file":
+            target.write_bytes(b"")
+        parent.symlink_to(target)
+    directory = parent / "qiita-demo"
+    with pytest.raises(SystemExit) as exited:
+        kept_certificate(directory, "")
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert f"The demo refuses to start: {directory} cannot be created: {parent} is in" in err
+    assert sorted(p.name for p in tmp_path.iterdir()) == (
+        ["cache"] if kind != "symbolic link to a file" else ["cache", "target"]
+    )
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o775, 0o757], ids=["777", "775", "757"])
+def test_a_parent_others_can_write_without_the_sticky_bit_is_refused(tmp_path, capsys, mode):
+    """Exit 2 naming the parent and its mode; no key is written."""
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(mode)
+    directory = parent / "qiita-demo"
+    with pytest.raises(SystemExit) as exited:
+        kept_certificate(directory, "")
+    assert exited.value.code == 2
+    err = capsys.readouterr().err
+    assert f"The demo refuses to start: {parent} has mode {mode:o}:" in err
+    assert not (directory / demo.KEY_FILE).exists()
+
+
+def test_a_parent_others_can_write_with_the_sticky_bit_is_accepted(tmp_path):
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o1777)
+    assert parent.stat().st_mode & 0o7777 == 0o1777
+    _, keyfile, reused = kept_certificate(parent / "qiita-demo", "")
+    assert not reused
+    assert keyfile.exists()
+
+
+@pytest.mark.parametrize("cache_mode", [None, 0o755, 0o700], ids=["missing", "755", "700"])
+def test_the_default_directory_under_a_home_others_cannot_write_is_accepted(
+    tmp_path, monkeypatch, cache_mode
+):
+    """A home of mode 755, with `~/.cache` missing (then made with mode 700) or
+    already there."""
+    home = tmp_path / "home"
+    home.mkdir()
+    home.chmod(0o755)
+    if cache_mode is not None:
+        (home / ".cache").mkdir()
+        (home / ".cache").chmod(cache_mode)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    directory = default_certificate_directory(os.environ)
+    assert directory == home / ".cache" / "qiita-demo"
+    _, keyfile, reused = kept_certificate(directory, "")
+    assert not reused
+    assert keyfile.parent == directory
+    expected = 0o700 if cache_mode is None else cache_mode
+    assert (home / ".cache").stat().st_mode & 0o777 == expected
 
 
 def test_a_refused_kept_directory_stops_main_before_the_database(monkeypatch, tmp_path):

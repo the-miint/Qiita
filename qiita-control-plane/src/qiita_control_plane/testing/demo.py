@@ -51,6 +51,7 @@ import tempfile
 from collections.abc import Mapping
 from http.cookies import SimpleCookie
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import parse_qs, quote, urlsplit
 
 from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
@@ -165,8 +166,8 @@ _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # ("ends in a number"): decimal digits, or `0x` and hexadecimal digits.
 _NUMERIC_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
 # Four or more dot-separated decimal numbers: written as a dotted-decimal IPv4
-# address, but one `ipaddress.ip_address` rejects (a leading zero, a part above 255,
-# more than four parts).
+# address, but one that `ipaddress.ip_address` rejects (a leading zero, a part above
+# 255, more than four parts).
 _DOTTED_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+){3,}")
 
 
@@ -286,10 +287,32 @@ def _ownership_problem(path: Path, *, kind: int, mode_text: str) -> str | None:
     return None
 
 
+def _refuse_to_start(reason: str) -> NoReturn:
+    sys.stderr.write(f"The demo refuses to start: {reason}\n")
+    raise SystemExit(2)
+
+
 def refuse_unsafe_certificate_directory(directory: Path) -> None:
-    """Exit with status 2, naming the path and what is wrong, when `directory` or
-    the key in it exists and `_ownership_problem` finds a problem with it. Nothing
-    there yet is no problem."""
+    """Exit with status 2, naming the path and what is wrong, when the directory
+    `directory` is in lets group or others write without the sticky bit, or when
+    `directory` or the key in it exists and `_ownership_problem` finds a problem with
+    it. Nothing there yet is no problem. In a parent others can write without the
+    sticky bit, another user could rename the checked directory away and put their
+    own in its place before the key is written; with the sticky bit (as on `/tmp`)
+    only the directory's owner may rename it. The parent is checked as its path
+    resolves (a symbolic link followed)."""
+    parent = directory.parent
+    try:
+        parent_mode = parent.stat().st_mode
+    except FileNotFoundError:
+        return
+    if parent_mode & 0o022 and not parent_mode & stat.S_ISVTX:
+        _refuse_to_start(
+            f"{parent} has mode {stat.S_IMODE(parent_mode):o}: group or others may write"
+            " it and its sticky bit is off, so another user could put their own directory"
+            f" in place of {directory}. Name a directory elsewhere with"
+            f" --certificate-directory, or `chmod go-w {parent}`."
+        )
     checks = ((directory, stat.S_IFDIR, "700"), (directory / KEY_FILE, stat.S_IFREG, "600"))
     for path, kind, mode_text in checks:
         try:
@@ -297,12 +320,11 @@ def refuse_unsafe_certificate_directory(directory: Path) -> None:
         except FileNotFoundError:
             return
         if problem is not None:
-            sys.stderr.write(
-                f"The demo refuses to start: {path} {problem}. It holds the private key"
-                " of the demo's certificate; deleting the directory has the next start"
-                " write a new certificate and key.\n"
+            _refuse_to_start(
+                f"{path} {problem}. It holds the private key of the demo's certificate;"
+                " deleting the directory has the next start write a new certificate and"
+                " key."
             )
-            raise SystemExit(2)
 
 
 def _certificate_reusable(
@@ -344,19 +366,23 @@ def kept_certificate(
 ) -> tuple[Path, Path, bool]:
     """The certificate and key `make demo` serves, kept in `directory`: those already
     there when `_certificate_reusable` accepts them for `certificate_hosts`, else a
-    new pair written there (`write_certificate`). The directory is created with mode
-    700 when it is not there, then the directory and a key in it are refused when
-    they have another owner or looser permissions, or the path is not a directory
-    (`refuse_unsafe_certificate_directory`). Checking after creating refuses a
-    directory another user made there first. Under a parent that others can write
-    and that lacks the sticky bit, another user can still rename the checked
-    directory away and put their own in its place before the key is written; such a
-    parent is not supported. Returns (certificate, key, whether the pair was
-    reused)."""
+    new pair written there (`write_certificate`). The directory, and its parent when
+    that is not there either, are created with mode 700, then what
+    `refuse_unsafe_certificate_directory` refuses exits with status 2; checking
+    after creating refuses a directory another user made there first. A parent path
+    that cannot be made a directory (a file, or a symbolic link to nothing or to a
+    file, in the way) also exits with status 2, naming it. Returns (certificate,
+    key, whether the pair was reused)."""
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except FileExistsError:
-        pass  # Not a directory (a file, or a symbolic link); refused just below.
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except FileExistsError as error:
+        if not os.path.lexists(directory):
+            _refuse_to_start(
+                f"{directory} cannot be created: {error.filename} is in the way, and is"
+                " not a directory (a symbolic link to nothing or to a file counts)."
+            )
+        # Something not a directory is at `directory` itself; refused just below.
     refuse_unsafe_certificate_directory(directory)
     certfile, keyfile = directory / CERTIFICATE_FILE, directory / KEY_FILE
     moment = now or datetime.datetime.now(datetime.UTC)
@@ -609,7 +635,7 @@ async def _prepare(migrations_dir: Path) -> tuple[str, dict[str, tuple[int, list
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="make demo", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog="demo", description=__doc__.split("\n\n")[0])
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
         "--bind-address",
@@ -689,10 +715,10 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _remove_directory(directory: Path, *, holds_key: bool) -> None:
-    """Remove `directory` and what is in it, writing to stderr each path that could
-    not be removed, and that the certificate's key may be one of them when
-    `holds_key` (`--new-certificate` writes it there). A path already gone, the
-    directory itself included, is not reported."""
+    """Remove `directory` and what is in it. Writes to stderr each path that could
+    not be removed; when `holds_key` (`--new-certificate` writes the key there), the
+    message adds that the certificate's key may be among them. A path already gone,
+    the directory itself included, is not reported."""
     failures: list[str] = []
 
     def record(function: object, path: str, error: BaseException) -> None:
