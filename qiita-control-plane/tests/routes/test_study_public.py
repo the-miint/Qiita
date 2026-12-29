@@ -43,6 +43,7 @@ from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories.exported_entity import EntityKind
 from qiita_control_plane.repositories.study import create_study, fetch_study_list_candidates
+from qiita_control_plane.route_walk import walk_routes
 from qiita_control_plane.routes import study as study_routes
 from qiita_control_plane.testing.db_seeds import fetch_export_entity_id, seed_user_principal
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph, teardown_principals
@@ -521,8 +522,8 @@ def _study_linked_routes() -> list[tuple[str, str]]:
     """(method, path) of every API route whose path names a study: under /study, or
     carrying a {study_idx} segment."""
     found = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith(API_PREFIX):
+    for route in walk_routes(app):
+        if not isinstance(route.original_route, APIRoute) or not route.path.startswith(API_PREFIX):
             continue
         if not (route.path.startswith(f"{API_PREFIX}/study") or "{study_idx}" in route.path):
             continue

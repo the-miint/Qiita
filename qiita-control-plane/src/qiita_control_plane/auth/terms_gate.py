@@ -67,6 +67,7 @@ from ..root_paths import (
     OPENAPI_PATH,
     REDOC_PATH,
 )
+from ..route_walk import dispatched_route_path
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
 
@@ -86,8 +87,8 @@ class TermsRoutePolicy(StrEnum):
 # (method, path) of each route that resolves a principal and does not refuse a
 # human who has not accepted. A route added here must resolve a principal; one that
 # does not belongs in TERMS_ROUTES_WITHOUT_PRINCIPAL. A route-coverage test walks
-# `app.routes` and fails on a route that resolves no principal and is in neither
-# list.
+# every route of the app and fails on a route that resolves no principal and is in
+# neither list.
 TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
     ("GET", URL_AUTH_WHOAMI): TermsRoutePolicy.CALLER,
     ("POST", URL_TERMS_ACCEPTANCE): TermsRoutePolicy.CALLER,
@@ -206,10 +207,10 @@ class TermsGateOutcome(StrEnum):
 def _route_policy(request: Request) -> TermsRoutePolicy | None:
     """The route's entry in TERMS_ROUTE_EXCEPTIONS. A request with no matched route
     has none, so it is refused."""
-    route = request.scope.get("route")
-    if route is None:
+    path = dispatched_route_path(request)
+    if path is None:
         return None
-    return TERMS_ROUTE_EXCEPTIONS.get((request.method, route.path))
+    return TERMS_ROUTE_EXCEPTIONS.get((request.method, path))
 
 
 async def gate_human(request: Request, principal_idx: int) -> TermsGateOutcome:

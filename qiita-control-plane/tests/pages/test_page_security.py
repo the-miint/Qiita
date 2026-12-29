@@ -30,6 +30,7 @@ from qiita_control_plane.root_paths import (
     REDOC_PATH,
     STATIC_PATH,
 )
+from qiita_control_plane.route_walk import walk_routes
 
 from .conftest import client_for
 
@@ -41,8 +42,8 @@ def _page_route_keys() -> set[tuple[str, str]]:
     return {
         (method, route.path)
         for router in PAGE_ROUTERS
-        for route in router.routes
-        for method in route.methods  # type: ignore[attr-defined]
+        for route in walk_routes(router)
+        for method in route.methods
     }
 
 
@@ -66,11 +67,11 @@ def test_every_route_is_classified(main_app):
     exception or a known non-HTML route, so a route added later is decided here."""
     pages = _page_route_keys()
     unclassified = []
-    for route in main_app.routes:
-        if isinstance(route, Mount):
+    for route in walk_routes(main_app):
+        if isinstance(route.original_route, Mount):
             assert route.path == STATIC_PATH, route.path
             continue
-        assert isinstance(route, Route), type(route)
+        assert isinstance(route.original_route, Route), route.original_route
         if route.path.startswith(f"{API_PREFIX}/"):
             continue
         for method in route.methods - {"HEAD"}:
@@ -84,16 +85,16 @@ def test_every_route_is_classified(main_app):
 def test_every_page_route_uses_a_page_path_constant(main_app):
     for _method, path in _page_route_keys():
         assert path in PAGE_PATHS, path
-    for route in main_app.routes:
-        if isinstance(route, APIRoute) and route.path in PAGE_PATHS:
+    for route in walk_routes(main_app):
+        if isinstance(route.original_route, APIRoute) and route.path in PAGE_PATHS:
             assert not route.include_in_schema, route.path
 
 
 def test_every_served_path_starts_with_a_reserved_portal_folder_name(main_app):
-    for route in main_app.routes:
-        segment = route.path.split("/")[1]  # type: ignore[attr-defined]
+    for route in walk_routes(main_app):
+        segment = route.path.split("/")[1]
         if segment:
-            assert segment in RESERVED_PORTAL_FOLDER_NAMES, route.path  # type: ignore[attr-defined]
+            assert segment in RESERVED_PORTAL_FOLDER_NAMES, route.path
     for name in dir(root_paths):
         if name.endswith("_PATH"):
             assert getattr(root_paths, name).split("/")[1] in RESERVED_PORTAL_FOLDER_NAMES

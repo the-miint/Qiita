@@ -26,13 +26,15 @@ import logging
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
+from fastapi.routing import RouteContext
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
-from starlette.routing import BaseRoute, Match
+from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..auth.browser_session import CSRF_HEADER, csrf_values_match
+from ..route_walk import walk_routes
 from .errors import render_error_page
 from .forms import is_form, parse_form_body, read_bounded_body
 from .locations import sign_in_location
@@ -127,9 +129,7 @@ class CsrfMiddleware:
             await response(scope, receive, send)
             return
         if not csrf_values_match(expected, form.get(CSRF_FORM_FIELD)):
-            answer: RefusedFormAnswer | None = getattr(
-                getattr(route, "endpoint", None), _REFUSED_FORM_ANSWER, None
-            )
+            answer: RefusedFormAnswer | None = getattr(route.endpoint, _REFUSED_FORM_ANSWER, None)
             response = await answer(request) if answer is not None else None
             if response is None and await session_ended(request):
                 response = _sign_in_again(request, form.get(FIELD_RETURN_TO))
@@ -177,10 +177,10 @@ def _referring_page(request: Request) -> str | None:
     return safe_return_path(path)
 
 
-def _matching_route(scope: Scope) -> BaseRoute | None:
+def _matching_route(scope: Scope) -> RouteContext | None:
     """The app's route that answers this method and path, or None. With none, the
     router answers 404 or 405 and no handler runs, so there is nothing to check."""
-    for route in scope["app"].router.routes:
+    for route in walk_routes(scope["app"]):
         if route.matches(scope)[0] is Match.FULL:
             return route
     return None

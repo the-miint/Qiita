@@ -105,7 +105,8 @@ def test_the_deployed_app_does_not_import_the_demo():
         " 'local_stack imported'\n"
         "names = [m.cls.__module__ + '.' + m.cls.__qualname__ for m in app.user_middleware]\n"
         "assert names and not [n for n in names if 'demo' in n.lower()], names\n"
-        "paths = [getattr(route, 'path', '') for route in app.routes]\n"
+        "from qiita_control_plane.route_walk import walk_routes\n"
+        "paths = [route.path for route in walk_routes(app)]\n"
         f"assert paths and not [p for p in paths if p.startswith({DEMO_PREFIX!r})], paths\n"
     )
     result = subprocess.run(

@@ -114,9 +114,13 @@
 - **`qiita token revoke-all --origin` and `qiita-admin token revoke-all --origin`
   help (#TBD):** `browser` is the web sign-in's sessions; the web sign-in no longer
   mints a `cli` token.
-- **The control plane's `fastapi` is capped below 0.136 (#TBD)** (from 0.137.0 on,
-  the terms gate's route-coverage check fails); [#1132](https://github.com/the-miint/Qiita/issues/1132)
-  tracks lifting it.
+- **The control plane needs `fastapi` 0.137.2 or later, was 0.115 (#TBD).** The
+  OpenAPI spec's error declarations, the pages' CSRF check, the terms-of-use gate's
+  exceptions and the route-coverage tests read the routes with
+  `fastapi.routing.iter_route_contexts`, new in 0.137.2. The locks move to fastapi
+  0.170.2 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.2
+  requires. From fastapi 0.170.0, a `HEAD` to a `GET` route runs the route and
+  answers without a body, where it answered 405.
 
 ### Fixed
 

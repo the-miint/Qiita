@@ -24,13 +24,14 @@ from typing import Any
 
 import pytest
 from fastapi.dependencies.utils import get_flat_params
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
 from starlette import status as starlette_status
 
 from qiita_control_plane.actions.align_rerun import AlignRerunRefused
 from qiita_control_plane.error_responses import RAISES_ATTR, dependency_statuses
 from qiita_control_plane.main import app
+from qiita_control_plane.route_walk import walk_routes
 from qiita_control_plane.routes._helpers import resolve_linked_study_entity
 from qiita_control_plane.stored_feature_table import CohortError
 
@@ -174,8 +175,12 @@ def _scan(fn: Fn, *, bearer_exempt: bool = False, add_marks: bool = True) -> _Sc
     return scan
 
 
-def _routes() -> list[APIRoute]:
-    return [r for r in app.routes if isinstance(r, APIRoute) and r.include_in_schema]
+def _routes() -> list[RouteContext]:
+    return [
+        r
+        for r in walk_routes(app)
+        if isinstance(r.original_route, APIRoute) and r.include_in_schema
+    ]
 
 
 def _dependencies() -> dict[str, Fn]:
@@ -192,7 +197,7 @@ def _dependencies() -> dict[str, Fn]:
     return found
 
 
-def _declared(route: APIRoute) -> set[int]:
+def _declared(route: RouteContext) -> set[int]:
     spec = app.openapi()
     statuses: set[int] = set()
     for method in route.methods:
@@ -201,17 +206,17 @@ def _declared(route: APIRoute) -> set[int]:
     return statuses
 
 
-def _validates_request(route: APIRoute) -> bool:
+def _validates_request(route: RouteContext) -> bool:
     """Whether FastAPI answers 422 on this route for a request that fails validation."""
     return bool(get_flat_params(route.dependant) or route.body_field)
 
 
-def _label(route: APIRoute) -> str:
+def _label(route: RouteContext) -> str:
     return f"{'/'.join(sorted(route.methods))} {route.path_format}"
 
 
 @pytest.mark.parametrize("route", _routes(), ids=_label)
-def test_route_declares_every_status_it_can_answer(route: APIRoute) -> None:
+def test_route_declares_every_status_it_can_answer(route: RouteContext) -> None:
     scan = _scan(route.endpoint)
     assert not scan.unreadable, (
         f"{_label(route)}: these raise a status chosen at runtime; mark each with"
@@ -222,7 +227,7 @@ def test_route_declares_every_status_it_can_answer(route: APIRoute) -> None:
 
 
 @pytest.mark.parametrize("route", _routes(), ids=_label)
-def test_route_declares_no_status_it_cannot_answer(route: APIRoute) -> None:
+def test_route_declares_no_status_it_cannot_answer(route: RouteContext) -> None:
     answerable = _scan(route.endpoint).statuses | dependency_statuses(route)
     if _validates_request(route):
         answerable.add(422)

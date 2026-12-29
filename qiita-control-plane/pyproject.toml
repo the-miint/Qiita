@@ -3,13 +3,9 @@ name = "qiita-control-plane"
 version = "2026.3.0"
 requires-python = ">=3.14"
 dependencies = [
-    # Below 0.136, the locked minor. 0.136.0 to 0.136.3 keep `app.routes` flat;
-    # from 0.137.0, the first version measured to differ, it holds one
-    # `fastapi.routing._IncludedRouter` per included router in place of its routes.
-    # Three sites walk that flat list: the route-coverage check of
-    # `auth.terms_gate`'s route lists, `error_responses.declare_dependency_errors`
-    # and `pages.csrf._matching_route`. The cap goes once they handle that type.
-    "fastapi>=0.115,<0.136",
+    # 0.137.2 is the first release with `fastapi.routing.iter_route_contexts`, which
+    # `route_walk.walk_routes` calls.
+    "fastapi>=0.137.2",
     "uvicorn[standard]>=0.32",
     "qiita-common",
     "asyncpg>=0.31",

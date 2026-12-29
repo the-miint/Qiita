@@ -10,7 +10,7 @@ import time
 from http.cookies import SimpleCookie
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import RouteContext
 from qiita_common.api_paths import (
     URL_AUTH_HANDOFF,
     URL_AUTH_LOGIN,
@@ -56,7 +56,14 @@ from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT, new_csrf_
 from qiita_control_plane.pages import session as session_module
 from qiita_control_plane.pages.access import PageAccess
 from qiita_control_plane.pages.api_client import ApiAnswer, UnreadableAnswer
-from qiita_control_plane.pages.csrf import SAFE_METHODS, CsrfMiddleware, csrf_checked
+from qiita_control_plane.pages.csrf import (
+    _REFUSED_FORM_ANSWER,
+    SAFE_METHODS,
+    CsrfMiddleware,
+    _matching_route,
+    csrf_checked,
+)
+from qiita_control_plane.pages.install import PAGE_ROUTERS
 from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
 from qiita_control_plane.pages.names import (
     CSRF_FORM_FIELD,
@@ -79,16 +86,17 @@ from qiita_control_plane.pages.rendering import (
     STATIC_DIR,
 )
 from qiita_control_plane.pages.return_path import safe_return_path
-from qiita_control_plane.pages.routing import page_fragment, sends_profile_fill
+from qiita_control_plane.pages.routing import PageRoute, page_fragment, sends_profile_fill
 from qiita_control_plane.pages.session import (
     SETTLED_STAMP_FIELD,
     PageViewer,
     merge_preferences_into_profile,
     profile_fill,
 )
-from qiita_control_plane.pages.settings import SAVED_LOCATION
+from qiita_control_plane.pages.settings import SAVED_LOCATION, render_form_again
 from qiita_control_plane.pages.sign_in import SignInProblem, render_sign_in_problem
-from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA
+from qiita_control_plane.pages.sign_out import CLEAR_SITE_DATA, ended_sign_out
+from qiita_control_plane.route_walk import walk_routes
 from qiita_control_plane.testing.html_checks import shown_settings
 
 from .conftest import SESSION_CSRF, SESSION_TOKEN, client_for, return_fields, stub_session
@@ -239,22 +247,18 @@ def test_a_page_path_with_dot_segments_is_not_a_return_path():
 # ---------------------------------------------------------------------------
 
 
-def _page_routes(app) -> list[APIRoute]:
-    return [
-        r
-        for r in app.routes
-        if isinstance(r, APIRoute) and not r.path.startswith(API_PREFIX) and hasattr(r, "access")
-    ]
+def _page_routes(app) -> list[RouteContext]:
+    return [route for route in walk_routes(app) if isinstance(route.original_route, PageRoute)]
 
 
 def test_only_the_listed_pages_serve_viewers_without_an_accepted_session(main_app):
     """A page route is SIGNED_IN unless its router says otherwise; this pins which
     say otherwise, so widening one is a visible change."""
     loose = {
-        (method, route.path): route.access
+        (method, route.path): route.original_route.access
         for route in _page_routes(main_app)
         for method in route.methods - {"HEAD"}
-        if route.access is not PageAccess.SIGNED_IN
+        if route.original_route.access is not PageAccess.SIGNED_IN
     }
     assert loose == {
         ("GET", PAGE_HOME): PageAccess.PUBLIC,
@@ -353,8 +357,8 @@ def _filled(path: str) -> str:
 def _unsafe_routes(app) -> list[tuple[str, str]]:
     return [
         (method, route.path)
-        for route in app.routes
-        if not isinstance(route, Mount)
+        for route in walk_routes(app)
+        if not isinstance(route.original_route, Mount)
         for method in route.methods - SAFE_METHODS
     ]
 
@@ -399,6 +403,28 @@ async def test_every_unsafe_page_route_refuses_a_post_without_the_csrf_value(mai
                     assert "Nothing was saved" in response.text
                 else:
                     assert "<h1>This form cannot be accepted</h1>" in response.text
+
+
+def test_the_check_finds_each_page_route_and_the_answer_its_endpoint_declares(main_app):
+    """The check finds the route a request goes to before routing
+    (`csrf._matching_route`): for each page route's methods and path, that route,
+    whose endpoint carries the answer `refused_form_answer` declares on it."""
+
+    def matching(method, path):
+        scope = {"type": "http", "method": method, "path": path, "app": main_app}
+        return _matching_route(scope | {"root_path": "", "query_string": b"", "headers": []})
+
+    for router in PAGE_ROUTERS:
+        for route in walk_routes(router):
+            for method in route.methods:
+                found = matching(method, _filled(route.path))
+                assert found is not None, (method, route.path)
+                assert found.endpoint is route.endpoint, (method, route.path)
+    answers = {
+        path: getattr(matching("POST", path).endpoint, _REFUSED_FORM_ANSWER, None)
+        for path in (PAGE_SETTINGS, PAGE_LOGOUT)
+    }
+    assert answers == {PAGE_SETTINGS: render_form_again, PAGE_LOGOUT: ended_sign_out}
 
 
 @pytest.mark.parametrize("accepted", [False, True])
