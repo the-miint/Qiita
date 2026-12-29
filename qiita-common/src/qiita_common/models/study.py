@@ -98,8 +98,9 @@ class StudyPatchRequest(PatchRequestModel):
 
     Carries the editable post-create columns. Field constraints follow
     StudyCreate so a PATCH cannot smuggle in a value that POST would
-    reject. owner_idx is intentionally not patchable (ownership transfer
-    is a separate surface) and default_tier is intentionally not
+    reject. owner_idx is intentionally not patchable (a transfer moves
+    the access rows with it: POST /admin/principal/{idx}/transfer-ownership)
+    and default_tier is intentionally not
     patchable (its policy-shape needs its own design). The
     submission-tracking columns (last_submission_at, submission_error)
     are likewise omitted: this route is owner-accessible, and those

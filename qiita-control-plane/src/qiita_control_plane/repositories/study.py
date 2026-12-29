@@ -192,7 +192,7 @@ async def insert_study(
 # Columns this repo's PATCH composer is allowed to write. Held as a
 # frozenset so unknown column names are rejected at the repo boundary
 # rather than reaching the SQL builder. owner_idx is intentionally
-# excluded (ownership transfer is a separate surface); default_tier is
+# excluded (`auth.ownership_transfer` changes it); default_tier is
 # intentionally excluded (its policy-shape needs its own design); the
 # submission-tracking columns are intentionally excluded (subsystem-owned,
 # and this route is owner-accessible).

@@ -305,6 +305,9 @@ class AuthEventType(StrEnum):
     # The user's account was deleted and the principal row kept. detail carries the
     # reason, the role and status before, and the study access removed.
     PRINCIPAL_DELETED = "principal_deleted"
+    # A user's studies and biosamples moved to another user. principal_idx is the
+    # previous owner; detail carries to_principal_idx, the reason and the idxs moved.
+    OWNERSHIP_TRANSFER = "ownership_transfer"
     SYSTEM_ROLE_CHANGE = "system_role_change"
     # qiita.study_access writes (routes/study_access.py). principal_idx is the
     # grantee; detail carries study_idx and the tier(s).

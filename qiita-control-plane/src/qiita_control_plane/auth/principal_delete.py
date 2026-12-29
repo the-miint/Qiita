@@ -94,7 +94,15 @@ class DeletedPrincipal:
     removed_study_access_count: int = 0
 
 
-async def _find_blockers(conn: asyncpg.Connection, principal_idx: int) -> dict[str, Blocker]:
+async def bound_lock_waits(conn: asyncpg.Connection) -> None:
+    """Bound every lock wait for the rest of the caller's transaction by
+    `_LOCK_TIMEOUT_MS`; a wait that runs out raises asyncpg.LockNotAvailableError."""
+    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
+
+
+async def find_delete_blockers(conn: asyncpg.Connection, principal_idx: int) -> dict[str, Blocker]:
+    """What refuses the delete of this user's account, by kind; empty when nothing
+    does."""
     found: dict[str, Blocker] = {}
     for kind, (query, args) in _BLOCKER_QUERIES.items():
         rows = await conn.fetch(
@@ -121,7 +129,7 @@ async def delete_user_principal(
     `_LOCK_TIMEOUT_MS`.
     """
     require_transaction(conn)
-    await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
+    await bound_lock_waits(conn)
     # The key `qiita.tg_principal_must_be_user` locks before it checks a new owner
     # or PI. Taken before the row lock, the order in which that trigger's INSERT
     # takes the two: the delete of the user row takes it too, after the row lock, and
@@ -145,7 +153,7 @@ async def delete_user_principal(
         " WHERE principal_idx = $1 ORDER BY study_idx FOR UPDATE",
         principal_idx,
     )
-    blockers = await _find_blockers(conn, principal_idx)
+    blockers = await find_delete_blockers(conn, principal_idx)
     if blockers:
         raise PrincipalDeleteBlocked(blockers)
 

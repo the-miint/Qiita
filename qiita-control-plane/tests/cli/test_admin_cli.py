@@ -22,8 +22,10 @@ from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
     URL_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
+    URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
     URL_AUTH_WHOAMI,
+    URL_STUDY_LOOKUP,
 )
 from qiita_common.auth_constants import BEARER_PREFIX, MSG_PRINCIPAL_NOT_FOUND
 from qiita_common.models import (
@@ -390,6 +392,92 @@ def test_principal_delete_looks_up_then_posts(monkeypatch, capsys):
         ),
     ]
     assert json.loads(capsys.readouterr().out) == {"email": "x@example.com", **deleted}
+
+
+_TRANSFER_ARGV = ["principal", "transfer-ownership", "--from", "a@x.com", "--to", "b@x.com"]
+
+
+def _fake_transfer(calls):
+    """Answers the two email lookups (a: 1, b: 2), the study lookup (QS7 and QS8 are
+    studies 70 and 80) and the transfer."""
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        if url.endswith(URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL):
+            idx = {"a@x.com": 1, "b@x.com": 2}[json["email"]]
+            body = {
+                "principal_idx": idx,
+                "system_role": "user",
+                "disabled": False,
+                "retired": False,
+            }
+        elif url.endswith(URL_STUDY_LOOKUP):
+            known = {"QS7": 70, "QS8": 80}
+            body = {
+                "resolved": {v: known[v] for v in json["values"] if v in known},
+                "missing": [v for v in json["values"] if v not in known],
+            }
+        else:
+            calls.append((method, url, json))
+            body = {"studies": [], "biosample_count": 0}
+        return httpx.Response(200, json=body, request=httpx.Request(method, url))
+
+    return fake_request
+
+
+@pytest.mark.parametrize(
+    "studies, sent", [(["all"], "all"), (["QS7"], [70]), (["QS8", "QS7"], [80, 70])]
+)
+def test_principal_transfer_ownership_sends_the_studies(monkeypatch, capsys, studies, sent):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    calls = []
+    monkeypatch.setattr(_common.httpx, "request", _fake_transfer(calls))
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+    argv = [*_TRANSFER_ARGV, "--studies", *studies, "--reason", "left"]
+    assert cli.main(["--base-url", "http://localhost:8080", *argv]) == 0
+    path = URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP.format(principal_idx=1)
+    assert calls == [
+        (
+            "POST",
+            f"http://localhost:8080{path}",
+            {"to_principal_idx": 2, "study_idxs": sent, "reason": "left"},
+        )
+    ]
+    assert json.loads(capsys.readouterr().out) == {
+        "from": "a@x.com",
+        "to": "b@x.com",
+        "studies": [],
+        "biosample_count": 0,
+    }
+
+
+def test_principal_transfer_ownership_unknown_study_moves_nothing(monkeypatch, capsys):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    calls = []
+    monkeypatch.setattr(_common.httpx, "request", _fake_transfer(calls))
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+    argv = [*_TRANSFER_ARGV, "--studies", "QS7", "QS99", "QS98", "--reason", "left"]
+    assert cli.main(argv) == 1
+    assert calls == []
+    assert "no study has the export id QS99, QS98" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "studies", [[], ["--studies"], ["--studies", "all", "QS7"], ["--studies", " "]]
+)
+def test_principal_transfer_ownership_requires_all_or_a_list(monkeypatch, studies):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    calls = []
+    monkeypatch.setattr(_common.httpx, "request", _fake_transfer(calls))
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*_TRANSFER_ARGV, *studies, "--reason", "left"])
+    assert exc.value.code == 2
+    assert calls == []
 
 
 def test_main_login_dispatches_to_do_login(monkeypatch):

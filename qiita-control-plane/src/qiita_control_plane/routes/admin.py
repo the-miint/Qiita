@@ -6,6 +6,7 @@ outside its grant.
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -24,6 +25,7 @@ from qiita_common.api_paths import (
     PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
     PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
+    PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     PATH_ADMIN_SERVICE_ACCOUNT,
     PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
 )
@@ -50,6 +52,8 @@ from qiita_common.models import (
     PrincipalLookupResponse,
     PrincipalRetiredUpdate,
     PrincipalSystemRoleUpdate,
+    PrincipalTransferOwnershipRequest,
+    PrincipalTransferOwnershipResponse,
     RevokeAllTokensResponse,
     ServiceAccountCreate,
     ServiceAccountCreateResponse,
@@ -58,6 +62,7 @@ from qiita_common.models import (
 from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
+from ..auth.ownership_transfer import StudiesNotHeld, transfer_ownership
 from ..auth.principal import HumanUser, Principal, hold_acting_admin
 from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
@@ -475,6 +480,64 @@ async def delete_principal(
         principal_idx=principal_idx,
         revoked_token_idxs=deleted.revoked_token_idxs,
         removed_study_access_count=deleted.removed_study_access_count,
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/transfer-ownership
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP, responses=error_responses(404, 422, 503))
+async def transfer_principal_ownership(
+    principal_idx: int,
+    body: PrincipalTransferOwnershipRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalTransferOwnershipResponse:
+    """Move a user's studies and biosamples to `to_principal_idx`.
+
+    Moves the studies the user owns, their `admin` right on studies others own, and
+    the biosamples they own: those linked to the studies named, or every one for
+    `study_idxs: "all"`. The user keeps no access to a study moved. Its principal
+    investigator stays, as does what the user created. The user may be disabled or
+    retired, and either side may be the caller.
+
+    404 when the path's principal has no user account. 422 when the new owner may not
+    own a study (profile incomplete, disabled or retired) or is the same user, or when
+    a study named is one the user neither owns nor is admin on; nothing moves then. 503
+    with Retry-After when another request holds one of the accounts or records."""
+    if body.to_principal_idx == principal_idx:
+        raise HTTPException(status_code=422, detail="the new owner is the same user")
+    try:
+        async with _principal_change_tx(tx, actor) as conn:
+            moved = await transfer_ownership(
+                conn,
+                from_idx=principal_idx,
+                to_idx=body.to_principal_idx,
+                study_idxs=body.study_idxs,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except StudiesNotHeld as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "reason": "study_not_held",
+                "detail": f"principal {principal_idx} is {exc}; nothing was moved",
+                "study_idxs": exc.study_idxs,
+            },
+        ) from exc
+    if moved is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalTransferOwnershipResponse(
+        from_principal_idx=principal_idx,
+        to_principal_idx=body.to_principal_idx,
+        studies=[asdict(s) for s in moved.studies],
+        biosample_count=len(moved.biosample_idxs),
+        published_biosample_count=moved.published_biosample_count,
+        remaining={kind: asdict(b) for kind, b in moved.remaining.items()},
     )
 
 
