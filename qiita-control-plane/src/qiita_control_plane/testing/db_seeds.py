@@ -515,10 +515,10 @@ async def seed_user_principal(
     regardless of role). On a connection inside a transaction, the rows roll
     back with that transaction.
 
-    A caller that needs fixed, readable rows (the demo seed) passes
-    `display_name` instead of `prefix` and `suffix`, and may pass `email`
-    (default `<display_name>@test.local`) and `profile`, the complete profile's
-    affiliation, address and phone (default `UserProfileFields()`).
+    `display_name`, instead of `prefix` and `suffix`, sets the display_name as
+    given, with no token. `email` defaults to `<display_name>@test.local`.
+    `profile` is the complete profile's affiliation, address and phone (default
+    `UserProfileFields()`); it applies only with profile_complete=True.
     """
     if display_name is None:
         if prefix is None or suffix is None:
@@ -1380,8 +1380,8 @@ async def seed_action_if_absent(
     `delete_action_if_created` in teardown and the row's lifetime matches its
     creator's.
 
-    `description` (NULL unless given) and `human_roles`, the roles of the action's
-    audience, are for a caller that shows the action, such as the demo seed.
+    `description` is the action's description (NULL unless given); `human_roles`
+    are the roles of the action's audience.
     """
     created = await pool.fetchval(
         "INSERT INTO qiita.action"

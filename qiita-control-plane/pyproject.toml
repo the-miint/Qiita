@@ -3,11 +3,12 @@ name = "qiita-control-plane"
 version = "2026.3.0"
 requires-python = ">=3.14"
 dependencies = [
-    # Below 0.136, the locked minor. From fastapi 0.137.0 on, `app.routes` holds
-    # `fastapi.routing._IncludedRouter` objects, and the terms gate's route-coverage
-    # check fails (tests/auth/test_terms_route_coverage.py, with starlette 1.0.0 and
-    # 1.11.2: 0.136.0 to 0.136.3 pass, 0.137.0 and 0.169.1 fail). The cap goes once
-    # the gate and that check handle that route type.
+    # Below 0.136, the locked minor. 0.136.0 to 0.136.3 keep `app.routes` flat;
+    # from 0.137.0, the first version measured to differ, it holds one
+    # `fastapi.routing._IncludedRouter` per included router in place of its routes.
+    # Three sites walk that flat list: the route-coverage check of
+    # `auth.terms_gate`'s route lists, `error_responses.declare_dependency_errors`
+    # and `pages.csrf._matching_route`. The cap goes once they handle that type.
     "fastapi>=0.115,<0.136",
     "uvicorn[standard]>=0.32",
     "qiita-common",

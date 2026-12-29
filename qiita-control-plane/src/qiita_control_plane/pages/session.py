@@ -163,10 +163,8 @@ async def _read_viewer(request: Request) -> PageViewer:
     plaintext = session_cookie(request)
     if plaintext is None:
         return ANONYMOUS_VIEWER
-    # The one database read a page makes itself (docs/web-ui.md says why): the
-    # session cookie's token is checked before any API call, since it decides
-    # whether the request has a session, whose CSRF value the check compares, and
-    # under `/api/v1` the cookie counts only with that value in a header.
+    # The one database read a page makes itself; docs/web-ui.md, "Through the REST
+    # API", says why.
     verified = await verify_session_token(
         get_db_pool(request), plaintext, record_use=records_use(request)
     )
@@ -205,8 +203,7 @@ async def read_terms_state(
     """The session user's terms state, read through `GET /auth/whoami` in process
     with the session's `token` (the call records no use: the token check before it
     did). None when the API answers 401, as it does once the session ended after
-    the token check. Any other answer that is not this user's whoami raises, as the
-    terms read did when it was a query."""
+    the token check. Any other answer that is not this user's whoami raises."""
     answer = await call_api(request, "GET", URL_AUTH_WHOAMI, token=token, records_use=False)
     if answer.status_code == 401:
         return None
