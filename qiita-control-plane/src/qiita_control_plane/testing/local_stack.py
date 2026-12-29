@@ -1,9 +1,11 @@
-"""A control plane on this machine against a database of its own on the test
-Postgres, for `make demo` and the browser tier.
+"""A control plane against a database of its own, for the browser tier (on this
+machine, against the test Postgres; `main` is what it starts) and the demo (in
+`make demo`'s container, against the compose file's Postgres; `testing.demo`).
 
 `fresh_database` drops and recreates a named database next to the test database
 (`postgres.resolve_postgres_url`) and runs the migrations into it; it refuses a
-Postgres that is not on this machine. `local_env` is the environment
+Postgres other than one on this machine or, in the demo's container, the compose
+file's (`refuse_remote_postgres`). `local_env` is the environment
 `Settings.from_env` needs, with generated keys, and `local_process_env` the whole
 environment such a control plane runs with: a few inherited variables and nothing
 else from the caller's. `reserve_closed_port` gives the data plane's address one

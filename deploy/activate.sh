@@ -149,8 +149,7 @@ rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/qiita-compute-orchestrator/"
 rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/workflows/"                 /opt/qiita/workflows/
 # The About page's design references (local-deploy.sh stages them), read by the
 # control plane at startup from this fixed path
-# (qiita_control_plane.bibliography.BIBLIOGRAPHY_PATH). A missing file does not stop
-# the control plane; verify-deploy's `about` row fails until it is there.
+# (qiita_control_plane.pages.bibliography, which says what a missing file does).
 install -d -o root -g root -m 0755 /opt/qiita/docs
 rsync -a --chmod=F0644 "$INCOMING/docs/web-ui-bibliography.md" /opt/qiita/docs/web-ui-bibliography.md
 

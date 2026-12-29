@@ -371,9 +371,8 @@ else
 fi
 
 # --- 4e. The About page's design references --------------------------------
-# The control plane renders docs/web-ui-bibliography.md at startup from
-# /opt/qiita/docs/ (qiita_control_plane.bibliography); a file it could not read
-# leaves the About page without them, and the control plane's log names the cause.
+# The control plane renders docs/web-ui-bibliography.md at startup
+# (qiita_control_plane.pages.bibliography says what a file it could not read does).
 # The row fails unless GET /about answers 200 with the references rendered
 # (qiita_verify_about_row in _common.sh judges the answer).
 if [ -n "${SKIP_ABOUT:-}" ]; then

@@ -147,7 +147,7 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 - (#1128) The `bcl-convert-4.5.4.sif` image rebuilds on deploy (its `entrypoint.sh` changed). It runs the `bcl_convert` step of both `bcl-convert` and `golay-demux`: the step raises its open-file soft limit to the hard limit and runs bcl-convert with `--strict-mode true`, so a BCL file it cannot open fails the ticket instead of becoming no-calls.
 
-- (#TBD) nginx now serves the control plane's static files from disk and sends `Strict-Transport-Security: max-age=86400` (this host name only) on every answer of the 443 server; `activate.sh` renders the config as before, so there is no host step. A browser that has seen it refuses plain http to this host for a day. A longer `max-age` comes in a later PR, once this deploy has shown no problem.
+- (#TBD) nginx now serves the control plane's static files from disk and sends `Strict-Transport-Security: max-age=86400` (this host name only) on every answer of the 443 server; `activate.sh` renders the config as before, so there is no host step. A browser that has seen it refuses plain http to this host for a day.
 - (#TBD) New scope `admin:translation_read` on the wet_lab_admin and system_admin roles, for `qiita-admin translation list` and the pages' `/admin/translation`; a token minted before this deploy lacks it, so `qiita-admin translation list` answers 403 to that token, and works after `qiita-admin login`. A browser session started after the deploy carries it.
 - (#TBD) `CONTENT_LANGUAGE` in `control-plane.env` is optional: the language of user-entered text (study titles, abstracts), `en-US` when unset. Any value other than `en-US` or `es-MX` keeps the control plane down at boot.
 

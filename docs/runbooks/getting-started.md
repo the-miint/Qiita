@@ -36,8 +36,11 @@ address.
 
 ## 0. Get the CLI and log in
 
-Qiita's web pages cover signing in, the terms of use and your settings; every step
-below uses the `qiita` command-line program.
+Qiita's web pages show your studies, your work tickets (rerun one that failed, or
+dismiss it from "needs your attention"), who can see each of your studies, the
+references, and "What can I run", besides signing in, the terms of use and your
+settings ([`web-ui.md`](../web-ui.md) lists them). Bringing a run in is not among
+them: every step below uses the `qiita` command-line program.
 Run `qiita --help` to see whether it is installed. On a shared analysis host it
 usually is; if the command is not found there, ask your operator where it is
 installed and run it by that path. Do not put `uv run` in front of a `qiita` that

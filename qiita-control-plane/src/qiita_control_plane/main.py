@@ -103,8 +103,8 @@ async def lifespan(app: FastAPI):
     # Read once here so the outcome is logged at startup. An unusable file does not
     # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
     load_app_terms(app)
-    # Rendered once here so the outcome is logged at startup; a missing file does not
-    # stop the boot (`bibliography`).
+    # Rendered once here so the outcome is logged at startup (`pages.bibliography`
+    # says what a file it cannot read does).
     load_app_bibliography(app)
     # Built once here so the outcome is logged at startup; an unreadable catalog does
     # not stop the boot (`translation_catalog`).

@@ -111,10 +111,7 @@ make test-integration
 # to tests/browser/artifacts/
 make test-browser
 
-# The web pages with fake data, already signed in, in Docker with a Postgres of their
-# own, at https://localhost:8765/ (https for the app's Secure cookies, with a
-# self-signed certificate the browser warns about, a new one at each start); it can be
-# made reachable from a local network (docs/testing.md)
+# The web pages with fake data, in Docker (docs/testing.md, "Preview")
 make demo
 
 # Lint

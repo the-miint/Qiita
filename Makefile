@@ -159,17 +159,7 @@ browser-screenshots: build-control-plane $(DBMATE_BIN)
 	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
 	   exit $$PY_EC)
 
-# The web pages with fake data, signed in as a seeded user, with a switcher for who
-# the page is viewed as and its language (qiita_control_plane.testing.demo), in a
-# container with a Postgres of its own (qiita-control-plane/tests/_demo/), over https
-# with a self-signed certificate it writes at each start. The demo runs only in that
-# container (`testing.demo.refuse_outside_container`). It is published on port
-# QIITA_DEMO_PORT (default 8765) of QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1;
-# this machine's address on a local network lets that network reach it, with
-# QIITA_DEMO_ALLOWED_HOSTS naming the host names or addresses used; docs/testing.md).
-# Every visitor is signed in as a seeded user. The demo refuses to start where a
-# deployed control plane's settings are present (`testing.demo.production_markers`),
-# a check it runs in the container at start.
+# The web pages with fake data, in Docker: docs/testing.md, "Preview".
 DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
 demo:
 	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \

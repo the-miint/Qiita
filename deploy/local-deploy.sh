@@ -64,7 +64,7 @@ rsync -a --delete --chown=root:root "${RSYNC_EXCLUDES[@]}" "$QIITA_CLONE/deploy/
 rsync -a --delete --chown=root:root "${RSYNC_EXCLUDES[@]}" "$QIITA_CLONE/scripts/"                   "$INCOMING/scripts/"
 # The About page's design references, one file of docs/; activate.sh copies it to
 # /opt/qiita/docs/, where the control plane reads it at startup
-# (qiita_control_plane.bibliography.BIBLIOGRAPHY_PATH).
+# (qiita_control_plane.pages.bibliography.BIBLIOGRAPHY_PATH).
 install -d -o root -g root -m 0755 "$INCOMING/docs"
 rsync -a --chown=root:root --chmod=F0644 "$QIITA_CLONE/docs/web-ui-bibliography.md" "$INCOMING/docs/web-ui-bibliography.md"
 install -m 0755 -o root -g root "$DP_BINARY" "$INCOMING/qiita-data-plane"

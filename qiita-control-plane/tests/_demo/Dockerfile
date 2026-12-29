@@ -1,9 +1,4 @@
-# The demo (`make demo`, docs/testing.md): the web pages with fake data, every
-# visitor signed in as a seeded user, admin view included, served over https only.
-# Built from the repo root.
-# The demo refuses to start when its environment has a deployed control plane's
-# settings (`qiita_control_plane.testing.demo.production_markers`); here that is the
-# container's environment, which the compose file sets.
+# `make demo`'s image, built from the repo root: docs/testing.md, "Preview".
 FROM ghcr.io/amacneil/dbmate:2.32.0 AS dbmate
 
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim

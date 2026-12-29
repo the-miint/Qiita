@@ -1,15 +1,4 @@
-# `make demo` (docs/testing.md): the demo with a Postgres of its own, published
-# on port QIITA_DEMO_PORT (default 8765) of this machine's address
-# QIITA_DEMO_PUBLISH_ADDRESS (default 127.0.0.1, this machine's browser only). Set it
-# to this machine's address on a local network for the other machines on that
-# network to reach the demo, and QIITA_DEMO_ALLOWED_HOSTS (comma-separated) to the
-# names or addresses they use: the demo answers only those, plus localhost,
-# 127.0.0.1 and ::1, and the first one, at QIITA_DEMO_PORT, is its address
-# (QIITA_ENDPOINT_URL). It serves https only, with a self-signed certificate for those
-# names that it writes at each start (`testing.demo.write_certificate`).
-#
-# Every visitor is signed in as a seeded user, admin view included. The data is fake.
-# Never run it on a deploy host.
+# `make demo`: docs/testing.md, "Preview", says what this runs and the variables it reads.
 name: qiita-demo
 services:
   demo-postgres:

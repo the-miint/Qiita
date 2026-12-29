@@ -10,14 +10,10 @@ Postgres, migrates and seeds it (`demo_seed`), and serves the deployed app
 `--bind-address` (the loopback address by default) and answers only requests whose
 `Host` is one of `allowed_hosts`.
 
-It serves https only, with a self-signed certificate for `allowed_hosts` that it
-writes at each start into a temporary directory (`write_certificate`). The temporary
-directory also holds the control plane's scratch, and the demo removes it when it
-stops (Ctrl-C or SIGTERM). The app's cookies are `Secure` and their names carry the
-`__Host-` prefix, and a browser stores neither from a plain-http page at a network
-address (nor, in WebKit, a `__Host-` one from http://localhost; the browser tier pins
-which cookies each engine stores), so over http an anonymous form post would be
-refused for want of its CSRF cookie and the preferences would not be kept.
+It serves https only (docs/testing.md, "https only", says why), with a self-signed
+certificate for `allowed_hosts` that it writes at each start into a temporary
+directory (`write_certificate`). The temporary directory also holds the control
+plane's scratch, and the demo removes it when it stops (Ctrl-C or SIGTERM).
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
@@ -26,8 +22,8 @@ into each request, so no sign-in page is involved. The session is a real browser
 token minted for the seeded user; a token that has ended (signed out, idle) is
 replaced by a new one on the next request.
 
-The demo refuses to start where a deployed control plane's settings are present
-(`production_markers`): it mints sessions without signing in, so it must never run
+The demo refuses to start when its environment holds a deployed control plane's
+settings (`production_markers`): it mints sessions without signing in, so it must never run
 against real users. The control plane it runs inherits only
 `local_stack.INHERITED_VARIABLES` from the environment, and its data plane address is
 one that nothing listens on (`local_stack.reserve_closed_port`), so the tickets the

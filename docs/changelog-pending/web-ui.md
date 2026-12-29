@@ -68,7 +68,8 @@
   `QIITA_DEMO_ALLOWED_HOSTS` make it reachable from a local network. It runs only in
   its container: `python -m qiita_control_plane.testing.demo` exits 2 anywhere else,
   unless the browser tier starts it with `--browser-test-tier`, and it refuses to
-  start where a deployed control plane's settings are present.
+  start when the environment it runs in, the container's own, holds a deployed
+  control plane's settings.
 - **`make test-browser` (#TBD):** the pages in Chromium, Firefox and WebKit
   (Playwright), with axe-core, keyboard, Tab-order and accessibility-tree checks;
   a CI job of the same name uploads its reports as the `browser-pages` artifact.
@@ -112,8 +113,8 @@
 - **`qiita token revoke-all --origin` and `qiita-admin token revoke-all --origin`
   help (#TBD):** `browser` is the web sign-in's sessions; the web sign-in no longer
   mints a `cli` token.
-- **The control plane's `fastapi` is capped below 0.136 (#TBD)** (on 0.169.1 the
-  terms gate's route-coverage check fails); [#1132](https://github.com/the-miint/Qiita/issues/1132)
+- **The control plane's `fastapi` is capped below 0.136 (#TBD)** (from 0.137.0 on,
+  the terms gate's route-coverage check fails); [#1132](https://github.com/the-miint/Qiita/issues/1132)
   tracks lifting it.
 
 ### Fixed
