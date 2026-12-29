@@ -1,7 +1,7 @@
 ### Added
 
 - **`qiita-admin principal transfer-ownership --from X --to Y --studies (all | QS<n> …)
-  --reason R` moves a user's studies and biosamples to another user (#TBD).** It calls
+  --reason R` moves a user's studies and biosamples to another user (#1139).** It calls
   `POST /api/v1/admin/principal/{idx}/transfer-ownership` (system_admin, `admin:user`).
   The studies the user owns change owner, and their `admin` right on studies others own
   moves; the user keeps no access row on a study moved. With a list, the biosamples that
@@ -17,7 +17,7 @@
 ### Changed
 
 - **A biosample link checks the caller's access to the study again when it writes
-  (#TBD).** `POST /api/v1/study/{study_idx}/biosample/{biosample_idx}/link` and its bulk
+  (#1139).** `POST /api/v1/study/{study_idx}/biosample/{biosample_idx}/link` and its bulk
   form answer 403 when the caller lost their access after the request started, and 404
   when the study was deleted meanwhile, where they wrote the link or answered 500. The
   study access routes check the study's owner the same way.
