@@ -14,12 +14,14 @@ import sys
 import types
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from qiita_common.api_paths import (
     URL_ADMIN_BIOSAMPLE_RETIRED,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
+    URL_AUTH_TOKEN_REVOKE_ALL,
     URL_AUTH_WHOAMI,
     URL_BIOSAMPLE_BY_IDX,
     URL_BIOSAMPLE_BY_STUDY,
@@ -229,6 +231,61 @@ def test_profile_set_sends_only_supplied_fields(monkeypatch):
     assert captured["json"] == {"affiliation": "UCSD", "phone": "+1-555-0100"}
 
 
+# ---------------------------------------------------------------------------
+# token revoke-all
+# ---------------------------------------------------------------------------
+
+
+def test_token_revoke_all_sends_origin(monkeypatch):
+    """`qiita token revoke-all --origin browser` POSTs to the self-service route
+    with `?origin=browser`."""
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+
+    captured: dict = {}
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        captured["method"] = method
+        captured["url"] = url
+        captured["auth"] = headers["Authorization"]
+        captured["params"] = params
+        return _httpx.Response(
+            200,
+            json={"revoked_token_idxs": [3], "already_revoked_count": 0},
+            request=_httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+
+    from qiita_control_plane.cli.user import main
+
+    rc = main(["--base-url", _BASE, "token", "revoke-all", "--origin", "browser"])
+    assert rc == 0
+    assert captured["method"] == "POST"
+    assert captured["url"] == f"{_BASE}{URL_AUTH_TOKEN_REVOKE_ALL}"
+    assert captured["auth"] == f"{BEARER_PREFIX}qk_test"
+    assert captured["params"] == {"origin": "browser"}
+
+
+@pytest.mark.parametrize("argv_origin", [[], ["--origin", "pat"], ["--origin", "service"]])
+def test_token_revoke_all_requires_a_known_origin(monkeypatch, argv_origin):
+    """Without `--origin`, or with a value other than `cli` or `browser` (a user
+    holds no `service` token), argparse exits 2 and nothing is sent."""
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli.user import main
+
+    def fail_request(*args, **kwargs):
+        raise AssertionError("no request may be sent")
+
+    monkeypatch.setattr(_common.httpx, "request", fail_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+    with pytest.raises(SystemExit) as exc:
+        main(["--base-url", _BASE, "token", "revoke-all", *argv_origin])
+    assert exc.value.code == 2
+
+
 def test_ticket_submit_mem_gb_sets_resource_override(monkeypatch):
     """`qiita ticket submit --mem-gb 48` carries resource_override={'mem_gb':48}
     in the POST body (the convenience flag mapping onto the model field)."""
@@ -422,6 +479,74 @@ def test_profile_set_boolean_optional_action_distinguishes_unset_false_true(monk
         {"receive_processing_emails": True},
         {"receive_processing_emails": False},
     ]
+
+
+def test_profile_set_web_ui_preference_flags(monkeypatch, capsys):
+    """--language / --color-scheme / --density send the UserUpdate field names,
+    '' clears one, and --show-cli-commands / --no-show-cli-commands set the
+    toggle; the printed answer carries the profile's preference fields."""
+    import json as _json
+
+    import httpx as _httpx
+
+    from qiita_control_plane.cli import _common
+
+    captured_bodies: list[dict] = []
+    answer = {
+        "principal_idx": 7,
+        "ui_language": "es-MX",
+        "ui_color_scheme": "",
+        "ui_density": "compact",
+        "ui_show_cli_commands": True,
+    }
+
+    def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
+        captured_bodies.append(json)
+        return _httpx.Response(200, json=answer, request=_httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", fake_request)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+
+    from qiita_control_plane.cli.user import main
+
+    rc = main(
+        [
+            "profile",
+            "set",
+            "--language",
+            "es-MX",
+            "--color-scheme",
+            "",
+            "--density",
+            "compact",
+            "--show-cli-commands",
+        ]
+    )
+    assert rc == 0
+    assert _json.loads(capsys.readouterr().out) == answer
+    main(["profile", "set", "--no-show-cli-commands"])
+    assert captured_bodies == [
+        {
+            "ui_language": "es-MX",
+            "ui_color_scheme": "",
+            "ui_density": "compact",
+            "ui_show_cli_commands": True,
+        },
+        {"ui_show_cli_commands": False},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [("--language", "fr-FR"), ("--color-scheme", "sepia"), ("--density", "roomy")],
+)
+def test_profile_set_rejects_unknown_preference_value(flag, value, capsys):
+    from qiita_control_plane.cli.user import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["profile", "set", flag, value])
+    assert exc_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_profile_set_requires_at_least_one_flag(capsys):
@@ -2671,6 +2796,23 @@ def test_ticket_list_rejects_unknown_state(capsys):
 # ---------------------------------------------------------------------------
 
 
+def test_run_http_subcommand_without_a_token_exits_1_before_calling(monkeypatch, capsys):
+    """With no token found, run_http_subcommand prints read_token's error as one
+    stderr line and exits 1 without calling `fn`, so no request goes out."""
+
+    def no_token() -> str:
+        raise RuntimeError("no PAT found")
+
+    monkeypatch.setattr(cli_common, "read_token", no_token)
+
+    rc = cli_common.run_http_subcommand(lambda token: pytest.fail(f"fn called with {token!r}"))
+
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.err == "error: no PAT found\n"
+    assert captured.out == ""
+
+
 def test_http_error_response_prints_to_stderr_and_exits_1(monkeypatch, capsys):
     """A non-2xx response surfaces through run_http_subcommand: `call`'s
     raise_for_status() throws httpx.HTTPStatusError, the CLI prints
@@ -3904,7 +4046,7 @@ def test_submit_bcl_convert_surfaces_a_run_folder_rejection(
     assert reason in capsys.readouterr().err
     # Inspect is the only call: nothing was minted before the folder was known
     # to be usable.
-    assert [r["url"].split("/api/v1")[-1] for r in captured["requests"]] == ["/run-folder/inspect"]
+    assert [urlsplit(r["url"]).path for r in captured["requests"]] == [URL_RUN_FOLDER_INSPECT]
 
 
 def test__read_preflight_rows_round_trips_library_records(preflight_stub):
@@ -5131,6 +5273,20 @@ def test_render_pool_completion_flags_incomplete_and_stranded(capsys):
     assert "5/200 processed" in err
     assert "1 failed" in err
     assert "195 never-submitted" in err
+
+
+def test_render_pool_completion_spells_canceled(capsys):
+    """The verdict line's prose says "canceled"; the field names keep the wire
+    spelling `*_cancelled`."""
+    from qiita_control_plane.cli.user.pool import _render_pool_completion
+
+    _render_pool_completion(
+        _completion_body(ingest_cancelled=2, samples_cancelled=3, fully_processed=False)
+    )
+    err = capsys.readouterr().err
+    assert "2 canceled," in err
+    assert "3 canceled," in err
+    assert "cancelled" not in err
 
 
 def test_render_pool_completion_stays_quiet_on_unrecognized_body(capsys):

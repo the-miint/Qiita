@@ -96,12 +96,14 @@ sed -n '/^## Pending deploy/,/^## Deployed history/p' ~/qiita-miint/DEPLOY_CHECK
 
 That section is your deploy, in six ordered buckets: **1. Env vars**,
 **2. One-time host setup**, **3. Migrations**, **4. Deploy**,
-**5. Verify**, **6. After the deploy verifies green**, plus **Notes**
-(no host action). The bucket order *is* the dependency order — buckets
-1–3 must complete before the bucket-4 restart, and bucket 6 must not run
-until bucket 5 is green. Steps 2–6 below are those buckets with the
-surrounding mechanics; if the checklist and this runbook ever disagree on
-order, the runbook's order wins (it encodes the invariants).
+**5. Verify**, **6. After the deploy verifies green**, plus **If this
+deploy is rolled back** (what to do on a rollback, and on rolling forward
+again after one) and **Notes** (no host action). The bucket order *is*
+the dependency order — buckets 1–3 must complete before the bucket-4
+restart, and bucket 6 must not run until bucket 5 is green. Steps 2–6
+below are those buckets with the surrounding mechanics; if the checklist
+and this runbook ever disagree on order, the runbook's order wins (it
+encodes the invariants).
 
 Bucket 6 is for the irreversible cleanup a deploy earns only by
 succeeding — today, retiring the now-unread `HMAC_SECRET_KEY`. Anything
@@ -337,15 +339,33 @@ env file it actually needs:
   bucket (`sra-pub-run-odp.s3.amazonaws.com`); red, it means every run is
   downloaded from ENA instead, so imports still land, more slowly. All answer
   for egress only — the fetch itself runs through DuckDB httpfs, so a proxy or
-  CA problem confined to httpfs still surfaces first at the import.
+  CA problem confined to httpfs still surfaces first at the import;
+- **terms** — `GET http://localhost:8080/api/v1/terms` on the running control
+  plane; green prints the version it serves. Red prints the answer's detail: a
+  503 means the control plane could not use its terms file at startup (its
+  journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset (what
+  that breaks: its entry under *Configuration* in [`auth.md`](../auth.md)). Fix
+  it and restart the service.
 
-Then the `deploy/preflight.sh` fingerprint summary, as its own row.
+Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
+`terms-file` row loads the checkout's copy of the terms file with the control
+plane's own loader, in the first control-plane interpreter it finds (`CP_PY`,
+then the checkout's venv, then the deployed one). It passes with the version the
+loader read, fails with the loader's cause and path, and skips, naming the
+interpreter, when that interpreter has no `qiita_control_plane.terms`; set
+`CP_PY` to one built from this checkout to run it. Its `endpoint-url` row fails
+when `control-plane.env` does not set `QIITA_ENDPOINT_URL`.
+
+A preflight or verify row that reads an env file directly skips when the caller
+cannot read it, saying which of three holds: the file is absent (a first
+deploy), it exists but cannot be read, or it sits behind a directory the caller
+cannot search.
 
 **Escape hatches.** Each row has one, set in the environment of the
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the
@@ -395,3 +415,7 @@ No Claude? Do the same two moves by hand, copying the shape of the newest file i
 `docs/deploy-archive/` and running the `git mv` loop in
 `.claude/commands/deploy-archive.md`. Either way, also record the deployed commit somewhere
 durable (deploy log, ops channel).
+
+Once a deploy is archived, its **If this deploy is rolled back** steps are in
+that deploy's `docs/deploy-archive/<date>-<sha>.md`, not in Pending. A rollback
+of that deploy, and a roll-forward after one, run them from there.

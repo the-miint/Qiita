@@ -21,7 +21,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_READ_DOGET
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.alignment_definition import mint_alignment_definition
@@ -31,7 +31,10 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_principal, teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import (
+    delete_principal,
+    teardown_entity_graph_and_blocks,
+)
 
 pytestmark = pytest.mark.db
 
@@ -100,9 +103,15 @@ async def _seed_block_ticket(
 
 
 async def _cleanup_block_ticket(pool, wt_idx, block_idx, action_id, version):
+    """Delete the ticket and its action, and the block when it has no members. A block
+    with members is deleted by `env`'s teardown, after the sweep has deleted its
+    block_member rows."""
     await pool.execute("DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx)
-    await pool.execute("DELETE FROM qiita.block_member WHERE block_idx = $1", block_idx)
-    await pool.execute("DELETE FROM qiita.block WHERE block_idx = $1", block_idx)
+    await pool.execute(
+        "DELETE FROM qiita.block b WHERE b.block_idx = $1"
+        " AND NOT EXISTS (SELECT 1 FROM qiita.block_member bm WHERE bm.block_idx = b.block_idx)",
+        block_idx,
+    )
     await pool.execute(
         "DELETE FROM qiita.action WHERE action_id = $1 AND version = $2", action_id, version
     )
@@ -150,6 +159,7 @@ async def sa_no_scope_client(postgres_pool, compute_worker_service_account):
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-no-read-doget-{secrets.token_hex(4)}",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -207,7 +217,7 @@ async def env(postgres_pool):
         "alignment_idx": alignment["alignment_idx"],
     }
 
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         postgres_pool, study_idxs=[], biosample_idxs=[bs1, bs2], prep_sample_idxs=[ps1, ps2]
     )
     await postgres_pool.execute(
@@ -241,6 +251,7 @@ async def test_read_doget_human_user_403(ctx, postgres_pool, regular_user_sessio
         principal_idx=regular_user_session["principal_idx"],
         label=f"human-read-doget-{secrets.token_hex(4)}",
         scopes=[Scope.SELF_PROFILE, Scope.TICKET_DOGET],
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -277,6 +288,7 @@ async def test_read_doget_rejects_the_generic_ticket_doget_scope(
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-generic-doget-{secrets.token_hex(4)}",
         scopes=[Scope.TICKET_DOGET],
+        origin=TokenOrigin.SERVICE,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),

@@ -250,9 +250,10 @@ async def world(postgres_pool, tmp_path):
     owner_idx = await seed_user_principal(pool, prefix="wol-repair", suffix=suffix)
     reference_idx = await pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '3-rc4', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '3-rc4', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"wol-repair-{suffix}",
         owner_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     w = _World(pool, tmp_path, owner_idx, reference_idx)
     yield w

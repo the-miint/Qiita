@@ -737,6 +737,18 @@ On the *first* login, the resolver creates a `principal` row
 `oidc_create_principal` audit event is recorded. The freshly-minted PAT
 is written to `~/.qiita/token`.
 
+Then `qiita-admin login` prints the link to Qiita's terms of use and ENA's
+access-and-benefit-sharing statement, and asks you to accept them; `qiita terms
+show` prints the full text of the terms. Answer `y`:
+until you accept, the API refuses every request of yours except whoami,
+acceptance, listing and revoking your tokens and the anonymous-OK reads, with a
+403 naming `qiita terms accept` ([`docs/auth.md`](../auth.md#terms-of-use)); a
+system_admin is refused the same way. On a non-interactive shell the login does not ask; run
+`qiita terms accept` afterwards. If whoami reports `terms_acceptance:
+terms_unavailable`, the control plane could not read its terms file: its journal
+names the cause and the path, and `make verify-deploy`'s `terms` row checks
+it.
+
 Promote yourself to `system_admin` (direct DB; no HTTP auth needed):
 
 ```bash
@@ -765,6 +777,21 @@ curl -X POST https://<fqdn>/api/v1/auth/pat \
 ```
 
 Save the plaintext `qk_...` to `~/.qiita/token` (mode 0600).
+
+That token is refused until you accept the terms of use. Read the current
+version, then accept it with the same token:
+
+```bash
+curl -s https://<fqdn>/api/v1/terms
+curl -X POST https://<fqdn>/api/v1/terms/acceptance \
+    -H "Authorization: Bearer $(cat ~/.qiita/token)" \
+    -H "Content-Type: application/json" \
+    -d '{"version":"<version from the first call>"}'
+```
+
+The first call prints the version, the terms' link, the full text of the terms
+(`terms`), ENA's access-and-benefit-sharing statement and the notice for data
+users; accepting the terms confirms the statement too.
 
 ## 7. Install the CP↔CO shared bearer
 
@@ -1044,6 +1071,7 @@ Expected fields:
 - `email: <operator-email>`
 - `system_role: system_admin`
 - `scopes: [...]` — the full `system_admin` ceiling
+- `terms_acceptance: accepted` (step 6)
 
 A 401 means `~/.qiita/token` is missing or revoked; re-run step 6. A 403
 on the role line means `set-system-role` didn't take effect.

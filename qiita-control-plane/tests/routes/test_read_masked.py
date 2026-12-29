@@ -23,7 +23,7 @@ from qiita_common.api_paths import (
     URL_READ_MASKED_DOGET,
     URL_REFERENCE_DOGET,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.repositories.block import MASK_SAMPLE_COMPLETED, MASK_SAMPLE_PENDING
@@ -147,6 +147,7 @@ async def sa_no_scope_client(postgres_pool, compute_worker_service_account):
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-no-rm-{secrets.token_hex(4)}",
         scopes=[Scope.FEATURE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(
@@ -182,6 +183,7 @@ async def test_mint_human_user_403(ctx, postgres_pool, regular_user_session):
         principal_idx=regular_user_session["principal_idx"],
         label=f"human-rm-{secrets.token_hex(4)}",
         scopes=[Scope.SELF_PROFILE, Scope.READ_MASKED_DOGET],
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -283,6 +285,7 @@ async def test_doget_human_user_403(ctx, postgres_pool, regular_user_session):
         principal_idx=regular_user_session["principal_idx"],
         label=f"human-doget-{secrets.token_hex(4)}",
         scopes=[Scope.SELF_PROFILE, Scope.READ_MASKED_DOGET],
+        origin=TokenOrigin.CLI,
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),

@@ -40,7 +40,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, TokenOrigin
 
 from ...backfill.assembly_genome import BackfillPlan as GenomeBackfillPlan
 from ...backfill.assembly_genome import apply_backfill as apply_assembly_genome_backfill
@@ -74,7 +74,11 @@ from ._helpers import (
 )
 from .actions_sync import _handle_actions_sync, _sync_actions
 from .alignment import add_alignment_parser
-from .auth import _handle_login, _handle_token_revoke_all, _handle_whoami, _token_revoke_all
+from .auth import (
+    _handle_login,
+    _handle_token_revoke_all,
+    _handle_whoami,
+)
 from .backfill_assembly_gene_call import add_assembly_gene_call_parser
 from .backfill_assembly_placement import add_assembly_placement_parser
 from .backfill_lake_genome import add_lake_genome_parser
@@ -134,7 +138,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_role = sub.add_parser(
         "set-system-role",
-        help="Direct-DB role update, unaudited (bootstrap path; prefer `principal set-role`)",
+        help="Direct-DB role update (bootstrap path; prefer `principal set-role`). The"
+        " role change writes no audit event. A change of role revokes the user's"
+        " browser tokens, each with a `token_revoke` event with no actor, so the user"
+        " signs in again in the browser.",
     )
     p_role.add_argument("--email", required=True)
     p_role.add_argument(
@@ -151,7 +158,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Change a user's system role via PATCH /admin/principal/{idx}/system-role"
         " (system_admin, admin:user; audited). A demotion applies to the user's"
         " existing tokens at once; a promotion reaches them only on a token minted"
-        " after it, so the user must `qiita login` again.",
+        " after it, so the user must `qiita login` again. A change of role revokes"
+        " the user's browser tokens, so the user signs in again in the browser.",
     )
     p_set_role.add_argument("--email", required=True, type=_common.lookup_email_arg)
     p_set_role.add_argument("--role", required=True, choices=list(_VALID_ROLE_VALUES))
@@ -165,8 +173,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_token = sub.add_parser("token", help="Token operations")
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
-    p_revoke = p_token_sub.add_parser("revoke-all", help="Bulk-revoke all of a principal's tokens")
+    p_revoke = p_token_sub.add_parser(
+        "revoke-all",
+        help="Bulk-revoke a principal's tokens: those of one origin (--origin) or every"
+        " one (--all); one of the two is required",
+    )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
+    p_revoke_which = p_revoke.add_mutually_exclusive_group(required=True)
+    p_revoke_which.add_argument(
+        "--origin",
+        type=TokenOrigin,
+        choices=list(TokenOrigin),
+        help="Revoke only the principal's tokens of this origin (POST"
+        " /admin/principal/{idx}/revoke-tokens). cli: the tokens `qiita login` /"
+        " `qiita-admin login` saved, the token the web sign-in page shows to save to"
+        " ~/.qiita/token, and any minted by POST /auth/pat; browser: browser sessions"
+        " (the token the web sign-in page shows to save is a cli token, not one of"
+        " these); service: a service account's tokens",
+    )
+    p_revoke_which.add_argument(
+        "--all",
+        action="store_true",
+        help="Revoke every token of the principal, of every origin (POST"
+        " /admin/principal/{idx}/revoke-all-tokens)",
+    )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 
     p_login = sub.add_parser(
@@ -233,7 +263,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "cancel all NON-terminal tickets for this action_id (e.g. read-mask; a"
-            " failed ticket is cancelled only by idx);"
+            " failed ticket is canceled only by idx);"
             " combine with --sequencing-run-idx / --sequenced-pool-idx to narrow"
         ),
     )
@@ -1121,7 +1151,6 @@ __all__ = [
     "_principal_set_role",
     "_set_system_role",
     "_sync_actions",
-    "_token_revoke_all",
     "_validate_force_fail_args",
     "_write_owner_biosample_id_tsv",
     "main",

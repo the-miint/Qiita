@@ -39,9 +39,10 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable, Iterator, Sequence
+from enum import Enum, auto
 from functools import partial
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -56,6 +57,7 @@ from qiita_common.auth_constants import (
     API_PREFIX,
     BEARER_PREFIX,
     STALE_TOKEN_SCOPE_HEADER,
+    STUDY_EXPORT_ID_FLAG,
 )
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.loopback_http import LoopbackHTTPServer
@@ -73,6 +75,7 @@ from qiita_common.models import (
     PrincipalLookupResponse,
     StudyExportEntityId,
     StudyLookupRequest,
+    TermsAcceptanceState,
     flags_admitting_deprecated_upstream,
 )
 
@@ -125,8 +128,6 @@ BULK_READ_FLOOR_BYTES_PER_SECOND = 100_000
 # Grace period before the rate floor above is applied at all. A small body can
 # arrive entirely within one slow round trip, whose average rate says nothing.
 BULK_READ_TRANSFER_SLACK_SECONDS = 10
-
-STUDY_EXPORT_ID_FLAG = "--study-export-id"
 
 # HTML rendered to the browser at the loopback after the handoff redirect
 # delivers the ot_code. Friendly "you can close this tab now" message. The
@@ -247,6 +248,17 @@ def read_token(token_file: Path | None = None) -> str:
         f"no PAT found — set ${QIITA_TOKEN_ENV} or write a token to {path}"
         f" (use POST {API_PREFIX}/auth/pat to mint one)"
     )
+
+
+def read_token_or_report() -> str | None:
+    """`read_token()`, or None after printing its error as one stderr line, for a
+    handler that exits 1 when no token is found."""
+    try:
+        token = read_token()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    return token
 
 
 def write_token(path: Path, plaintext: str) -> None:
@@ -672,6 +684,22 @@ def handle_arg(handle_type: object, prefix: str) -> Callable[[str], str]:
 
 
 study_handle_arg = handle_arg(StudyExportEntityId, STUDY_EXPORT_PREFIX)
+
+
+def study_handle_or_classic_id_arg(value: str) -> str:
+    """argparse `type=` for a study named by its handle (`QS<digits>`) or a classic
+    study id (digits), the two forms that `GET /work-ticket?study=` takes. The server
+    decides whether a classic id is in the legacy range; this checks the spelling."""
+    if value.isascii() and value.isdigit():
+        return value
+    try:
+        return study_handle_arg(value)
+    except argparse.ArgumentTypeError:
+        raise argparse.ArgumentTypeError(
+            f"expected {STUDY_EXPORT_PREFIX}<digits> or a classic study id, got {value!r}"
+        ) from None
+
+
 biosample_handle_arg = handle_arg(BiosampleExportEntityId, BIOSAMPLE_EXPORT_PREFIX)
 
 
@@ -1004,6 +1032,36 @@ def rewrite_output(body: dict | list, token: str) -> dict | list:
     return _output_rewriter(body, token)
 
 
+class CallFailed(Enum):
+    """`report_call_errors`'s answer when the call failed and was reported."""
+
+    CALL_FAILED = auto()
+
+
+CALL_FAILED = CallFailed.CALL_FAILED
+
+
+def report_call_errors[T](fn: Callable[[], T]) -> T | Literal[CallFailed.CALL_FAILED]:
+    """Run `fn`, which calls the control plane, and answer what it returns; when the
+    call fails, print one stderr line and answer `CALL_FAILED`. A failed call is an
+    HTTPStatusError (a non-2xx response), a RequestError (no response came back at
+    all — connection refused, DNS failure, TLS error, timeout), a ValidationError (a
+    model `fn` builds or parses refused its input — a request body, or a response
+    from a control plane at a different version) or a JSONDecodeError (a response
+    body that is not JSON)."""
+    try:
+        return fn()
+    except httpx.HTTPStatusError as exc:
+        print_http_status_error(exc.response)
+    except httpx.RequestError as exc:
+        print_request_error(exc)
+    except ValidationError as exc:
+        print_validation_error(exc)
+    except json.JSONDecodeError as exc:
+        print(f"error: the control plane answered a body that is not JSON: {exc}", file=sys.stderr)
+    return CALL_FAILED
+
+
 def run_http_subcommand(
     fn: Callable[[str], dict | list],
     render: Callable[[dict | list], None] | None = None,
@@ -1011,12 +1069,9 @@ def run_http_subcommand(
     """Token-read + httpx invoke + print, common to every HTTP subcommand.
 
     `fn` accepts a PAT string and returns the parsed JSON body (a dict for
-    most routes, a list for the list endpoints). Any RuntimeError from
-    token-read, HTTPStatusError (a non-2xx response), RequestError (no
-    response came back at all — connection refused, DNS failure, TLS error,
-    timeout), or ValidationError (a model `fn` builds or parses refused its
-    input — a request body, or a response from a control plane at a different
-    version) is converted to a stderr message + exit code 1.
+    most routes, a list for the list endpoints). A RuntimeError from token-read,
+    or a failed call (`report_call_errors`), is converted to a stderr message +
+    exit code 1.
 
     The body passes through `rewrite_output` first. By default it is then
     pretty-printed as JSON. A verb whose payload is meant
@@ -1024,21 +1079,11 @@ def run_http_subcommand(
     useless JSON-escaped) passes `render` to print it its own way; `render` owns
     stdout entirely for the success path.
     """
-    try:
-        token = read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = read_token_or_report()
+    if token is None:
         return 1
-    try:
-        body = rewrite_output(fn(token), token)
-    except httpx.HTTPStatusError as exc:
-        print_http_status_error(exc.response)
-        return 1
-    except httpx.RequestError as exc:
-        print_request_error(exc)
-        return 1
-    except ValidationError as exc:
-        print_validation_error(exc)
+    body = report_call_errors(lambda: rewrite_output(fn(token), token))
+    if body is CALL_FAILED:
         return 1
     if render is not None:
         render(body)
@@ -1225,11 +1270,20 @@ def do_login(*, base_url: str, token_file: Path, cli_command: str) -> int:
         return 1
 
     write_token(token_file, pat)
+    return finish_login(base, token_file, pat)
 
+
+def finish_login(base_url: str, token_file: Path, token: str) -> int:
+    """The end of `do_login`, once the token is saved: report who it resolves to,
+    and offer the terms of use to a human who has not accepted the current ones.
+
+    A whoami failure is not fatal (the token is saved) and skips the offer; the
+    next command's refusal then names the command to run.
+    """
     # Report identity via /auth/whoami so the operator sees who they're
     # logged in as without having to chase a separate command.
     try:
-        me = whoami(base, pat)
+        me = whoami(base_url, token)
     except httpx.HTTPError as exc:
         # Token mint succeeded; whoami failure is not fatal.
         print(f"warning: token saved to {token_file} but whoami failed: {exc}", file=sys.stderr)
@@ -1237,6 +1291,11 @@ def do_login(*, base_url: str, token_file: Path, cli_command: str) -> int:
 
     print(f"Logged in. Token saved to {token_file} (mode 0600).", file=sys.stderr)
     print(json.dumps(me, indent=2))
+    if me.get("terms_acceptance") == TermsAcceptanceState.NOT_ACCEPTED:
+        # `_terms` imports this module, so it is imported where it is used.
+        from . import _terms
+
+        return _terms.accept_current_terms(base_url, token, after_login=token_file)
     return 0
 
 

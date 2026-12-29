@@ -40,6 +40,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     teardown_ena_import_batch,
     teardown_entity_graph,
+    teardown_principals,
 )
 from qiita_control_plane.testing.unique_names import unique_ena_accession
 
@@ -209,12 +210,7 @@ async def env(postgres_pool):
         await postgres_pool.execute(
             "DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])", e.refs
         )
-        for pidx in e.principals:
-            await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-            await postgres_pool.execute(
-                "DELETE FROM qiita.service_account WHERE principal_idx = $1", pidx
-            )
-            await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+        await teardown_principals(postgres_pool, e.principals)
 
 
 async def test_gate_opt_in_sends_and_stamps(env):

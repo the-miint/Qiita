@@ -31,7 +31,7 @@ from qiita_common.api_paths import (
     URL_SEQUENCED_POOL_PREFLIGHT,
     URL_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.main import app
@@ -117,6 +117,7 @@ async def sa_no_preflight_read_scope_client(postgres_pool, compute_worker_servic
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-no-preflight-{secrets.token_hex(4)}",
         scopes=[Scope.SEQUENCE_RANGE_MINT],
+        origin=TokenOrigin.SERVICE,
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(

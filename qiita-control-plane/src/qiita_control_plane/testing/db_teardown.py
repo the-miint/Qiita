@@ -14,7 +14,9 @@ the test whose delete removed the `QB` deletes that handle by idx.
 A caller that owns parents above that graph — pools, runs, principals — either
 deletes them with delete_idxs once the sweep has returned, or calls one of the
 composed teardowns here, which take a whole shape at once: delete_principal for
-a principal and its user row, teardown_ena_study_graph for an ENA import's
+a principal and its user row, teardown_principals for a principal together with
+its credentials and auth events, teardown_entity_graph_and_blocks for the sweep
+together with the blocks that held its prep_samples, teardown_ena_study_graph for an ENA import's
 studies together with the runs and pools they registered, and
 teardown_ena_import_batch for ENA import batches and their items.
 """
@@ -22,6 +24,7 @@ teardown_ena_import_batch for ENA import batches and their items.
 from collections.abc import Iterable
 
 import asyncpg
+from qiita_common.auth_constants import AuthEventType
 
 _Executor = asyncpg.Pool | asyncpg.Connection
 
@@ -115,6 +118,21 @@ _ENA_RUN_ID_LIKE = "{accession}:%"
 _KEY_BY_COLUMN = {column: key for key, column in _ENTITY_KEY_COLUMNS.items()}
 _KEY_BY_COLUMN[_GENOME_KEY_COLUMN] = GENOME_OF_PREP_SAMPLE
 _ENTITY_TABLES = frozenset(_ENTITY_KEY_COLUMNS)
+
+
+class SharedBlockError(ValueError):
+    """A block that `teardown_entity_graph_and_blocks` would delete holds prep_samples
+    besides the ones it was given; deleting it would cascade their `block_member` rows.
+
+    Carries the blocks and the prep_samples outside the given list."""
+
+    def __init__(self, block_idxs: list[int], outside_prep_sample_idxs: list[int]) -> None:
+        self.block_idxs = block_idxs
+        self.outside_prep_sample_idxs = outside_prep_sample_idxs
+        super().__init__(
+            f"block(s) {block_idxs} also hold prep_sample(s) {outside_prep_sample_idxs},"
+            " which teardown_entity_graph_and_blocks was not given"
+        )
 
 
 class EntityGraphNotSweptError(AssertionError):
@@ -349,17 +367,145 @@ async def teardown_entity_graph(
         await delete_idxs(pool, table, idxs[table])
 
 
-async def delete_principal(pool: asyncpg.Pool, principal_idxs: int | Iterable[int]) -> None:
+async def teardown_entity_graph_and_blocks(
+    pool: _Executor,
+    *,
+    study_idxs: list[int],
+    biosample_idxs: list[int],
+    prep_sample_idxs: list[int],
+) -> None:
+    """`teardown_entity_graph`, then delete the blocks that held these prep_samples.
+
+    The blocks are found through `block_member` before the sweep, which deletes those
+    rows by prep_sample, and deleted once it has run. A block that also holds a
+    prep_sample outside `prep_sample_idxs` raises `SharedBlockError` before anything
+    is deleted. A block that a work ticket still references (`work_ticket.block_idx`)
+    refuses the delete, so the caller clears those tickets first, as it does for the
+    entities."""
+    prep_samples = list(prep_sample_idxs)
+    block_idxs = [
+        row["block_idx"]
+        for row in await pool.fetch(
+            "SELECT DISTINCT block_idx FROM qiita.block_member"
+            " WHERE prep_sample_idx = ANY($1::bigint[]) ORDER BY block_idx",
+            prep_samples,
+        )
+    ]
+    shared = await pool.fetch(
+        "SELECT block_idx, prep_sample_idx FROM qiita.block_member"
+        " WHERE block_idx = ANY($1::bigint[]) AND prep_sample_idx <> ALL($2::bigint[])"
+        " ORDER BY block_idx, prep_sample_idx",
+        block_idxs,
+        prep_samples,
+    )
+    if shared:
+        raise SharedBlockError(
+            sorted({row["block_idx"] for row in shared}),
+            sorted({row["prep_sample_idx"] for row in shared}),
+        )
+    await teardown_entity_graph(
+        pool,
+        study_idxs=study_idxs,
+        biosample_idxs=biosample_idxs,
+        prep_sample_idxs=prep_sample_idxs,
+    )
+    await pool.execute("DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])", block_idxs)
+
+
+async def delete_principal(pool: _Executor, principal_idxs: int | Iterable[int]) -> None:
     """Delete these principals and their user rows.
 
     Runs last in a teardown: every table the caller created referencing a
-    principal must already be gone, since those references are RESTRICT.
+    principal must already be gone, since those references are RESTRICT. A
+    user's `qiita.terms_acceptance` rows go with the user row (ON DELETE CASCADE).
     """
     named = _as_idx_list(principal_idxs)
     if not named:
         return
     await pool.execute("DELETE FROM qiita.user WHERE principal_idx = ANY($1::bigint[])", named)
     await delete_idxs(pool, "principal", named)
+
+
+_AUTH_EVENT = "qiita.auth_event"
+_AUTH_EVENT_NO_DELETE = "auth_event_no_delete"
+_STUDY_ACCESS_EVENT_TYPES = [
+    AuthEventType.STUDY_ACCESS_GRANT.value,
+    AuthEventType.STUDY_ACCESS_TIER_CHANGE.value,
+    AuthEventType.STUDY_ACCESS_REVOKE.value,
+]
+
+
+async def delete_auth_events(
+    db: _Executor,
+    principal_idxs: int | Iterable[int],
+    *,
+    study_access_events_of: Iterable[int] = (),
+) -> None:
+    """Delete the `qiita.auth_event` rows that name these principals, as subject or
+    as actor, and the study-access events (`_STUDY_ACCESS_EVENT_TYPES`) of the
+    studies in `study_access_events_of`.
+
+    `qiita.auth_event` refuses DELETE by trigger, so nothing but a test removes a row.
+    This disables the trigger around the DELETE inside a transaction (a savepoint
+    when `db` is a connection already in one); ALTER TABLE is transactional, so the
+    trigger is back however the transaction ends. A principal row is deleted after
+    this, as its auth_event rows reference it."""
+    principals = _as_idx_list(principal_idxs)
+    studies = _as_idx_list(study_access_events_of)
+    if not principals and not studies:
+        return
+    if isinstance(db, asyncpg.Pool):
+        async with db.acquire() as conn:
+            await delete_auth_events(conn, principals, study_access_events_of=studies)
+        return
+    async with db.transaction():
+        await db.execute(f"ALTER TABLE {_AUTH_EVENT} DISABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
+        await db.execute(
+            f"DELETE FROM {_AUTH_EVENT}"
+            " WHERE principal_idx = ANY($1::bigint[])"
+            "    OR actor_principal_idx = ANY($1::bigint[])"
+            "    OR (event_type = ANY($3::text[])"
+            "        AND (detail->>'study_idx')::bigint = ANY($2::bigint[]))",
+            principals,
+            studies,
+            _STUDY_ACCESS_EVENT_TYPES,
+        )
+        await db.execute(f"ALTER TABLE {_AUTH_EVENT} ENABLE TRIGGER {_AUTH_EVENT_NO_DELETE}")
+
+
+# The tables keyed by principal_idx that a test principal's sign-in, tokens and
+# service account write. Each references qiita.user or qiita.principal under
+# RESTRICT, so every one goes before the user and principal rows. cli_login_code is
+# not listed: its rows go with their api_token row and with their principal (both
+# ON DELETE CASCADE).
+_PRINCIPAL_CREDENTIAL_TABLES = (
+    "api_token",
+    "user_identity",
+    "service_account",
+)
+
+
+async def teardown_principals(db: _Executor, principal_idxs: int | Iterable[int]) -> None:
+    """Delete these principals with their credentials (`_PRINCIPAL_CREDENTIAL_TABLES`),
+    their auth events (`delete_auth_events`) and their user rows, in one transaction
+    (a savepoint when `db` is a connection already in one).
+
+    Runs last in a teardown, as delete_principal does: any other row that references
+    one of these principals must already be gone."""
+    principals = _as_idx_list(principal_idxs)
+    if not principals:
+        return
+    if isinstance(db, asyncpg.Pool):
+        async with db.acquire() as conn:
+            await teardown_principals(conn, principals)
+        return
+    async with db.transaction():
+        for table in _PRINCIPAL_CREDENTIAL_TABLES:
+            await db.execute(
+                f"DELETE FROM qiita.{table} WHERE principal_idx = ANY($1::bigint[])", principals
+            )
+        await delete_auth_events(db, principals)
+        await delete_principal(db, principals)
 
 
 _EQUIVALENCE_EVENT = "qiita.output_equivalence_event"
@@ -389,7 +535,7 @@ async def delete_output_equivalences(
 
     `qiita.output_equivalence_event` refuses DELETE by trigger and RESTRICTs the delete of
     its output equivalence, so nothing but a test removes one. This disables the trigger for one
-    transaction, as the `auth_event` cleanups do; ALTER TABLE is transactional, so the
+    transaction, as `delete_auth_events` does; ALTER TABLE is transactional, so the
     trigger is back however the transaction ends."""
     idxs = _as_idx_list(output_equivalence_idxs)
     if not idxs:

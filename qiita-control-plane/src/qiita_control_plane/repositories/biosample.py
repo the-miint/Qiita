@@ -307,6 +307,29 @@ async def fetch_biosample_idxs_for_study(
     return [r["biosample_idx"] for r in rows]
 
 
+async def fetch_linked_biosample_export_ids(
+    conn: asyncpg.Connection, *, study_idx: int, export_entity_ids: Sequence[str]
+) -> set[str]:
+    """The members of `export_entity_ids` that name a biosample with an active
+    (unretired) link to `study_idx`. A retired link means the study has lost
+    permission to use the biosample. Takes a connection so it reads inside the
+    caller's transaction.
+    """
+    rows = await conn.fetch(
+        "SELECT ee.export_entity_id"
+        "  FROM qiita.exported_entity ee"
+        "  JOIN qiita.biosample_to_study bts"
+        "    ON bts.biosample_idx = ee.biosample_idx"
+        "   AND bts.study_idx = $1"
+        "   AND NOT bts.retired"
+        " WHERE ee.export_entity_id = ANY($2::text[])",
+        study_idx,
+        list(export_entity_ids),
+    )
+    linked = {row["export_entity_id"] for row in rows}
+    return linked
+
+
 async def fetch_retired_holders_of_values(
     conn: asyncpg.Connection,
     *,

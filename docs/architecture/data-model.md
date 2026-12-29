@@ -345,7 +345,7 @@ study's record has three views:
 
 | View | Who | Fields |
 |---|---|---|
-| **full** | wet_lab_admin+ by role; the owner; a grant at or above the study's `default_tier` | every column of `StudyResponse`: title, alias, description, abstract, funding, notes, `extra_metadata`, accessions, submission state, owner / PI / creator idxs, tiers, timestamps |
+| **full** | wet_lab_admin+ by role; the owner; a grant at or above the study's `default_tier` | every column of `StudyResponse`: title, alias, description, abstract, funding, notes, `extra_metadata`, accessions, submission state, the owner's traditional-knowledge answer with who gave it and when, owner / PI / creator idxs, tiers, timestamps |
 | **summary** | any other grant: a tier below `default_tier` | `study_idx`, `export_entity_id`, title, alias, `bioproject_accession`, `ena_study_accession`, `default_tier`, `updated_at` |
 | **public** | no grant on a `public`-default study, which only its default admits the caller to | `export_entity_id`, title, alias, description, abstract, funding, `bioproject_accession`, `ena_study_accession`, `default_tier` |
 

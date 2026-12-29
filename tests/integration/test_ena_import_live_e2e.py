@@ -36,7 +36,7 @@ from qiita_control_plane.ena_import.batch import (
     create_ena_import_batch,
 )
 from qiita_control_plane.testing.db_seeds import seed_user_principal
-from qiita_control_plane.testing.db_teardown import teardown_ena_import_batch
+from qiita_control_plane.testing.db_teardown import teardown_ena_import_batch, teardown_principals
 from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
 from conftest import cleanup_ena_study, ducklake_connect
@@ -186,8 +186,7 @@ async def admin_principal(postgres_pool):
         retired=False,
     )
     yield principal
-    await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", pidx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", pidx)
+    await teardown_principals(postgres_pool, pidx)
 
 
 @pytest_asyncio.fixture

@@ -24,7 +24,7 @@ from qiita_common.api_paths import (
     URL_MASK_DEFINITION_STATUS,
     URL_PROCESSING_STATUS,
 )
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 from qiita_common.models import (
     JOINING_VERDICTS,
     NON_JOINING_VERDICTS,
@@ -66,6 +66,7 @@ async def clients(postgres_pool, human_admin_session, regular_user_session):
         principal_idx=human_admin_session["principal_idx"],
         label="equivalence-mask-only",
         scopes=[Scope.MASK_DEFINITION_LIFECYCLE],
+        origin=TokenOrigin.CLI,
     )
     transport = ASGITransport(app=app)
 

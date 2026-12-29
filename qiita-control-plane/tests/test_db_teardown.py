@@ -1,4 +1,5 @@
-"""The ordered sweep that tears down a study / biosample / prep_sample graph.
+"""The ordered sweep that tears down a study / biosample / prep_sample graph, and the
+teardowns composed from it and from the principal deletes.
 
 These pin what the sweep promises: everything hanging off the entities goes,
 including rows the caller never recorded; what belongs to nobody else is left
@@ -7,10 +8,16 @@ later as a foreign-key violation.
 """
 
 import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
 
+import asyncpg
 import pytest
-from qiita_common.models import GenomeSource
+from qiita_common.auth_constants import AuthEventType, TokenOrigin
+from qiita_common.models import GenomeSource, ReferenceStatus
 
+from qiita_control_plane.auth.audit import record_event
+from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
@@ -22,12 +29,15 @@ from qiita_control_plane.testing.db_seeds import (
     seed_genome,
     seed_prep_sample_to_study_link,
     seed_sequenced_sample_subtype,
+    seed_service_principal,
     seed_study,
     seed_user_principal,
 )
 from qiita_control_plane.testing.db_teardown import (
     _ENTITY_TABLES,
     _GENOME_KEY_COLUMN,
+    _PRINCIPAL_CREDENTIAL_TABLES,
+    _STUDY_ACCESS_EVENT_TYPES,
     BIOSAMPLE,
     DETACHING_HANDLE_TABLES,
     PREP_SAMPLE,
@@ -35,6 +45,7 @@ from qiita_control_plane.testing.db_teardown import (
     SWEEP_TIERS,
     UNSWEPT_ENTITY_TABLES,
     EntityGraphNotSweptError,
+    SharedBlockError,
     _as_idx_list,
     _entity_keyed_candidates,
     _sweep_table,
@@ -45,6 +56,8 @@ from qiita_control_plane.testing.db_teardown import (
     teardown_ena_import_batch,
     teardown_ena_study_graph,
     teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
+    teardown_principals,
 )
 from qiita_control_plane.testing.unique_names import unique_ena_accession
 
@@ -277,6 +290,207 @@ async def test_delete_principal_removes_the_user_row_first(postgres_pool):
         "principal": await _count(postgres_pool, "principal", "idx", [principal_idx]),
     }
     assert survivors == {"user": 0, "principal": 0}
+
+
+async def _seed_credentials(pool, user_idx: int, service_idx: int) -> None:
+    """For the user: a token, a CLI login code on it and a linked identity; for the
+    service account: a token; and an auth event naming the user as subject and the
+    service account as actor."""
+    _, user_token = await mint_api_token(
+        pool, principal_idx=user_idx, label="teardown", scopes=[], origin=TokenOrigin.CLI
+    )
+    await mint_api_token(
+        pool, principal_idx=service_idx, label="teardown", scopes=[], origin=TokenOrigin.CLI
+    )
+    await pool.execute(
+        "INSERT INTO qiita.cli_login_code (ot_code, principal_idx, token_idx, plaintext_pat,"
+        " expires_at) VALUES ($1, $2, $3, 'qk_probe', $4)",
+        secrets.token_bytes(16),
+        user_idx,
+        user_token,
+        datetime.now(UTC) + timedelta(minutes=5),
+    )
+    await pool.execute(
+        "INSERT INTO qiita.user_identity (principal_idx, issuer, subject) VALUES ($1, $2, $3)",
+        user_idx,
+        "https://issuer.test",
+        f"subject-{uuid.uuid4()}",
+    )
+    await record_event(
+        pool,
+        event_type=AuthEventType.SYSTEM_ROLE_CHANGE,
+        principal_idx=user_idx,
+        actor_principal_idx=service_idx,
+    )
+
+
+async def _principal_rows(pool, principals: list[int]) -> dict[str, int]:
+    counts = {
+        table: await _count(pool, table, "principal_idx", principals)
+        for table in ("cli_login_code", *_PRINCIPAL_CREDENTIAL_TABLES, "user")
+    }
+    counts["auth_event"] = await pool.fetchval(
+        "SELECT count(*) FROM qiita.auth_event"
+        " WHERE principal_idx = ANY($1::bigint[]) OR actor_principal_idx = ANY($1::bigint[])",
+        principals,
+    )
+    counts["principal"] = await _count(pool, "principal", "idx", principals)
+    return counts
+
+
+@pytest.mark.db
+async def test_teardown_principals_deletes_credentials_and_auth_events_before_the_principal(
+    postgres_pool,
+):
+    """Every credential table and the auth events reference the user or principal row
+    under RESTRICT, so the teardown succeeds only if each goes first."""
+    user = await seed_user_principal(postgres_pool, prefix="teardown-principals", suffix="user")
+    service = await seed_service_principal(
+        postgres_pool, prefix="teardown-principals", suffix="service"
+    )
+    await _seed_credentials(postgres_pool, user, service)
+    seeded = await _principal_rows(postgres_pool, [user, service])
+
+    await teardown_principals(postgres_pool, [user, service])
+
+    assert all(seeded[table] for table in ("cli_login_code", "api_token", "user_identity")), seeded
+    assert await _principal_rows(postgres_pool, [user, service]) == dict.fromkeys(seeded, 0)
+
+
+@pytest.mark.db
+async def test_teardown_principals_deletes_nothing_when_the_principal_delete_fails(
+    postgres_pool,
+):
+    """A reference created by the user keeps the principal row (RESTRICT); the
+    credentials and auth events deleted before it come back with the rollback."""
+    user = await seed_user_principal(postgres_pool, prefix="teardown-principals", suffix="user")
+    service = await seed_service_principal(
+        postgres_pool, prefix="teardown-principals", suffix="service"
+    )
+    await _seed_credentials(postgres_pool, user, service)
+    reference_idx = await postgres_pool.fetchval(
+        "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
+        " VALUES ($1, '1.0', 'sequence_reference', $2, $3) RETURNING reference_idx",
+        f"teardown-principals-{uuid.uuid4()}",
+        ReferenceStatus.PENDING.value,
+        user,
+    )
+    seeded = await _principal_rows(postgres_pool, [user, service])
+    try:
+        with pytest.raises(asyncpg.ForeignKeyViolationError):
+            await teardown_principals(postgres_pool, [user, service])
+
+        assert await _principal_rows(postgres_pool, [user, service]) == seeded
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference WHERE reference_idx = $1", reference_idx
+        )
+        await teardown_principals(postgres_pool, [user, service])
+
+
+class _RecordingExecutor:
+    """The pool, recording each statement sent through it, in order."""
+
+    def __init__(self, pool) -> None:
+        self.pool = pool
+        self.statements: list[str] = []
+
+    def _recorded(self, method):
+        async def call(sql, *args):
+            self.statements.append(sql)
+            return await getattr(self.pool, method)(sql, *args)
+
+        return call
+
+    def __getattr__(self, name):
+        if name in ("execute", "fetch", "fetchval", "fetchrow"):
+            return self._recorded(name)
+        raise AttributeError(name)
+
+
+async def _seed_block(pool, prep_sample_idxs: list[int]) -> int:
+    block_idx = await pool.fetchval(
+        "INSERT INTO qiita.block (state) VALUES ('completed') RETURNING block_idx"
+    )
+    for i, prep_sample_idx in enumerate(prep_sample_idxs):
+        await pool.execute(
+            "INSERT INTO qiita.block_member"
+            " (block_idx, prep_sample_idx, min_sequence_idx, max_sequence_idx)"
+            " VALUES ($1, $2, $3, $4)",
+            block_idx,
+            prep_sample_idx,
+            i * 10 + 1,
+            i * 10 + 10,
+        )
+    return block_idx
+
+
+@pytest.mark.db
+async def test_teardown_entity_graph_and_blocks_finds_blocks_before_the_sweep(postgres_pool, graph):
+    """The blocks are looked up before the sweep deletes their block_member rows, and
+    deleted after it."""
+    block_idx = await _seed_block(postgres_pool, [graph["prep_sample_idx"]])
+    recorder = _RecordingExecutor(postgres_pool)
+
+    await teardown_entity_graph_and_blocks(
+        recorder,
+        study_idxs=[graph["study_idx"]],
+        biosample_idxs=[graph["biosample_idx"]],
+        prep_sample_idxs=[graph["prep_sample_idx"]],
+    )
+
+    assert await _count(postgres_pool, "block", "block_idx", [block_idx]) == 0
+    deletes = [i for i, sql in enumerate(recorder.statements) if sql.startswith("DELETE FROM")]
+    lookup = next(
+        i for i, sql in enumerate(recorder.statements) if "FROM qiita.block_member" in sql
+    )
+    sweep_of_members = next(
+        i for i in deletes if recorder.statements[i].startswith("DELETE FROM qiita.block_member")
+    )
+    assert lookup < deletes[0] <= sweep_of_members
+    assert recorder.statements[deletes[-1]].startswith("DELETE FROM qiita.block WHERE")
+
+
+@pytest.mark.db
+async def test_teardown_entity_graph_and_blocks_refuses_a_block_holding_other_prep_samples(
+    postgres_pool, graph
+):
+    """A block that also holds a prep_sample the call was not given raises, naming the
+    block and that prep_sample, before anything is deleted."""
+    other_biosample, other_prep_sample = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=graph["principal_idx"]
+    )
+    block_idx = await _seed_block(postgres_pool, [graph["prep_sample_idx"], other_prep_sample])
+    try:
+        with pytest.raises(SharedBlockError) as raised:
+            await teardown_entity_graph_and_blocks(
+                postgres_pool,
+                study_idxs=[graph["study_idx"]],
+                biosample_idxs=[graph["biosample_idx"]],
+                prep_sample_idxs=[graph["prep_sample_idx"]],
+            )
+
+        assert (raised.value.block_idxs, raised.value.outside_prep_sample_idxs) == (
+            [block_idx],
+            [other_prep_sample],
+        )
+        assert str(block_idx) in str(raised.value)
+        assert await _count(postgres_pool, "block_member", "block_idx", [block_idx]) == 2
+        assert await _count(postgres_pool, PREP_SAMPLE, "idx", [graph["prep_sample_idx"]]) == 1
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.block WHERE block_idx = $1", block_idx)
+        await teardown_entity_graph(
+            postgres_pool,
+            study_idxs=[],
+            biosample_idxs=[other_biosample],
+            prep_sample_idxs=[other_prep_sample],
+        )
+
+
+def test_study_access_event_types_are_the_study_access_members_of_auth_event_type():
+    assert sorted(_STUDY_ACCESS_EVENT_TYPES) == sorted(
+        member.value for member in AuthEventType if member.name.startswith("STUDY_ACCESS_")
+    )
 
 
 @pytest.mark.db

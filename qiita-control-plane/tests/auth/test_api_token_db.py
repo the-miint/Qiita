@@ -9,7 +9,9 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
+
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -30,9 +32,7 @@ async def principal_idx(postgres_pool):
         SYSTEM_PRINCIPAL_IDX,
     )
     yield idx
-    # Tokens FK to principal; delete tokens before principal.
-    await postgres_pool.execute("DELETE FROM qiita.api_token WHERE principal_idx = $1", idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", idx)
+    await teardown_principals(postgres_pool, idx)
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +48,7 @@ async def test_mint_returns_plaintext_and_token_idx(postgres_pool, principal_idx
         principal_idx=principal_idx,
         label="test-token",
         scopes=[Scope.REFERENCE_READ],
+        origin=TokenOrigin.CLI,
     )
     assert plaintext.startswith("qk_")
     assert len(plaintext) == 46
@@ -63,6 +64,7 @@ async def test_mint_validates_scopes_against_valid_set(postgres_pool, principal_
             principal_idx=principal_idx,
             label="bad-scope",
             scopes=[Scope.REFERENCE_READ, "this:does:not:exist"],
+            origin=TokenOrigin.CLI,
         )
 
 
@@ -75,6 +77,7 @@ async def test_mint_persists_to_db(postgres_pool, principal_idx):
         principal_idx=principal_idx,
         label="persist-check",
         scopes=[Scope.REFERENCE_READ, Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     row = await postgres_pool.fetchrow(
         "SELECT principal_idx, label, scopes, revoked_at, expires_at"
@@ -87,6 +90,32 @@ async def test_mint_persists_to_db(postgres_pool, principal_idx):
     assert row["revoked_at"] is None
 
 
+@pytest.mark.parametrize("origin", list(TokenOrigin))
+async def test_mint_persists_origin(postgres_pool, principal_idx, origin):
+    from qiita_control_plane.auth.token import mint_api_token
+
+    _, token_idx = await mint_api_token(
+        postgres_pool, principal_idx=principal_idx, label="o", scopes=[], origin=origin
+    )
+    stored = await postgres_pool.fetchval(
+        "SELECT origin FROM qiita.api_token WHERE token_idx = $1", token_idx
+    )
+    assert stored == origin
+
+
+async def test_mint_refuses_unknown_origin_before_writing(postgres_pool, principal_idx):
+    from qiita_control_plane.auth.token import mint_api_token
+
+    with pytest.raises(ValueError, match="pat"):
+        await mint_api_token(
+            postgres_pool, principal_idx=principal_idx, label="o", scopes=[], origin="pat"
+        )
+    n = await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", principal_idx
+    )
+    assert n == 0
+
+
 async def test_mint_persists_expires_at(postgres_pool, principal_idx):
     from qiita_control_plane.auth.token import mint_api_token
 
@@ -97,6 +126,7 @@ async def test_mint_persists_expires_at(postgres_pool, principal_idx):
         label="expiring",
         scopes=[],
         expires_at=expires,
+        origin=TokenOrigin.CLI,
     )
     stored = await postgres_pool.fetchval(
         "SELECT expires_at FROM qiita.api_token WHERE token_idx = $1",
@@ -117,10 +147,11 @@ async def test_mint_raises_on_hash_collision(postgres_pool, principal_idx, monke
     # Pre-insert a row with this hash.
     await postgres_pool.execute(
         "INSERT INTO qiita.api_token"
-        "  (principal_idx, token_hash, label, scopes)"
-        " VALUES ($1, $2, 'pre-existing', '{}'::text[])",
+        "  (principal_idx, token_hash, label, scopes, origin)"
+        " VALUES ($1, $2, 'pre-existing', '{}'::text[], $3)",
         principal_idx,
         fixed_hash,
+        TokenOrigin.CLI,
     )
 
     monkeypatch.setattr(tokens, "_generate_token", lambda: (fixed_plaintext, fixed_hash))
@@ -130,6 +161,7 @@ async def test_mint_raises_on_hash_collision(postgres_pool, principal_idx, monke
             principal_idx=principal_idx,
             label="will-collide",
             scopes=[],
+            origin=TokenOrigin.CLI,
         )
 
 
@@ -146,6 +178,7 @@ async def test_verify_valid_token_returns_principal_idx(postgres_pool, principal
         principal_idx=principal_idx,
         label="verify-success",
         scopes=[Scope.REFERENCE_READ, Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     verified = await verify_api_token(postgres_pool, plaintext)
     assert verified is not None
@@ -169,6 +202,7 @@ async def test_verify_rejects_revoked_token(postgres_pool, principal_idx):
         principal_idx=principal_idx,
         label="will-revoke",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     await postgres_pool.execute(
         "UPDATE qiita.api_token SET revoked_at = now() WHERE token_idx = $1",
@@ -186,6 +220,7 @@ async def test_verify_rejects_expired_token(postgres_pool, principal_idx):
         label="expired",
         scopes=[],
         expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        origin=TokenOrigin.CLI,
     )
     assert await verify_api_token(postgres_pool, plaintext) is None
 
@@ -198,6 +233,7 @@ async def test_verify_rejects_token_for_disabled_principal(postgres_pool, princi
         principal_idx=principal_idx,
         label="for-disabled",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     await postgres_pool.execute(
         "UPDATE qiita.principal SET"
@@ -216,6 +252,7 @@ async def test_verify_rejects_token_for_retired_principal(postgres_pool, princip
         principal_idx=principal_idx,
         label="for-retired",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     # Retiring also auto-revokes via the `tg_revoke_tokens_on_retire`
     # trigger — verify still rejects, but the rejection reason is "revoked",
@@ -260,6 +297,7 @@ async def test_record_token_use_advances_last_used_at(postgres_pool, principal_i
         principal_idx=principal_idx,
         label="last-used",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     before = await postgres_pool.fetchval(
         "SELECT last_used_at FROM qiita.api_token WHERE token_idx = $1",
@@ -283,6 +321,7 @@ async def test_record_token_use_coalesces_within_one_minute(postgres_pool, princ
         principal_idx=principal_idx,
         label="coalesce",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
     await record_token_use(postgres_pool, token_idx)
     first = await postgres_pool.fetchval(
@@ -318,6 +357,7 @@ async def test_verify_does_not_block_on_last_used_at(postgres_pool, principal_id
         principal_idx=principal_idx,
         label="non-blocking",
         scopes=[],
+        origin=TokenOrigin.CLI,
     )
 
     async def _boom(*args, **kwargs):

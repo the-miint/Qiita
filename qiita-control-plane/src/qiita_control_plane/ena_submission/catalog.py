@@ -1,17 +1,19 @@
-"""The miint ENA (Webin V2) submission catalog — this package's one I/O boundary.
+"""The miint ENA (Webin V2) submission catalog — this package's one I/O boundary to ENA.
 
 Opens a DuckDB session with a Webin secret registered and the fixed-schema `ena`
-catalog attached, and tears both down again. Every statement this boundary needs
-lives here; it touches no Qiita database and knows nothing of Qiita rows.
+catalog attached, inserts, and closes it again. Every statement sent to ENA
+lives here. The inserts are `EnaSubmissionCatalog._submit_project_row` and
+`_submit_sample_rows`, which open one session per call.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from types import TracebackType
 from typing import NamedTuple
 
 import duckdb
@@ -21,6 +23,8 @@ from qiita_common.sql import sql_string_literal
 from qiita_control_plane.miint import connect_with_miint_staged
 
 from .mapping import EnaProjectRow, EnaSampleRow
+
+_log = logging.getLogger(__name__)
 
 # Fixed names, never caller input, so they interpolate into SQL unescaped.
 _SECRET_NAME = "qiita_ena_submission"
@@ -46,11 +50,66 @@ class EnaObjectKind(StrEnum):
     """The ENA objects this package submits.
 
     Backed by no Postgres type: these values never reach Qiita's database. They
-    are the nouns that appear in this package's error messages.
+    are the nouns that appear in this package's error messages and log lines.
     """
 
     PROJECT = "project"
     SAMPLE = "sample"
+
+
+def _describe_value(value: object) -> str:
+    """One returned value as the log and error text print it: `NULL` for None."""
+    return "NULL" if value is None else str(value)
+
+
+def _describe_returned(returned_rows: Sequence[tuple]) -> str:
+    """Each row, `alias: acc1/acc2`, in the order given and joined by commas, or
+    `nothing` when there is no row. A None alias or accession prints as `NULL`."""
+    described = ", ".join(
+        f"{_describe_value(alias)}: {'/'.join(_describe_value(a) for a in accessions)}"
+        for alias, *accessions in returned_rows
+    )
+    return described or "nothing"
+
+
+def _has_null_accession(returned_row: tuple) -> bool:
+    """Whether a row led by its alias carries a None accession."""
+    return any(accession is None for accession in returned_row[1:])
+
+
+def _refuse_dry_run_rows(submission: str, returned_rows: Sequence[tuple]) -> None:
+    """Fail a dry-run submit if ENA returned any row, naming every row it returned.
+
+    A validate-only session yields no rows (`_insert_returning_rows`), so a row in
+    a dry-run answer is outside that contract, accessioned or not. `submission`
+    names the submission as the error text prints it.
+    """
+    if returned_rows:
+        raise EnaSubmissionError(
+            f"ENA's answer to the dry-run {submission} has rows, where a validate-only"
+            f" session returns none; it returned: {_describe_returned(returned_rows)}"
+        )
+
+
+def _log_returned(
+    object_kind: EnaObjectKind,
+    aliases: Sequence[str],
+    returned_rows: Sequence[tuple],
+    *,
+    dry_run: bool,
+) -> None:
+    """Log at INFO, in one line (`_describe_returned`), every row ENA returned for
+    one submission, in the order returned, or, under dry-run when none came back,
+    each submitted alias with `none assigned (dry-run)`.
+
+    Each row in `returned_rows` is led by an alias. Aliases and accessions are
+    public ENA handles, and this line logs no other value.
+    """
+    if dry_run and not returned_rows:
+        described = ", ".join(f"{alias}: none assigned (dry-run)" for alias in aliases)
+    else:
+        described = _describe_returned(returned_rows)
+    _log.info("ENA %s submission returned: %s", object_kind, described)
 
 
 class EnaExistingAccession(NamedTuple):
@@ -210,8 +269,8 @@ def _open_ena_submission_session(
         )
         if dry_run:
             con.execute("SET miint_ena_validate_only = true")
-    except Exception:
-        con.close()
+    except BaseException:
+        _close_session(con)
         raise
     return con
 
@@ -292,25 +351,33 @@ def _insert_returning_rows(
         raise EnaSubmissionError(f"ENA {spec.object_kind} submission failed: {exc}") from exc
 
 
-def _insert_one_returning(
-    con: duckdb.DuckDBPyConnection,
-    spec: EnaObjectSpec,
-    values: tuple[object, ...],
-    returning: tuple[str, ...],
-) -> tuple | None:
-    """Insert a single row and return its RETURNING tuple, or None when none
-    comes back."""
-    returned_rows = _insert_returning_rows(con, spec, [values], returning)
-    return returned_rows[0] if returned_rows else None
+def _close_session(con: duckdb.DuckDBPyConnection) -> None:
+    """Close `con`, logging a DuckDB error from the close instead of raising it.
+
+    No DETACH first: the session is its own in-memory database, so closing it
+    discards the attached catalog and the secret
+    (https://the-miint.github.io/duckdb-miint/insdc_ena/#alias-lookup says what a
+    DETACH would empty, the catalog's `submission_log`, which nothing here reads).
+
+    A raised close error would replace whatever came before it: the accessions ENA
+    assigned to a deposit it accepted, the insert's own error, or a failed setup's.
+    The log carries the error's type and text; the Webin password is never in this
+    module's SQL, since miint reads it from `PASSWORD_FILE`.
+    """
+    try:
+        con.close()
+    except duckdb.Error as exc:
+        _log.warning("ENA submission session failed to close: %s: %s", type(exc).__name__, exc)
 
 
 class EnaSubmissionCatalog:
-    """One prepared ENA submission session, held for the life of a `with` block.
+    """What an ENA submission session needs: the Webin account, the endpoint, and
+    whether inserts are validated only.
 
-    A DuckDB connection cannot be used from more than one thread, so a caller
-    submitting in parallel gives each worker its own catalog; instances share no
-    state and may be opened concurrently. Parameters are validated before any
-    connection is opened.
+    Holds no connection. `_submit_project_row` and `_submit_sample_rows` each open a
+    session of their own (`_run_session`), insert, and close it before returning, so
+    no two inserts share a connection. Both block; call them off the event loop.
+    Parameters are validated here, before any session is opened.
     """
 
     def __init__(
@@ -330,65 +397,79 @@ class EnaSubmissionCatalog:
         self._webin_password_file = webin_password_file
         self._endpoint = endpoint
         self._dry_run = dry_run
-        self._con: duckdb.DuckDBPyConnection | None = None
 
-    def __enter__(self) -> EnaSubmissionCatalog:
-        self._con = _open_ena_submission_session(
+    def _run_session[T](self, insert: Callable[[duckdb.DuckDBPyConnection], T]) -> T:
+        """Open a session, run `insert` on it, then close it, all in the calling
+        thread.
+
+        The close runs in a `finally`, so a session is closed once on every path out
+        of `insert`, and `insert`'s result or error is the one that leaves.
+        """
+        con = _open_ena_submission_session(
             webin_user=self._webin_user,
             webin_password_file=self._webin_password_file,
             endpoint=self._endpoint,
             dry_run=self._dry_run,
         )
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        con = self._con
-        self._con = None
-        if con is None:
-            return
-        # Close even if the detach fails, or a failed teardown leaks the connection.
         try:
-            con.execute(f"DETACH {_CATALOG_ALIAS}")
-        except duckdb.Error:
-            # A failed detach must not replace an error already leaving the block
-            if exc is None:
-                raise
+            result = insert(con)
         finally:
-            con.close()
+            _close_session(con)
+        return result
 
-    def _require_connection(self) -> duckdb.DuckDBPyConnection:
-        """The open session. Submitting outside the `with` block is a caller
-        error, not a reason to open a second session."""
-        if self._con is None:
-            raise EnaSubmissionError(
-                "submission catalog is not open; enter it as a context manager before submitting"
-            )
-        return self._con
+    def _submit_project_row(self, row: EnaProjectRow) -> tuple[str, str] | None:
+        """Insert one `ena.projects` row in a session of its own and return its
+        (prjeb_accession, erp_accession), or None under dry-run.
 
-    def submit_project(self, row: EnaProjectRow) -> tuple[str, str] | None:
-        """Register one `ena.projects` row and return its (prjeb_accession,
-        erp_accession), or None under dry-run, where validation assigns none."""
-        con = self._require_connection()
-        values = _bind_values(_PROJECT_SPEC, row)
-        assigned = _insert_one_returning(con, _PROJECT_SPEC, values, _PROJECT_SPEC.returning)
-        if assigned is None and not self._dry_run:
-            raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
-        return assigned
-
-    def submit_samples(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
-        """Register every `ena.samples` row as one submission and return each
-        row's (ers_accession, samea_accession) in input order, or None per row
-        under dry-run.
-
-        Every alias must be distinct. `_insert_returning_rows` carries the
-        envelope's all-or-nothing contract.
+        Every row ENA returned is logged (`_log_returned`) as soon as the insert
+        returns, before it is checked, so the accessions of an answer that fails
+        the submit stay in the log. Under dry-run any row fails it
+        (`_refuse_dry_run_rows`). Otherwise no row, rows with different accessions,
+        or a NULL accession fails it, and identical repeated rows are one answer.
         """
-        con = self._require_connection()
+
+        def insert(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+            values = _bind_values(_PROJECT_SPEC, row)
+            returned = _insert_returning_rows(con, _PROJECT_SPEC, [values], _PROJECT_SPEC.returning)
+            # A project's RETURNING carries no alias, so each returned accession
+            # pair is led by the submitted alias.
+            returned_rows = [(row.alias, *accessions) for accessions in returned]
+            _log_returned(EnaObjectKind.PROJECT, [row.alias], returned_rows, dry_run=self._dry_run)
+            return returned_rows
+
+        returned_rows = self._run_session(insert)
+        if self._dry_run:
+            _refuse_dry_run_rows(f"submission of project {row.alias!r}", returned_rows)
+            return None
+        if not returned_rows:
+            raise EnaSubmissionError(f"ENA returned no accessions for project {row.alias!r}")
+        problems = []
+        if len(set(returned_rows)) > 1:
+            problems.append("rows with different accessions")
+        if any(_has_null_accession(r) for r in returned_rows):
+            problems.append("a NULL accession")
+        if problems:
+            raise EnaSubmissionError(
+                f"ENA's answer to the submission of project {row.alias!r} has"
+                f" {'; '.join(problems)}; it returned: {_describe_returned(returned_rows)}"
+            )
+        _, prjeb_accession, erp_accession = returned_rows[0]
+        return prjeb_accession, erp_accession
+
+    def _submit_sample_rows(self, rows: list[EnaSampleRow]) -> list[tuple[str, str] | None]:
+        """Insert every row as one submission, in a session of its own, and return
+        each row's (ers_accession, samea_accession) in input order, or None per row
+        under dry-run. Every alias must be distinct. `_insert_returning_rows` carries
+        the envelope's all-or-nothing contract.
+
+        Every row ENA returned is logged (`_log_returned`) as soon as the insert
+        returns, before the answer is checked against the aliases sent, so the
+        accessions of an answer that fails the submit stay in the log. Under dry-run
+        any row fails it (`_refuse_dry_run_rows`). Otherwise a submitted alias with
+        no row, an alias whose rows carry different accessions, an alias not
+        submitted, or a row with a NULL accession fails it, and rows that repeat an
+        alias with the same accessions are one answer for it.
+        """
         # An INSERT with no VALUES group is not valid SQL, so an empty list is
         # a no-op rather than a statement.
         if not rows:
@@ -400,14 +481,45 @@ class EnaSubmissionCatalog:
             raise EnaSubmissionError(
                 "ENA sample submission needs a distinct alias per row; the list repeats one"
             )
-        rows_values = [_bind_values(_SAMPLE_SPEC, row) for row in rows]
-        returned_rows = _insert_returning_rows(
-            con, _SAMPLE_SPEC, rows_values, _SAMPLE_SPEC.returning_batch
-        )
-        # Key by the alias each row came back with: the return order is not promised
+
+        def insert(con: duckdb.DuckDBPyConnection) -> list[tuple]:
+            rows_values = [_bind_values(_SAMPLE_SPEC, row) for row in rows]
+            returned = _insert_returning_rows(
+                con, _SAMPLE_SPEC, rows_values, _SAMPLE_SPEC.returning_batch
+            )
+            _log_returned(EnaObjectKind.SAMPLE, aliases, returned, dry_run=self._dry_run)
+            return returned
+
+        returned_rows = self._run_session(insert)
+        if self._dry_run:
+            _refuse_dry_run_rows("sample submission", returned_rows)
+            return [None] * len(rows)
+        # Matched by the alias each row came back with: the return order is not
+        # promised.
+        accessions_by_alias: dict[str, set[tuple]] = {}
+        for returned in returned_rows:
+            accessions_by_alias.setdefault(returned[0], set()).add(tuple(returned[1:]))
+        submitted = set(aliases)
+        problems = []
+        missing = [alias for alias in aliases if alias not in accessions_by_alias]
+        if missing:
+            problems.append(f"no row for ENA samples {missing!r}")
+        disagreeing = [
+            alias for alias, accessions in accessions_by_alias.items() if len(accessions) > 1
+        ]
+        if disagreeing:
+            problems.append(f"rows with different accessions for ENA samples {disagreeing!r}")
+        stray = [alias for alias in accessions_by_alias if alias not in submitted]
+        if stray:
+            problems.append(f"rows for ENA sample aliases not submitted {stray!r}")
+        with_null = list(dict.fromkeys(r[0] for r in returned_rows if _has_null_accession(r)))
+        if with_null:
+            problems.append(f"a NULL accession for ENA samples {with_null!r}")
+        if problems:
+            raise EnaSubmissionError(
+                f"ENA's answer to the sample submission has {'; '.join(problems)};"
+                f" it returned: {_describe_returned(returned_rows)}"
+            )
         by_alias = {returned[0]: tuple(returned[1:]) for returned in returned_rows}
-        missing = [alias for alias in aliases if alias not in by_alias]
-        if missing and not self._dry_run:
-            raise EnaSubmissionError(f"ENA returned no accessions for samples {missing!r}")
-        assigned = [by_alias.get(row.alias) for row in rows]
+        assigned = [by_alias[alias] for alias in aliases]
         return assigned

@@ -321,10 +321,8 @@ def _run_derive(args: argparse.Namespace, derive) -> int:
     import httpx
     from qiita_common.models import WorkTicketState
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     async def _run() -> dict:

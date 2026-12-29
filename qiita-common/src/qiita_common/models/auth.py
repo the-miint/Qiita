@@ -11,8 +11,10 @@ from qiita_common.auth_constants import (
     PAT_MAX_TTL_DAYS,
     SERVICE_TOKEN_MAX_TTL_DAYS,
     SystemRole,
+    TokenOrigin,
 )
 from qiita_common.models._base import LookupEmail
+from qiita_common.models.terms import TermsAcceptanceState
 
 # ============================================================================
 # Auth: API token mint / list models
@@ -51,6 +53,8 @@ class ApiTokenSummary(BaseModel):
     token_idx: Annotated[int, Field(gt=0)]
     label: str
     scopes: list[str]
+    # The mint path (`qiita.api_token.origin`; see `TokenOrigin`).
+    origin: TokenOrigin
     expires_at: AwareDatetime | None
     revoked_at: AwareDatetime | None
     last_used_at: AwareDatetime | None
@@ -117,6 +121,9 @@ class WhoAmIHumanResponse(BaseModel):
     system_role: str
     scopes: list[str]
     profile_complete: bool
+    # Whether this caller has accepted the current terms of use; the API refuses a
+    # human's other requests until they have (`auth.terms_gate`).
+    terms_acceptance: TermsAcceptanceState
 
 
 class WhoAmIServiceResponse(BaseModel):
@@ -222,7 +229,9 @@ class AuthEventResponse(BaseModel):
 
 
 class RevokeAllTokensResponse(BaseModel):
-    """Returned by POST /api/v1/admin/principal/{idx}/revoke-all-tokens."""
+    """The outcome of revoking a principal's tokens over one selection (every
+    token, or those of one origin): the tokens this call revoked, and how many
+    tokens of the same selection were revoked before it."""
 
     revoked_token_idxs: list[int]
     already_revoked_count: int

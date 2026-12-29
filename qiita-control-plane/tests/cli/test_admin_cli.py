@@ -1,8 +1,7 @@
 """Unit tests for qiita-admin CLI helpers (no DB, no live HTTP).
 
-set-system-role tests use a real DB and live in tests/integration/test_admin_cli.py
-(deferred — for now, set-system-role is exercised manually during the
-first-deploy flow). The HTTP subcommand helpers are tested here against
+set-system-role's database path needs a real DB and is tested with the DB tier
+beside the admin routes. The HTTP subcommand helpers are tested here against
 a stubbed httpx response.
 
 Shared helpers (token I/O, loopback login, whoami) live in
@@ -19,11 +18,12 @@ import pytest
 from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    URL_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     URL_ADMIN_PRINCIPAL_SYSTEM_ROLE,
     URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
     URL_AUTH_WHOAMI,
 )
-from qiita_common.auth_constants import BEARER_PREFIX
+from qiita_common.auth_constants import BEARER_PREFIX, MSG_PRINCIPAL_NOT_FOUND
 from qiita_common.models import (
     DeprecationRefusal,
 )
@@ -104,16 +104,23 @@ def test_whoami_calls_correct_url(monkeypatch):
     assert body == {"kind": "human", "principal_idx": 7}
 
 
-def test_token_revoke_all_calls_correct_url(monkeypatch):
+def _capture_revoke_request(monkeypatch, captured: dict, response: httpx.Response | None = None):
+    """Patch httpx.request to record the call into `captured` and answer
+    `response`, or a 200 revoke body when it is None."""
     from qiita_control_plane.cli import _common
-    from qiita_control_plane.cli import admin as cli
-
-    captured = {}
 
     def fake_request(method, url, headers=None, json=None, params=None, timeout=None):
         captured["method"] = method
         captured["url"] = url
         captured["auth"] = headers["Authorization"]
+        captured["params"] = params
+        if response is not None:
+            return httpx.Response(
+                response.status_code,
+                content=response.content,
+                headers=response.headers,
+                request=httpx.Request(method, url),
+            )
         return httpx.Response(
             200,
             json={"revoked_token_idxs": [1, 2], "already_revoked_count": 0},
@@ -121,13 +128,107 @@ def test_token_revoke_all_calls_correct_url(monkeypatch):
         )
 
     monkeypatch.setattr(_common.httpx, "request", fake_request)
-    body = cli._token_revoke_all("http://localhost:8080", "qk_admin", 42)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+
+
+_REVOKE_ARGV = [
+    "--base-url",
+    "http://localhost:8080",
+    "token",
+    "revoke-all",
+    "--principal-idx",
+    "42",
+]
+
+
+@pytest.mark.parametrize(
+    ("argv_which", "expected_url", "expected_params"),
+    [
+        (["--all"], URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, None),
+        (["--origin", "browser"], URL_ADMIN_PRINCIPAL_REVOKE_TOKENS, {"origin": "browser"}),
+    ],
+)
+def test_token_revoke_all_routes_by_flag(monkeypatch, argv_which, expected_url, expected_params):
+    """`--all` calls `revoke-all-tokens` with no query; `--origin O` calls
+    `revoke-tokens?origin=O`."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(monkeypatch, captured)
+    rc = cli.main(_REVOKE_ARGV + argv_which)
+    assert rc == 0
     assert captured["method"] == "POST"
-    assert captured["url"] == (
-        f"http://localhost:8080{URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS.format(principal_idx=42)}"
-    )
+    assert captured["url"] == f"http://localhost:8080{expected_url.format(principal_idx=42)}"
     assert captured["auth"] == f"{BEARER_PREFIX}qk_admin"
-    assert body["revoked_token_idxs"] == [1, 2]
+    assert captured["params"] == expected_params
+
+
+@pytest.mark.parametrize(
+    "argv_which",
+    [[], ["--all", "--origin", "cli"], ["--origin", "pat"]],
+    ids=["neither", "both", "unknown-origin"],
+)
+def test_token_revoke_all_refuses_without_exactly_one_known_selection(monkeypatch, argv_which):
+    """argparse refuses a bare `revoke-all`, `--all` with `--origin`, and an
+    unknown origin, before any request is sent."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(monkeypatch, captured)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(_REVOKE_ARGV + argv_which)
+    assert exc.value.code == 2
+    assert captured == {}
+
+
+@pytest.mark.parametrize(
+    ("response", "shown"),
+    [
+        pytest.param(
+            httpx.Response(404, json={"detail": "Not Found"}),
+            'http error 404: {"detail":"Not Found"}',
+            id="json",
+        ),
+        pytest.param(
+            httpx.Response(404, content=b"<html><body>404 Not Found</body></html>"),
+            "http error 404: <html><body>404 Not Found</body></html>",
+            id="html",
+        ),
+    ],
+)
+def test_token_revoke_all_origin_against_server_without_route(
+    monkeypatch, capsys, response: httpx.Response, shown: str
+):
+    """A server without `revoke-tokens` answers 404, FastAPI's
+    `{"detail":"Not Found"}` or a proxy's HTML page: the CLI exits 1, names the
+    missing route and `--all`, and still shows the 404."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(monkeypatch, captured, response)
+    rc = cli.main(_REVOKE_ARGV + ["--origin", "cli"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert f"the server has no POST {URL_ADMIN_PRINCIPAL_REVOKE_TOKENS}" in err
+    assert "Nothing was revoked" in err
+    assert "--all" in err
+    assert shown in err
+
+
+def test_token_revoke_all_origin_unknown_principal_reports_only_the_404(monkeypatch, capsys):
+    """The route's own 404 for an unknown principal is reported as it is, without
+    the missing-route line."""
+    from qiita_control_plane.cli import admin as cli
+
+    captured: dict = {}
+    _capture_revoke_request(
+        monkeypatch, captured, httpx.Response(404, json={"detail": MSG_PRINCIPAL_NOT_FOUND})
+    )
+    rc = cli.main(_REVOKE_ARGV + ["--origin", "cli"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "the server has no POST" not in err
+    assert f'http error 404: {{"detail":"{MSG_PRINCIPAL_NOT_FOUND}"}}' in err
 
 
 def _fake_lookup_then_patch(calls, *, system_role="user", disabled=False, retired=False):
@@ -841,7 +942,7 @@ def test_ticket_cancel_posts_idxs_and_filter(monkeypatch, capsys):
         "sequenced_pool_idx": 25016,
     }
     err = capsys.readouterr().err
-    assert "cancelled 1/2" in err
+    assert "canceled 1/2" in err
     assert "wt 10: processing -> cancelled" in err
     assert "wt 11: already failed" in err
 
@@ -1320,6 +1421,7 @@ def test_alignment_abandon_plan_posts_and_summarizes(monkeypatch, capsys):
     assert captured["url"].endswith(URL_ALIGNMENT_DEFINITION_ABANDON_PLAN.format(alignment_idx=7))
     err = capsys.readouterr().err
     assert "2 block(s) abandoned" in err
+    assert "1 held ticket(s) canceled," in err
     assert "only_missing=true" in err
 
     assert cli.main(["alignment", "abandon-plan", "7", "--allow-rearmed"]) == 0

@@ -27,6 +27,7 @@ from qiita_common.models import (
     HOST_FILTER_INDEX_TYPE_RYPE,
     MISSING_REASON_CONTROL_SAMPLE,
     MISSING_REASON_NOT_PROVIDED,
+    ReferenceStatus,
 )
 
 from qiita_control_plane import block_planner
@@ -53,6 +54,7 @@ from qiita_control_plane.testing.db_teardown import (
     delete_idxs,
     delete_principal,
     teardown_entity_graph,
+    teardown_entity_graph_and_blocks,
 )
 
 pytestmark = pytest.mark.db
@@ -161,13 +163,8 @@ async def pooled(postgres_pool):
         "   WHERE bm.prep_sample_idx = ANY($1::bigint[]))",
         ps_arr,
     )
-    # Any ticketless blocks left (planner failed before ticket create, etc.).
-    await postgres_pool.execute(
-        "DELETE FROM qiita.block WHERE block_idx IN"
-        " (SELECT block_idx FROM qiita.block_member WHERE prep_sample_idx = ANY($1::bigint[]))",
-        ps_arr,
-    )
-    await teardown_entity_graph(
+    # Then any ticketless blocks left (planner failed before ticket create, etc.).
+    await teardown_entity_graph_and_blocks(
         postgres_pool, study_idxs=[], biosample_idxs=biosamples, prep_sample_idxs=ps_arr
     )
     await delete_idxs(postgres_pool, "sequenced_pool", pool_idx)
@@ -254,7 +251,9 @@ async def hf(pooled):
         row is `pending` + index-less and would raise `HostReferenceNotReady`)."""
         ref_idx = await seed_host_reference(pool, name=name, created_by_idx=principal_idx)
         await pool.execute(
-            "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", ref_idx
+            "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+            ref_idx,
+            ReferenceStatus.ACTIVE.value,
         )
         await pool.execute(
             "INSERT INTO qiita.reference_index"
@@ -955,7 +954,9 @@ async def test_plan_forced_reference_not_ready_raises(hf, planapp):
         pool, name=f"blkhf-bare-{secrets.token_hex(4)}", created_by_idx=hf["principal_idx"]
     )
     await pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", bare_ref
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        bare_ref,
+        ReferenceStatus.ACTIVE.value,
     )
     try:
         with pytest.raises(block_planner.HostReferenceNotReady):

@@ -32,6 +32,7 @@ import duckdb
 import pyarrow.flight as flight
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.models import ReferenceStatus
 
 _REFERENCE_ADD_YAML_PATH = (
     Path(__file__).parent.parent.parent / "workflows" / "reference-add" / "1.0.0.yaml"
@@ -81,10 +82,11 @@ async def fresh_reference(postgres_pool, human_admin_session):
     cleanup scoped to a single row."""
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"e2e-{uuid.uuid4()}",
         human_admin_session["principal_idx"],
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", idx)

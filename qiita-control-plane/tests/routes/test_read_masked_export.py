@@ -23,7 +23,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_READ_MASKED_EXPORT, URL_READ_MASKED_EXPORT_TICKET
-from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope
+from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER, Scope, TokenOrigin
 from qiita_common.models import (
     EXPORT_ID_PREFIX,
     EXPORT_PROCESSING_PREFIX,
@@ -60,7 +60,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_sequenced_sample_subtype,
     seed_user_principal,
 )
-from qiita_control_plane.testing.db_teardown import delete_output_equivalences, delete_principal
+from qiita_control_plane.testing.db_teardown import delete_output_equivalences, teardown_principals
 
 from . import test_mask_definition_read as mask_read
 from .conftest import _grant_study_access, _seed_study, role_keyed_clients  # noqa: F401
@@ -868,6 +868,7 @@ async def test_a_roster_needs_a_complete_profile(ctx, world):
         principal_idx=caller,
         label="export-incomplete",
         scopes=[Scope.READ_MASKED_EXPORT],
+        origin=TokenOrigin.CLI,
     )
     app.state.pool = ctx["pool"]
     try:
@@ -895,9 +896,8 @@ async def test_a_roster_needs_a_complete_profile(ctx, world):
             await ctx["pool"].execute(
                 f"DELETE FROM qiita.{table} WHERE created_by_idx = $1", caller
             )
-        for table in ("study_access", "api_token"):
-            await ctx["pool"].execute(f"DELETE FROM qiita.{table} WHERE principal_idx = $1", caller)
-        await delete_principal(ctx["pool"], [caller])
+        await ctx["pool"].execute("DELETE FROM qiita.study_access WHERE principal_idx = $1", caller)
+        await teardown_principals(ctx["pool"], [caller])
 
 
 async def test_anonymous_is_401(ctx, world):

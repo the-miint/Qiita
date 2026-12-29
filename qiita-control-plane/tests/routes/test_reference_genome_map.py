@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     URL_REFERENCE_GENOME_MAP,
     URL_REFERENCE_GENOME_MAP_DOGET,
 )
+from qiita_common.auth_constants import TokenOrigin
 
 from qiita_control_plane.testing.db_seeds import (
     cleanup_reference_graph,
@@ -396,6 +397,7 @@ async def test_genome_map_ticket_takes_a_compute_service_account(
         principal_idx=compute_worker_service_account["principal_idx"],
         label=f"sa-genome-map-{secrets.token_hex(4)}",
         scopes=[Scope.TICKET_DOGET],
+        origin=TokenOrigin.SERVICE,
     )
     ref = await seed_bare_reference(postgres_pool, label="genome-map-sa")
     try:

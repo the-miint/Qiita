@@ -16,6 +16,7 @@ from qiita_common.models import (
     StudyLookupKey,
     StudyRecordView,
     Tier,
+    TraditionalKnowledgeAnswer,
     check_legacy_idx,
 )
 
@@ -27,8 +28,9 @@ _STUDY_RETURNING_COLS = (
     "idx, owner_idx, principal_investigator_idx, title, alias,"
     " description, abstract, funding, ena_study_accession,"
     " bioproject_accession, notes, last_submission_at, submission_error,"
-    " extra_metadata, default_tier, created_by_idx,"
-    " created_at, updated_at, " + export_entity_id_select(EntityKind.STUDY)
+    " extra_metadata, default_tier, traditional_knowledge,"
+    " traditional_knowledge_answered_by_idx, traditional_knowledge_answered_at,"
+    " created_by_idx, created_at, updated_at, " + export_entity_id_select(EntityKind.STUDY)
 )
 
 # Each lookup key's (column expression, join) over `qiita.study`; see
@@ -238,6 +240,34 @@ async def update_study(
         jsonb_cols=_STUDY_JSONB_COLUMNS,
         repo_name="update_study",
     )
+
+
+async def set_study_traditional_knowledge(
+    conn: asyncpg.Connection,
+    study_idx: int,
+    *,
+    answer: TraditionalKnowledgeAnswer,
+    answered_by_idx: int,
+) -> asyncpg.Record:
+    """Record the owner's traditional-knowledge answer, who gave it and when, and
+    return the post-UPDATE row (fetch_study's columns). The `study_set_updated_at`
+    trigger bumps `updated_at`, which the study's ETag derives from, on every call.
+
+    The caller holds the study's row lock (fetch_study with lock="update"), so a
+    missing study raises rather than answering None.
+    """
+    row = await conn.fetchrow(
+        "UPDATE qiita.study SET traditional_knowledge = $2,"
+        " traditional_knowledge_answered_by_idx = $3,"
+        " traditional_knowledge_answered_at = now()"
+        f" WHERE idx = $1 RETURNING {_STUDY_RETURNING_COLS}",
+        study_idx,
+        answer,
+        answered_by_idx,
+    )
+    if row is None:
+        raise RuntimeError(f"study {study_idx} is gone, though the caller holds its row lock")
+    return row
 
 
 async def create_study(

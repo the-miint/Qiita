@@ -43,6 +43,7 @@ from .audit import record_event, sha256_hex
 from .db import insert_principal
 from .oidc import InvalidJwt, JwtVerifier
 from .scopes import role_ceiling
+from .terms_gate import TermsGateOutcome, gate_human
 from .token import verify_api_token
 
 
@@ -158,9 +159,27 @@ def _looks_like_jwt(s: str) -> bool:
 # another identity) and 503 (the deployment cannot verify JWTs). Declared on
 # every route, they would bury the 409s and 503s that say something about the
 # route; the sign-in routes, which resolve a bearer in their own body, declare them.
-@raises(401)
+# 403 is the terms gate's refusal.
+@raises(401, 403)
 async def get_current_principal(request: Request) -> Principal:
-    """FastAPI dependency: resolve the current principal from the request.
+    """FastAPI dependency: the principal this request proceeds as.
+
+    `resolve_principal`'s answer, passed through the terms gate
+    (`auth.terms_gate.gate_human`); how each route answers a human who has not
+    accepted the current terms is in `TermsRoutePolicy`'s docstring. Every guard
+    depends on this, so the gate runs once per request.
+    """
+    principal = await resolve_principal(request)
+    if not isinstance(principal, HumanUser):
+        return principal
+    outcome = await gate_human(request, principal.principal_idx)
+    if outcome is TermsGateOutcome.AS_ANONYMOUS:
+        return Anonymous()
+    return principal
+
+
+async def resolve_principal(request: Request) -> Principal:
+    """Resolve the principal the request's Authorization header names.
 
     Returns:
       - Anonymous() when no Authorization header is present at all.

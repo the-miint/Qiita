@@ -61,7 +61,7 @@ from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
 )
-from qiita_control_plane.testing.db_teardown import teardown_entity_graph
+from qiita_control_plane.testing.db_teardown import teardown_entity_graph_and_blocks
 
 from conftest import ducklake_connect
 
@@ -323,14 +323,10 @@ async def block_pool(postgres_pool, human_admin_session):
             "DELETE FROM qiita.work_ticket WHERE block_idx = ANY($1::bigint[])",
             created_blocks,
         )
-        await postgres_pool.execute(
-            "DELETE FROM qiita.block WHERE block_idx = ANY($1::bigint[])",
-            created_blocks,
-        )
     await delete_action_if_created(
         postgres_pool, action_id=action_id, version=version, created=created_action
     )
-    await teardown_entity_graph(
+    await teardown_entity_graph_and_blocks(
         postgres_pool,
         study_idxs=[],
         biosample_idxs=[bs_a, bs_b],

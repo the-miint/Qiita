@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from qiita_common.models import ReferenceStatus
 
 from _runner_helpers import LocalComputeBackendClient
 
@@ -69,10 +70,11 @@ async def smoke_reference(postgres_pool, human_admin_session):
     dropping the reference itself."""
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2)"
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2)"
         " RETURNING reference_idx",
         f"smoke-{uuid.uuid4()}",
         human_admin_session["principal_idx"],
+        ReferenceStatus.PENDING.value,
     )
     yield idx
     await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", idx)
