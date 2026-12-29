@@ -90,27 +90,30 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 
 
+_MSG_PRINCIPAL_BUSY = (
+    "another request, or an ENA import, is using that principal, your account or a record"
+    " this would change, or the change itself took too long; nothing was changed, retry"
+    " shortly"
+)
+
+
 @asynccontextmanager
 async def _principal_change_tx(
     tx: TxConnFactory, actor: HumanUser
 ) -> AsyncIterator[asyncpg.Connection]:
     """The transaction of an admin's change to a principal's standing or to what they
     own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock or for a
-    wait that ran out: one lock's (`db.bound_lock_waits`, where the change calls
-    it), or a statement's, which can wait for several locks in turn."""
+    wait that ran out (`db.bound_lock_waits`)."""
     try:
         async with tx() as conn:
-            await hold_acting_admin(conn, actor)
-            yield conn
-    except (
-        asyncpg.DeadlockDetectedError,
-        asyncpg.LockNotAvailableError,
-        *LOCK_WAIT_ERRORS,
-    ):
-        raise_transient_retry(
-            "another request, or an ENA import, is using that principal, your account or a"
-            " record this would change; nothing was changed, retry shortly"
-        )
+            try:
+                await hold_acting_admin(conn, actor)
+                yield conn
+            except LOCK_WAIT_ERRORS:
+                # Not around the COMMIT: one that times out can have been applied.
+                raise_transient_retry(_MSG_PRINCIPAL_BUSY)
+    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+        raise_transient_retry(_MSG_PRINCIPAL_BUSY)
 
 
 def _decode_detail(raw) -> dict:

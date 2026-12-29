@@ -116,8 +116,7 @@ async def delete_user_principal(
     such principal, a service account, or an account already deleted). Raises
     PrincipalDeleteBlocked when `_BLOCKER_QUERIES` finds anything. A disabled or
     retired user can be deleted. Runs inside the caller's transaction, which it
-    requires, and raises asyncpg.LockNotAvailableError when a lock wait runs out
-    (`db.bound_lock_waits`).
+    requires, and raises what `db.bound_lock_waits` says when a lock wait runs out.
     """
     require_transaction(conn)
     await bound_lock_waits(conn)

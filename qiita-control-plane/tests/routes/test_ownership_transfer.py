@@ -1136,9 +1136,8 @@ async def test_transfer_answers_503_when_a_lock_is_not_released(env, monkeypatch
 async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
     env, monkeypatch, postgres_url
 ):
-    """The lock timeout bounds each wait of a statement, not their sum: one that waits
-    for several studies in turn can reach the pool's command_timeout first. Here that
-    is shorter than the one wait."""
+    """As one that waits for several studies in turn does (`db.bound_lock_waits`). Here
+    the command_timeout is shorter than the lock timeout, so that one wait reaches it."""
     from qiita_control_plane.main import app
 
     study_idx = await _study(env, env.old)
@@ -1155,31 +1154,36 @@ async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
 
 
 @pytest.mark.parametrize(
-    "exc, transient",
+    "exc, at_commit, status",
     [
-        (TimeoutError, True),
-        (asyncpg.QueryCanceledError, True),
-        (asyncpg.LockNotAvailableError, True),
-        (asyncpg.DeadlockDetectedError, True),
-        (asyncpg.UniqueViolationError, False),
+        (TimeoutError, False, 503),
+        (asyncpg.QueryCanceledError, False, 503),
+        (asyncpg.LockNotAvailableError, False, 503),
+        (asyncpg.DeadlockDetectedError, False, 503),
+        (asyncpg.UniqueViolationError, False, None),
+        (TimeoutError, True, None),
     ],
 )
-async def test_only_a_wait_or_a_deadlock_in_a_principal_change_is_a_503(
-    monkeypatch, exc, transient
-):
-    async def fail(*args):
-        raise exc("probe")
+async def test_what_a_principal_change_answers_503_for(monkeypatch, exc, at_commit, status):
+    """Not for a COMMIT that timed out: it can have been applied, and the answer says
+    that nothing was changed."""
+
+    async def hold(*args):
+        pass
 
     @asynccontextmanager
     async def tx():
         yield None
+        if at_commit:
+            raise exc("probe")
 
-    monkeypatch.setattr(admin_routes, "hold_acting_admin", fail)
-    with pytest.raises(HTTPException if transient else exc) as raised:
+    monkeypatch.setattr(admin_routes, "hold_acting_admin", hold)
+    with pytest.raises(HTTPException if status else exc) as raised:
         async with admin_routes._principal_change_tx(tx, None):
-            pass
-    if transient:
-        assert raised.value.status_code == 503
+            if not at_commit:
+                raise exc("probe")
+    if status:
+        assert raised.value.status_code == status
 
 
 async def test_an_admin_deleted_meanwhile_cannot_transfer(env):

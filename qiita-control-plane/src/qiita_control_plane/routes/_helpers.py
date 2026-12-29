@@ -2076,10 +2076,10 @@ LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 def raise_transient_retry(detail: str, *, retry_after: str = _TRANSIENT_RETRY_AFTER) -> NoReturn:
     """Answer a transient condition the identical request can retry.
 
-    Every caller states its own cause in `detail`; the status and the
-    Retry-After hint are decided here so they cannot drift between the
-    endpoints that answer for the same class of condition. `retry_after` is for
-    a condition known to last longer than the default. 503 (transient),
+    Every caller states its own cause in `detail`; the status is decided here,
+    and so is the Retry-After hint unless the caller knows its condition to last
+    longer (`retry_after`), so they do not drift between the endpoints that
+    answer for the same class of condition. 503 (transient),
     not 409 (the state is not actually in conflict) and not 500 (the request
     was not wrong and will likely succeed as sent).
 

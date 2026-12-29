@@ -222,9 +222,9 @@ async def transfer_ownership(
 
     Returns None, writing nothing, when `from_idx` has no user account. Raises the 422
     of `require_eligible_owner` for a recipient who may not own a study, a 422 for a
-    recipient who is the user, StudiesNotHeld,
-    and asyncpg.LockNotAvailableError when a lock wait runs out; a statement that waits
-    for several locks in turn can reach the pool's command_timeout first (TimeoutError).
+    recipient who is the user, StudiesNotHeld, and what `db.bound_lock_waits` says when a
+    lock wait runs out.
+
     Waits for a transaction that holds one of the studies, and so moves the biosamples of
     the user's that it creates; it can miss one that a transaction not holding the study
     is creating. A study that is being created is not seen, and stays with the user. Runs
