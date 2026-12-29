@@ -744,9 +744,8 @@ async def test_biosamples_are_locked_in_idx_order(env):
 
 
 async def test_what_creating_a_run_and_a_pool_allows_stays(env):
-    """A run's creator reads the run and its pools. The gate on a pool's jobs is on
-    `sequenced_pool.created_by_idx`
-    (test_submit_pool_its_creator_passes_without_study_access)."""
+    """A run's creator reads the run and its pools. A pool's creator may submit jobs on
+    it without access to its studies, so its `created_by_idx` has to stay."""
     run_idx = await env.pool.fetchval(
         "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
         " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
