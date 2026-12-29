@@ -33,13 +33,16 @@ from ..deps import TxConnFactory, get_tx_conn_factory
 from ..error_responses import error_responses
 from ..repositories.output_equivalence import decode_jsonb
 from ..repositories.params_storage import ParamsDoNotSurviveStorageError
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     equivalence_refused_http,
     raise_transient_retry,
     refuse_grouping_a_placement,
 )
 
-router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["definition-settings"])
+router = APIRouter(
+    prefix=PATH_ADMIN_PREFIX, tags=["definition-settings"], route_class=DeclaredMethodsRoute
+)
 
 
 @router.patch(PATH_ADMIN_DEFINITION_SETTINGS, responses=error_responses(404, 409, 422, 503))

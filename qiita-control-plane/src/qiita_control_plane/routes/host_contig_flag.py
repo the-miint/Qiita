@@ -42,9 +42,12 @@ from ..repositories.host_contig_flag import (
     resolve_member_sequences,
     unflag_contigs,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import lock_active_host_reference, require_reference_exists
 
-router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
+router = APIRouter(
+    prefix=PATH_REFERENCE_PREFIX, tags=["reference"], route_class=DeclaredMethodsRoute
+)
 
 # Why an accession can be absent is on HostContigTargets; this is the
 # curator-facing form every unresolved-accession 422 carries.

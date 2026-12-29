@@ -2,6 +2,9 @@
 object included twice. What it reads from fastapi is pinned in
 `test_fastapi_route_walk_contract.py`."""
 
+import gc
+import weakref
+
 import pytest
 from fastapi import APIRouter, FastAPI, Request
 from httpx import ASGITransport, AsyncClient
@@ -46,3 +49,44 @@ async def test_a_route_object_included_twice_is_refused():
     async with AsyncClient(transport=transport, base_url="http://t") as client:
         with pytest.raises(RuntimeError, match="included twice"):
             await client.get("/p/r/first")
+
+
+async def test_a_router_included_again_after_a_lookup_is_refused():
+    probe, router, seen = _recording_app()
+    async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://t") as client:
+        await client.get("/p/r/first")
+        probe.include_router(router, prefix="/q")
+        with pytest.raises(RuntimeError, match="included twice"):
+            await client.get("/q/r/first")
+    assert seen == ["/p/r/first"]
+
+
+def _scope(target: FastAPI, route: object, path: str) -> dict[str, object]:
+    return {"type": "http", "method": "GET", "path": path, "app": target, "route": route}
+
+
+def test_a_route_the_app_does_not_answer_with_is_refused():
+    probe, _, _ = _recording_app()
+    _, other_router, _ = _recording_app()
+    (route,) = other_router.routes
+    with pytest.raises(RuntimeError, match="does not yield"):
+        dispatched_route_path(Request(_scope(probe, route, "/p/r/first")))
+
+
+def test_a_route_of_the_app_at_a_path_it_does_not_match_is_refused():
+    probe, router, _ = _recording_app()
+    (route,) = router.routes
+    assert dispatched_route_path(Request(_scope(probe, route, "/p/r/first"))) == "/p/r/first"
+    with pytest.raises(RuntimeError, match="does not yield"):
+        dispatched_route_path(Request(_scope(probe, route, "/elsewhere")))
+
+
+async def test_an_app_is_released_after_a_lookup():
+    probe, _, seen = _recording_app()
+    async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://t") as client:
+        await client.get("/p/r/first")
+    assert seen == ["/p/r/first"]
+    released = weakref.ref(probe)
+    del probe, client
+    gc.collect()
+    assert released() is None

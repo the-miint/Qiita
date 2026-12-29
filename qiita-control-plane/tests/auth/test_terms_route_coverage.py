@@ -8,6 +8,8 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL; a new one that is not fails here. What each
 exception answers is tested with the terms routes.
 """
 
+import re
+
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from starlette.requests import Request
@@ -105,5 +107,11 @@ def test_each_exception_applies_to_its_route_as_the_router_dispatches_it():
         for method in route.methods
     }
     for (method, path), policy in TERMS_ROUTE_EXCEPTIONS.items():
-        scope = {"type": "http", "method": method, "app": app, "route": declared[(method, path)]}
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": re.sub(r"\{[^}]+\}", "1", path),
+            "app": app,
+            "route": declared[(method, path)],
+        }
         assert _route_policy(Request(scope)) is policy, (method, path)

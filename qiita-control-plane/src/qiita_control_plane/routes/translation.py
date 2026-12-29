@@ -12,9 +12,10 @@ from qiita_common.models import TranslationReportResponse
 from ..auth.guards import require_human_with_role, require_scope
 from ..auth.principal import HumanUser, Principal
 from ..error_responses import error_responses
+from ..route_class import DeclaredMethodsRoute
 from ..translation_catalog import TranslationReportUnavailable, load_app_translation_report
 
-router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
+router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"], route_class=DeclaredMethodsRoute)
 
 
 @router.get(PATH_ADMIN_TRANSLATION, responses=error_responses(503))

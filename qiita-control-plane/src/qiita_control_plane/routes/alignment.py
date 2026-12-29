@@ -106,6 +106,7 @@ from ..repositories.alignment_definition import (
 from ..repositories.assembly import classify_denovo_arm_cohort
 from ..repositories.block import list_incomplete_alignment_samples
 from ..repositories.processing import fetch_processing_by_idx
+from ..route_class import DeclaredMethodsRoute
 from ..runner import _fetch_action
 from ..ticket_redrive import sees_reap_note
 from ..work_ticket_submit import (
@@ -133,14 +134,18 @@ from .work_ticket import fetch_work_ticket_row
 _ALIGNMENT_TABLE = "alignment_visible"
 
 alignment_definition_router = APIRouter(
-    prefix=PATH_ALIGNMENT_DEFINITION_PREFIX, tags=["alignment-definition"]
+    prefix=PATH_ALIGNMENT_DEFINITION_PREFIX,
+    tags=["alignment-definition"],
+    route_class=DeclaredMethodsRoute,
 )
 
 # Distinct from alignment_definition_router (the /alignment-definition identity
 # lifecycle): this serves the /alignment Flight DoGet-ticket surface for the
 # alignment sink, mirroring how read_masked.py holds its doget router beside
 # mask-definition.
-alignment_router = APIRouter(prefix=PATH_ALIGNMENT_PREFIX, tags=["alignment"])
+alignment_router = APIRouter(
+    prefix=PATH_ALIGNMENT_PREFIX, tags=["alignment"], route_class=DeclaredMethodsRoute
+)
 
 
 def _alignment_record_to_response(row: asyncpg.Record) -> AlignmentDefinition:

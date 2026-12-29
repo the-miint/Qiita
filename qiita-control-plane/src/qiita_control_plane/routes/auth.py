@@ -120,11 +120,12 @@ from ..pages.locations import terms_prompt_location
 from ..pages.return_path import safe_return_path
 from ..pages.session import set_session_cookie
 from ..pages.sign_in import SignInProblem, render_sign_in_continue, render_sign_in_problem
+from ..route_class import DeclaredMethodsRoute
 from ..terms import load_app_terms
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"])
+router = APIRouter(prefix=PATH_AUTH_PREFIX, tags=["auth"], route_class=DeclaredMethodsRoute)
 
 
 # ---------------------------------------------------------------------------

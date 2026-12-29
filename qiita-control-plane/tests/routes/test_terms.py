@@ -22,6 +22,7 @@ from qiita_common.api_paths import (
     URL_AUTH_WHOAMI,
     URL_REFERENCE_PREFIX,
     URL_STUDY_PREFIX,
+    URL_STUDY_PUBLIC,
     URL_TERMS,
     URL_TERMS_ACCEPTANCE,
 )
@@ -208,6 +209,16 @@ async def test_whoami_answers_as_the_caller_with_the_acceptance_state(unaccepted
 async def test_an_anonymous_ok_route_still_answers(unaccepted):
     resp = await unaccepted["client"].get(URL_REFERENCE_PREFIX)
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("url", [URL_AUTH_WHOAMI, URL_STUDY_PUBLIC])
+async def test_a_head_to_a_listed_get_route_answers_405_before_the_gate(unaccepted, url):
+    """The gate lists these routes for GET; a HEAD is refused before the gate runs
+    (`route_class`), so it gets the route's 405 and not the gate's 403."""
+    assert (await unaccepted["client"].get(url)).status_code == 200
+    resp = await unaccepted["client"].head(url)
+    assert resp.status_code == 405
+    assert resp.headers["allow"] == "GET"
 
 
 async def test_the_caller_can_list_their_tokens(unaccepted):

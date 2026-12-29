@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 from qiita_common.auth_constants import API_PREFIX
 
+from ..route_class import DeclaredMethodsRoute
 from .action import router as action_router
 from .admin import router as admin_router
 from .alignment import alignment_definition_router, alignment_router
@@ -51,7 +52,7 @@ from .upload import router as upload_router
 from .user import router as user_router
 from .work_ticket import router as work_ticket_router
 
-api_router = APIRouter(prefix=API_PREFIX)
+api_router = APIRouter(prefix=API_PREFIX, route_class=DeclaredMethodsRoute)
 api_router.include_router(reference_router)
 api_router.include_router(host_contig_flag_router)
 api_router.include_router(reference_derivation_router)

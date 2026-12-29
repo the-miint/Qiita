@@ -118,6 +118,7 @@ from ..repositories.sequencing_run import (
     fetch_sequencing_run_platform,
     lock_sequencing_run,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -139,9 +140,15 @@ from ._helpers import (
     resolve_metadata_checklist_idx,
 )
 
-router = APIRouter(prefix=PATH_SEQUENCING_RUN_PREFIX, tags=["sequenced-sample"])
-study_scoped_router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["sequenced-sample"])
-sequenced_sample_router = APIRouter(prefix=PATH_SEQUENCED_SAMPLE_PREFIX, tags=["sequenced-sample"])
+router = APIRouter(
+    prefix=PATH_SEQUENCING_RUN_PREFIX, tags=["sequenced-sample"], route_class=DeclaredMethodsRoute
+)
+study_scoped_router = APIRouter(
+    prefix=PATH_STUDY_PREFIX, tags=["sequenced-sample"], route_class=DeclaredMethodsRoute
+)
+sequenced_sample_router = APIRouter(
+    prefix=PATH_SEQUENCED_SAMPLE_PREFIX, tags=["sequenced-sample"], route_class=DeclaredMethodsRoute
+)
 
 
 _log = logging.getLogger(__name__)

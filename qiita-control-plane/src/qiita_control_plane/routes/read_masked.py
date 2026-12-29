@@ -141,6 +141,7 @@ from ..repositories.syndna_read_count import (
     fetch_syndna_inserts,
     fetch_syndna_read_counts,
 )
+from ..route_class import DeclaredMethodsRoute
 from ..runner import MaskNotRebuildable, successor_mask_params
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
@@ -166,8 +167,12 @@ from ._helpers import (
 _MASK_LIST_HARD_CAP = 1_000
 
 
-mask_definition_router = APIRouter(prefix=PATH_MASK_DEFINITION_PREFIX, tags=["mask-definition"])
-read_masked_router = APIRouter(prefix=PATH_READ_MASKED_PREFIX, tags=["read-masked"])
+mask_definition_router = APIRouter(
+    prefix=PATH_MASK_DEFINITION_PREFIX, tags=["mask-definition"], route_class=DeclaredMethodsRoute
+)
+read_masked_router = APIRouter(
+    prefix=PATH_READ_MASKED_PREFIX, tags=["read-masked"], route_class=DeclaredMethodsRoute
+)
 
 
 def _mask_record_fields(row: asyncpg.Record) -> dict:

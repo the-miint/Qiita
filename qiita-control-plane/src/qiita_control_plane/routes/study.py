@@ -100,6 +100,7 @@ from ..repositories.study import (
     update_study,
 )
 from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
@@ -111,7 +112,7 @@ from ._helpers import (
 )
 from ._study_handle import require_readable_study_by_handle, resolve_study_handle
 
-router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"])
+router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"], route_class=DeclaredMethodsRoute)
 
 
 _MSG_ON_BEHALF_REQUIRES_WET_LAB_ADMIN = (

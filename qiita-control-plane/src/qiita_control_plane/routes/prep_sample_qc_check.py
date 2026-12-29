@@ -16,9 +16,10 @@ from ..repositories.prep_sample_qc_check import (
     fetch_qc_checks_by_prep_sample_idx,
     fetch_qc_verdict_by_prep_sample_idx,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import authorize_prep_sample_cohort
 
-router = APIRouter(prefix=PATH_QC_CHECK_PREFIX, tags=["qc-check"])
+router = APIRouter(prefix=PATH_QC_CHECK_PREFIX, tags=["qc-check"], route_class=DeclaredMethodsRoute)
 
 
 @router.get(PATH_QC_CHECK_BY_PREP_SAMPLE, responses=error_responses(404))

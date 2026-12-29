@@ -119,8 +119,12 @@
   exceptions and the route-coverage tests read the routes with
   `fastapi.routing.iter_route_contexts`, new in 0.137.2. The locks move to fastapi
   0.170.3 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.3
-  requires. From fastapi 0.170.0, a `HEAD` to a `GET` route runs the route and
-  answers without a body, where it answered 405.
+  requires. fastapi 0.170.0 runs a `GET` route for a `HEAD`; the control plane's
+  routes (`route_class.DeclaredMethodsRoute`) still answer a method they do not
+  declare, `HEAD` included, with 405 and an `Allow` header naming the methods they
+  do, before anything behind the route runs, as on fastapi 0.135. One `Allow`
+  differs: a `HEAD` to a path whose `POST` route is declared before its `GET` route
+  names `GET`, where it named `POST`.
 
 ### Fixed
 

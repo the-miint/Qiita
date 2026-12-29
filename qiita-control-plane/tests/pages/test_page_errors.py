@@ -83,6 +83,15 @@ async def test_wrong_method_on_a_page_answers_the_405_page(main_app):
     assert "GET" in response.headers["allow"]
 
 
+async def test_a_head_to_a_page_answers_the_405_page(main_app):
+    async with client_for(main_app) as client:
+        response = await client.head(PAGE_SETTINGS)
+    assert response.status_code == 405
+    assert response.headers["allow"] == "GET"
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+
+
 async def test_wrong_method_on_the_api_keeps_its_json_405(main_app):
     async with client_for(main_app) as client:
         response = await client.post(URL_TERMS)

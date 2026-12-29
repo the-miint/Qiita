@@ -45,8 +45,11 @@ from ..config import Settings
 from ..deps import get_settings
 from ..error_responses import error_responses
 from ..ingest_path import IngestPathError, resolve_ingest_path, resolve_run_folder
+from ..route_class import DeclaredMethodsRoute
 
-router = APIRouter(prefix=PATH_RUN_FOLDER_PREFIX, tags=["run-folder"])
+router = APIRouter(
+    prefix=PATH_RUN_FOLDER_PREFIX, tags=["run-folder"], route_class=DeclaredMethodsRoute
+)
 
 
 def _service_account() -> str:

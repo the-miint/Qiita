@@ -173,6 +173,7 @@ from ..repositories.exported_entity import (
     require_export_entity_id,
 )
 from ..repositories.study_access import CallerMetadataTiers, fetch_caller_study_access_batch
+from ..route_class import DeclaredMethodsRoute
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -213,9 +214,13 @@ from ._helpers import (
     resolve_study_entity_by_unique_field,
 )
 
-router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["biosample"])
-biosample_router = APIRouter(prefix=PATH_BIOSAMPLE_PREFIX, tags=["biosample"])
-global_field_router = APIRouter(prefix=PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX, tags=["biosample"])
+router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["biosample"], route_class=DeclaredMethodsRoute)
+biosample_router = APIRouter(
+    prefix=PATH_BIOSAMPLE_PREFIX, tags=["biosample"], route_class=DeclaredMethodsRoute
+)
+global_field_router = APIRouter(
+    prefix=PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX, tags=["biosample"], route_class=DeclaredMethodsRoute
+)
 
 
 _MSG_OWNER_NOT_ELIGIBLE = "owner is not eligible to own biosamples"

@@ -12,8 +12,13 @@ from qiita_common.models import MissingValueReasonResponse
 from ..auth.principal import Principal, get_current_principal
 from ..deps import get_db_pool
 from ..repositories._sample_helpers import fetch_missing_value_reasons
+from ..route_class import DeclaredMethodsRoute
 
-router = APIRouter(prefix=PATH_MISSING_VALUE_REASON_PREFIX, tags=["missing-value-reason"])
+router = APIRouter(
+    prefix=PATH_MISSING_VALUE_REASON_PREFIX,
+    tags=["missing-value-reason"],
+    route_class=DeclaredMethodsRoute,
+)
 
 
 @router.get(PATH_MISSING_VALUE_REASON_ROOT)

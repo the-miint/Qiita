@@ -234,17 +234,12 @@ async def revoke_principal_tokens(
         origin,
         revoked_idxs,
     )
-    await record_event_bulk(
+    await _record_token_revokes(
         conn,
-        events=[
-            AuthEvent(
-                event_type=AuthEventType.TOKEN_REVOKE,
-                principal_idx=principal_idx,
-                actor_principal_idx=actor_principal_idx,
-                detail={"token_idx": tidx, "reason": reason},
-            )
-            for tidx in revoked_idxs
-        ],
+        principal_idx=principal_idx,
+        actor_principal_idx=actor_principal_idx,
+        token_idxs=revoked_idxs,
+        reason=reason,
     )
     return RevokeAllTokensResponse(
         revoked_token_idxs=revoked_idxs, already_revoked_count=already_revoked
@@ -291,16 +286,12 @@ async def revoke_token(
     )
     if revoked is None:
         return False
-    await record_event_bulk(
+    await _record_token_revokes(
         conn,
-        events=[
-            AuthEvent(
-                event_type=AuthEventType.TOKEN_REVOKE,
-                principal_idx=principal_idx,
-                actor_principal_idx=principal_idx,
-                detail={"token_idx": token_idx, "reason": reason},
-            )
-        ],
+        principal_idx=principal_idx,
+        actor_principal_idx=principal_idx,
+        token_idxs=[token_idx],
+        reason=reason,
     )
     return True
 
@@ -326,7 +317,7 @@ async def revoke_replaced_browser_token(
     require_transaction(conn)
     holder = await conn.fetchval(
         "SELECT p.idx FROM qiita.api_token t JOIN qiita.principal p ON p.idx = t.principal_idx"
-        " WHERE t.token_idx = $1 AND t.origin = $2 AND t.revoked_at IS NULL"
+        " WHERE t.token_idx = $1 AND t.origin = $2"
         " FOR KEY SHARE OF p",
         token_idx,
         TokenOrigin.BROWSER,
@@ -340,18 +331,38 @@ async def revoke_replaced_browser_token(
     )
     if revoked is None:
         return False
+    await _record_token_revokes(
+        conn,
+        principal_idx=holder,
+        actor_principal_idx=actor_principal_idx,
+        token_idxs=[token_idx],
+        reason=TokenRevokeReason.SESSION_REPLACED,
+    )
+    return True
+
+
+async def _record_token_revokes(
+    conn: asyncpg.Connection,
+    *,
+    principal_idx: int,
+    actor_principal_idx: int | None,
+    token_idxs: list[int],
+    reason: TokenRevokeReason,
+) -> None:
+    """One `token_revoke` event per token of `token_idxs`, each on `principal_idx`,
+    the tokens' holder."""
     await record_event_bulk(
         conn,
         events=[
             AuthEvent(
                 event_type=AuthEventType.TOKEN_REVOKE,
-                principal_idx=holder,
+                principal_idx=principal_idx,
                 actor_principal_idx=actor_principal_idx,
-                detail={"token_idx": token_idx, "reason": TokenRevokeReason.SESSION_REPLACED},
+                detail={"token_idx": token_idx, "reason": reason},
             )
+            for token_idx in token_idxs
         ],
     )
-    return True
 
 
 async def verify_api_token(

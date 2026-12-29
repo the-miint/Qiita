@@ -723,6 +723,39 @@ async def test_a_sign_in_as_another_user_revokes_the_replaced_session(
     )
 
 
+async def test_a_sign_in_replacing_a_session_that_ended_meanwhile_leaves_its_revocation(
+    client, postgres_pool, jwks_harness
+):
+    """The session the sign-in replaces is signed out (in another tab, say) between
+    `/auth/login` and the handoff: its revocation stands as written, and the
+    handoff writes no second event."""
+    other = await _session(client, postgres_pool)
+    client.cookies.set(SESSION_COOKIE_NAME, other.token)
+    login = await client.get(URL_AUTH_LOGIN, follow_redirects=False)
+    login_cookie = login.cookies[LOGIN_COOKIE_NAME]
+    payload = verify_login_cookie(login_cookie, _LOGIN_SECRET, max_age_seconds=60)
+    assert payload[LOGIN_REPLACES_KEY] == other.token_idx
+    await _end_session(client, other)
+    revoked_at_query = "SELECT revoked_at FROM qiita.api_token WHERE token_idx = $1"
+    revoked_at = await postgres_pool.fetchval(revoked_at_query, other.token_idx)
+    assert revoked_at is not None
+    client.cookies.clear()
+    subject = f"replace-ended-{time.time_ns()}"
+    response = await _handoff(
+        client, jwks_harness, login_cookie, subject=subject, nonce=payload[LOGIN_NONCE_KEY]
+    )
+    await _principal_of_subject(client, postgres_pool, jwks_harness.issuer, subject)
+    assert await verify_api_token(postgres_pool, _session_token(response), record_use=False)
+    assert await postgres_pool.fetchval(revoked_at_query, other.token_idx) == revoked_at
+    reasons = await postgres_pool.fetch(
+        "SELECT detail->>'reason' AS reason FROM qiita.auth_event"
+        " WHERE event_type = $1 AND (detail->>'token_idx')::bigint = $2",
+        AuthEventType.TOKEN_REVOKE,
+        other.token_idx,
+    )
+    assert [r["reason"] for r in reasons] == [TokenRevokeReason.SELF_REVOKE_CURRENT]
+
+
 async def test_a_sign_in_naming_a_cli_token_to_replace_leaves_it_alone(
     client, postgres_pool, jwks_harness
 ):

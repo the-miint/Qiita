@@ -156,6 +156,7 @@ from ..repositories.block import BLOCK_ABANDONED
 from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active_mask
 from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import removed_build_of_ticket
+from ..route_class import DeclaredMethodsRoute
 from ..runner import _fetch_action
 from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
 from ..ticket_dismissal import dismiss_work_ticket, dismissed_sql
@@ -203,7 +204,9 @@ _RUN_NOT_APPLICABLE_STATES = tuple(
 # /run's guarded UPDATEs bind the state they read; a concurrent change loses the race.
 _RUN_STATE_CHANGED = "work_ticket state changed under /run; retry"
 
-router = APIRouter(prefix=PATH_WORK_TICKET_PREFIX, tags=["work-ticket"])
+router = APIRouter(
+    prefix=PATH_WORK_TICKET_PREFIX, tags=["work-ticket"], route_class=DeclaredMethodsRoute
+)
 
 
 # How a ticket's target reaches a study, per target kind, for GET /work-ticket's

@@ -32,9 +32,14 @@ from ..repositories import IncompleteMintError
 from ..repositories.exported_identifier import (
     mint_exported_identifiers,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import authorize_completed_alignment_cohort, first_few
 
-router = APIRouter(prefix=PATH_EXPORTED_IDENTIFIER_PREFIX, tags=["exported-identifier"])
+router = APIRouter(
+    prefix=PATH_EXPORTED_IDENTIFIER_PREFIX,
+    tags=["exported-identifier"],
+    route_class=DeclaredMethodsRoute,
+)
 
 # `require_human`, NOT the alignment mint's `require_complete_profile`, and the
 # difference is the rule rather than an oversight: a route that hands out access

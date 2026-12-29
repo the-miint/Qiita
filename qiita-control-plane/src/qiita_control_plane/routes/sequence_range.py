@@ -38,9 +38,12 @@ from ..repositories.sequence_range import (
     lock_prep_sample_range,
     mint_sequence_range,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import authorize_prep_sample_cohort
 
-router = APIRouter(prefix=PATH_SEQUENCE_RANGE_PREFIX, tags=["sequence-range"])
+router = APIRouter(
+    prefix=PATH_SEQUENCE_RANGE_PREFIX, tags=["sequence-range"], route_class=DeclaredMethodsRoute
+)
 
 
 def _record_to_response(

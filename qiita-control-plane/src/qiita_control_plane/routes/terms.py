@@ -25,9 +25,10 @@ from ..auth.terms_gate import terms_unavailable_detail
 from ..config import Settings
 from ..deps import TxConnFactory, get_settings, get_tx_conn_factory
 from ..error_responses import error_responses
+from ..route_class import DeclaredMethodsRoute
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
-router = APIRouter(prefix=PATH_TERMS_PREFIX, tags=["terms"])
+router = APIRouter(prefix=PATH_TERMS_PREFIX, tags=["terms"], route_class=DeclaredMethodsRoute)
 
 
 def _require_terms(request: Request, settings: Settings) -> Terms:

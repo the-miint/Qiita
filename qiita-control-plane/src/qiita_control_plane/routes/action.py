@@ -18,9 +18,10 @@ from qiita_common.models import ActionListResponse, ActionSummary
 from ..auth.guards import require_authenticated
 from ..auth.principal import HumanUser, ServiceAccount
 from ..deps import get_db_pool
+from ..route_class import DeclaredMethodsRoute
 from ..work_ticket_submit import in_audience, missing_action_scopes
 
-router = APIRouter(prefix=PATH_ACTION_PREFIX, tags=["action"])
+router = APIRouter(prefix=PATH_ACTION_PREFIX, tags=["action"], route_class=DeclaredMethodsRoute)
 
 
 @router.get(PATH_ACTION_ROOT, response_model=ActionListResponse)

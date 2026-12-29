@@ -30,8 +30,9 @@ from ..auth.guards import (
 from ..auth.principal import HumanUser, Principal
 from ..deps import TxConnFactory, get_db_pool, get_tx_conn_factory
 from ..error_responses import error_responses
+from ..route_class import DeclaredMethodsRoute
 
-router = APIRouter(prefix=PATH_USER_PREFIX, tags=["user"])
+router = APIRouter(prefix=PATH_USER_PREFIX, tags=["user"], route_class=DeclaredMethodsRoute)
 
 
 _USER_RETURNING_COLS = (

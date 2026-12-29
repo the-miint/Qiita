@@ -53,6 +53,7 @@ from .root_paths import (
     REDOC_PATH,
     STATIC_PATH,
 )
+from .route_class import DeclaredMethodsRoute
 from .routes import api_router
 from .terms import load_app_terms
 from .translation_catalog import load_app_translation_report
@@ -263,6 +264,7 @@ app = FastAPI(
     openapi_url=OPENAPI_PATH,
     swagger_ui_oauth2_redirect_url=DOCS_OAUTH2_REDIRECT_PATH,
 )
+app.router.route_class = DeclaredMethodsRoute
 app.include_router(api_router)
 declare_dependency_errors(app)
 

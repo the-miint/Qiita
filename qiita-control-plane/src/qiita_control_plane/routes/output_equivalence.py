@@ -57,6 +57,7 @@ from ..repositories.output_equivalence import (
     fetch_equivalence_events,
     list_equivalences,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     cap_rows,
     equivalence_refused_http,
@@ -64,7 +65,9 @@ from ._helpers import (
     refuse_grouping_a_placement,
 )
 
-router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["output-equivalence"])
+router = APIRouter(
+    prefix=PATH_ADMIN_PREFIX, tags=["output-equivalence"], route_class=DeclaredMethodsRoute
+)
 
 _require_any_lifecycle = require_any_scope(*KIND_LIFECYCLE_SCOPE.values())
 

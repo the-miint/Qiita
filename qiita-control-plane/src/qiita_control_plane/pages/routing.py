@@ -19,11 +19,11 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
+from ..route_class import DeclaredMethodsRoute
 from .access import PageAccess, access_redirect
 from .api_client import ApiAnswer, UnreadableAnswer
 from .errors import render_api_error_page, render_error_page
@@ -57,7 +57,7 @@ def sends_profile_fill(request: Request, *, fragment: bool) -> bool:
     return request.method == "GET" and not fragment
 
 
-class PageRoute(APIRoute):
+class PageRoute(DeclaredMethodsRoute):
     # Set per router by `page_router`.
     access: PageAccess = PageAccess.SIGNED_IN
 
