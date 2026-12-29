@@ -14,5 +14,14 @@ def test_health():
     assert body["service"] == "qiita-compute-orchestrator"
 
 
+def test_a_head_to_health_answers_200_without_a_body():
+    """fastapi runs a GET route for a HEAD
+    (https://github.com/fastapi/fastapi/releases/tag/0.170.0), and the orchestrator's
+    routes keep fastapi's route class."""
+    response = client.head("/health")
+    assert response.status_code == 200
+    assert response.content == b""
+
+
 def test_dependencies_importable():
     assert qiita_common is not None

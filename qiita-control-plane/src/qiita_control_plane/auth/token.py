@@ -340,10 +340,11 @@ async def revoke_replaced_browser_token(
 async def _lock_holder(conn: asyncpg.Connection, principal_idx: int) -> None:
     """Lock the principal row of the holder of the tokens about to be revoked (FOR
     KEY SHARE), before their token rows, in the order
-    `auth.principal_delete.delete_user_principal` takes them. The `token_revoke`
-    event's foreign key locks that row too, but after the token: a delete of the
-    holder that holds the row and waits for the token would then deadlock with the
-    revoke. Requires the caller's transaction, which holds the lock."""
+    `auth.principal_delete.delete_user_principal` and `auth.system_role.set_system_role`
+    take them. The `token_revoke` event's foreign key locks that row too, but after
+    the token: a delete or a role change of the holder that holds the row and waits
+    for the token would then deadlock with the revoke. Requires the caller's
+    transaction, which holds the lock."""
     require_transaction(conn)
     await conn.execute("SELECT 1 FROM qiita.principal WHERE idx = $1 FOR KEY SHARE", principal_idx)
 

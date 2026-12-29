@@ -119,22 +119,28 @@
   exceptions and the route-coverage tests read the routes with
   `fastapi.routing.iter_route_contexts`, new in 0.137.2. The locks move to fastapi
   0.170.3 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.3
-  requires. fastapi 0.170.0 runs a `GET` route for a `HEAD`; the control plane's
-  routes (`route_class.DeclaredMethodsRoute`) still answer a method they do not
-  declare, `HEAD` included, with 405 and an `Allow` header naming the methods they
-  do, before anything behind the route runs, as on fastapi 0.135. One `Allow`
-  differs: a `HEAD` to a path whose `POST` route is declared before its `GET` route
-  names `GET`, where it named `POST`.
+  requires; the compute orchestrator's lock moves with them, so its deployed fastapi
+  moves from 0.135.2 to 0.170.3. fastapi 0.170.0 runs a `GET` route for a `HEAD`;
+  the control plane's routes (`route_class.DeclaredMethodsRoute`) still answer a
+  method they do not declare, `HEAD` included, with 405 and an `Allow` header naming
+  the methods they do, before anything behind the route runs, as on fastapi 0.135.
+  One `Allow` differs: a `HEAD` to a path whose `POST` route is declared before its
+  `GET` route names `GET`, where it named `POST`. The orchestrator's routes keep
+  fastapi's own route class, so its `GET /health` answers a `HEAD` with 200, where it
+  answered 405.
 
 ### Fixed
 
 - **A token revoke and an admin's delete of the token holder's account no longer
   deadlock (#TBD).** `DELETE /api/v1/auth/token/{idx}`,
-  `POST /api/v1/auth/token/revoke-current` (the pages' sign-out),
   `POST /api/v1/auth/token/revoke-all` and the admin's token revokes lock the
   holder's account before its tokens, in the order the delete takes them, so the one
   that starts second waits for the first. Before, Postgres could abort one of the two
-  as a deadlock.
+  as a deadlock. The pages' sign-out (`POST /api/v1/auth/token/revoke-current`)
+  takes the same order, and so does a change of the holder's system role
+  (`PATCH /api/v1/admin/principal/{idx}/system-role`, `qiita-admin set-system-role`),
+  which revokes their browser sessions: a revoke of a browser session and a change of
+  its holder's role do not deadlock either.
 - **`qiita` and `qiita-admin` treat a host name that starts with `127.` as a name,
   not a loopback address (#TBD).** Plain `http://` to such a name now needs
   `--insecure`, as for any other host; addresses in `127.0.0.0/8` stay loopback.

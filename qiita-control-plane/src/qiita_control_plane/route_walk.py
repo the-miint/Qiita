@@ -30,10 +30,11 @@ def walk_routes(app: FastAPI | APIRouter) -> Iterator[RouteContext]:
 
 
 # The attribute of an app's `state` that holds the routes the walk yields, by the id
-# of each one's `original_route`, which is kept with it so an id another object takes
-# later does not match. Kept on the app, not in this module, so it goes when the app
-# does: a walked route references its app (the `/openapi.json` route's endpoint, and
-# the `dependency_overrides_provider` of a route the app itself declares).
+# of each one's `original_route`. Each walked route references its `original_route`,
+# so the map keeps every one of them alive and no other object can take its id while
+# the map exists. Kept on the app, not in this module, so it goes when the app does: a
+# walked route references its app (the `/openapi.json` route's endpoint, and the
+# `dependency_overrides_provider` of a route the app itself declares).
 _WALKED_STATE_ATTRIBUTE = "walked_routes"
 
 
@@ -66,7 +67,7 @@ def _walked_route(request: Request, route: BaseRoute, *, rewalk: bool) -> RouteC
         walked = _walk_by_route(request.app)
         setattr(state, _WALKED_STATE_ATTRIBUTE, walked)
     found = walked.get(id(route))
-    if found is None or found.original_route is not route:
+    if found is None:
         return None
     if found.matches(request.scope)[0] is Match.NONE:
         return None

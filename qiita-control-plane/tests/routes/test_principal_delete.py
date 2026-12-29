@@ -30,6 +30,7 @@ from qiita_control_plane.auth.principal_delete import (
     DELETED_USER_RETIRE_REASON,
     delete_user_principal,
 )
+from qiita_control_plane.auth.system_role import SystemRoleChange, set_system_role
 from qiita_control_plane.auth.token import (
     mint_api_token,
     mint_browser_token,
@@ -478,16 +479,17 @@ async def test_delete_does_not_deadlock_with_a_study_about_to_be_created(env):
     assert resp.json()["detail"]["blockers"]["study_owner"]["idxs"] == [study_idx]
 
 
-async def _revoke_paused_before_its_event_then_delete(env, monkeypatch, revoke):
+async def _revoke_paused_before_its_event(env, monkeypatch, revoke, concurrent):
     """Run `revoke(conn, token_idx)` in a transaction, held after its token UPDATE and
-    before its `token_revoke` event, start a delete of the token's holder, then let
-    the revoke go on. Answers the revoke's and the delete's results and the token."""
+    before its `token_revoke` event, start `concurrent(other)` in a transaction on a
+    second connection, then let the revoke go on once `concurrent` waits for it.
+    Answers the revoke's and `concurrent`'s results and the token."""
     revoked_token = await mint_browser_token(
         env.pool, principal_idx=env.target, label="b", scopes=[]
     )
     record = auth_token.record_event_bulk
     reached, release = asyncio.Event(), asyncio.Event()
-    revoking = delete = None
+    revoking = running = None
     async with env.pool.acquire() as conn:
 
         async def record_once_released(pool_or_conn, **kwargs):
@@ -502,51 +504,41 @@ async def _revoke_paused_before_its_event_then_delete(env, monkeypatch, revoke):
             async with conn.transaction():
                 return await revoke(conn, revoked_token.token_idx)
 
-        async def delete_holder():
+        async def run_concurrent():
             async with env.pool.acquire() as other, other.transaction():
-                return await delete_user_principal(
-                    other, principal_idx=env.target, actor_principal_idx=env.admin, reason="r"
-                )
+                return await concurrent(other)
 
         try:
             revoking = asyncio.create_task(run_revoke())
             await asyncio.wait_for(reached.wait(), 10)
-            delete = asyncio.create_task(delete_holder())
-            await asyncio.wait_for(until_blocked_by(env.pool, conn, delete), 10)
+            running = asyncio.create_task(run_concurrent())
+            await asyncio.wait_for(until_blocked_by(env.pool, conn, running), 10)
             release.set()
-            revoked, deleted = await asyncio.wait_for(asyncio.gather(revoking, delete), 10)
+            revoked, result = await asyncio.wait_for(asyncio.gather(revoking, running), 10)
         finally:
             release.set()
-            await cancel_unfinished(revoking, delete)
-    return revoked, deleted, revoked_token.token_idx
+            await cancel_unfinished(revoking, running)
+    return revoked, result, revoked_token.token_idx
 
 
-async def test_a_sign_in_replacing_a_session_does_not_deadlock_with_a_delete_of_its_holder(
-    env, monkeypatch
-):
-    """The sign-in has revoked the session it replaces and not yet written the event
-    on the session's holder when the delete of that holder starts. The sign-in locked
-    the holder before the token, as the delete does, so the delete waits for it."""
+def _delete_holder(env):
+    """`concurrent` for `_revoke_paused_before_its_event`: a delete of the token's
+    holder."""
 
-    async def replace(conn, token_idx):
-        return await revoke_replaced_browser_token(
-            conn, token_idx=token_idx, actor_principal_idx=env.other
+    async def delete(conn):
+        return await delete_user_principal(
+            conn, principal_idx=env.target, actor_principal_idx=env.admin, reason="r"
         )
 
-    revoked, deleted, token_idx = await _revoke_paused_before_its_event_then_delete(
-        env, monkeypatch, replace
-    )
-    assert revoked
-    assert deleted is not None
-    assert token_idx not in deleted.revoked_token_idxs
+    return delete
 
 
-@pytest.mark.parametrize("path", ["one token", "the holder's tokens"])
-async def test_a_token_revoke_does_not_deadlock_with_a_delete_of_its_holder(env, monkeypatch, path):
-    """As for a sign-in replacing a session: `revoke_token` (`DELETE /auth/token/{idx}`,
-    the pages' sign-out) and `revoke_principal_tokens` (`POST /auth/token/revoke-all`,
-    the admin's revokes) lock the holder before its tokens, so a delete of the holder
-    that starts meanwhile waits for them."""
+def _revoke_by(env, path):
+    """`revoke` for `_revoke_paused_before_its_event`: `revoke_token` of the token
+    (`DELETE /auth/token/{idx}`, the pages' sign-out) for "one token", and
+    `revoke_principal_tokens` of the holder's browser tokens
+    (`POST /auth/token/revoke-all`, the admin's revokes) for "the holder's tokens".
+    Answers whether it revoked the token."""
 
     async def revoke(conn, token_idx):
         if path == "one token":
@@ -565,8 +557,23 @@ async def test_a_token_revoke_does_not_deadlock_with_a_delete_of_its_holder(env,
         )
         return token_idx in result.revoked_token_idxs
 
-    revoked, deleted, token_idx = await _revoke_paused_before_its_event_then_delete(
-        env, monkeypatch, revoke
+    return revoke
+
+
+async def test_a_sign_in_replacing_a_session_does_not_deadlock_with_a_delete_of_its_holder(
+    env, monkeypatch
+):
+    """The sign-in has revoked the session it replaces and not yet written the event
+    on the session's holder when the delete of that holder starts. The sign-in locked
+    the holder before the token, as the delete does, so the delete waits for it."""
+
+    async def replace(conn, token_idx):
+        return await revoke_replaced_browser_token(
+            conn, token_idx=token_idx, actor_principal_idx=env.other
+        )
+
+    revoked, deleted, token_idx = await _revoke_paused_before_its_event(
+        env, monkeypatch, replace, _delete_holder(env)
     )
     assert revoked
     assert deleted is not None
@@ -574,19 +581,66 @@ async def test_a_token_revoke_does_not_deadlock_with_a_delete_of_its_holder(env,
 
 
 @pytest.mark.parametrize("path", ["one token", "the holder's tokens"])
+async def test_a_token_revoke_does_not_deadlock_with_a_delete_of_its_holder(env, monkeypatch, path):
+    """As for a sign-in replacing a session: `revoke_token` and
+    `revoke_principal_tokens` lock the holder before its tokens, so a delete of the
+    holder that starts meanwhile waits for them."""
+    revoked, deleted, token_idx = await _revoke_paused_before_its_event(
+        env, monkeypatch, _revoke_by(env, path), _delete_holder(env)
+    )
+    assert revoked
+    assert deleted is not None
+    assert token_idx not in deleted.revoked_token_idxs
+
+
+@pytest.mark.parametrize("path", ["one token", "the holder's tokens"])
+async def test_a_token_revoke_does_not_deadlock_with_a_change_of_its_holders_role(
+    env, monkeypatch, path
+):
+    """A change of the holder's role (`set_system_role`) locks the holder FOR UPDATE
+    and then revokes their browser tokens, the order a delete takes, so it waits for
+    a revoke that started first, and finds the token revoked."""
+
+    async def change_role(conn):
+        return await set_system_role(
+            conn,
+            principal_idx=env.target,
+            role=SystemRole.WET_LAB_ADMIN,
+            actor_principal_idx=env.admin,
+        )
+
+    revoked, changed, _ = await _revoke_paused_before_its_event(
+        env, monkeypatch, _revoke_by(env, path), change_role
+    )
+    assert revoked
+    assert changed == SystemRoleChange(old_role=SystemRole.USER, revoked_token_idxs=[])
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["one token", "the holder's tokens", "a replaced session", "a cli token as a replaced session"],
+)
 async def test_a_token_revoke_outside_a_transaction_is_refused(env, path):
-    """The lock on the holder lasts only as long as the caller's transaction."""
-    replaced = await mint_browser_token(env.pool, principal_idx=env.target, label="b", scopes=[])
+    """The lock on the holder lasts only as long as the caller's transaction. A
+    replaced session's revoke is refused before it reads the token, so a token it
+    would not revoke is refused too."""
+    if path == "a cli token as a replaced session":
+        _, token_idx = await mint_api_token(
+            env.pool, principal_idx=env.target, label="c", scopes=[], origin=TokenOrigin.CLI
+        )
+    else:
+        minted = await mint_browser_token(env.pool, principal_idx=env.target, label="b", scopes=[])
+        token_idx = minted.token_idx
     async with env.pool.acquire() as conn:
         with pytest.raises(RuntimeError, match="outside a transaction"):
             if path == "one token":
                 await revoke_token(
                     conn,
-                    token_idx=replaced.token_idx,
+                    token_idx=token_idx,
                     principal_idx=env.target,
                     reason=TokenRevokeReason.SELF_REVOKE,
                 )
-            else:
+            elif path == "the holder's tokens":
                 await revoke_principal_tokens(
                     conn,
                     principal_idx=env.target,
@@ -594,8 +648,12 @@ async def test_a_token_revoke_outside_a_transaction_is_refused(env, path):
                     actor_principal_idx=env.target,
                     reason=TokenRevokeReason.SELF_BULK,
                 )
+            else:
+                await revoke_replaced_browser_token(
+                    conn, token_idx=token_idx, actor_principal_idx=env.other
+                )
     revoked_at = await env.pool.fetchval(
-        "SELECT revoked_at FROM qiita.api_token WHERE token_idx = $1", replaced.token_idx
+        "SELECT revoked_at FROM qiita.api_token WHERE token_idx = $1", token_idx
     )
     assert revoked_at is None
 

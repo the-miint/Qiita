@@ -6,7 +6,7 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
-from qiita_common.api_paths import URL_AUTH_WHOAMI, URL_STUDY_PUBLIC
+from qiita_common.api_paths import URL_AUTH_WHOAMI, URL_REFERENCE_PREFIX, URL_STUDY_PUBLIC
 
 from qiita_control_plane.main import app
 from qiita_control_plane.root_paths import DOCS_PATH, HEALTHZ_PATH, OPENAPI_PATH, STATIC_PATH
@@ -72,9 +72,12 @@ async def test_a_route_declaring_head_answers_it():
     assert ran == ["either"]
 
 
-# Without the app's lifespan, a whoami or study handler that ran would raise on the
-# missing database pool, and /healthz, which reads nothing, would answer 200.
-@pytest.mark.parametrize("path", [URL_AUTH_WHOAMI, URL_STUDY_PUBLIC, DOCS_PATH, HEALTHZ_PATH])
+# Without the app's lifespan, a whoami, study or reference handler that ran would
+# raise on the missing database pool, and /healthz, which reads nothing, would answer
+# 200. At URL_REFERENCE_PREFIX a POST route is declared before the GET route.
+@pytest.mark.parametrize(
+    "path", [URL_AUTH_WHOAMI, URL_STUDY_PUBLIC, URL_REFERENCE_PREFIX, DOCS_PATH, HEALTHZ_PATH]
+)
 async def test_a_head_to_a_get_route_of_the_app_answers_405(path):
     async with _client(app) as client:
         response = await client.head(path)
