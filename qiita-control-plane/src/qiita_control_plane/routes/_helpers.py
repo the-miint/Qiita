@@ -59,6 +59,7 @@ from qiita_common.models import (
 from qiita_common.models.reference import SERVABLE_REFERENCE_STATUSES
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
+from .. import db
 from ..auth.guards import (
     COHORT_MIN_TIER,
     PrepSampleReadAccess,
@@ -70,7 +71,6 @@ from ..auth.guards import (
 )
 from ..auth.principal import HumanUser, Principal
 from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_read_masked
-from ..db import LOCK_WAIT_TIMEOUT_MS, bound_lock_waits
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -149,7 +149,7 @@ REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
 
 # Study-field edit keys whose handling can lock the metadata table against
 # concurrent writers -- tightening unique_in_study, and widening a field --
-# and which therefore need `bound_lock_waits` in force before the edit takes its
+# and which therefore need `db.bound_lock_waits` in force before the edit takes its
 # first lock: both operations refuse to run with no bound. Neither waits on how
 # much data the field carries: a widen of a field holding no values takes the
 # table lock just the same. Membership is judged on the key the body names rather
@@ -1532,7 +1532,7 @@ async def patch_and_map_study_field(
 
     # Bound the waits before taking the first of the locks these keys cause.
     if named & _METADATA_LOCKING_PATCH_FIELDS:
-        await bound_lock_waits(conn)
+        await db.bound_lock_waits(conn)
 
     try:
         row = await fetch_study_field_in_study(
@@ -2099,7 +2099,7 @@ def raise_transient_retry(detail: str, *, retry_after: str = _TRANSIENT_RETRY_AF
 async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[int]) -> set[int]:
     """`hold_studies`, answering a wait that runs out with a retryable 503."""
     try:
-        return await hold_studies(conn, study_idxs, timeout=LOCK_WAIT_TIMEOUT_MS / 1000)
+        return await hold_studies(conn, study_idxs, timeout=db.LOCK_WAIT_TIMEOUT_MS / 1000)
     except LOCK_WAIT_ERRORS:
         raise_transient_retry(
             "another request is changing a study that this one uses; nothing was stored —"

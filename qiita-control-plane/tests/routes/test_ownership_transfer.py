@@ -34,7 +34,6 @@ from qiita_control_plane.auth.ownership_transfer import transfer_ownership
 from qiita_control_plane.auth.token import mint_api_token
 from qiita_control_plane.deps import get_tx_conn_factory
 from qiita_control_plane.repositories.exported_entity import EntityKind
-from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import admin as admin_routes
 from qiita_control_plane.routes import biosample as biosample_routes
 from qiita_control_plane.testing.db_seeds import (
@@ -933,6 +932,28 @@ async def test_a_create_naming_a_study_that_does_not_exist_is_422(env, as_primar
     assert resp.json()["detail"] == f"study_idx {missing_idx} does not reference an existing study"
 
 
+async def test_the_wait_for_several_studies_is_bounded_as_a_whole(env, monkeypatch):
+    """Each of the two waits is shorter than the bound, and both together are longer."""
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", 1_000)
+    low, high = await _study(env, env.old), await _study(env, env.old)
+    request = await _create_request(env, low, high)
+    lock = "SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE"
+    task = None
+    try:
+        async with env.pool.acquire() as last, last.transaction():
+            await last.execute(lock, high)
+            async with env.pool.acquire() as first, first.transaction():
+                await first.execute(lock, low)
+                task = asyncio.create_task(request())
+                await asyncio.wait_for(until_blocked_by(env.pool, first, task), 10)
+                await asyncio.sleep(0.7)
+            await asyncio.sleep(0.7)
+        resp = await asyncio.wait_for(task, 10)
+    finally:
+        await cancel_unfinished(task)
+    assert resp.status_code == 503, resp.text
+
+
 async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):
     """The create has no access check before its transaction, so a member gets that far."""
     study_idx = await _study(env, env.other)
@@ -968,7 +989,7 @@ async def test_a_member_made_admin_during_a_create_is_403(env, monkeypatch):
     ],
 )
 async def test_a_study_held_too_long_answers_503(env, monkeypatch, make_request):
-    monkeypatch.setattr(route_helpers, "LOCK_WAIT_TIMEOUT_MS", 500)
+    monkeypatch.setattr(db, "LOCK_WAIT_TIMEOUT_MS", 500)
     study_idx = await _study(env, env.old)
     request = await make_request(env, study_idx)
     async with env.pool.acquire() as conn, conn.transaction():

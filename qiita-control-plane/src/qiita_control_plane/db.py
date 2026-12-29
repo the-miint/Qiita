@@ -8,8 +8,9 @@ import asyncpg
 # reads this constant instead of a default argument that happens to match today.
 PRODUCTION_POOL_FLOOR = 25
 
-# How long a request waits for a lock under `bound_lock_waits`, or for the studies it
-# holds (`routes._helpers.hold_studies_or_503`). Below `get_pool`'s command_timeout,
+# How long a request waits for each lock under `bound_lock_waits`, and for all of the
+# studies it holds (`routes._helpers.hold_studies_or_503`), where it is the timeout of
+# the one statement that locks them. Below `get_pool`'s command_timeout,
 # which would end the request in a 500 where the wait has no handler of its own: a
 # first ENA import holds its submitter's lock, and the study it creates, until it has
 # registered (`ena_import.batch._process_one_study`).
