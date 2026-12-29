@@ -6,7 +6,8 @@
   acceptance and study access, whatever their system role. References, runs, work
   tickets and audit events stay linked to the principal, which is kept retired under
   the name `deleted user`; sent-email receipts and past audit events keep the addresses
-  they recorded. Their uploads stay too, and an admin can still rerun their failed tickets.
+  they recorded. Their uploads stay too, and a wet_lab_admin or above can still
+  rerun their failed or cancelled tickets.
   The delete is refused with a 409 that lists the records
   while the user owns a study or has `admin` on one, is a study's principal
   investigator, owns a biosample, or has an unfinished work ticket or ENA import. An

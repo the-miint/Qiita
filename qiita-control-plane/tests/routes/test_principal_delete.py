@@ -18,7 +18,7 @@ from qiita_common.auth_constants import (
     SystemRole,
     TokenOrigin,
 )
-from qiita_common.models import Tier
+from qiita_common.models import Tier, UploadStatus
 
 from qiita_control_plane.auth import principal_delete
 from qiita_control_plane.auth.audit import record_event
@@ -296,15 +296,16 @@ async def test_finished_work_does_not_refuse(env):
     assert resp.status_code == 200, resp.text
 
 
-@pytest.mark.parametrize("status", ["pending", "ready"])
+@pytest.mark.parametrize("status", [UploadStatus.PENDING, UploadStatus.READY])
 async def test_uploads_do_not_refuse_and_stay(env, status):
-    """An upload cannot be cancelled, so one that refused the delete would for good."""
+    """No route cancels or removes an upload, so if uploads refused the delete, one that
+    nobody uses would refuse it permanently."""
     idx = await env.pool.fetchval(
         "INSERT INTO qiita.upload (created_by_idx, source_filename, status, completed_at)"
         " VALUES ($1, 'reads.fastq.gz', $2, $3) RETURNING upload_idx",
         env.target,
         status,
-        None if status == "pending" else datetime.now(UTC),
+        None if status == UploadStatus.PENDING else datetime.now(UTC),
     )
     env.cleanup.append(("DELETE FROM qiita.upload WHERE upload_idx = $1", (idx,)))
     resp = await _delete(env)
