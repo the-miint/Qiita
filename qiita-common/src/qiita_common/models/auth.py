@@ -264,7 +264,8 @@ class PrincipalBlockerResponse(BaseModel):
 class PrincipalTransferOwnershipResponse(BaseModel):
     """What POST /api/v1/admin/principal/{idx}/transfer-ownership moved. `remaining` is
     what the user still holds that refuses the delete of their account, by the kinds
-    that delete's 409 names; the studies they are principal investigator of are there."""
+    that delete's 409 names. It includes the studies whose principal investigator they
+    are."""
 
     from_principal_idx: Annotated[int, Field(gt=0)]
     to_principal_idx: Annotated[int, Field(gt=0)]

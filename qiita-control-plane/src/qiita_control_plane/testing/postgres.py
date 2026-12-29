@@ -21,6 +21,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from qiita_control_plane.auth.token import LAST_USED_AT_UPDATE
 from qiita_control_plane.deps import TxConnFactory, get_snapshot_conn_factory
 
 # Pin sslmode=disable on every connection: the test postgres container has
@@ -247,8 +248,9 @@ async def until_blocked_by(
         task,
         "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
         " WHERE $1 = ANY(pg_blocking_pids(pid))"
-        "   AND query NOT LIKE 'UPDATE qiita.api_token SET last_used_at%')",
+        "   AND NOT starts_with(query, $2))",
         blocker.get_server_pid(),
+        LAST_USED_AT_UPDATE,
     )
 
 

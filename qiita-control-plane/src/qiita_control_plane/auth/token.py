@@ -230,6 +230,11 @@ async def verify_api_token(pool: asyncpg.Pool, plaintext: str) -> VerifiedToken 
     )
 
 
+# The start of the statement below. `testing.postgres.until_blocked_by` tells the
+# write from the request that caused it by this text.
+LAST_USED_AT_UPDATE = "UPDATE qiita.api_token SET last_used_at"
+
+
 async def record_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     """Coalesce last_used_at writes to once-per-minute per token.
 
@@ -239,7 +244,7 @@ async def record_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     """
     try:
         await pool.execute(
-            "UPDATE qiita.api_token SET last_used_at = now()"
+            f"{LAST_USED_AT_UPDATE} = now()"
             " WHERE token_idx = $1"
             "   AND (last_used_at IS NULL"
             f"        OR last_used_at < now() - interval '{LAST_USED_AT_COALESCE_INTERVAL}')",

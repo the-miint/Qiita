@@ -65,12 +65,13 @@ async def fetch_study(
 
 async def hold_study(conn: asyncpg.Connection, study_idx: int) -> None:
     """Lock the study FOR KEY SHARE until the caller's transaction ends, which keeps
-    its owner from being changed (`auth.ownership_transfer`); no row is no lock.
+    its owner from being changed (`auth.ownership_transfer`). A `study_idx` with no row
+    locks nothing.
 
-    A transaction that reads the study's owner, or locks its access rows or
-    biosamples, and then writes a row naming the study takes this first: its foreign
-    key takes the same lock at the write, after the rows that a transfer locks
-    second."""
+    For a transaction that goes on to insert a row naming the study. The insert's
+    foreign key takes this same lock, but only at the insert. By then the owner that
+    the transaction read may have changed, and if it has locked access rows or
+    biosamples, it would wait for a transfer that is waiting for those rows."""
     require_transaction(conn)
     await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR KEY SHARE", study_idx)
 

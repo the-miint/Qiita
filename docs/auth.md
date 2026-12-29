@@ -89,9 +89,10 @@ None of disabling, retiring or deleting a user withdraws a Flight ticket already
 
 - **Access:** on each study moved, the recipient ends with an `admin` row and the user with no row. A `viewer` or `member` right on any other study is not touched.
 - **What the user created stays theirs** (`created_by_idx`), and so does what that allows: the creator of a sequencing run or pool can still read it, and submit jobs on the pool, whoever owns the studies its samples are in.
-- **The principal investigator does not change.** The field names a scientist and grants no access. It refuses a delete of the user, so the response lists those studies under `remaining`; set or clear it with `PATCH /api/v1/study/{study_idx}`.
+- **The principal investigator does not change.** The field names a scientist and grants no access. It refuses a delete of the user, so the response counts those studies, and names the lowest 20, under `remaining`; set or clear it with `PATCH /api/v1/study/{study_idx}`.
 - **The study's traditional-knowledge answer stays** as it was given, and the recipient, as its owner, can replace it.
-- **What is created for the user while a transfer runs is not moved**, such as the biosamples an ENA import of theirs is registering. `remaining` shows a running import; when it has ended, transfer `"all"` again. A list cannot name a study that already moved.
+- **What is created for the user while a transfer runs is not moved.** Access to a study is checked when a request starts, so one admitted before the transfer can still finish, and a biosample it creates in the study belongs to the user. So do the biosamples that a running ENA import of theirs goes on to register; `remaining` shows the import. A list cannot name a study that already moved: move such biosamples with `PATCH /api/v1/biosample/{biosample_idx}` (`owner_idx`), or transfer `"all"`, which also takes everything else the user still holds.
+- **A grant, tier change, revoke or biosample link** on the study is checked again once the transfer commits, and refused.
 - **A follow-on of a ticket the user submitted** is gated as a new submission by them. When the gate refuses it, the ticket records why.
 
 There is no undo. The `ownership_transfer` event's `detail` holds the idxs of every study and biosample moved.

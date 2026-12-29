@@ -11,7 +11,9 @@ from qiita_common.api_paths import (
     URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     URL_BIOSAMPLE_BULK_LINK_BY_STUDY,
+    URL_BIOSAMPLE_BY_STUDY,
     URL_BIOSAMPLE_STUDY_LINK,
+    URL_SEQUENCING_RUN_BY_IDX,
     URL_STUDY_ACCESS,
     URL_STUDY_BY_IDX,
 )
@@ -37,6 +39,7 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     delete_auth_events,
+    delete_idxs,
     teardown_entity_graph,
     teardown_principals,
 )
@@ -615,39 +618,129 @@ async def test_the_user_cannot_grant_themselves_access_meanwhile(env, with_row):
     assert await _tiers(env, study_idx) == {env.new: Tier.ADMIN}
 
 
-@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
-async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bulk):
-    """The transfer holds the study and has not reached the biosample. A link that
-    share-locked the biosample first would deadlock with it."""
+async def _link_request(env, study_idx, biosample_idx, *, bulk):
+    """A request by `old` to link the biosample into the study."""
+    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.BIOSAMPLE_WRITE)}"}
+    if not bulk:
+        url = URL_BIOSAMPLE_STUDY_LINK.format(study_idx=study_idx, biosample_idx=biosample_idx)
+        return lambda: env.client.post(url, headers=headers)
+    url = URL_BIOSAMPLE_BULK_LINK_BY_STUDY.format(study_idx=study_idx)
+    export_id = await fetch_export_entity_id(
+        env.pool, kind=EntityKind.BIOSAMPLE, entity_idx=biosample_idx
+    )
+    body = {"key": "export_entity_id", "values": [export_id]}
+    return lambda: env.client.post(url, headers=headers, json=body)
+
+
+_SINGLE_AND_BULK = pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+
+
+@_SINGLE_AND_BULK
+async def test_the_user_cannot_link_a_biosample_into_the_study_meanwhile(env, bulk):
+    """The biosample is in no study, so the transfer of a list leaves it with the user:
+    only their access to the study refuses the link."""
     study_idx = await _study(env, env.old)
     biosample_idx = await _biosample(env, env.old)
-    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.BIOSAMPLE_WRITE)}"}
-    if bulk:
-        url = URL_BIOSAMPLE_BULK_LINK_BY_STUDY.format(study_idx=study_idx)
-        export_id = await fetch_export_entity_id(
-            env.pool, kind=EntityKind.BIOSAMPLE, entity_idx=biosample_idx
-        )
-        body = {"key": "export_entity_id", "values": [export_id]}
-    else:
-        url = URL_BIOSAMPLE_STUDY_LINK.format(study_idx=study_idx, biosample_idx=biosample_idx)
-        body = None
+    request = await _link_request(env, study_idx, biosample_idx, bulk=bulk)
+    resp = await _respond_during_transfer(env, [study_idx], request)
+    assert resp.status_code == 403, resp.text
+    assert await _owner(env, "biosample", biosample_idx) == env.old
+    assert not await env.pool.fetchval(
+        "SELECT count(*) FROM qiita.biosample_to_study WHERE study_idx = $1", study_idx
+    )
+
+
+@_SINGLE_AND_BULK
+async def test_a_biosample_link_waits_for_the_study_before_the_biosample(env, bulk):
+    """A transaction that holds the study, as a transfer does first, can still change
+    the biosample. A link that locked the biosample first would deadlock with it."""
+    study_idx = await _study(env, env.old)
+    biosample_idx = await _biosample(env, env.old)
+    request = await _link_request(env, study_idx, biosample_idx, bulk=bulk)
     task = None
     async with env.pool.acquire() as conn:
         try:
             async with conn.transaction():
                 await conn.execute("SELECT 1 FROM qiita.study WHERE idx = $1 FOR UPDATE", study_idx)
-                task = asyncio.create_task(env.client.post(url, headers=headers, json=body))
+                task = asyncio.create_task(request())
                 await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
                 await conn.execute(
-                    "UPDATE qiita.biosample SET owner_idx = $2 WHERE idx = $1",
-                    biosample_idx,
-                    env.new,
+                    "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT", biosample_idx
                 )
             resp = await asyncio.wait_for(task, 10)
         finally:
             await cancel_unfinished(task)
-    # The biosample is no longer the caller's.
-    assert resp.status_code == (422 if bulk else 403), resp.text
+    assert resp.status_code == 201, resp.text
+
+
+async def test_a_biosample_created_by_a_request_already_admitted_is_the_users(env):
+    study_idx = await _study(env, env.old)
+    headers = {"Authorization": f"Bearer {await _token(env, env.old, Scope.BIOSAMPLE_WRITE)}"}
+    resp = await _respond_during_transfer(
+        env,
+        [study_idx],
+        lambda: env.client.post(
+            URL_BIOSAMPLE_BY_STUDY.format(study_idx=study_idx),
+            headers=headers,
+            json={
+                "owner_idx": env.old,
+                "owner_biosample_id_field_name": f"id-{secrets.token_hex(4)}",
+                "owner_biosample_id_value": "X",
+            },
+        ),
+    )
+    assert resp.status_code == 201, resp.text
+    biosample_idx = resp.json()["biosample_idx"]
+    env.biosamples.append(biosample_idx)
+    assert await _owner(env, "biosample", biosample_idx) == env.old
+
+
+async def test_biosamples_are_locked_in_idx_order(env):
+    """Waiting for the lower idx, the transfer has not locked the higher one."""
+    low, high = await _biosample(env, env.old), await _biosample(env, env.old)
+    # Rewrites the lower row after the higher one, so a scan meets the higher first.
+    await env.pool.execute("UPDATE qiita.biosample SET updated_at = now() WHERE idx = $1", low)
+    task = None
+    async with env.pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute("SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE", low)
+                task = asyncio.create_task(_transfer(env))
+                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+                await conn.execute(
+                    "SELECT 1 FROM qiita.biosample WHERE idx = $1 FOR UPDATE NOWAIT", high
+                )
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    assert (resp.status_code, resp.json()["biosample_count"]) == (200, 2)
+
+
+async def test_the_creator_of_a_run_still_reads_it(env):
+    run_idx = await env.pool.fetchval(
+        "INSERT INTO qiita.sequencing_run (instrument_run_id, platform, created_by_idx)"
+        " VALUES ($1, 'illumina'::qiita.platform, $2) RETURNING idx",
+        f"ot-{secrets.token_hex(4)}",
+        env.old,
+    )
+    await _study(env, env.old)
+    try:
+        assert (await _transfer(env)).status_code == 200
+        url = URL_SEQUENCING_RUN_BY_IDX.format(sequencing_run_idx=run_idx)
+        answers = [
+            (
+                await env.client.get(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {await _token(env, i, Scope.PREP_SAMPLE_READ)}"
+                    },
+                )
+            ).status_code
+            for i in (env.old, env.new)
+        ]
+        assert answers == [200, 403]
+    finally:
+        await delete_idxs(env.pool, "sequencing_run", run_idx)
 
 
 async def test_transfer_requires_a_transaction(env):

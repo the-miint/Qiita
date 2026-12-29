@@ -5,8 +5,9 @@ import re
 import asyncpg
 from qiita_common.auth_constants import SystemRole
 
-# Below the app pool's command_timeout (`db.get_pool`), which would end the request
-# in a 500: a first ENA import holds its submitter's lock until it has registered.
+# Below the app pool's command_timeout (`qiita_control_plane.db.get_pool`), which would
+# end the request in a 500: a first ENA import holds its submitter's lock until it has
+# registered.
 _LOCK_TIMEOUT_MS = 3_000
 
 # `pool.execute(...)` returns a Postgres command tag like "UPDATE 1",

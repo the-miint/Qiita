@@ -106,6 +106,7 @@ from ..auth.guards import (
     filter_biosamples_caller_can_read,
     no_read_path_detail,
     raise_for_owned_resource_refusal,
+    require_caller_has_admin_on_all_studies,
     require_complete_profile,
     require_eligible_owner,
     require_human,
@@ -1467,7 +1468,15 @@ async def create_biosample_study_link(
     retired biosample, or on a retired link for the pair.
     """
     async with tx() as conn:
+        # Checked again under the lock: the dependency's read is older than a transfer
+        # of the study that this waited for.
         await hold_study(conn, study_idx)
+        await require_caller_has_admin_on_all_studies(
+            conn,
+            caller=user,
+            study_idxs=[study_idx],
+            bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE,
+        )
         # The share lock holds from the ownership check through commit, so an
         # owner change or retirement cannot land between the check and the
         # insert; it leaves other inserts that reference the biosample unblocked.
@@ -1565,6 +1574,15 @@ async def link_biosamples_bulk(
     request ran.
     """
     async with tx() as conn:
+        # Hold the study and check access again, as the single link does
+        await hold_study(conn, study_idx)
+        await require_caller_has_admin_on_all_studies(
+            conn,
+            caller=user,
+            study_idxs=[study_idx],
+            bypass_role=_BIOSAMPLE_LINK_BYPASS_ROLE,
+        )
+
         # Resolve every value to the idx of the biosample it names, if any
         tiers = await caller_metadata_tiers(conn, user)
         idx_by_value = await resolve_biosample_idxs_by_kind(
@@ -1576,8 +1594,7 @@ async def link_biosamples_bulk(
             tiers=tiers,
         )
 
-        # Lock the study, then share-lock the named biosamples, as the single link does
-        await hold_study(conn, study_idx)
+        # Share-lock the named biosamples, as the single link does
         rows = await fetch_biosamples_by_idxs(conn, list(set(idx_by_value.values())), lock="share")
 
         # The lookup took no lock, so refuse the whole request when a locked row no

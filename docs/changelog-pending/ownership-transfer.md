@@ -10,6 +10,6 @@
   `admin` on refuses the whole transfer (422), as does a recipient whose profile is
   incomplete or who is disabled or retired. A study's principal investigator does not
   change, and neither does what the user created: the creator of a sequencing run or pool
-  keeps what that allows. The answer lists what moved and what still refuses
-  `principal delete` for the user, and an `ownership_transfer` audit event records the
+  keeps what that allows. The answer lists the studies moved, counts the biosamples, and
+  says what still refuses `principal delete` for the user; an `ownership_transfer` audit event records the
   studies and biosamples moved.
