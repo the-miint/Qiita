@@ -13,3 +13,11 @@
   keeps what that allows. The answer lists the studies moved, counts the biosamples, and
   says what still refuses `principal delete` for the user; an `ownership_transfer` audit event records the
   studies and biosamples moved.
+
+### Changed
+
+- **A biosample link checks the caller's access to the study again when it writes
+  (#TBD).** `POST /api/v1/study/{study_idx}/biosample/{biosample_idx}/link` and its bulk
+  form answer 403 when the caller lost their access after the request started, and 404
+  when the study was deleted meanwhile, where they wrote the link or answered 500. The
+  study access routes check the study's owner the same way.
