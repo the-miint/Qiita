@@ -348,13 +348,13 @@ def require_complete_profile(
 # ---------------------------------------------------------------------------
 # Resource-access guards
 # ---------------------------------------------------------------------------
-# Unlike the kind/role/scope guards above, resource-access guards consult
-# the DB to evaluate the caller's relationship to a specific resource
-# named in the path or the body. A gate that requires a tier on a study passes a
-# caller at or above its bypass role with no lookup, and otherwise decides through
+# Unlike the kind/role/scope guards above, resource-access guards consult the DB
+# about what the path or the body names, such as whether a resource exists or how the
+# caller relates to it. A gate that requires a tier on a study passes a caller at or
+# above its bypass role with no lookup, and otherwise decides through
 # `_access_row_allows`, or, in `caller_tiers_with_admin_on`, by the caller's tiers.
-# `require_readable_study` reads the study first and decides through
-# `study_record_view`.
+# `require_readable_study` reads the study before it checks the caller's role, and
+# decides through `study_record_view`.
 
 
 # Strict ordering by privilege; mirrors the qiita.tier enum order, which is how

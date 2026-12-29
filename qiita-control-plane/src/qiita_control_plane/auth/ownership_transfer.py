@@ -223,12 +223,12 @@ async def transfer_ownership(
     Returns None, writing nothing, when `from_idx` has no user account. Raises the 422
     of `require_eligible_owner` for a recipient who may not own a study, a 422 for a
     recipient who is the user, StudiesNotHeld,
-    and asyncpg.LockNotAvailableError when a lock wait runs out. A biosample
-    of the user's that an import route is creating in one of the studies is waited for and
-    moved, since the route holds the study first (`routes._helpers.hold_study_as_admin`);
-    one that an ENA import or a presubmit is creating may be missed. A study that is being
-    created is not seen, and stays with the user. Runs inside the caller's transaction,
-    which it requires.
+    and asyncpg.LockNotAvailableError when a lock wait runs out; a statement that waits
+    for several locks in turn can reach the pool's command_timeout first (TimeoutError).
+    Waits for a transaction that holds one of the studies, and so moves the biosamples of
+    the user's that it creates; it can miss one that a transaction not holding the study
+    is creating. A study that is being created is not seen, and stays with the user. Runs
+    inside the caller's transaction, which it requires.
     """
     require_transaction(conn)
     if from_idx == to_idx:

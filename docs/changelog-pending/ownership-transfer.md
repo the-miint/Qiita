@@ -23,11 +23,11 @@
   written, and 404 when the study was deleted meanwhile. The sequenced_sample create and
   the study access routes (`POST`, `PATCH` and `DELETE` under
   `/api/v1/study/{study_idx}/access`) also take the study before they check the caller's
-  access, and answer 403 when a transfer has moved it. Once they hold
-  the study, the imports and the create read that access once: a revoke or a tier change
-  that lands during the request is a 403 when it came before that read, and otherwise no
-  longer fails the request with a 500. All of them answer 503 with `Retry-After`, and
-  write nothing, when another request holds the study for more than a few seconds.
+  access, and answer 403 when a transfer has moved it. Once they hold the study, the
+  imports and the create read that access once: a revoke or a tier change that lands
+  before the read is a 403, where it could be a 500, and after one that lands later the
+  request completes. All of them answer 503 with `Retry-After`, and write nothing, when
+  another request holds the study for more than a few seconds.
 
 ### Fixed
 
