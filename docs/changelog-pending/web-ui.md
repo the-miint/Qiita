@@ -118,7 +118,7 @@
   OpenAPI spec's error declarations, the pages' CSRF check, the terms-of-use gate's
   exceptions and the route-coverage tests read the routes with
   `fastapi.routing.iter_route_contexts`, new in 0.137.2. The locks move to fastapi
-  0.170.2 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.2
+  0.170.3 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.3
   requires. From fastapi 0.170.0, a `HEAD` to a `GET` route runs the route and
   answers without a body, where it answered 405.
 
