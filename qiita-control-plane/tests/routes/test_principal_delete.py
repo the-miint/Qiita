@@ -581,6 +581,7 @@ async def test_delete_answers_503_when_the_account_stays_locked(env, monkeypatch
         await conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target)
         resp = await asyncio.wait_for(_delete(env), 5)
     assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"].endswith("nothing was changed, retry shortly")
     assert "Retry-After" in resp.headers
     assert await _user_exists(env)
 

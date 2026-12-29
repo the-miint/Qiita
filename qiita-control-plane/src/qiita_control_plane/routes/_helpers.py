@@ -2081,7 +2081,8 @@ def raise_transient_retry(detail: str, *, retry_after: str = _TRANSIENT_RETRY_AF
     longer (`retry_after`), so they do not drift between the endpoints that
     answer for the same class of condition. 503 (transient),
     not 409 (the state is not actually in conflict) and not 500 (the request
-    was not wrong and will likely succeed as sent).
+    was not wrong and will likely succeed as sent). A caller whose request can
+    also be too large to finish in time says in `detail` what to change in it.
 
     A deadlock reaching here is one the database chose to break, from whatever
     lock ordering produced it; nothing the losing transaction attempted was

@@ -1,14 +1,19 @@
 """qiita-admin CLI — `principal transfer-ownership` (HTTP, audited)."""
 
 import argparse
+import contextlib
 import sys
+from collections.abc import Iterator
 
+import httpx
 from qiita_common.api_paths import (
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
+    URL_ADMIN_AUDIT,
 )
+from qiita_common.auth_constants import AuthEventType
 from qiita_common.models import ALL_STUDIES, StudyLookupRequest, StudySelection
 
 from .. import _common
@@ -39,6 +44,28 @@ def _resolve_studies(base_url: str, token: str, export_ids: list[str]) -> list[i
     return [lookup.resolved[v] for v in request.values]
 
 
+@contextlib.contextmanager
+def _say_when_outcome_is_unknown(from_idx: int) -> Iterator[None]:
+    """When the transfer sent inside fails without saying whether it was committed, print
+    how to find out. Not for the route's 503, which says that nothing was changed, nor
+    for a request that never reached the server."""
+    try:
+        yield
+    except httpx.HTTPError as exc:
+        if isinstance(exc, httpx.HTTPStatusError):
+            unknown = exc.response.status_code >= 500 and exc.response.status_code != 503
+        else:
+            unknown = not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+        if unknown:
+            print(
+                "the transfer may have been committed. Before you run it again, look for its"
+                f" event: GET {URL_ADMIN_AUDIT}"
+                f"?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx={from_idx}",
+                file=sys.stderr,
+            )
+        raise
+
+
 def _principal_transfer_ownership(
     base_url: str,
     token: str,
@@ -55,20 +82,21 @@ def _principal_transfer_ownership(
         ALL_STUDIES if export_ids is None else _resolve_studies(base_url, token, export_ids)
     )
     path = PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP.format(principal_idx=source.principal_idx)
-    moved = _common.call(
-        "POST",
-        base_url,
-        token,
-        f"{PATH_ADMIN_PREFIX}{path}",
-        json={
-            "to_principal_idx": target.principal_idx,
-            "study_idxs": study_idxs,
-            "reason": reason,
-        },
-        # A user's biosamples can take longer than the default to move, and a client
-        # that gave up would report a failure for a transfer that then commits.
-        timeout=_common.BULK_READ_HTTP_TIMEOUT_SECONDS,
-    )
+    with _say_when_outcome_is_unknown(source.principal_idx):
+        moved = _common.call(
+            "POST",
+            base_url,
+            token,
+            f"{PATH_ADMIN_PREFIX}{path}",
+            json={
+                "to_principal_idx": target.principal_idx,
+                "study_idxs": study_idxs,
+                "reason": reason,
+            },
+            # A user's biosamples can take longer than the default to move, and a client
+            # that gave up would report a failure for a transfer that then commits.
+            timeout=_common.BULK_READ_HTTP_TIMEOUT_SECONDS,
+        )
     return {"from": from_email, "to": to_email, **moved}
 
 

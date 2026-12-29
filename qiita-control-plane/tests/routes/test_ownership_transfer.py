@@ -1173,6 +1173,7 @@ async def test_a_transfer_that_outlasts_the_command_timeout_answers_503(
     finally:
         await short_pool.close()
     assert (resp.status_code, "Retry-After" in resp.headers) == (503, True), resp.text
+    assert "name the studies, a few at a time" in resp.json()["detail"]
     assert await _owner(env, "study", study_idx) == env.old
 
 
@@ -1206,10 +1207,11 @@ async def test_what_a_principal_change_answers_503_for(monkeypatch, exc, at, sta
 
     monkeypatch.setattr(admin_routes, "hold_acting_admin", hold)
     with pytest.raises(HTTPException if status else exc) as raised:
-        async with admin_routes._principal_change_tx(tx, None):
+        async with admin_routes._principal_change_tx(tx, None, if_repeated="; REMEDY"):
             fail_at("body")
     if status:
         assert raised.value.status_code == status
+        assert raised.value.detail.endswith("nothing was changed, retry shortly; REMEDY")
 
 
 async def test_a_transfer_whose_commit_times_out_is_not_answered_as_nothing_changed(

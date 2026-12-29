@@ -17,6 +17,7 @@ import asyncpg
 import httpx
 import pytest
 from qiita_common.api_paths import (
+    URL_ADMIN_AUDIT,
     URL_ADMIN_PRINCIPAL_DELETE,
     URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
@@ -27,7 +28,7 @@ from qiita_common.api_paths import (
     URL_AUTH_WHOAMI,
     URL_STUDY_LOOKUP,
 )
-from qiita_common.auth_constants import BEARER_PREFIX, MSG_PRINCIPAL_NOT_FOUND
+from qiita_common.auth_constants import BEARER_PREFIX, MSG_PRINCIPAL_NOT_FOUND, AuthEventType
 from qiita_common.models import (
     DeprecationRefusal,
 )
@@ -464,6 +465,46 @@ def test_principal_transfer_ownership_unknown_study_moves_nothing(monkeypatch, c
     assert cli.main(argv) == 1
     assert calls == []
     assert "no study has the export id QS99, QS98" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "failure, unknown",
+    [
+        (500, True),
+        (502, True),
+        (504, True),
+        (httpx.ReadTimeout("probe"), True),
+        (httpx.RemoteProtocolError("probe"), True),
+        (503, False),
+        (422, False),
+        (httpx.ConnectError("probe"), False),
+        (httpx.ConnectTimeout("probe"), False),
+    ],
+    ids=str,
+)
+def test_principal_transfer_ownership_says_when_its_outcome_is_unknown(
+    monkeypatch, capsys, failure, unknown
+):
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli import admin as cli
+
+    answer = _fake_transfer([])
+
+    def fail_the_transfer(method, url, **kwargs):
+        if not url.endswith(URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP.format(principal_idx=1)):
+            return answer(method, url, **kwargs)
+        if isinstance(failure, httpx.RequestError):
+            raise failure
+        request = httpx.Request(method, url)
+        return httpx.Response(failure, json={"detail": "probe"}, request=request)
+
+    monkeypatch.setattr(_common.httpx, "request", fail_the_transfer)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_admin")
+    assert cli.main([*_TRANSFER_ARGV, "--studies", "all", "--reason", "left"]) == 1
+    query = f"{URL_ADMIN_AUDIT}?event_type={AuthEventType.OWNERSHIP_TRANSFER}&principal_idx=1"
+    err = capsys.readouterr().err
+    assert ("may have been committed" in err, query in err) == (unknown, unknown), err
+    assert "probe" in err
 
 
 @pytest.mark.parametrize(
