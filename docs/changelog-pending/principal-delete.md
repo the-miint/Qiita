@@ -15,7 +15,9 @@
 ### Changed
 
 - **A request whose account is disabled, retired or deleted while it runs no longer
-  writes under that account (#TBD).** Minting a token (`POST /api/v1/auth/pat`, the
+  mints a token, submits a ticket, starts an ENA import or accepts the terms
+  (#TBD).** Minting a token (`POST /api/v1/auth/pat`, the
   browser and CLI sign-in), submitting a work ticket, planning a block mask or an
-  alignment, and starting an ENA import re-check the caller in the transaction that
-  writes, and answer 401.
+  alignment, starting an ENA import and `POST /api/v1/terms/acceptance` re-check the
+  caller in the transaction that writes, and answer 401. An ENA import already running
+  for that account fails its item at the next ticket it submits.

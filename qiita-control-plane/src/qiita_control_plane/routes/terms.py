@@ -19,7 +19,7 @@ from qiita_common.models import TermsAcceptanceRequest, TermsAcceptanceResponse,
 
 from ..auth.audit import record_event
 from ..auth.guards import require_human
-from ..auth.principal import HumanUser
+from ..auth.principal import HumanUser, hold_active_principal
 from ..auth.terms_gate import terms_unavailable_detail
 from ..config import Settings
 from ..deps import TxConnFactory, get_settings, get_tx_conn_factory
@@ -77,6 +77,7 @@ async def accept_terms(
             ),
         )
     async with tx() as conn:
+        await hold_active_principal(conn, user.principal_idx)
         accepted_at = await conn.fetchval(
             "INSERT INTO qiita.terms_acceptance (principal_idx, version) VALUES ($1, $2)"
             " ON CONFLICT (principal_idx, version) DO NOTHING RETURNING accepted_at",

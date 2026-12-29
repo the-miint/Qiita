@@ -42,6 +42,7 @@ from qiita_control_plane.runner import AdapterSetHashes
 from qiita_control_plane.testing.db_seeds import (
     NCBI_TAXONOMY_HUMAN_TERM_ID,
     delete_action_if_created,
+    disable_principal,
     fetch_missing_value_reason_idx,
     fetch_ncbi_taxonomy_term,
     fetch_seeded_metagenome_term,
@@ -1043,9 +1044,10 @@ async def test_a_plan_whose_minted_mask_was_edited_before_its_hold_is_refused(
     )
 
 
-async def test_plan_refuses_an_originator_retired_meanwhile(pooled, planapp):
+@pytest.mark.parametrize("deactivate", [disable_principal, retire_principal])
+async def test_plan_refuses_an_originator_deactivated_meanwhile(pooled, planapp, deactivate):
     await pooled["add_sample"](reads=100)
-    await retire_principal(pooled["pool"], pooled["principal_idx"])
+    await deactivate(pooled["pool"], pooled["principal_idx"])
     with pytest.raises(HTTPException) as exc:
         await _plan(pooled, planapp)
     assert exc.value.status_code == 401

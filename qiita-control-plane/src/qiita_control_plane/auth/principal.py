@@ -33,6 +33,7 @@ from qiita_common.auth_constants import (
     MSG_PRINCIPAL_NOT_FOUND,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
+    SystemRole,
     role_at_least,
 )
 
@@ -495,6 +496,27 @@ async def hold_active_principal(conn: asyncpg.Connection, principal_idx: int) ->
     )
     if row is None or row["disabled"] or row["retired"]:
         raise HTTPException(status_code=401, detail=MSG_PRINCIPAL_DISABLED_OR_RETIRED)
+
+
+async def hold_acting_admin(conn: asyncpg.Connection, actor: HumanUser) -> None:
+    """Keep `actor` a system_admin until the caller's transaction ends; 401 when they
+    are already disabled, retired or deleted, 403 when they no longer hold the role.
+
+    For a change that can take an admin's standing away. Without it two admins could
+    each remove the other, both on standing read before either change, and leave
+    none. FOR SHARE conflicts with a disable, retire, role change and delete of the
+    actor, so of two crossing changes one waits and is refused, or Postgres aborts
+    it as a deadlock.
+    """
+    require_transaction(conn)
+    row = await conn.fetchrow(
+        "SELECT system_role, disabled, retired FROM qiita.principal WHERE idx = $1 FOR SHARE",
+        actor.principal_idx,
+    )
+    if row is None or row["disabled"] or row["retired"]:
+        raise HTTPException(status_code=401, detail=MSG_PRINCIPAL_DISABLED_OR_RETIRED)
+    if row["system_role"] != SystemRole.SYSTEM_ADMIN:
+        raise HTTPException(status_code=403, detail="you are no longer a system_admin")
 
 
 async def _build_human_user(pool: asyncpg.Pool, principal_idx: int) -> HumanUser:

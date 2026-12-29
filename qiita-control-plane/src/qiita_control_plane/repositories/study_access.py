@@ -15,6 +15,8 @@ from typing import NamedTuple
 import asyncpg
 from qiita_common.models import Tier
 
+from . import row_lock_clause
+
 
 class CallerStudyAccessRow(NamedTuple):
     """Owner, caller-tier, and study default_tier for one (caller, study) pair.
@@ -190,7 +192,7 @@ async def fetch_grantee_by_email(
     caller about to write a row naming it; a delete in progress is waited for, and
     the principal then reads as retired.
     """
-    lock = " FOR KEY SHARE OF p" if hold else ""
+    lock = row_lock_clause(conn, "key_share") + " OF p" if hold else ""
     row = await conn.fetchrow(
         "SELECT p.idx, p.system_role, p.disabled, p.retired"
         " FROM qiita.user u JOIN qiita.principal p ON p.idx = u.principal_idx"

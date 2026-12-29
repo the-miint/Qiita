@@ -11,7 +11,11 @@ from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocke
 
 
 async def respond_during_principal_delete[T](
-    pool: asyncpg.Pool, principal_idx: int, request: Callable[[], Awaitable[T]]
+    pool: asyncpg.Pool,
+    principal_idx: int,
+    request: Callable[[], Awaitable[T]],
+    *,
+    actor_principal_idx: int = SYSTEM_PRINCIPAL_IDX,
 ) -> T:
     """Start `request` while an uncommitted delete holds the principal, commit the
     delete once the request waits on it, and return what the request answered. The
@@ -23,7 +27,7 @@ async def respond_during_principal_delete[T](
                 deleted = await delete_user_principal(
                     conn,
                     principal_idx=principal_idx,
-                    actor_principal_idx=SYSTEM_PRINCIPAL_IDX,
+                    actor_principal_idx=actor_principal_idx,
                     reason="test",
                 )
                 assert deleted is not None, f"principal {principal_idx} has no user account"

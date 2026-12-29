@@ -19,6 +19,7 @@ from qiita_common.auth_constants import (
 from qiita_common.models import Tier
 
 from qiita_control_plane.auth import principal_delete
+from qiita_control_plane.auth.audit import record_event
 from qiita_control_plane.auth.principal import resolve_oidc
 from qiita_control_plane.auth.principal_delete import (
     DELETED_USER_DISPLAY_NAME,
@@ -419,6 +420,70 @@ async def test_delete_waits_for_the_ownership_triggers_lock(env):
     assert resp.status_code == 200, resp.text
 
 
+async def test_delete_does_not_deadlock_with_a_study_about_to_be_created(env):
+    """The creator holds the trigger's lock and has not named the principal yet: the
+    delete waits without holding the row the creator's foreign key needs."""
+    task = None
+    async with env.pool.acquire() as conn:
+        try:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target)
+                task = asyncio.create_task(_delete(env))
+                await asyncio.wait_for(until_blocked_by(env.pool, conn, task), 10)
+                study_idx = await seed_study(conn, owner_idx=env.target, title="pd-race")
+            env.studies.append(study_idx)
+            resp = await asyncio.wait_for(task, 10)
+        finally:
+            await cancel_unfinished(task)
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["blockers"]["study_owner"]["idxs"] == [study_idx]
+
+
+async def test_an_admin_deleted_meanwhile_cannot_delete(env):
+    """Of two admins deleting each other, the second is refused."""
+    resp = await respond_during_principal_delete(
+        env.pool, env.admin, lambda: _delete(env), actor_principal_idx=env.other
+    )
+    assert resp.status_code == 401, resp.text
+    assert await _user_exists(env)
+
+
+async def test_an_admin_demoted_meanwhile_cannot_delete(env):
+    resp = await _delete_while_held(
+        env,
+        lambda conn: conn.execute(
+            "UPDATE qiita.principal SET system_role = 'user' WHERE idx = $1", env.admin
+        ),
+    )
+    assert resp.status_code == 403, resp.text
+    assert await _user_exists(env)
+
+
+async def test_receipts_and_past_events_keep_the_address(env):
+    receipt = await env.pool.fetchval(
+        "INSERT INTO qiita.email_receipt (template_name, template_context, recipient_email,"
+        "  recipient_principal_idx, subject, body_text, transport)"
+        " VALUES ('t', '{}'::jsonb, 'was@test.local', $1, 's', 'b', 'capture') RETURNING idx",
+        env.target,
+    )
+    env.cleanup.append(("DELETE FROM qiita.email_receipt WHERE idx = $1", (receipt,)))
+    await record_event(
+        env.pool,
+        event_type=AuthEventType.EMAIL_DRIFT,
+        principal_idx=env.target,
+        detail={"outcome": "updated", "from": "was@test.local", "to": "is@test.local"},
+    )
+    assert (await _delete(env)).status_code == 200
+    kept = await env.pool.fetchrow(
+        "SELECT (SELECT recipient_email::text FROM qiita.email_receipt WHERE idx = $1),"
+        " (SELECT detail->>'from' FROM qiita.auth_event"
+        "   WHERE principal_idx = $2 AND event_type = 'email_drift')",
+        receipt,
+        env.target,
+    )
+    assert tuple(kept) == ("was@test.local", "was@test.local")
+
+
 async def test_delete_sees_a_batch_submitted_as_it_starts(env):
     """The principal row lock alone: an ENA batch takes no advisory lock."""
 
@@ -462,7 +527,7 @@ async def test_delete_answers_503_when_the_account_stays_locked(env, monkeypatch
     monkeypatch.setattr(principal_delete, "_LOCK_TIMEOUT_MS", 100)
     async with env.pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock_shared($1::bigint)", env.target)
-        resp = await _delete(env)
+        resp = await asyncio.wait_for(_delete(env), 5)
     assert resp.status_code == 503, resp.text
     assert "Retry-After" in resp.headers
     assert await _user_exists(env)

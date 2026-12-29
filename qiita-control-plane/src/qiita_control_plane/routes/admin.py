@@ -4,6 +4,8 @@ outside its grant.
 """
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -56,7 +58,7 @@ from qiita_common.models import (
 from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, hold_acting_admin
 from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
@@ -81,6 +83,24 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _principal_change_tx(
+    tx: TxConnFactory, actor: HumanUser
+) -> AsyncIterator[asyncpg.Connection]:
+    """The transaction of a change to another principal's standing: holds the actor
+    (`hold_acting_admin`), and answers 503 for a deadlock or a lock wait that ran
+    out."""
+    try:
+        async with tx() as conn:
+            await hold_acting_admin(conn, actor)
+            yield conn
+    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
+        raise_transient_retry(
+            "that principal is in use by another request or an ENA import;"
+            " nothing was changed, retry shortly"
+        )
 
 
 def _decode_detail(raw) -> dict:
@@ -424,7 +444,7 @@ async def delete_principal(
         raise HTTPException(status_code=403, detail="admin cannot delete themselves")
 
     try:
-        async with tx() as conn:
+        async with _principal_change_tx(tx, actor) as conn:
             deleted = await delete_user_principal(
                 conn,
                 principal_idx=principal_idx,
@@ -442,11 +462,6 @@ async def delete_principal(
                 },
             },
         ) from exc
-    except asyncpg.DeadlockDetectedError, asyncpg.LockNotAvailableError:
-        raise_transient_retry(
-            f"principal {principal_idx} is in use by another request or an ENA import;"
-            " nothing was deleted, retry shortly"
-        )
     if deleted is None:
         raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
     return PrincipalDeleteResponse(

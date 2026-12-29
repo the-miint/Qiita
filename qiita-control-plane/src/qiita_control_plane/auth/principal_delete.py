@@ -124,11 +124,13 @@ async def delete_user_principal(
     await conn.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT_MS}ms'")
     # The key `qiita.tg_principal_must_be_user` locks before it checks a new owner
     # or PI. Taken before the row lock, the order in which that trigger's INSERT
-    # takes the two.
+    # takes the two: the delete of the user row takes it too, after the row lock, and
+    # would deadlock with such an INSERT.
     await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", principal_idx)
     # FOR UPDATE waits for uncommitted rows that name the principal (a ticket, a
-    # grant), so the checks below see them. The writers that start later are refused
-    # by `auth.principal.hold_active_principal`.
+    # grant), so the checks below see them. A token, ticket or import written after
+    # that is refused by `auth.principal.hold_active_principal`, a grant by
+    # `fetch_grantee_by_email(hold=True)`, a study or biosample by the trigger.
     before = await conn.fetchrow(
         "SELECT p.system_role, p.disabled, p.retired FROM qiita.principal p"
         " JOIN qiita.user u ON u.principal_idx = p.idx"
