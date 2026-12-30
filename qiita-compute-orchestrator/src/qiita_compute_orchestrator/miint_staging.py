@@ -94,7 +94,7 @@ def _head_validators(url: str) -> dict[str, str]:
     string when a header is absent). Raises ``urllib.error.URLError`` / ``OSError``
     on any network failure — callers treat that as 'cannot prove current' — and
     ``ValueError`` when the repo is not a URL (a local path in
-    ``MIINT_EXTENSION_REPO``), for which no marker is written."""
+    ``MIINT_EXTENSION_REPO``)."""
     # noqa reason: the URL is built from MIINT_MIRROR_URL, or from MIINT_EXTENSION_REPO
     # in the root-owned compute-orchestrator.env.
     req = urllib.request.Request(url, method="HEAD")  # noqa: S310
@@ -185,6 +185,8 @@ def staging_is_current() -> bool:
         log.info("miint stage matches the mirror but httpfs is not staged; will re-stage")
         return False
 
+    # No ValueError arm: a repo that is not a URL never gets a marker
+    # (`write_staging_marker`), so the checks above return before this HEAD.
     try:
         current = _head_validators(_extension_url(repo, duckdb.__version__, platform))
     except (urllib.error.URLError, OSError) as exc:
