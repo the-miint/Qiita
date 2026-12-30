@@ -4,11 +4,13 @@ Who may do what is `auth.study_access_policy`; this module applies it. Every
 mutation records an `auth_event` in the same transaction, because a revoke
 hard-deletes the row and would otherwise leave no trace of who removed whom.
 
-A mutation share-locks the caller's own row before reading their standing, so
-a concurrent revoke or demotion of the caller either finishes first (and this
-request sees it) or waits for this one. Change-tier and revoke then lock the
-target row for update. Two callers changing each other's rows at once lock in
-opposite orders; Postgres aborts one with a deadlock, returned as a 409.
+A mutation locks the study and share-locks the caller's own row before reading
+their standing, so a concurrent transfer of the study, or a revoke or demotion of
+the caller, either finishes first (and this request sees it) or waits for this
+one. A study that another request holds for too long is a retryable 503.
+Change-tier and revoke then lock the target row for update. Two callers changing
+each other's rows at once lock in opposite orders; Postgres aborts one with a
+deadlock, returned as a 409.
 """
 
 from collections.abc import AsyncIterator
@@ -48,6 +50,7 @@ from ..repositories.study_access import (
     update_study_access_tier,
 )
 from ..route_class import DeclaredMethodsRoute
+from ._helpers import hold_studies_or_503
 
 router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"], route_class=DeclaredMethodsRoute)
 
@@ -90,7 +93,9 @@ async def _mutation_tx(tx: TxConnFactory) -> AsyncIterator[asyncpg.Connection]:
 async def _locked_standing(
     conn: asyncpg.Connection, *, caller: Principal, study_idx: int
 ) -> policy.Standing:
-    """`_standing`, after share-locking the caller's own row (module docstring)."""
+    """`_standing`, after locking the study and the caller's own row (module
+    docstring)."""
+    await hold_studies_or_503(conn, [study_idx])
     await lock_caller_study_access_row(
         conn, study_idx=study_idx, principal_idx=caller.principal_idx
     )
@@ -130,7 +135,7 @@ async def list_study_access_route(
     return [_response(r) for r in await list_study_access(pool, study_idx=study_idx)]
 
 
-@router.post(PATH_STUDY_ACCESS, status_code=201, responses=error_responses(404, 409, 422))
+@router.post(PATH_STUDY_ACCESS, status_code=201, responses=error_responses(404, 409, 422, 503))
 async def grant_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     body: StudyAccessGrant,
@@ -141,8 +146,8 @@ async def grant_study_access(
 
     403 when the caller may not grant that tier; 422 when no account uses the
     email or it is disabled or retired; 409 when the grantee already has a
-    row (change it with PATCH), or when a concurrent change got in the way
-    (retry).
+    row (change it with PATCH), or when a concurrent access change got in the
+    way (retry); a retryable 503 when another request holds the study for too long.
     """
     async with _mutation_tx(tx) as conn:
         standing = await _locked_standing(conn, caller=caller, study_idx=study_idx)
@@ -190,7 +195,7 @@ async def grant_study_access(
     return _response(row)
 
 
-@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
+@router.patch(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409, 503))
 async def change_study_access_tier(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],
@@ -235,7 +240,7 @@ async def change_study_access_tier(
     return _response(updated)
 
 
-@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409))
+@router.delete(PATH_STUDY_ACCESS_BY_PRINCIPAL, responses=error_responses(404, 409, 503))
 async def revoke_study_access(
     study_idx: Annotated[int, Field(gt=0)],
     principal_idx: Annotated[int, Field(gt=0)],

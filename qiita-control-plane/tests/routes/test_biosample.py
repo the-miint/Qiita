@@ -66,6 +66,7 @@ from qiita_control_plane.auth.guards import (
     resource_not_found_detail,
     resource_not_owned_detail,
 )
+from qiita_control_plane.db import bound_lock_waits
 from qiita_control_plane.repositories import _sample_helpers as sample_helpers
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.exported_entity import EntityKind
@@ -6025,9 +6026,7 @@ async def test_patch_biosample_metadata_redeclared_field_409(ctx, monkeypatch):
         # Its own connection, so the redeclaration is committed and visible to
         # the write below rather than riding this request's transaction.
         async with ctx["pool"].acquire() as editor, editor.transaction():
-            await editor.execute(
-                f"SET LOCAL lock_timeout = '{route_helpers.METADATA_LOCK_TIMEOUT_MS}ms'"
-            )
+            await bound_lock_waits(editor)
             await sample_helpers.widen_study_field_to_text(
                 editor, spec=BIOSAMPLE_METADATA_SPEC, study_field_idx=field_idx
             )

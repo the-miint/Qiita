@@ -70,6 +70,7 @@ INT4_MASK = 0x7FFF_FFFF
 #                                  and link writes)
 #   auth.principal_delete          1-arg, principal_idx, exclusive (the principal role
 #                                  triggers' key, below)
+#   auth.ownership_transfer        the same key, shared, for both users
 # and, taken inside plpgsql (db/migrations/):
 #   qiita.mint_sequence_range      1-arg, hashtext('qiita.sequence_idx_seq') (the
 #                                  global range-allocation lock)

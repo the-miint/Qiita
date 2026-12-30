@@ -6,7 +6,7 @@ Exercises happy paths (single-study and multi-study via primary +
 secondary), the scope guard, the caller-creator guard on the path's
 sequenced_pool (`require_caller_owns_pool`, wet_lab_admin+ bypass),
 the body-level multi-study admin-access check
-(`require_caller_has_admin_on_all_studies` — every listed study must
+(`caller_tiers_with_admin_on` — every listed study must
 admit the caller at Tier.ADMIN, owner / wet_lab_admin+ bypass),
 Pydantic body validation including the primary-in-secondary rejection,
 the (run, pool) path-consistency 422, owner eligibility 422,
@@ -28,6 +28,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from qiita_common.actions import DOWNLOAD_ENA_STUDY_ACTION_ID
 from qiita_common.api_paths import (
@@ -63,6 +64,7 @@ from qiita_common.models import (
 
 from qiita_control_plane import step_progress
 from qiita_control_plane.cli._common import CLI_HTTP_TIMEOUT_SECONDS
+from qiita_control_plane.db import LOCK_WAIT_TIMEOUT_MS
 from qiita_control_plane.ena_import.submit import DOWNLOAD_ENA_STUDY_ACTION_VERSION
 from qiita_control_plane.main import app
 from qiita_control_plane.repositories import INT4_MASK
@@ -73,6 +75,7 @@ from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADA
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.sequence_range import mint_sequence_range
 from qiita_control_plane.repositories.sequencing_run import POOL_RESOLVE_LOCK_CLASS
+from qiita_control_plane.routes import _helpers as route_helpers
 from qiita_control_plane.routes import sequenced_sample as sequenced_sample_routes
 from qiita_control_plane.runner import ENA_RUN_MAP_BINDING, _stage_ena_run_roster, run_workflow
 from qiita_control_plane.testing.db_seeds import (
@@ -4803,10 +4806,39 @@ async def test_native_insert_lands_in_staged_roster(ctx, monkeypatch, tmp_path):
     assert new_accession in staged_accessions
 
 
-def test_roster_lock_wait_is_bounded_below_the_cli_http_timeout():
-    """The route's lock wait must stay under the CLI's own HTTP timeout, or a
-    caller times out its own socket read before this route's 503 arrives."""
-    assert sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S < CLI_HTTP_TIMEOUT_SECONDS
+def test_study_and_roster_lock_waits_are_bounded_below_the_cli_http_timeout():
+    """The create may wait for its studies and then for the run. Together the waits
+    must stay under the CLI's own HTTP timeout, or a caller times out its own socket
+    read before this route's 503 arrives."""
+    waits = LOCK_WAIT_TIMEOUT_MS / 1000 + sequenced_sample_routes._ROSTER_LOCK_WAIT_TIMEOUT_S
+    assert waits < CLI_HTTP_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "module, lock, take",
+    [
+        (sequenced_sample_routes, "lock_sequencing_run", "_lock_run_or_503"),
+        (route_helpers, "hold_studies", "hold_studies_or_503"),
+    ],
+    ids=["run", "studies"],
+)
+@pytest.mark.parametrize(
+    "exc, timed_out",
+    [
+        (TimeoutError, True),
+        (asyncpg.QueryCanceledError, True),
+        (asyncpg.DeadlockDetectedError, False),
+    ],
+)
+async def test_only_a_lock_timeout_is_a_503(monkeypatch, module, lock, take, exc, timed_out):
+    async def fail(*args, **kwargs):
+        raise exc("probe")
+
+    monkeypatch.setattr(module, lock, fail)
+    with pytest.raises(HTTPException if timed_out else exc) as raised:
+        await getattr(module, take)(None, 1)
+    if timed_out:
+        assert raised.value.status_code == 503
 
 
 async def test_import_lock_timeout_maps_to_503(ctx, monkeypatch):

@@ -448,6 +448,11 @@ def schedule_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     task.add_done_callback(_background_tasks.discard)
 
 
+# The start of the statement below. `testing.postgres.until_blocked_by` tells the
+# write from the request that caused it by this text.
+LAST_USED_AT_UPDATE = "UPDATE qiita.api_token SET last_used_at"
+
+
 async def record_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     """Coalesce last_used_at writes to one per LAST_USED_AT_COALESCE_INTERVAL per
     token, so a token verified on every request does not make its row a hot spot
@@ -462,7 +467,7 @@ async def record_token_use(pool: asyncpg.Pool, token_idx: int) -> None:
     """
     try:
         await pool.execute(
-            "UPDATE qiita.api_token SET last_used_at = now()"
+            f"{LAST_USED_AT_UPDATE} = now()"
             " WHERE token_idx = $1"
             "   AND (last_used_at IS NULL OR last_used_at < now() - $2::interval)",
             token_idx,
