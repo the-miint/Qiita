@@ -6,9 +6,10 @@ Lives at the sibling level (NOT inside `jobs/`) for the same reason
 `Inputs` model and an `execute` coroutine (enforced by `scan_native_jobs`),
 so shared helpers go alongside, not inside (see `docs/writing-a-job.md`).
 
-It holds the one FASTQ parse into a staged intermediate (`stage_fastq_intermediate`),
-the one writer of a prep_sample's durable reads (`write_read_parts`), which refuses to
-write a number of reads other than the one its caller minted for, and the linking of
+It holds the FASTQ parse that fastq_to_parquet and ingest_reads stage through
+(`stage_fastq_intermediate`), the one writer of a prep_sample's durable reads
+(`write_read_parts`), which refuses to write when the number of reads that it keeps
+differs from the number of `sequence_idx` that its caller minted, and the linking of
 them into a register dir (`link_read_parts`), so the jobs that store reads cannot
 silently diverge.
 """

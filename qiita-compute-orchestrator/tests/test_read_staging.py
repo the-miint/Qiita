@@ -411,6 +411,11 @@ def test_count_kept_rows_keeps_one_prep_sample_of_an_intermediate_numbered_acros
         )
 
 
+def test_kept_rows_filter_refuses_a_value_that_is_not_a_mates_member():
+    with pytest.raises(ValueError, match="unknown mates"):
+        read_staging._kept_rows_filter("other", None)
+
+
 def test_stage_fastq_intermediate_refuses_interleaved_with_a_reverse_file(tmp_path):
     """`interleaved` names one file holding both mates, so a second file is refused
     before anything is read."""

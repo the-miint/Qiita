@@ -261,7 +261,7 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
     demuxed = ws.resolve() / "_demuxed"
     headroom = duckdb_headroom_gb(golay._DUCKDB_THREADS)
     assert demux_targets == [(demuxed, 32 - headroom - golay._SPLIT_RESERVE_GB)]
-    # each write is told the count its prep_sample's range was minted for.
+    # each write is told the count that its prep_sample's range was minted for.
     assert sources == [
         (7, demuxed / "7.parquet", 32 - headroom, 3),
         (8, demuxed / "8.parquet", 32 - headroom, 5),

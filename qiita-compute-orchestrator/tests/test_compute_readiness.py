@@ -443,16 +443,17 @@ def _extract_probe_bodies(script: str) -> dict[str, str]:
     return bodies
 
 
-def _write_duckdb_miint_stubs(tmp_path: Path) -> None:
+def _write_duckdb_miint_stubs(tmp_path: Path, fetchall: str = "[]") -> None:
     """Stub duckdb and qiita_common for PYTHONPATH (not `sys.path[0]`, which `-P`
-    — the flag production invokes every probe with — deliberately drops). Their
-    empty results violate every probe's contract."""
+    — the flag production invokes every probe with — deliberately drops).
+    `fetchall` is the Python literal every query's `fetchall()` returns; the default,
+    no rows, violates every probe's contract."""
     (tmp_path / "duckdb.py").write_text(
         "class _Conn:\n"
         "    def execute(self, *args, **kwargs):\n"
         "        return self\n"
         "    def fetchall(self):\n"
-        "        return []\n"
+        f"        return {fetchall}\n"
         "    def fetchone(self):\n"
         "        return None\n"
         "\n"
@@ -486,29 +487,33 @@ _EXPECTED_STUB_FAILURE = {
 }
 
 
-@pytest.mark.parametrize("var", sorted(_EXPECTED_STUB_FAILURE))
-@pytest.mark.parametrize("flags", [[], ["-O"]], ids=["plain", "dash-O"])
-def test_probe_body_signals_failure_without_assert(tmp_path, var, flags):
-    """A probe must report drift through its exit code and message even under
-    `python -O`, which strips `assert`. Invoked with `-P` and the stubs on
-    PYTHONPATH, the shape production runs a probe in."""
+def _run_stubbed_probe(tmp_path: Path, var: str, *flags: str, fetchall: str = "[]"):
+    """Run probe body `var` with `-P` and the stubs on PYTHONPATH, the shape that
+    production runs a probe in."""
     import os
     import subprocess
     import sys
 
-    script = cr.build_probe_script(path_scratch="/scratch")
-    body = _extract_probe_bodies(script)[var]
-    _write_duckdb_miint_stubs(tmp_path)
+    body = _extract_probe_bodies(cr.build_probe_script(path_scratch="/scratch"))[var]
+    _write_duckdb_miint_stubs(tmp_path, fetchall)
     probe = tmp_path / "probe.py"
     probe.write_text(body)
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
     env["PYTHONPATH"] = str(tmp_path)
-    proc = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-P", *flags, str(probe)],
         capture_output=True,
         text=True,
         env=env,
     )
+
+
+@pytest.mark.parametrize("var", sorted(_EXPECTED_STUB_FAILURE))
+@pytest.mark.parametrize("flags", [[], ["-O"]], ids=["plain", "dash-O"])
+def test_probe_body_signals_failure_without_assert(tmp_path, var, flags):
+    """A probe must report drift through its exit code and message even under
+    `python -O`, which strips `assert`."""
+    proc = _run_stubbed_probe(tmp_path, var, *flags)
     assert proc.returncode == 1, (var, flags, proc.stdout, proc.stderr)
     assert proc.stdout.splitlines() == [_EXPECTED_STUB_FAILURE[var]], (var, flags, proc.stdout)
 
@@ -535,31 +540,12 @@ def test_probe_body_passes_against_real_miint(tmp_path, var):
 
 def test_interleaved_probe_names_the_missing_read_fastx_parameter(tmp_path):
     """A staged `read_fastx` without `interleaved_shuffled` (a build older than
-    duckdb-miint#602) fails the row and names the parameter. The shared stub has no
+    duckdb-miint#602) fails the row and names the parameter. The default stub has no
     functions at all, so it reaches only the no-function branch."""
-    import os
-    import subprocess
-    import sys
-
-    script = cr.build_probe_script(path_scratch="/scratch")
-    body = _extract_probe_bodies(script)["MIINT_READ_FASTX_INTERLEAVED_PROBE"]
-    _write_duckdb_miint_stubs(tmp_path)
-    (tmp_path / "duckdb.py").write_text(
-        "class _Conn:\n"
-        "    def execute(self, *args, **kwargs):\n"
-        "        return self\n"
-        "    def fetchall(self):\n"
-        "        return [(['filename', 'sequence2'],)]\n"
-        "\n"
-        "def connect(*args, **kwargs):\n"
-        "    return _Conn()\n"
-    )
-    probe = tmp_path / "probe.py"
-    probe.write_text(body)
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
-    env["PYTHONPATH"] = str(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, "-P", str(probe)], capture_output=True, text=True, env=env
+    proc = _run_stubbed_probe(
+        tmp_path,
+        "MIINT_READ_FASTX_INTERLEAVED_PROBE",
+        fetchall="[(['filename', 'sequence2'],)]",
     )
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert proc.stdout.splitlines() == ["missing read_fastx parameters: interleaved_shuffled"]
