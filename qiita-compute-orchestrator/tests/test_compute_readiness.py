@@ -444,8 +444,8 @@ def _extract_probe_bodies(script: str) -> dict[str, str]:
 
 
 def _write_duckdb_miint_stubs(tmp_path: Path, fetchall: str = "[]") -> None:
-    """Stub duckdb and qiita_common for PYTHONPATH (not `sys.path[0]`, which `-P`
-    — the flag production invokes every probe with — deliberately drops).
+    """Stub duckdb and qiita_common for PYTHONPATH, not `sys.path[0]`, which `-P`
+    drops; `-P` is the flag that production invokes every probe with.
     `fetchall` is the Python literal that every query's `fetchall()` returns; the default,
     no rows, violates every probe's contract."""
     (tmp_path / "duckdb.py").write_text(
