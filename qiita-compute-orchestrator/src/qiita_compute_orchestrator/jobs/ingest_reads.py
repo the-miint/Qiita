@@ -208,10 +208,10 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             sample_tmp.mkdir(parents=True, exist_ok=True)
             try:
                 # Stage the intermediate (`stage_fastq_intermediate` returns the read
-                # count), then mint the range and write the sorted durable from it.
-                # The intermediate is keyed by the per-file sequence_index, not by
-                # the mint, so it can be staged first. DuckDB work runs off the event
-                # loop so sibling prep_samples progress while this one parses/sorts.
+                # count), then mint the range and write the sorted durable from the
+                # intermediate. It is keyed by the per-file sequence_index, not by the
+                # mint, so it can be staged first. DuckDB work runs off the event loop
+                # so sibling prep_samples progress while this one parses/sorts.
                 count = await asyncio.to_thread(
                     stage_fastq_intermediate, r1, r2, intermediate, sample_tmp, memory_gb, threads
                 )
