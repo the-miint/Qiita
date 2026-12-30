@@ -14,7 +14,8 @@ Paired-end: pass `reverse_fastq_path`. The two files are read as one row
 per pair (`read_staging.stage_fastq_intermediate`), so the pair shares one
 `sequence_idx` (paired reads correspond to one molecular event and must not
 be assigned independent identifiers). A mate-id mismatch raises a
-duckdb.Error, which the framework dispatcher reports as BAD_INPUT.
+duckdb.Error; the framework dispatcher does not map that type, so it
+propagates to the backend's classification (`jobs/__init__.py`).
 
 Both mates in one file: `interleaved` says `fastq_path` holds R1 and R2,
 which miint pairs by read id (`read_staging.stage_fastq_intermediate`). A
@@ -305,7 +306,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         count = total
         mates = Mates.KEEP
         if inputs.interleaved:
-            # A scan of `sequence2`: the rows `Mates.PAIRS_ONLY` would keep.
+            # A scan of `sequence2`: the rows that `Mates.PAIRS_ONLY` would keep.
             with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
                 apply_duckdb_settings(
                     conn,

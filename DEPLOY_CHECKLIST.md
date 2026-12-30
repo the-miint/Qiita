@@ -15,7 +15,7 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 ### 1. Env vars — set BEFORE the deploy (most are `from_env()` fail-fast; a missing one keeps the unit down)
 
-- `[admin]` (#TBD) `sudo make redeploy` now passes `MIINT_EXTENSION_REPO` from `compute-orchestrator.env` to the miint stage, which then installs from that repo instead of the team mirror. Check that the CO env does not set it, unless that is what you want: `sudo grep '^MIINT_EXTENSION_REPO=' /etc/qiita/compute-orchestrator.env` prints nothing, or a line with an empty value.
+- `[admin]` (#TBD) `sudo make redeploy` now passes `MIINT_EXTENSION_REPO` from `compute-orchestrator.env` to the miint stage, which then installs from that repo instead of the team mirror. Print the value the redeploy will read, the way it reads the file: `sudo env -u MIINT_EXTENSION_REPO bash -c 'set -a; . /etc/qiita/compute-orchestrator.env >/dev/null 2>&1; printf "[%s]\n" "${MIINT_EXTENSION_REPO:-}"'`. `[]` means the team mirror. If it prints a repo that the stage should not install from, remove that assignment from the file before the deploy.
 
 ### 2. One-time host setup
 
@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#TBD) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. Once the mirror serves a build with it, run the redeploy again: its stage check restages when the mirror's build changes, and `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). Until then a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
+- `[admin]` (#TBD) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. Running the redeploy again is safe at any time: its stage check restages only when the mirror's build has changed (`sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless; [redeploy.md](docs/runbooks/redeploy.md)), and verify-deploy prints this row again. Until then a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
 
 ### 6. After the deploy verifies green
 

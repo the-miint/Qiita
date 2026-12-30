@@ -443,7 +443,8 @@ def test_execute_interleaved_with_a_reverse_fastq_is_bad_input(fake_mint, tmp_pa
     fastq = tmp_path / "both.fastq"
     fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
 
-    with pytest.raises(ValueError, match="interleaved names one file holding both mates"):
+    # execute's own message, not `stage_fastq_intermediate`'s ("a reverse FASTQ too").
+    with pytest.raises(ValueError, match="got a reverse_fastq_path too"):
         _run(
             Inputs(
                 fastq_path=fastq,

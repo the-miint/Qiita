@@ -7,9 +7,10 @@ Lives at the sibling level (NOT inside `jobs/`) for the same reason
 so shared helpers go alongside, not inside (see `docs/writing-a-job.md`).
 
 It holds the one FASTQ parse into a staged intermediate (`stage_fastq_intermediate`),
-the one count of the rows a write keeps (`count_kept_rows`), the one writer of a
-prep_sample's durable reads (`write_read_parts`) and the linking of them into a register
-dir (`link_read_parts`), so the jobs that store reads cannot silently diverge.
+the one writer of a prep_sample's durable reads (`write_read_parts`), which refuses to
+write a number of reads other than the one its caller minted for, and the linking of
+them into a register dir (`link_read_parts`), so the jobs that store reads cannot
+silently diverge.
 """
 
 from __future__ import annotations
@@ -83,8 +84,8 @@ class Mates(StrEnum):
     DROP = "drop"
 
 
-# A staged row that holds a pair: the rows `Mates.PAIRS_ONLY` keeps, and what a caller
-# that counts the pairs among its staged rows counts.
+# A staged row that holds a pair. `Mates.PAIRS_ONLY` keeps these rows, and a caller that
+# counts its staged pairs counts them.
 PAIRED_ROWS = "sequence2 IS NOT NULL"
 
 
@@ -99,7 +100,7 @@ def stage_fastq_intermediate(
     interleaved: bool = False,
 ) -> int:
     """Parse a prep_sample's FASTQ (or FASTA) once into the intermediate Parquet
-    `write_read_parts` reads, and return its row count: the COPY's own return value,
+    that `write_read_parts` reads, and return its row count: the COPY's own return value,
     not a second parse. The rows carry miint's 1-based per-file `sequence_index`, which
     `write_read_parts` turns into `sequence_idx`, and miint's own column names
     (`read_id, sequence1, qual1, sequence2, qual2`).
@@ -107,8 +108,10 @@ def stage_fastq_intermediate(
     One file is single-end: `sequence2`/`qual2` come back NULL.
 
     `reverse_fastq_path` is the R2 file, read in lockstep with `fastq_path`
-    (`read_fastx(?, sequence2 := ?)`), one row per pair. miint checks each pair's read
-    ids as it reads (`SequenceReader::read_pe`), and a mismatch raises `duckdb.Error`.
+    (`read_fastx(?, sequence2 := ?)`), one row per pair. miint requires each pair's
+    read ids to match ("Read paired FASTQ or several files" at
+    https://the-miint.github.io/duckdb-miint/reading/#read-paired-fastq-or-several-files),
+    and a mismatch raises `duckdb.Error`.
 
     `interleaved` says `fastq_path` holds R1 and R2, read ids ending in `/1` and `/2`,
     in any order. miint pairs them by read id (`read_fastx(?, interleaved_shuffled :=
@@ -156,14 +159,20 @@ def stage_fastq_intermediate(
 
 
 def _kept_rows_filter(mates: Mates, prep_sample_idx: int | None) -> tuple[list[str], list[object]]:
-    """The conditions, and their parameters, that pick the staged rows a write keeps."""
+    """The conditions, and their parameters, that pick the staged rows that a write
+    keeps."""
     conditions: list[str] = []
     params: list[object] = []
     if prep_sample_idx is not None:
         conditions.append("prep_sample_idx = ?")
         params.append(prep_sample_idx)
-    if mates == Mates.PAIRS_ONLY:
-        conditions.append(PAIRED_ROWS)
+    match mates:
+        case Mates.KEEP | Mates.DROP:
+            pass
+        case Mates.PAIRS_ONLY:
+            conditions.append(PAIRED_ROWS)
+        case _:
+            raise ValueError(f"unknown mates {mates!r}")
     return conditions, params
 
 
@@ -174,8 +183,8 @@ def count_kept_rows(
     *,
     prep_sample_idx: int | None = None,
 ) -> int:
-    """How many of the staged intermediate's rows `write_read_parts` keeps under
-    `mates`, which is how many `sequence_idx` the caller mints for it. `prep_sample_idx`
+    """The number of the staged intermediate's rows that `write_read_parts` keeps under
+    `mates`, the number of `sequence_idx` that its caller mints. `prep_sample_idx`
     keeps only that prep_sample's rows, for an intermediate numbered across
     prep_samples (`write_read_parts`' `numbered_across_prep_samples`)."""
     conditions, params = _kept_rows_filter(Mates(mates), prep_sample_idx)
@@ -216,7 +225,7 @@ def write_read_parts(
     `sequence_index` alone, and joined back to the rows, so it never carries the
     reads' payload.
 
-    `minted_count` is the size of the range the caller minted from
+    `minted_count` is the size of the range that the caller minted from
     `sequence_idx_start`. The writer refuses (ValueError) to write when it keeps a
     different number of rows: fewer would leave part of the range unused, and more
     would number rows past its end, into another prep_sample's range.
@@ -243,9 +252,13 @@ def write_read_parts(
     mates = Mates(mates)
     kept_prep_sample = prep_sample_idx if numbered_across_prep_samples else None
     conditions, filter_params = _kept_rows_filter(mates, kept_prep_sample)
-    mate_columns = "sequence2, qual2"
-    if mates == Mates.DROP:
-        mate_columns = "NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2"
+    match mates:
+        case Mates.KEEP | Mates.PAIRS_ONLY:
+            mate_columns = "sequence2, qual2"
+        case Mates.DROP:
+            mate_columns = "NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2"
+        case _:
+            raise ValueError(f"unknown mates {mates!r}")
     if conditions:
         where = " AND ".join(conditions)
         kept = f"(SELECT * FROM read_parquet(?) WHERE {where})"

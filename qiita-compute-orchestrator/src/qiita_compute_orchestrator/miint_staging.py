@@ -92,7 +92,9 @@ def _staged_extension_path(ext_dir: Path, name: str, duckdb_version: str, platfo
 def _head_validators(url: str) -> dict[str, str]:
     """``HEAD`` *url*; return the ``ETag`` / ``Last-Modified`` validators (empty
     string when a header is absent). Raises ``urllib.error.URLError`` / ``OSError``
-    on any network failure — callers treat that as 'cannot prove current'."""
+    on any network failure, and ``ValueError`` when the repo is not a URL (a local
+    path in ``MIINT_EXTENSION_REPO``) — callers treat each as 'cannot prove
+    current'."""
     req = urllib.request.Request(url, method="HEAD")  # noqa: S310 — fixed mirror scheme
     with urllib.request.urlopen(req, timeout=_HEAD_TIMEOUT) as resp:
         return {
@@ -130,7 +132,7 @@ def write_staging_marker() -> None:
         return
     try:
         marker.write_text(json.dumps(staging_fingerprint(), indent=2, sort_keys=True))
-    except (OSError, urllib.error.URLError) as exc:
+    except (OSError, urllib.error.URLError, ValueError) as exc:
         log.warning("miint staged, but staging marker not written (%s): %s", marker, exc)
 
 
@@ -183,7 +185,7 @@ def staging_is_current() -> bool:
 
     try:
         current = _head_validators(_extension_url(repo, duckdb.__version__, platform))
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, ValueError) as exc:
         log.info("miint mirror HEAD failed (%s); will re-stage to be safe", exc)
         return False
 

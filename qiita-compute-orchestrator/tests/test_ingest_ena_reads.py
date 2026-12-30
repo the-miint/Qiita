@@ -2375,9 +2375,10 @@ def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, ca
 
 
 def test_intermediate_counts_pairs_are_the_rows_pairs_only_keeps(tmp_path):
-    """The pair count a paired run's mint is sized by when it drops unpaired spots is
-    the count `write_read_parts` keeps under `Mates.PAIRS_ONLY`. The fetch fakes above
-    return their own counts for SRA, so this runs the real count on SRA's shape."""
+    """When a paired run drops its unpaired spots, its mint is sized by the pair count,
+    which must equal the number of rows that `write_read_parts` keeps under
+    `Mates.PAIRS_ONLY`. The fetch fakes above return their own counts for SRA, so
+    this runs the real count on SRA's shape."""
     from qiita_compute_orchestrator.read_staging import Mates, count_kept_rows
 
     intermediate = tmp_path / "SRR001.parquet"

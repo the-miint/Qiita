@@ -290,9 +290,9 @@ elif [ -r "$CO_ENV" ]; then
         # probe and the stage look at the same dir; pass it to both.
         mext=$(read_env_var "$CO_ENV" MIINT_EXTENSION_DIRECTORY)
         [ -z "$mext" ] && mext="${derived%/}/duckdb-ext"
-        # The repo the stage installs from and the --check probe compares against:
-        # the CO env's MIINT_EXTENSION_REPO override, or, empty, the team mirror
-        # (qiita_common.duckdb_miint.miint_repo).
+        # The repo that the stage installs from, and that the --check probe compares
+        # against: the CO env's MIINT_EXTENSION_REPO, or the team mirror when it is
+        # empty or unset (qiita_common.duckdb_miint.miint_repo).
         mrepo=$(read_env_file_var "$CO_ENV" MIINT_EXTENSION_REPO)
         # Gate staging on real work (no prompt): the --check probe (run as the
         # staging account, same interpreter + env) skips when the staged build

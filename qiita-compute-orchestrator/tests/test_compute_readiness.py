@@ -533,6 +533,38 @@ def test_probe_body_passes_against_real_miint(tmp_path, var):
     assert proc.returncode == 0, (var, proc.stdout, proc.stderr)
 
 
+def test_interleaved_probe_names_the_missing_read_fastx_parameter(tmp_path):
+    """A staged `read_fastx` without `interleaved_shuffled` (a build older than
+    duckdb-miint#602) fails the row and names the parameter. The shared stub has no
+    functions at all, so it reaches only the no-function branch."""
+    import os
+    import subprocess
+    import sys
+
+    script = cr.build_probe_script(path_scratch="/scratch")
+    body = _extract_probe_bodies(script)["MIINT_READ_FASTX_INTERLEAVED_PROBE"]
+    _write_duckdb_miint_stubs(tmp_path)
+    (tmp_path / "duckdb.py").write_text(
+        "class _Conn:\n"
+        "    def execute(self, *args, **kwargs):\n"
+        "        return self\n"
+        "    def fetchall(self):\n"
+        "        return [(['filename', 'sequence2'],)]\n"
+        "\n"
+        "def connect(*args, **kwargs):\n"
+        "    return _Conn()\n"
+    )
+    probe = tmp_path / "probe.py"
+    probe.write_text(body)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
+    env["PYTHONPATH"] = str(tmp_path)
+    proc = subprocess.run(
+        [sys.executable, "-P", str(probe)], capture_output=True, text=True, env=env
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.splitlines() == ["missing read_fastx parameters: interleaved_shuffled"]
+
+
 def test_no_probe_body_relies_on_assert():
     """Covers every heredoc probe body, including ones added after the four above."""
     import ast

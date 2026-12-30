@@ -376,7 +376,7 @@ def test_write_read_parts_refuses_a_count_other_than_the_minted_one(tmp_path, mi
 
 @pytest.mark.parametrize("mates", list(read_staging.Mates))
 def test_count_kept_rows_is_the_count_write_read_parts_writes(tmp_path, mates):
-    """A caller that mints `count_kept_rows` gets a range the write fills exactly."""
+    """A caller that mints `count_kept_rows` gets a range that the write fills exactly."""
     src = tmp_path / "intermediate.parquet"
     _three_rows_one_unpaired(src)
     with duckdb.connect() as conn:

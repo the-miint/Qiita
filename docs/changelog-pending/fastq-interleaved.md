@@ -15,12 +15,13 @@
 ### Changed
 
 - **fastq-to-parquet 1.3.0 refuses an undeclared context key (#TBD).** A ticket whose
-  action_context names a key the schema does not declare, such as a misspelled
+  action_context names a key that the schema does not declare, such as a misspelled
   `interleave`, is refused at submit (422) instead of the key being ignored.
-- **`make redeploy` stages miint from the repo `compute-orchestrator.env` names
+- **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#TBD).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
   as `.env.compute-orchestrator.example` says; before, they always used the team mirror.
-- **One FASTQ staging function and one kept-read count for the read-storing jobs
-  (#TBD).** fastq_to_parquet and ingest_reads stage FASTQ through
-  `read_staging.stage_fastq_intermediate`. `write_read_parts` takes the count that was
-  minted, and refuses to write when the reads it keeps differ from it.
+- **One FASTQ staging function, and a minted-count check in the read writer (#TBD).**
+  fastq_to_parquet and ingest_reads stage FASTQ through
+  `read_staging.stage_fastq_intermediate`. `write_read_parts` takes the number of
+  `sequence_idx` that its caller minted, and refuses to write when it would keep a
+  different number of reads.

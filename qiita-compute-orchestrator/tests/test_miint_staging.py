@@ -204,6 +204,23 @@ def test_write_marker_survives_head_failure(monkeypatch, tmp_path):
     assert not (tmp_path / miint_staging.MARKER_NAME).exists()
 
 
+def test_write_marker_survives_a_repo_that_is_not_a_url(monkeypatch, tmp_path):
+    """A local path in MIINT_EXTENSION_REPO, which `make redeploy` now passes to the
+    stage, cannot be HEADed (urllib raises ValueError for it). The stage has already
+    installed by then, so the marker is skipped instead of failing the stage."""
+    monkeypatch.setattr(miint_staging, "miint_repo", lambda: "/local/repo")
+    miint_staging.write_staging_marker()  # no exception
+    assert not (tmp_path / miint_staging.MARKER_NAME).exists()
+
+
+def test_a_repo_that_is_not_a_url_is_not_current(monkeypatch, tmp_path):
+    """A marker for a local-path repo cannot be proven current by a HEAD, so the
+    check re-stages instead of raising."""
+    monkeypatch.setattr(miint_staging, "miint_repo", lambda: "/local/repo")
+    _write_marker(tmp_path, repo="/local/repo")
+    assert miint_staging.staging_is_current() is False
+
+
 # --- round trip ------------------------------------------------------------
 
 
