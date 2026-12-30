@@ -232,9 +232,8 @@ async def merge_preferences_once(request: Request, viewer: PageViewer) -> PageVi
     re-read failed, the answer is the profile read before it, with `stamped_unread`
     set. After any other failure, the viewer as given. A viewer without a profile
     (anonymous, terms not accepted, or the profile read failed) or whose profile has
-    `SETTLED_STAMP_FIELD` set is answered as given, with no call. The API runs the
-    fill once per user, and not after the user has set a UI setting themselves
-    (`routes.user.patch_me`)."""
+    `SETTLED_STAMP_FIELD` set is answered as given, with no call. Whether the API
+    runs the fill: `routes.user._fill_empty`."""
     if viewer.session is None or viewer.profile is None or viewer.profile_only:
         return viewer
     fill = await merge_preferences_into_profile(

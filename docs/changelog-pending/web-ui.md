@@ -39,9 +39,8 @@
   signed-in user's are kept in their profile; a visitor's in the
   `__Host-qiita_prefs` cookie. At a user's first browser session, the Settings
   chosen before signing in fill the profile's empty settings once, through
-  `PATCH /api/v1/user/me` with `fill_empty: true` (under Changed); the fill runs
-  only while the profile's `ui_preferences_settled_at` is null (the COMMENT on
-  `qiita.user.ui_preferences_settled_at` says when it is set).
+  `PATCH /api/v1/user/me` with `fill_empty: true`, only while the profile's
+  `ui_preferences_settled_at` is null (both under Changed).
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
   es-MX catalogs. A string the es-MX catalog lacks shows in English, marked
   `lang="en"`. `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
@@ -103,14 +102,21 @@
   request answers 409 once that fill ran or the user set a UI setting themselves.
   A `PATCH /api/v1/user/me` that writes a UI setting, as `qiita profile set
   --language`, `--color-scheme` or `--density` does, now also sets
-  `ui_preferences_settled_at`, which says when either happened. The deploy's
-  migration sets it for every user whose profile then holds a UI setting.
+  `ui_preferences_settled_at` while it is null, so it holds the time of the fill or
+  of the first such write, whichever came first. The deploy's migration sets it for
+  every user whose profile then holds a UI setting, and for them it holds the time
+  the migration ran.
 - **`qiita study get --study-export-id` reads `GET /api/v1/study/handle/{handle}`
   (#TBD),** where it resolved the id through `POST /api/v1/study/lookup` and then
   read `GET /api/v1/study/{study_idx}`. It sends the token when one is set and
   none otherwise, so a public study's public view needs no `qiita login`, and a
-  value of digits only is a classic study id. Against a control plane from before
-  this change it answers 404, where the earlier `qiita` read the study.
+  value of digits only is a classic study id. When the control plane refuses the
+  token (401), it reads once more without it and says so on stderr, where it
+  failed with the 401. An id that names no study prints the server's 404 and exits
+  1, where it exited 2 with "no study has this export id". A value that is neither
+  `QS<digits>` nor digits is refused with exit 2 before any request is sent, where
+  it was looked up first. Against a control plane from before this change it answers
+  404, where the earlier `qiita` read the study.
 - **`/` is the web pages' home (#TBD):** Home (needs your attention, running now,
   and counts by state) for a signed-in user who has accepted the terms, the
   landing page otherwise, with "Sign in" and the `qiita` CLI.

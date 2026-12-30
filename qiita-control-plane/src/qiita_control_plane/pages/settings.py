@@ -331,8 +331,8 @@ async def _save(request: Request, response: Response, form: FormData) -> Respons
     profile could not be read. After a 409 whose re-read failed it writes only the
     fields the form sent (below).
 
-    A signed-in user whose once-only fill has not run (`session.merge_preferences_once`)
-    gets it first; a failed fill is logged there and the save goes ahead.
+    A signed-in user whose stamp is null (`session.merge_preferences_once`) gets the
+    once-only fill first; a failed fill is logged there and the save goes ahead.
 
     When the fill succeeded or answered 409 (`PageViewer.profile_only`), the save
     writes only the fields the form sent. A 409 means another request set the stamp

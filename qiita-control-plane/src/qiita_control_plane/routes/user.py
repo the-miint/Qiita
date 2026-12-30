@@ -11,7 +11,8 @@
                       attempts to set them are silently dropped. With
                       `fill_empty`, the once-only fill of the UI settings
                       (`_fill_empty`); without it, a write of a UI setting
-                      also stamps that fill as done (`patch_me`).
+                      also sets `ui_preferences_settled_at`, after which
+                      no fill runs (`patch_me`).
 """
 
 import asyncpg
@@ -143,9 +144,9 @@ def _checked_columns(cols: list[str]) -> None:
 async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> None:
     """The once-only fill of the UI settings: the Settings a visitor chose before
     signing in (the web pages send their preferences cookie's) fill the profile's
-    empty settings once per user, never later, and never after the user has set a
-    UI setting themselves (`patch_me` stamps that write), so that a setting left ''
-    stays the user's choice to follow the browser or the default.
+    empty settings. Whether it runs is decided by `ui_preferences_settled_at`, which
+    this sets, and which a UI setting the user writes themselves sets too
+    (`patch_me`); the COMMENT on the column says which users it leaves NULL.
 
     Set each given UI field (`UserUpdate` admits only `UI_FILL_FIELDS` beside the
     flag) only where the stored value is '' and stamp `ui_preferences_settled_at`, in
