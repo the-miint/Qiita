@@ -15,7 +15,7 @@ Everything merged but not yet deployed, folded in by each PR as it merges. Run b
 
 ### 1. Env vars — set BEFORE the deploy (most are `from_env()` fail-fast; a missing one keeps the unit down)
 
-- `[admin]` (#TBD) `sudo make redeploy` now passes `MIINT_EXTENSION_REPO` from `compute-orchestrator.env` to the miint stage, which then installs from that repo instead of the team mirror. Print the value that the redeploy will read, the way that it reads the file: `sudo env -u MIINT_EXTENSION_REPO bash -c 'set -a; . /etc/qiita/compute-orchestrator.env >/dev/null 2>&1; printf "[%s]\n" "${MIINT_EXTENSION_REPO:-}"'`. `[]` means the team mirror. If it prints a repo that the stage should not install from, remove that assignment from the file before the deploy.
+- `[admin]` (#1140) `sudo make redeploy` now passes `MIINT_EXTENSION_REPO` from `compute-orchestrator.env` to the miint stage, which then installs from that repo instead of the team mirror. Print the value that the redeploy will read, the way that it reads the file: `sudo env -u MIINT_EXTENSION_REPO bash -c 'set -a; . /etc/qiita/compute-orchestrator.env >/dev/null 2>&1; printf "[%s]\n" "${MIINT_EXTENSION_REPO:-}"'`. `[]` means the team mirror. If it prints a repo that the stage should not install from, remove that assignment from the file before the deploy.
 
 ### 2. One-time host setup
 
@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#TBD) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. A redeploy restages miint when the mirror's build has changed: its stage check compares the staged build with the mirror's, and `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). So the first redeploy after the mirror serves a build with #602 stages it, and its verify-deploy prints this row again. Until that restage, a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
+- `[admin]` (#1140) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. A redeploy restages miint when the mirror's build has changed: its stage check compares the staged build with the mirror's, and `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). So the first redeploy after the mirror serves a build with #602 stages it, and its verify-deploy prints this row again. Until that restage, a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,7 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#TBD) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`; tickets already queued are not validated again.
+- (#1140) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`; tickets already queued are not validated again.
 
 ## Deployed history
 
