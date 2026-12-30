@@ -146,7 +146,9 @@ async def _fill_empty(pool: asyncpg.Pool, principal_idx: int, updates: dict) -> 
     signing in (the web pages send their preferences cookie's) fill the profile's
     empty settings. Whether it runs is decided by `ui_preferences_settled_at`, which
     this sets, and which a UI setting the user writes themselves sets too
-    (`patch_me`); the COMMENT on the column says which users it leaves NULL.
+    (`patch_me`); the COMMENT on the column says which users it leaves NULL. No fill
+    runs after the first, or after the user's own write of a UI setting, so that a
+    setting left '' stays the user's choice to follow the browser or the default.
 
     Set each given UI field (`UserUpdate` admits only `UI_FILL_FIELDS` beside the
     flag) only where the stored value is '' and stamp `ui_preferences_settled_at`, in
@@ -201,10 +203,9 @@ async def patch_me(
     Without it, an update that writes any of `UI_FILL_FIELDS` also sets
     `ui_preferences_settled_at` where it is NULL, in the same UPDATE, so no fill runs
     after the user has set a UI setting themselves (the Settings page or
-    `qiita profile set`). Otherwise a fill that failed or had not yet run when they
-    saved would later fill a setting they chose to leave '' (follow the browser or
-    the default). An existing stamp is kept, and an update that writes no UI
-    setting leaves the stamp as it is.
+    `qiita profile set`), not even a fill that failed or had not yet run when they
+    saved (why: `_fill_empty`). An existing stamp is kept, and an update that writes
+    no UI setting leaves the stamp as it is.
     """
     updates = body.model_dump(exclude_unset=True)
     if updates.pop(FILL_EMPTY_FIELD, False):
