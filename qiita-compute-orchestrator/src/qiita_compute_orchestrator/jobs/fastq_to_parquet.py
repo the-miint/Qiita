@@ -14,7 +14,8 @@ Paired-end: pass `reverse_fastq_path`. The two files are read as one row
 per pair (`read_staging.stage_fastq_intermediate`), so the pair shares one
 `sequence_idx` (paired reads correspond to one molecular event and must not
 be assigned independent identifiers). A mate-id mismatch is BAD_INPUT: miint
-raises it as a plain duckdb.Error, which `execute` turns into a ValueError.
+refuses it, and `miint.fastq_refusal_is_bad_input` turns the refusal into a
+ValueError.
 
 Both mates in one file: `interleaved` says `fastq_path` holds R1 and R2,
 which miint pairs by read id (`read_staging.stage_fastq_intermediate`). A
@@ -140,6 +141,7 @@ from ..cp_client import make_cp_client
 from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
+    fastq_refusal_is_bad_input,
     open_conn,
     resolve_duckdb_memory_gb,
 )
@@ -308,31 +310,19 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # FASTQ -> intermediate Parquet in one parse; the row count is the COPY's
         # return. Empty inputs exited via StepNoData above, so there is at least one
         # record here.
-        with duckdb_tmp_dir(workspace) as duckdb_tmp:
-            try:
-                total = stage_fastq_intermediate(
-                    fastq_path,
-                    reverse_fastq_path,
-                    intermediate,
-                    duckdb_tmp,
-                    staging_memory_gb,
-                    _DUCKDB_THREADS,
-                    interleaved=inputs.interleaved,
-                )
-            except duckdb.Error as exc:
-                # miint reports the input it refuses (the reading docs linked at
-                # `stage_fastq_intermediate`) with a plain duckdb.Error, a class its docs
-                # do not state (duckdb-miint#604); DuckDB's own failures are subclasses,
-                # and propagate. An interleaved read whose waiting mates outgrow the
-                # allocation is killed instead (`read_staging.INTERLEAVED_MATES_RESERVE_GB`).
-                if type(exc) is not duckdb.Error:
-                    raise
-                named = " and ".join(
-                    str(path)
-                    for path in (inputs.fastq_path, inputs.reverse_fastq_path)
-                    if path is not None
-                )
-                raise ValueError(f"could not read FASTQ {named}: {exc}") from exc
+        named = [p for p in (inputs.fastq_path, inputs.reverse_fastq_path) if p is not None]
+        # An interleaved read whose waiting mates outgrow the allocation is killed
+        # rather than refused (`read_staging.INTERLEAVED_MATES_RESERVE_GB`).
+        with duckdb_tmp_dir(workspace) as duckdb_tmp, fastq_refusal_is_bad_input(named):
+            total = stage_fastq_intermediate(
+                fastq_path,
+                reverse_fastq_path,
+                intermediate,
+                duckdb_tmp,
+                staging_memory_gb,
+                _DUCKDB_THREADS,
+                interleaved=inputs.interleaved,
+            )
         count = total
         mates = Mates.KEEP
         unpaired_reads_dropped = 0

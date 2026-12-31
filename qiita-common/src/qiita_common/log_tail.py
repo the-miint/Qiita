@@ -25,7 +25,12 @@ from pathlib import Path
 # and the match is consulted only on the already-unclassified failure path
 # (`_OOM_UPGRADABLE_KINDS` in SlurmBackend.result_step) — never downgrading a
 # specific infra kind (NODE_FAIL / TIMEOUT / PREEMPTED).
-_OOM_SIGNATURES: tuple[str, ...] = ("oom_kill", "out of memory", "killed")
+#
+# `std::bad_alloc` is what a C++ allocation that fails, uncaught, leaves before the
+# process aborts: "terminate called after throwing an instance of 'std::bad_alloc'".
+# miint's `read_fastx` does so when reads waiting for their mate outgrow an
+# address-space limit (duckdb-miint#605; `ulimit -v` 4 to 5 GB, Linux arm64).
+_OOM_SIGNATURES: tuple[str, ...] = ("oom_kill", "out of memory", "killed", "std::bad_alloc")
 
 
 def read_text_tail(path: Path, *, max_lines: int, max_bytes: int) -> tuple[str, bool]:

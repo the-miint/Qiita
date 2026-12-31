@@ -476,3 +476,60 @@ def test_find_undetermined_rejects_multiple_lanes(tmp_path):
     )
     with pytest.raises(ValueError, match="exactly one Undetermined I1"):
         _find_undetermined(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# a FASTQ miint refuses — BAD_INPUT only when the ticket named it
+# ---------------------------------------------------------------------------
+
+
+def _mismatched_mates(tmp_path):
+    """I1, R1 and an R2 whose read id differs from R1's, which miint refuses."""
+    bc0 = _bits_to_dna(_golay_codeword(0))
+    i1, r1, r2 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz", tmp_path / "R2.fastq.gz"
+    _write_fastq(i1, [("read0", _rc(bc0))])
+    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT")])
+    _write_fastq(r2, [("other0", "TTTTGGGGCCCCAAAA")])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11, bc0, False)])
+    return bc_map, i1, r1, r2
+
+
+def test_run_demux_refuses_named_reads_miint_cannot_read_as_bad_input(tmp_path):
+    """Read paths the ticket named: miint's refusal becomes a ValueError (BAD_INPUT)
+    naming the three files and carrying miint's message."""
+    bc_map, i1, r1, r2 = _mismatched_mates(tmp_path)
+    inputs = Inputs(
+        index_reads_path=i1,
+        forward_reads_path=r1,
+        reverse_reads_path=r2,
+        barcode_map=bc_map,
+        golay_error_threshold=1.5,
+        reads_staging_root=tmp_path / "staging",
+        sequenced_pool_idx=1,
+        sequencing_run_idx=1,
+        work_ticket_idx=1,
+    )
+    reads = _MultiplexedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
+    with (
+        duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
+        pytest.raises(
+            ValueError,
+            match="could not read FASTQ .*I1.fastq.gz and .*R1.fastq.gz and .*R2.fastq.gz:"
+            " Mismatched read IDs",
+        ),
+    ):
+        _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+
+
+def test_run_demux_leaves_a_refusal_of_bcl_convert_output_as_miint_raised_it(tmp_path):
+    """Reads found in convert_dir are bcl_convert's output, not the submitter's input,
+    so the same refusal propagates as miint raised it."""
+    bc_map, i1, r1, r2 = _mismatched_mates(tmp_path)
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1, r2=r2)
+    with (
+        duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
+        pytest.raises(duckdb.Error, match="Mismatched read IDs") as raised,
+    ):
+        _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+    assert type(raised.value) is duckdb.Error
