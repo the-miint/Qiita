@@ -31,7 +31,7 @@ _None yet._
 
 ### 5. Verify
 
-- `[admin]` (#1140) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. A redeploy restages miint when the mirror's build has changed: its stage check compares the staged build with the mirror's, and `sudo make -C <clone> redeploy QIITA_HOSTNAME=<fqdn> FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). So the first redeploy after the mirror serves a build with #602 stages it, and its verify-deploy prints this row again. Until that restage, a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
+- `[admin]` (#1140) The compute-readiness rows that verify-deploy prints include `probe/miint-read-fastx-interleaved=ok`: the staged miint's `read_fastx` takes `interleaved_shuffled` (duckdb-miint#602), which fastq-to-parquet's `interleaved` reads with. A `fail` means the staged build predates #602. A redeploy restages miint when the mirror's build has changed: its stage check compares the staged build with the mirror's, and `sudo make -C /home/qiita/qiita-miint redeploy QIITA_HOSTNAME=qiita-miint.ucsd.edu FORCE_STAGE_MIINT=1` restages regardless ([redeploy.md](docs/runbooks/redeploy.md)). So the first redeploy after the mirror serves a build with #602 stages it, and its verify-deploy prints this row again. Until that restage, a ticket with `interleaved: true` fails at its `fastq` step with `Invalid named parameter "interleaved_shuffled"`; other tickets do not depend on it, so this row does not hold bucket 6.
 
 ### 6. After the deploy verifies green
 
@@ -39,7 +39,8 @@ _None yet._
 
 ### Notes (no host action)
 
-- (#1140) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`; tickets already queued are not validated again.
+- (#1140) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`. A ticket queued before the sync still runs, but `qiita ticket run` validates its stored context against the new schema and refuses such a ticket with a 422.
+- (#1140) The same sync also moves 1.3.0's reads `register-files` from right after the `fastq` step to after `host_filter`: in the old order every 1.3.0 ticket failed at `qc_report_raw` ("No files found"). A ticket that already failed that way does not finish when rerun with `qiita ticket run`: the rerun skips the completed `fastq` step, whose staged reads were moved into the lake.
 
 ## Deployed history
 
