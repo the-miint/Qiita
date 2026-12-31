@@ -85,10 +85,10 @@
   renders, and compiles the pages' catalogs before the restart. `make
   verify-deploy` gains the rows `about`, `es-mx`, `nginx-static`, `page-headers`
   and `hsts`, with the hatches `SKIP_ABOUT`, `SKIP_ES_MX` and `SKIP_NGINX_HEADERS`.
-- **The license files of the vendored Swagger UI and ReDoc bundles (#TBD),** beside
-  the bundles in the control plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which
-  lists every file copied from another project with its version, license and
-  source.
+- **The license files of the vendored Swagger UI and ReDoc bundles and of the logo
+  and icon copied from classic Qiita (#TBD),** beside those files in the control
+  plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which lists every file copied
+  from another project with its version, license and source.
 
 ### Changed
 

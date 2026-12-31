@@ -172,21 +172,38 @@ def test_each_vendored_bundle_has_the_license_file_its_header_names():
         assert (_STATIC_DIR / match.group(1)).is_file(), match.group(1)
 
 
+# The pages' images copied from classic Qiita (`docs/web-ui-bibliography.md`, "Logo").
+_COPIED_IMAGES = ("pages/logo.png", "pages/logo-clear.png", "pages/favicon.ico")
+
+
 def test_the_third_party_notice_names_every_vendored_file_and_its_license_files():
-    """THIRD_PARTY_NOTICES.md lists each vendored asset, and each license file it
-    names is in static/ and holds the license its row names."""
+    """THIRD_PARTY_NOTICES.md lists each vendored asset and each copied image, each
+    in static/, and each license file it names is in static/ and holds the license
+    its row names."""
     rows = {}
     for line in _NOTICES.read_text().splitlines():
         cells = [cell.strip() for cell in line.strip("|").split("|")]
         if len(cells) == 6 and cells[0].startswith("`"):
             for name in re.findall(r"`([^`]+)`", cells[0]):
                 rows[name] = (cells[3], re.findall(r"`([^`]+)`", cells[4]))
-    assert set(rows) == set(_VENDORED_ASSETS)
-    first_line = {"Apache-2.0": "Apache License", "MIT": "The MIT License (MIT)"}
+    assert set(rows) == set(_VENDORED_ASSETS) | set(_COPIED_IMAGES)
+
+    # How each license's text, as its project ships it, names the license: the Apache
+    # and MIT texts open with their name; the BSD text opens with its copyright line,
+    # and its third clause ("Neither the name of …") makes it the 3-clause form.
+    def names_its_license(license_name: str, text: str) -> bool:
+        if license_name == "BSD-3-Clause":
+            return "Redistribution and use in source and binary forms" in text and (
+                "Neither the name of" in text
+            )
+        opening = {"Apache-2.0": "Apache License", "MIT": "The MIT License (MIT)"}
+        return text.lstrip().startswith(opening[license_name])
+
     for name, (license_name, files) in rows.items():
+        assert (_STATIC_DIR / name).is_file(), name
         assert files, name
         for license_file in files:
             assert (_STATIC_DIR / license_file).is_file(), (name, license_file)
         package_license = next(f for f in files if f.endswith("-LICENSE.txt"))
         text = (_STATIC_DIR / package_license).read_text()
-        assert text.lstrip().startswith(first_line[license_name]), (name, package_license)
+        assert names_its_license(license_name, text), (name, package_license)
