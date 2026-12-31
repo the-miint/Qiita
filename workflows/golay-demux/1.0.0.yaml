@@ -13,7 +13,8 @@ description: >
   bcl_convert_prep (amplicon mode) builds the dummy sheet from RunInfo.xml and
   reads the instrument model; bcl_convert produces the Undetermined I1/R1/R2 set;
   golay_demux pairs I1 against R1/R2 by record order (I1 is reverse-complemented
-  before it is matched to the roster's barcodes), assigns each read to the
+  before it is matched to the roster's barcodes, unless index_reads_are_rc is
+  false), assigns each read to the
   prep_sample whose barcode its corrected index matches (Golay error-correction
   cloud), mints a sequence_idx range per prep_sample, and writes its reads as
   sorted parts; register-files loads them into `read`.
@@ -25,8 +26,13 @@ description: >
   materializing it, the runner rebuilds the roster from the pre-flight stored on
   the pool and fails the ticket (bad input) if the submitted one differs in any
   prep_sample, barcode or orientation, or if the pool stores no pre-flight to check
-  against. `bcl_input_dir` is resolved from the submitted run id server-side; the
-  Golay [24,12,8] decode cloud is generated in-job (no vendored table / fixed path).
+  against. golay_demux first checks up to a fixed number of the index reads, and
+  fails the ticket (bad input) when more of them decode through the Golay cloud to a
+  roster barcode in the other orientation than in the one the ticket uses, and the
+  other orientation's count reaches a fixed minimum.
+  `bcl_input_dir` is resolved from the
+  submitted run id server-side; the Golay [24,12,8] decode cloud is generated in-job
+  (no vendored table / fixed path).
 
 scopes: []
 
@@ -68,6 +74,11 @@ context_schema:
       type: number
       minimum: 0
       default: 3.5
+    # whether the run's I1 reads are the reverse complement of the Golay codeword;
+    # the default is golay_demux.Inputs' (see jobs/golay_demux.py).
+    index_reads_are_rc:
+      type: boolean
+      default: true
 
 steps:
   - step: bcl_convert_prep
@@ -115,7 +126,9 @@ steps:
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.golay_demux
     inputs: [convert_dir, barcode_map, reads_staging_root]
-    params: {golay_error_threshold: golay_error_threshold}
+    params:
+      golay_error_threshold: golay_error_threshold
+      index_reads_are_rc: index_reads_are_rc
     outputs: [read_staging_dir]
     baseline_resources:
       cpu: 8

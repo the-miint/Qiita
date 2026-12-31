@@ -98,8 +98,9 @@ class StudyPatchRequest(PatchRequestModel):
 
     Carries the editable post-create columns. Field constraints follow
     StudyCreate so a PATCH cannot smuggle in a value that POST would
-    reject. owner_idx is intentionally not patchable (ownership transfer
-    is a separate surface) and default_tier is intentionally not
+    reject. owner_idx is intentionally not patchable (a transfer moves
+    the access rows with it: POST /admin/principal/{idx}/transfer-ownership)
+    and default_tier is intentionally not
     patchable (its policy-shape needs its own design). The
     submission-tracking columns (last_submission_at, submission_error)
     are likewise omitted: this route is owner-accessible, and those
@@ -125,6 +126,38 @@ class StudyPatchRequest(PatchRequestModel):
     )
     notes: str | None = None
     extra_metadata: dict[str, object] | None = None
+
+
+class TraditionalKnowledgeAnswer(StrEnum):
+    """The owner's answer to whether traditional knowledge associated with the
+    study's genetic resources was used (CBD Decision 16/2, paragraph 10(c)).
+
+    Mirrored by the CHECK `study_traditional_knowledge_check` on
+    `qiita.study.traditional_knowledge`; stored as TEXT/CHECK, not a Postgres ENUM
+    (see CLAUDE.md "Enum parity"). Change both sides together; the
+    TEXT/CHECK parity test fails when they differ.
+    """
+
+    UNANSWERED = "unanswered"
+    USED = "used"
+    NOT_USED = "not_used"
+
+
+# The answers an owner can give; `unanswered` is only the state before they do.
+ANSWERED_TRADITIONAL_KNOWLEDGE: tuple[TraditionalKnowledgeAnswer, ...] = tuple(
+    a for a in TraditionalKnowledgeAnswer if a is not TraditionalKnowledgeAnswer.UNANSWERED
+)
+
+
+class TraditionalKnowledgeUpdate(BaseModel):
+    """Body for PUT /api/v1/study/{study_idx}/traditional-knowledge. It never
+    accepts `unanswered` (422, on any study, answered or not). A separate rule,
+    the `study_traditional_knowledge_no_reset` trigger, refuses setting an answered
+    study back to `unanswered` for every writer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: Literal[TraditionalKnowledgeAnswer.USED, TraditionalKnowledgeAnswer.NOT_USED]
 
 
 class StudyRecordView(StrEnum):
@@ -165,6 +198,9 @@ class StudyResponse(BaseModel):
     submission_error: str | None
     extra_metadata: dict[str, object] | None
     default_tier: Tier
+    traditional_knowledge: TraditionalKnowledgeAnswer
+    traditional_knowledge_answered_by_idx: Annotated[int, Field(gt=0)] | None
+    traditional_knowledge_answered_at: AwareDatetime | None
     created_by_idx: Annotated[int, Field(gt=0)]
     created_at: AwareDatetime
     updated_at: AwareDatetime

@@ -232,10 +232,8 @@ def _handle_submit_reads(args: argparse.Namespace, parser: argparse.ArgumentPars
     except ValueError as exc:
         parser.error(str(exc))
 
-    try:
-        token = _common.read_token()
-    except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    token = _common.read_token_or_report()
+    if token is None:
         return 1
 
     try:

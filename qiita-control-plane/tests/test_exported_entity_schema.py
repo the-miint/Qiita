@@ -16,8 +16,8 @@ from qiita_control_plane.testing.db_seeds import (
 )
 from qiita_control_plane.testing.db_teardown import (
     cleanup_exported_entity_probe,
-    delete_principal,
     teardown_entity_graph,
+    teardown_principals,
 )
 
 pytestmark = pytest.mark.db
@@ -54,10 +54,7 @@ async def service_principal_idx(postgres_pool):
         postgres_pool, prefix="expent-schema", suffix="service"
     )
     yield principal_idx
-    await postgres_pool.execute(
-        "DELETE FROM qiita.service_account WHERE principal_idx = $1", principal_idx
-    )
-    await delete_principal(postgres_pool, principal_idx)
+    await teardown_principals(postgres_pool, principal_idx)
 
 
 async def _handles(postgres_pool, column, entity_idx) -> list[asyncpg.Record]:

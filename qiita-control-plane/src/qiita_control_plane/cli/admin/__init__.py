@@ -14,7 +14,8 @@ reaches the system and whether the auth model can gate it:
                  auth system can't help (no admin exists yet, the API is
                  down, or you're recovering state).
 
-`token revoke-all`, `principal set-role`, `reference exclusion add / remove`,
+`token revoke-all`, `principal set-role / delete / transfer-ownership`,
+`reference exclusion add / remove`,
 `reference host-contig-flag add / remove` and `host-filter-profile repoint /
 mask-successor` are
 HTTP+PAT and by the rule could live in `qiita`; they stay here for operator
@@ -40,8 +41,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX
-from qiita_common.models import INCLUDE_DEPRECATED_FLAG
+from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, TokenOrigin
 
 from ...backfill.assembly_genome import BackfillPlan as GenomeBackfillPlan
 from ...backfill.assembly_genome import apply_backfill as apply_assembly_genome_backfill
@@ -75,7 +75,11 @@ from ._helpers import (
 )
 from .actions_sync import _handle_actions_sync, _sync_actions
 from .alignment import add_alignment_parser
-from .auth import _handle_login, _handle_token_revoke_all, _handle_whoami, _token_revoke_all
+from .auth import (
+    _handle_login,
+    _handle_token_revoke_all,
+    _handle_whoami,
+)
 from .backfill_assembly_gene_call import add_assembly_gene_call_parser
 from .backfill_assembly_placement import add_assembly_placement_parser
 from .backfill_lake_genome import add_lake_genome_parser
@@ -95,18 +99,6 @@ from .force_fail import (
     _validate_force_fail_args,
 )
 from .krepp_index import add_krepp_index_subparsers
-from .masked_export import (
-    _READ_MASKED_COLUMNS,
-    _SAFE_ACCESSION,
-    DEFAULT_EXPORT_RETRY_SECONDS,
-    _commit_partials,
-    _export_stem,
-    _handle_masked_read_export,
-    _parquet_row_count,
-    _peek_paired,
-    _retry_seconds_arg,
-    _write_masked_sample,
-)
 from .output_equivalence import add_output_equivalence_parser
 from .owner_id import (
     _OWNER_ID_BASE_COLUMNS,
@@ -114,6 +106,8 @@ from .owner_id import (
     _handle_owner_biosample_id,
     _write_owner_biosample_id_tsv,
 )
+from .principal_delete import _handle_principal_delete
+from .principal_transfer import _handle_principal_transfer_ownership
 from .reference_feature_genome import add_feature_genome_parser
 from .reference_list import add_reference_list_parser
 from .role import (
@@ -147,7 +141,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_role = sub.add_parser(
         "set-system-role",
-        help="Direct-DB role update, unaudited (bootstrap path; prefer `principal set-role`)",
+        help="Direct-DB role update (bootstrap path; prefer `principal set-role`). The"
+        " role change writes no audit event. A change of role revokes the user's"
+        " browser tokens, each with a `token_revoke` event with no actor, so the user"
+        " signs in again in the browser.",
     )
     p_role.add_argument("--email", required=True)
     p_role.add_argument(
@@ -164,7 +161,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Change a user's system role via PATCH /admin/principal/{idx}/system-role"
         " (system_admin, admin:user; audited). A demotion applies to the user's"
         " existing tokens at once; a promotion reaches them only on a token minted"
-        " after it, so the user must `qiita login` again.",
+        " after it, so the user must `qiita login` again. A change of role revokes"
+        " the user's browser tokens, so the user signs in again in the browser.",
     )
     p_set_role.add_argument("--email", required=True, type=_common.lookup_email_arg)
     p_set_role.add_argument("--role", required=True, choices=list(_VALID_ROLE_VALUES))
@@ -172,14 +170,99 @@ def _build_parser() -> argparse.ArgumentParser:
         "--reason", required=True, type=_nonblank_reason, help="Recorded in the audit event"
     )
     p_set_role.set_defaults(handler=_handle_principal_set_role)
+    p_delete = p_principal_sub.add_parser(
+        "delete",
+        help="Delete a user's account via POST /admin/principal/{idx}/delete"
+        " (system_admin, admin:user; audited). Removes the profile, login identity,"
+        " tokens and study access; what the user created stays. Cannot be undone."
+        " Refused, listing what to move first (`principal transfer-ownership` moves"
+        " studies, admin rights and biosamples), while the user owns or is admin on a"
+        " study, is a study's principal investigator, owns a biosample, or has an"
+        " unfinished work ticket or ENA import. The person can log in again and gets"
+        " a new, empty account.",
+    )
+    p_delete.add_argument("--email", required=True, type=_common.lookup_email_arg)
+    p_delete.add_argument(
+        "--reason",
+        required=True,
+        type=_nonblank_reason,
+        help="Recorded in the audit event, which cannot be edited or deleted afterwards:"
+        " leave out the person's name, email or other identifying text",
+    )
+    p_delete.set_defaults(handler=_handle_principal_delete)
+    p_transfer = p_principal_sub.add_parser(
+        "transfer-ownership",
+        help="Move a user's studies and biosamples to another user via POST"
+        " /admin/principal/{idx}/transfer-ownership (system_admin, admin:user;"
+        " audited). Moves the studies the user owns, their admin right on studies"
+        " others own, and the biosamples they own. The user keeps no access row on a"
+        " study moved, but still what creating a sequencing run or pool allows there."
+        " The principal investigator is not changed. Prints what moved, and what still"
+        " refuses a `principal delete` of the user.",
+    )
+    p_transfer.add_argument(
+        "--from",
+        dest="from_email",
+        metavar="EMAIL",
+        required=True,
+        type=_common.lookup_email_arg,
+        help="The user to take them from, who may be disabled or retired",
+    )
+    p_transfer.add_argument(
+        "--to",
+        dest="to_email",
+        metavar="EMAIL",
+        required=True,
+        type=_common.lookup_email_arg,
+        help="The recipient, who must have a complete profile and be neither disabled nor retired",
+    )
+    p_transfer.add_argument(
+        "--studies",
+        nargs="+",
+        required=True,
+        metavar="STUDY",
+        help="`all`, or the studies to move by QS<n> (needs study:read). A list moves the"
+        " user's biosamples linked to those studies; `all` moves every biosample the user"
+        " owns, in a study or not",
+    )
+    p_transfer.add_argument(
+        "--reason",
+        required=True,
+        type=_nonblank_reason,
+        help="Recorded in the audit event, which cannot be edited or deleted afterwards:"
+        " leave out the person's name, email or other identifying text",
+    )
+    p_transfer.set_defaults(handler=_handle_principal_transfer_ownership)
 
     p_whoami = sub.add_parser("whoami", help="Print the authenticated principal")
     p_whoami.set_defaults(handler=_handle_whoami)
 
     p_token = sub.add_parser("token", help="Token operations")
     p_token_sub = p_token.add_subparsers(dest="token_cmd", required=True)
-    p_revoke = p_token_sub.add_parser("revoke-all", help="Bulk-revoke all of a principal's tokens")
+    p_revoke = p_token_sub.add_parser(
+        "revoke-all",
+        help="Bulk-revoke a principal's tokens: those of one origin (--origin) or every"
+        " one (--all); one of the two is required",
+    )
     p_revoke.add_argument("--principal-idx", required=True, type=int)
+    p_revoke_which = p_revoke.add_mutually_exclusive_group(required=True)
+    p_revoke_which.add_argument(
+        "--origin",
+        type=TokenOrigin,
+        choices=list(TokenOrigin),
+        help="Revoke only the principal's tokens of this origin (POST"
+        " /admin/principal/{idx}/revoke-tokens). cli: the tokens `qiita login` /"
+        " `qiita-admin login` saved, the token the web sign-in page shows to save to"
+        " ~/.qiita/token, and any minted by POST /auth/pat; browser: browser sessions"
+        " (the token the web sign-in page shows to save is a cli token, not one of"
+        " these); service: a service account's tokens",
+    )
+    p_revoke_which.add_argument(
+        "--all",
+        action="store_true",
+        help="Revoke every token of the principal, of every origin (POST"
+        " /admin/principal/{idx}/revoke-all-tokens)",
+    )
     p_revoke.set_defaults(handler=_handle_token_revoke_all)
 
     p_login = sub.add_parser(
@@ -246,7 +329,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "cancel all NON-terminal tickets for this action_id (e.g. read-mask; a"
-            " failed ticket is cancelled only by idx);"
+            " failed ticket is canceled only by idx);"
             " combine with --sequencing-run-idx / --sequenced-pool-idx to narrow"
         ),
     )
@@ -627,137 +710,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to write the TSV to (created mode 0600; never printed to stdout).",
     )
     p_owner_id.set_defaults(handler=_handle_owner_biosample_id)
-
-    p_export = sub.add_parser(
-        "masked-read-export",
-        help=(
-            "Export masked sequence data for every prep_sample on a"
-            " sequenced_pool (system_admin only). Streams each prep_sample's"
-            " masked reads from the data plane and writes them to"
-            " <biosample_accession>.<export_id> plus .parquet, or .fastq.gz"
-            " (single-end) / .R1.fastq.gz and .R2.fastq.gz (paired), where"
-            " <export_id> is the prep_sample's public handle under its mask. Exits 1"
-            " when any prep_sample is left out, unless --allow-partial, and when"
-            " none is exported."
-        ),
-    )
-    p_export.add_argument(
-        "--sequenced-pool-idx",
-        required=True,
-        type=int,
-        dest="sequenced_pool_idx",
-        help="sequenced_pool to export every (non-retired) prep_sample of (required).",
-    )
-    p_export.add_argument(
-        "--mask-idx",
-        required=True,
-        type=int,
-        dest="mask_idx",
-        help=(
-            "mask_idx naming the similarity group of masks to export from (required)."
-            " Each prep_sample is exported from the mask of the group that it resolves"
-            " to; one that is incomplete or not processed there is skipped and listed."
-            " Refused when this mask is deprecated."
-        ),
-    )
-    p_export.add_argument(
-        "--format",
-        choices=("parquet", "fastq"),
-        default="parquet",
-        help=(
-            "Output format. parquet → one <stem>.parquet per prep_sample; fastq"
-            " → one <stem>.fastq.gz for a single-end prep_sample, or split"
-            " <stem>.R1.fastq.gz + <stem>.R2.fastq.gz for a paired one."
-        ),
-    )
-    p_export.add_argument(
-        "--output-dir",
-        required=True,
-        type=Path,
-        dest="output_dir",
-        help=(
-            "Directory to write each prep_sample's files into (created, with"
-            " parents, if missing; files are mode 0600), plus"
-            " masked-read-export.manifest.json mapping each file to the prep_sample's"
-            " and the mask's public handles. A file that the manifest records under a"
-            " different mask is never overwritten. Otherwise, on re-export, an"
-            " existing parquet file is skipped when its count matches the data"
-            " plane and overwritten when it differs; an existing fastq target"
-            " is refused. A directory holding an export file that the manifest does"
-            " not record is refused; see --adopt-unrecorded."
-        ),
-    )
-    p_export.add_argument(
-        INCLUDE_DEPRECATED_FLAG,
-        action="store_true",
-        dest="include_deprecated",
-        help=(
-            "Export a deprecated --mask-idx's own reads, without its group (refused"
-            " without this flag); each prep_sample must be processed under that mask"
-            " itself. A mask that is not deprecated exports its group either way"
-        ),
-    )
-    _common.add_as_of_event_argument(p_export)
-    p_export.add_argument(
-        "--allow-partial",
-        action="store_true",
-        dest="allow_partial",
-        help=(
-            "Exit 0 when some prep_samples were left out (not processed in the"
-            " group, or refused partway) and the rest were exported. Without it such"
-            " a run exits 1; its files are kept and recorded either way. A run that"
-            " exports nothing exits 1 regardless."
-        ),
-    )
-    p_export.add_argument(
-        "--adopt-unrecorded",
-        action="store_true",
-        dest="adopt_unrecorded",
-        help=(
-            "Accept an output directory holding export files that its manifest does"
-            " not record, such as one written before the manifest or before files"
-            " were named <biosample_accession>.<export_id>. Each such file that this"
-            " run writes is rewritten from the current resolution and recorded; a"
-            " file of the earlier <accession>.<run>.<pool>.<prep_sample> naming is"
-            " removed once its replacement is written and recorded. Unrecorded files"
-            " this run does not write are left in place and listed."
-        ),
-    )
-    p_export.add_argument(
-        "--data-plane-url",
-        required=True,
-        dest="data_plane_url",
-        help=(
-            "gRPC URL of the data plane. From off the deploy host use the public "
-            "TLS edge (e.g. grpc+tls://qiita.example.com:443); grpc://<host>:50051 "
-            "is the direct/on-host form and is not reachable off-host."
-        ),
-    )
-    p_export.add_argument(
-        "--compress",
-        action="store_true",
-        help=(
-            "Ask the data plane to zstd-compress the DoGet stream. Off by"
-            " default because compression costs more time than it saves on a"
-            " fast link (break-even is around 4 Gbit/s), so it is a loss"
-            " on-host and a large win over the TLS edge from off-site. Output"
-            " files are identical either way."
-        ),
-    )
-    p_export.add_argument(
-        "--retry-seconds",
-        type=_retry_seconds_arg,
-        default=DEFAULT_EXPORT_RETRY_SECONDS,
-        dest="retry_seconds",
-        help=(
-            "How long to keep retrying a prep_sample whose export failed because"
-            " the data plane or the control plane was unreachable (a restart,"
-            " e.g. a deploy), starting from its first failure. The prep_sample is"
-            " exported again from the start; 0 disables the retry."
-            f" Default {DEFAULT_EXPORT_RETRY_SECONDS:g}."
-        ),
-    )
-    p_export.set_defaults(handler=_handle_masked_read_export)
 
     p_readiness = sub.add_parser(
         "compute-readiness",
@@ -1254,26 +1206,18 @@ __all__ = [
     "_FORCE_FAIL_ELIGIBLE_STATES",
     "_OWNER_ID_BASE_COLUMNS",
     "_OWNER_ID_POOL_COLUMNS",
-    "_READ_MASKED_COLUMNS",
-    "_SAFE_ACCESSION",
     "_VALID_ROLE_VALUES",
     "_build_parser",
-    "_commit_partials",
     "add_admin_exclusion_subparsers",
-    "_export_stem",
     "_force_fail_ticket",
     "_backfill_assembly_genome",
     "_backfill_host_taxon_id",
     "_backfill_mask_adapter_hash",
-    "_parquet_row_count",
-    "_peek_paired",
     "_nonblank_reason",
     "_principal_set_role",
     "_set_system_role",
     "_sync_actions",
-    "_token_revoke_all",
     "_validate_force_fail_args",
-    "_write_masked_sample",
     "_write_owner_biosample_id_tsv",
     "main",
 ]

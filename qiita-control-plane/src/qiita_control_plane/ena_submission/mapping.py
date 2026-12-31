@@ -1,11 +1,13 @@
 """Row bodies for the ENA objects this package submits, and the mapping into them.
 
 One model per `ena` catalog table, each field named for the ENA column it
-populates.
+populates. The mappers are pure, reading only their arguments: the study's columns
+(`EnaDepositStudy`) and, for a sample, its source (`EnaSampleSource`).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
@@ -16,7 +18,6 @@ from qiita_common.models import (
     MissingReasonRef,
     NonBlankText,
     SampleMetadataValue,
-    StudyResponse,
     TerminologyTermRef,
 )
 
@@ -54,6 +55,29 @@ class EnaSampleRow(BaseModel):
     checklist: NonBlankText
     attributes: dict[str, str] = Field(default_factory=dict)
     attribute_units: dict[str, str] = Field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class EnaDepositStudy:
+    """The study columns the mappers read: its public handle (the project row's
+    alias), its title (the project row's title, and the `project name` attribute
+    of a sample row whose checklist takes one) and its description."""
+
+    export_entity_id: str
+    title: str
+    description: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class EnaSampleSource:
+    """What the sample mapper reads of one biosample besides its study: its public
+    handle, which becomes the row's alias, and the checklist and metadata the row's
+    attributes are drawn from."""
+
+    export_entity_id: str
+    checklist: MetadataChecklistRef | None
+    requirements: list[ChecklistRequirementRow]
+    metadata: dict[str, GlobalMetadataRow]
 
 
 def _render_value(value: SampleMetadataValue, *, field_name: str) -> str:
@@ -96,10 +120,9 @@ def _taxon_id_of(metadata: dict[str, GlobalMetadataRow]) -> int:
 
 
 def map_study_to_ena_project_row(
-    study: StudyResponse, *, project_type: str | None = None
+    study: EnaDepositStudy, *, project_type: str | None = None
 ) -> EnaProjectRow:
-    """Build the `ena.projects` row body for `study`, aliased by its
-    export_entity_id."""
+    """Build the `ena.projects` row of `study`, aliased by its export_entity_id."""
     row = EnaProjectRow(
         alias=study.export_entity_id,
         title=study.title,
@@ -110,15 +133,10 @@ def map_study_to_ena_project_row(
 
 
 def map_biosample_to_ena_sample_row(
-    *,
-    export_entity_id: str,
-    checklist: MetadataChecklistRef | None,
-    requirements: list[ChecklistRequirementRow],
-    metadata: dict[str, GlobalMetadataRow],
-    study_title: str,
+    study: EnaDepositStudy, sample: EnaSampleSource
 ) -> EnaSampleRow:
-    """Build the `ena.samples` row body for the biosample whose
-    export_entity_id is `export_entity_id`, which becomes its alias.
+    """Build the `ena.samples` row of `sample`, a biosample of `study`, aliased by
+    its export_entity_id.
 
     `requirements` fixes what is sent: every field the checklist requires and
     nothing else, so a value Qiita holds for an unrequired field is not
@@ -126,6 +144,10 @@ def map_biosample_to_ena_sample_row(
     rejected by the whole envelope at submit. `project name` is the one
     attribute drawn from the study instead of the biosample.
     """
+    export_entity_id = sample.export_entity_id
+    checklist = sample.checklist
+    requirements = sample.requirements
+    metadata = sample.metadata
     if checklist is None:
         raise EnaMappingError(
             f"biosample {export_entity_id} claims no metadata checklist, which an ENA sample requires"  # noqa: E501
@@ -152,7 +174,7 @@ def map_biosample_to_ena_sample_row(
             attribute_units[requirement.checklist_field_name] = requirement.unit
 
     if checklist.name != _CHECKLIST_WITHOUT_PROJECT_NAME:
-        attributes[_PROJECT_NAME_ATTRIBUTE] = study_title
+        attributes[_PROJECT_NAME_ATTRIBUTE] = study.title
 
     row = EnaSampleRow(
         alias=export_entity_id,

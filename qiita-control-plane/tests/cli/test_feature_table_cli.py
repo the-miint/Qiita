@@ -57,6 +57,8 @@ _FEATURES = [
         "accession_published": True,
     },
 ]
+_NOTICE = "the data-user notice\n"
+
 _IDENTIFIERS = [
     {"prep_sample_idx": 1, "export_id": "QM1", "biosample_accession": "SAMN1"},
     {"prep_sample_idx": 2, "export_id": "QM2", "biosample_accession": None},
@@ -361,6 +363,7 @@ def test_the_bundle_is_the_table_AND_the_identifier_map(fmt, tmp_path):
         _labeled(conn)
         written = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=table,
             fmt=fmt,
             identifiers=_IDENTIFIERS,
@@ -372,8 +375,10 @@ def test_the_bundle_is_the_table_AND_the_identifier_map(fmt, tmp_path):
         f"gut-study-ogu.{fmt}",
         "gut-study-ogu.exported-identifier.json",
         "gut-study-ogu.manifest.json",
+        "gut-study-ogu.notice.txt",
     ]
     assert all(p.exists() for p in written)
+    assert written[3].read_text(encoding="utf-8") == _NOTICE
     assert not list(tmp_path.glob("*.partial"))
 
 
@@ -384,6 +389,7 @@ def test_two_runs_can_share_a_directory(tmp_path):
         _labeled(conn)
         first = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "pooled.parquet",
             fmt="parquet",
             identifiers=_IDENTIFIERS,
@@ -392,6 +398,7 @@ def test_two_runs_can_share_a_directory(tmp_path):
         )
         second = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "per-sample.parquet",
             fmt="parquet",
             identifiers=_IDENTIFIERS,
@@ -402,9 +409,11 @@ def test_two_runs_can_share_a_directory(tmp_path):
     assert sorted(p.name for p in first + second) == [
         "per-sample.exported-identifier.json",
         "per-sample.manifest.json",
+        "per-sample.notice.txt",
         "per-sample.parquet",
         "pooled.exported-identifier.json",
         "pooled.manifest.json",
+        "pooled.notice.txt",
         "pooled.parquet",
     ]
 
@@ -420,6 +429,7 @@ def test_a_name_that_contradicts_the_format_is_refused(tmp_path):
         with pytest.raises(ValueError, match="named for biom"):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=tmp_path / "t.biom",
                 fmt="parquet",
                 identifiers=_IDENTIFIERS,
@@ -428,6 +438,7 @@ def test_a_name_that_contradicts_the_format_is_refused(tmp_path):
             )
         written = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "no-extension",
             fmt="parquet",
             identifiers=_IDENTIFIERS,
@@ -447,6 +458,7 @@ def test_the_identifier_map_carries_the_join_key_and_says_not_to_ship_it(tmp_pat
         _labeled(conn)
         _, map_path, *_ = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "t.parquet",
             fmt="parquet",
             identifiers=_IDENTIFIERS,
@@ -467,6 +479,7 @@ def test_the_written_table_carries_only_public_columns(tmp_path):
         _labeled(conn)
         table_path, *_ = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "t.parquet",
             fmt="parquet",
             identifiers=_IDENTIFIERS,
@@ -490,6 +503,7 @@ def test_a_failure_partway_through_leaves_NEITHER_file(tmp_path):
         with pytest.raises(TypeError):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=tmp_path / "t.parquet",
                 fmt="parquet",
                 # A set is not JSON-serializable, so the map's write raises after the
@@ -513,6 +527,7 @@ def test_an_existing_artifact_is_refused_before_anything_is_written(tmp_path):
         with pytest.raises(FileExistsError, match="t.parquet"):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=table,
                 fmt="parquet",
                 identifiers=_IDENTIFIERS,
@@ -534,6 +549,7 @@ def test_a_lone_survivor_is_reported_as_an_unfinished_run(tmp_path):
         with pytest.raises(FileExistsError, match="did not finish"):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=tmp_path / "t.parquet",
                 fmt="parquet",
                 identifiers=_IDENTIFIERS,
@@ -552,6 +568,7 @@ def test_a_stale_partial_does_not_block_a_retry(tmp_path):
         _labeled(conn)
         written = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "t.biom",
             fmt="biom",
             identifiers=_IDENTIFIERS,
@@ -571,6 +588,7 @@ def test_a_missing_output_directory_is_named(tmp_path):
         with pytest.raises(FileNotFoundError, match="no such directory"):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=tmp_path / "nope" / "t.parquet",
                 fmt="parquet",
                 identifiers=_IDENTIFIERS,
@@ -585,6 +603,7 @@ def test_an_unsupported_format_is_refused(tmp_path):
         with pytest.raises(ValueError, match="tsv"):
             ftc._write_bundle(
                 conn,
+                notice=_NOTICE,
                 table_path=tmp_path / "t.tsv",
                 fmt="tsv",
                 identifiers=_IDENTIFIERS,
@@ -608,12 +627,14 @@ def test_only_the_companions_asked_for_are_part_of_the_bundle(tmp_path):
         "t.parquet",
         "t.exported-identifier.json",
         "t.manifest.json",
+        "t.notice.txt",
     ]
     both = ftc._requested_companions(taxonomy=True, tree=True)
     assert [p.name for p in ftc._bundle_targets(table, "parquet", companions=both)] == [
         "t.parquet",
         "t.exported-identifier.json",
         "t.manifest.json",
+        "t.notice.txt",
         "t.taxonomy.parquet",
         "t.tree.parquet",
     ]
@@ -639,8 +660,9 @@ def test_the_notes_a_user_reads_are_written_as_written(tmp_path):
     arrive as `\\u2014`. Asserted on the BYTES, since that is where the escaping happens."""
     with connect_with_miint() as conn:
         _labeled(conn)
-        table, map_path, manifest_path = ftc._write_bundle(
+        table, map_path, manifest_path, _notice_path = ftc._write_bundle(
             conn,
+            notice=_NOTICE,
             table_path=tmp_path / "t.parquet",
             fmt="parquet",
             identifiers=_IDENTIFIERS,

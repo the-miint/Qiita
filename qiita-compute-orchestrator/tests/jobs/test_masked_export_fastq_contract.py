@@ -1,7 +1,6 @@
 """Real-miint contract pins for the `COPY ... TO ... (FORMAT FASTQ)` writer the
-admin masked-read export builds on (the `qiita-admin masked-read-export` CLI
-streams the data plane's `read_masked` macro and writes per-sample FASTQ locally
-via this COPY).
+masked-read export builds on (`qiita mask export` streams the data plane's
+`read_masked` macro and writes per-sample FASTQ locally via this COPY).
 
 These run against the team-mirror miint build (staged by the session-autouse
 `_stage_miint_extension` fixture in tests/conftest.py; `open_miint_conn` is
@@ -19,8 +18,9 @@ spell out, verified empirically against the build rather than paraphrased:
     the writer demands the `{ORIENTATION}` placeholder (split R1/R2 files) or
     `INTERLEAVE true` (one interleaved file).
   * `{ORIENTATION}` expands to exactly `R1` / `R2`, so a `<stem>.{ORIENTATION}.fastq.gz`
-    target yields `<stem>.R1.fastq.gz` + `<stem>.R2.fastq.gz` — the export filename
-    spec (`<biosample_accession>.<run>.<pool>.<prep_sample>.R1.fastq.gz`).
+    target yields `<stem>.R1.fastq.gz` + `<stem>.R2.fastq.gz`, the paired file names
+    that the export writes (its stem is `_export_stem`, in the control plane's
+    `cli/user/mask_export.py`).
   * `COMPRESSION 'gzip'` gzip-compresses the output (option-driven — it gzips even
     when the path ends in `.gz.partial`, not just `.gz`), so the CLI writes
     `<stem>.fastq.gz` and may stage to a `.partial` sibling before the atomic rename.

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from qiita_common.models import ReferenceStatus
 
 pytestmark = pytest.mark.db
 
@@ -51,9 +52,10 @@ async def _reference(pool) -> int:
     owner_idx = await seed_user_principal(pool, prefix="mint-annot", suffix=suffix)
     return await pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'pending', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"mint-annot-{suffix}",
         owner_idx,
+        ReferenceStatus.PENDING.value,
     )
 
 

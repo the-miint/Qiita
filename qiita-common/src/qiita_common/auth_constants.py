@@ -121,6 +121,21 @@ class Scope(StrEnum):
     # to service accounts that drive the masked-read consumer path, never
     # piggybacking on the surfaces TICKET_DOGET already opens.
     READ_MASKED_DOGET = "read_masked:doget"
+    # The masked-read export that `qiita mask export` drives, as a HUMAN: its roster,
+    # which names each prep_sample that it lists for export by a mask-kind public
+    # handle (`QM`), and a `read_masked` DoGet ticket for one `QM`. Reading the roster mints
+    # the `QM`s, the handles that the exported files carry, so it takes this scope
+    # rather than prep_sample:read.
+    #
+    # Split from READ_MASKED_DOGET as ALIGNMENT_DOGET is split from TICKET_DOGET:
+    # READ_MASKED_DOGET signs what a service names, while this scope's ticket route
+    # resolves the handle and checks that the caller may read its prep_sample at
+    # Tier.VIEWER (`filter_prep_samples_caller_can_read`) before signing. Its
+    # ceilings are ALIGNMENT_DOGET's, for the reasons given there: every human role
+    # holds it, and no service account does. Its ticket reaches no rows that
+    # READ_MASKED_DOGET's does not: host-depleted reads only, never raw `read`
+    # (READ_DOGET).
+    READ_MASKED_EXPORT = "read_masked:export"
     # DoGet against the data plane's BLOCK-read selectors (`read_block` /
     # `read_masked_block`) — one block's `(prep_sample_idx, sequence_idx
     # sub-range)` members, streamed to a block-scoped compute job.
@@ -210,14 +225,6 @@ class Scope(StrEnum):
     # system_admin in ROLE_IMPLIED_SCOPES; never wet_lab_admin or service
     # accounts.
     ADMIN_BIOSAMPLE_OWNER_ID_READ = "admin:biosample_owner_id_read"
-    # Admin per-pool masked-read export: list a sequenced_pool's samples and mint
-    # per-sample DoGet tickets on the data plane's read_masked macro, so an admin
-    # can download masked sequence data locally. This is the first *human*
-    # masked-read pull — distinct from the service-account READ_MASKED_DOGET path
-    # (which is untouched). Admin-gated until there's a model for auto-selecting
-    # the correct mask; granted solely to system_admin in ROLE_IMPLIED_SCOPES,
-    # never wet_lab_admin or service accounts.
-    ADMIN_MASKED_READ_EXPORT = "admin:masked_read_export"
 
     # Operator-cancel of in-flight compute: flip a work_ticket terminal
     # (cancelled) so the CP stops driving it AND scancel its SLURM job(s). Privileged
@@ -231,6 +238,45 @@ class Scope(StrEnum):
     # Self-service (humans only)
     SELF_PROFILE = "self:profile"
     SELF_TOKEN = "self:token"
+
+
+class TokenOrigin(StrEnum):
+    """Which mint path produced an `api_token` row: `qiita.api_token.origin`.
+
+    The column is TEXT with the CHECK `api_token_origin_check`, which lists
+    these values. `?origin=` on POST /auth/token/revoke-all and POST
+    /admin/principal/{idx}/revoke-tokens selects on it, so a caller can revoke
+    the tokens of one mint path and keep the others.
+    """
+
+    # Minted for a token file a command-line client reads: `qiita login` /
+    # `qiita-admin login` through /auth/handoff, and POST /auth/pat.
+    CLI = "cli"
+    # Minted for a browser session.
+    BROWSER = "browser"
+    # A service account's token, minted by POST /admin/service-account.
+    SERVICE = "service"
+
+
+class TokenRevokeReason(StrEnum):
+    """The `reason` in a `token_revoke` audit event's detail: why the token was
+    revoked.
+
+    Distinct from `AuthEventType`, which names the event itself.
+    `SYSTEM_ROLE_CHANGE` shares the spelling of `AuthEventType.SYSTEM_ROLE_CHANGE`
+    but names why a token was revoked, not an event.
+    """
+
+    # DELETE /auth/token/{idx}: the holder revokes one of its own tokens.
+    SELF_REVOKE = "self_revoke"
+    # POST /admin/principal/{idx}/revoke-all-tokens and .../revoke-tokens.
+    ADMIN_BULK = "admin_bulk"
+    # POST /auth/token/revoke-all.
+    SELF_BULK = "self_bulk"
+    # A change of the principal's system_role, which revokes its browser tokens.
+    SYSTEM_ROLE_CHANGE = "system_role_change"
+    # POST /admin/principal/{idx}/delete.
+    PRINCIPAL_DELETED = "principal_deleted"
 
 
 class AuthEventType(StrEnum):
@@ -256,12 +302,22 @@ class AuthEventType(StrEnum):
     PRINCIPAL_DISABLED = "principal_disabled"
     PRINCIPAL_ENABLED = "principal_enabled"
     PRINCIPAL_RETIRED = "principal_retired"
+    # The user's account was deleted and the principal row kept. detail carries the
+    # reason, the role and status before, and the study access removed.
+    PRINCIPAL_DELETED = "principal_deleted"
+    # A user's studies and biosamples moved to a recipient. principal_idx is the user;
+    # detail carries to_principal_idx, the reason and the idxs moved.
+    OWNERSHIP_TRANSFER = "ownership_transfer"
     SYSTEM_ROLE_CHANGE = "system_role_change"
-    # qiita.study_access writes (routes/study_access.py). principal_idx is the
+    # qiita.study_access writes (routes/study_access.py, and a transfer in
+    # auth/ownership_transfer.py). principal_idx is the
     # grantee; detail carries study_idx and the tier(s).
     STUDY_ACCESS_GRANT = "study_access_grant"
     STUDY_ACCESS_TIER_CHANGE = "study_access_tier_change"
     STUDY_ACCESS_REVOKE = "study_access_revoke"
+    # POST /api/v1/terms/acceptance recorded a first acceptance of a terms version
+    # (routes/terms.py). detail carries the version.
+    TERMS_ACCEPT = "terms_accept"
 
 
 # The system principal occupies idx=1 in `qiita.principal`, seeded with
@@ -270,6 +326,22 @@ class AuthEventType(StrEnum):
 # forbidden from being disabled, retired, or having its role changed (CHECK
 # and route guards).
 SYSTEM_PRINCIPAL_IDX = 1
+
+
+# The user-CLI command that accepts the terms of use.
+TERMS_ACCEPT_COMMAND = "qiita terms accept"
+
+# The user-CLI command that prints the terms of use's full text.
+TERMS_SHOW_COMMAND = "qiita terms show"
+
+# The user-CLI command by which a study's owner answers the traditional-knowledge
+# question, and its answer flag.
+STUDY_TRADITIONAL_KNOWLEDGE_SET_COMMAND = "qiita study traditional-knowledge set"
+TRADITIONAL_KNOWLEDGE_ANSWER_FLAG = "--answer"
+
+# The user-CLI flag that names a study by its export_entity_id, on every
+# study-scoped command.
+STUDY_EXPORT_ID_FLAG = "--study-export-id"
 
 
 # REST API path prefix. The control plane mounts every route under this prefix

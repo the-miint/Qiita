@@ -321,6 +321,19 @@ def test_settings_contact_email_set_from_env(monkeypatch):
     assert settings.contact_email == "qiita.help@gmail.com"
 
 
+def test_require_contact_email_answers_the_address_or_raises():
+    """A Settings built without CONTACT_EMAIL (as a test builds one) raises from the
+    accessor rather than answering None into a message."""
+    from qiita_control_plane.config import Settings
+
+    base = {"database_url": "unused", "flight_signing_key": b"\x00" * 32, "data_plane_url": "x"}
+    assert Settings(**base, contact_email="help@qiita.test").require_contact_email() == (
+        "help@qiita.test"
+    )
+    with pytest.raises(RuntimeError, match="CONTACT_EMAIL"):
+        Settings(**base).require_contact_email()
+
+
 @pytest.mark.parametrize(
     "bad_value", ["grpcs://dp.example.org:443", "grpc+tls://dp:443", "dp:50051"]
 )

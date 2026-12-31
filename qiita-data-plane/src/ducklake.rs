@@ -466,9 +466,9 @@ pub fn ensure_read_tables(conn: &Connection) -> Result<(), Box<dyn std::error::E
         -- UNREPRESENTABLE rather than merely refused — there is no argument list
         -- that means `every prep_sample`, so the macro has no whole-table form to
         -- construct. THIS IS THE ONE SITE THAT ENFORCES THAT, and every other
-        -- comment on the subject points here. The control plane's mandatory-filter
-        -- invariant (routes/read_masked.py) stays as defense in depth but is no
-        -- longer the only thing between a mis-signed ticket and every study's reads.
+        -- comment on the subject points here. The control plane also refuses to
+        -- sign a read_masked ticket without a positive pair (`sign_read_masked`,
+        -- auth/tickets.py).
         --
         -- Needs DuckDB >= 1.5: on 1.4 this CREATE fails
         -- outright with `DuckLake does not support functions`, so the parameterized

@@ -29,6 +29,7 @@ import asyncpg
 import pytest
 
 from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -60,8 +61,7 @@ async def probe(postgres_pool):
     await postgres_pool.execute(
         "DELETE FROM qiita.alignment_definition WHERE alignment_idx = $1", alignment_idx
     )
-    await postgres_pool.execute("DELETE FROM qiita.user WHERE principal_idx = $1", principal_idx)
-    await postgres_pool.execute("DELETE FROM qiita.principal WHERE idx = $1", principal_idx)
+    await teardown_principals(postgres_pool, principal_idx)
 
 
 async def _insert(postgres_pool, probe):

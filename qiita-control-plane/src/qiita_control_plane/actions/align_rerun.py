@@ -89,7 +89,7 @@ _PRE_TXN_BUDGET_S = 10.0
 # path (the gate rows are locked in one), and a test counts them on both paths.
 #   both:      SET LOCAL, ticket, mask lock, alignment lock, block lock, feature-table
 #              tickets, block members, gate locks, sibling blocks, producing step
-#              rows, ticket reset, gate UPDATE
+#              rows, isolation read, ticket reset, dismissal DELETE, gate UPDATE
 #   completed: step-row DELETE, block re-arm
 #   failed:    dead step-row DELETE, step-progress read
 # The one filesystem call, the registered attempt directory's stat, runs in a daemon
@@ -99,7 +99,7 @@ _PRE_TXN_BUDGET_S = 10.0
 # past it (Postgres 17.11). The tables written here have no deferred constraint or
 # trigger, so their COMMIT is the WAL flush alone, which nothing here bounds.
 _STATEMENT_TIMEOUT_MS = 2000
-_MAX_STATEMENTS = 14
+_MAX_STATEMENTS = 16
 _STAT_TIMEOUT_S = 2.0
 RERUN_REQUEST_BOUND_S = (
     _PRE_TXN_BUDGET_S + _MAX_STATEMENTS * _STATEMENT_TIMEOUT_MS / 1000 + _STAT_TIMEOUT_S

@@ -8,14 +8,16 @@ description: >
   from legacy Qiita. The same demux as golay-demux, minus its two bcl-convert
   steps: golay_demux reads the index (I1), forward (R1) and optional reverse (R2)
   FASTQs named in action_context, pairs I1 against R1/R2 by record order (I1 is
-  reverse-complemented before it is matched to the roster's barcodes), assigns
+  reverse-complemented before it is matched to the roster's barcodes, unless
+  index_reads_are_rc is false), assigns
   each read to the prep_sample whose barcode its corrected index matches, mints
   a sequence_idx range per prep_sample, and writes its reads as sorted parts;
   register-files loads them into `read`.
   Downstream: amplicon, which reads the raw reads unmasked.
 
   The roster (`barcode_map`) is checked against the pool's stored pre-flight and
-  materialized by the runner exactly as for golay-demux. The three paths are
+  materialized by the runner exactly as for golay-demux. golay_demux checks the
+  index reads' orientation by the same rule as golay-demux. The three paths are
   checked against PATH_INGEST_ROOTS when the ticket is created.
 
 scopes: []
@@ -60,6 +62,11 @@ context_schema:
       type: number
       minimum: 0
       default: 3.5
+    # whether the run's I1 reads are the reverse complement of the Golay codeword;
+    # the default is golay_demux.Inputs' (see jobs/golay_demux.py).
+    index_reads_are_rc:
+      type: boolean
+      default: true
 
 steps:
   - step: golay_demux
@@ -69,7 +76,9 @@ steps:
     # `reverse_reads_path` flows through only when the action_context carries it;
     # a single-end run omits it.
     optional_inputs: [reverse_reads_path]
-    params: {golay_error_threshold: golay_error_threshold}
+    params:
+      golay_error_threshold: golay_error_threshold
+      index_reads_are_rc: index_reads_are_rc
     outputs: [read_staging_dir]
     # golay-demux's figures, sized for MiSeq-class runs; not yet measured on the
     # larger (HiSeq) legacy runs this workflow also takes.

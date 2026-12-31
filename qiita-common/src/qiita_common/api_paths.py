@@ -422,6 +422,14 @@ PATH_WORK_TICKET_CANCEL = "/cancel"
 # Read a single step attempt's stdout/stderr tail (operator diagnosis without
 # a host shell — the logs live under PATH_SCRATCH/ticket, served by the CP).
 PATH_WORK_TICKET_STEP_LOGS = "/{work_ticket_idx}/step/{step_index}/logs"
+# A ticket's step attempts, one row per (step_index, attempt) progress row.
+PATH_WORK_TICKET_STEP = "/{work_ticket_idx}/step"
+# The originator takes a ticket off "needs your attention" (`ticket_dismissal`).
+# `dismiss` is a verb segment, the naming carve-out.
+PATH_WORK_TICKET_DISMISS = "/{work_ticket_idx}/dismiss"
+# The caller's own tickets: counts by state, those running now, and those that need
+# the caller's attention.
+PATH_WORK_TICKET_SUMMARY = "/summary"
 # Fan-out throttle control (system_admin, work_ticket:cancel). GET the collection
 # lists every cohort with held or in-flight children; PATCH one cohort retunes its
 # in-flight cap AND pumps it in the same call; POST .../pump re-triggers a pump
@@ -443,12 +451,24 @@ URL_WORK_TICKET_BY_IDX = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_BY_IDX}"
 URL_WORK_TICKET_RUN = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_RUN}"
 URL_WORK_TICKET_CANCEL = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_CANCEL}"
 URL_WORK_TICKET_STEP_LOGS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP_LOGS}"
+URL_WORK_TICKET_STEP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_STEP}"
+URL_WORK_TICKET_DISMISS = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISMISS}"
+URL_WORK_TICKET_SUMMARY = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_SUMMARY}"
 URL_WORK_TICKET_FANOUT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT}"
 URL_WORK_TICKET_FANOUT_COHORT = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT}"
 URL_WORK_TICKET_FANOUT_COHORT_PUMP = (
     f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_FANOUT_COHORT_PUMP}"
 )
 URL_WORK_TICKET_DISPATCH_CAP = f"{URL_WORK_TICKET_PREFIX}{PATH_WORK_TICKET_DISPATCH_CAP}"
+
+# =============================================================================
+# /action — the workflow actions that the caller may submit a work ticket for
+# =============================================================================
+PATH_ACTION_PREFIX = "/action"
+PATH_ACTION_ROOT = ""  # GET (list) against the prefix itself
+
+URL_ACTION_PREFIX = f"{API_PREFIX}{PATH_ACTION_PREFIX}"
+URL_ACTION_LIST = f"{URL_ACTION_PREFIX}{PATH_ACTION_ROOT}"
 
 
 # =============================================================================
@@ -566,15 +586,15 @@ URL_QC_CHECK_BY_PREP_SAMPLE = f"{URL_QC_CHECK_PREFIX}{PATH_QC_CHECK_BY_PREP_SAMP
 # /mask-definition/* — control-plane read-filtering config identity
 # =============================================================================
 # Mints (idempotently, deduped on a canonical-config hash) the mask_idx that
-# tags the data plane's read_mask / read_masked rows. POST is service-account-
-# only (Scope.READ_MASKED_DOGET).
+# tags the data plane's read_mask / read_masked rows. POST on the root is
+# service-account-only (Scope.READ_MASKED_DOGET).
 #
-# The three GETs are the human read surface: which masks exist, what config a
-# mask encodes, and which samples are masked-complete under it. They carry no
-# read data — only filter metadata and per-sample completion state — so they sit
+# Three GETs are the mask discovery reads: which masks exist, what config a
+# mask encodes, and which prep_samples are masked-complete under it. They carry no
+# read data — only filter metadata and per-prep_sample completion state — so they sit
 # at Scope.PREP_SAMPLE_READ (every human role holds it), narrowed per study for a
 # plain user. The privacy-sensitive pulls (read_masked:doget,
-# admin:masked_read_export) are unchanged.
+# read_masked:export) are scoped separately.
 
 PATH_MASK_DEFINITION_PREFIX = "/mask-definition"
 PATH_MASK_DEFINITION_ROOT = ""  # POST (mint) / GET (list) against the prefix itself
@@ -694,17 +714,26 @@ URL_DEFINITION_GROUP_RESOLVE = f"{URL_DEFINITION_GROUP_PREFIX}{PATH_DEFINITION_G
 # =============================================================================
 # /read-masked/* — Flight DoGet ticket for the masked-read surface
 # =============================================================================
-# Signs an HMAC DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
-# the data plane's `read_masked` macro. POST is service-account-only
-# (Scope.READ_MASKED_DOGET). The route enforces the mandatory-filter invariant:
-# both identifiers are required (they are the macro's arguments), so an
-# unfiltered read_masked ticket is never signed.
+# Signs an Ed25519 DoGet ticket scoped to a single (prep_sample_idx, mask_idx) on
+# the data plane's `read_masked` macro. POST .../ticket/doget is
+# service-account-only (Scope.READ_MASKED_DOGET) and names both identifiers.
+# Every read_masked ticket is signed by `sign_read_masked`, in the control plane's
+# auth/tickets.py.
+#
+# The export a person drives: GET .../export resolves public names (QS, QB, a run's
+# instrument_run_id) to the prep_samples that the caller may read, and names each
+# processed one by its QM; POST .../export/ticket signs a DoGet ticket for one QM.
+# Both require Scope.READ_MASKED_EXPORT.
 
 PATH_READ_MASKED_PREFIX = "/read-masked"
 PATH_READ_MASKED_DOGET = "/ticket/doget"
+PATH_READ_MASKED_EXPORT = "/export"
+PATH_READ_MASKED_EXPORT_TICKET = "/export/ticket"
 
 URL_READ_MASKED_PREFIX = f"{API_PREFIX}{PATH_READ_MASKED_PREFIX}"
 URL_READ_MASKED_DOGET = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_DOGET}"
+URL_READ_MASKED_EXPORT = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT}"
+URL_READ_MASKED_EXPORT_TICKET = f"{URL_READ_MASKED_PREFIX}{PATH_READ_MASKED_EXPORT_TICKET}"
 
 # =============================================================================
 # /read/* — Flight DoGet ticket for a block's reads (block-compute streaming)
@@ -825,6 +854,8 @@ PATH_AUTH_WHOAMI = "/whoami"
 PATH_AUTH_PAT = "/pat"
 PATH_AUTH_TOKEN = "/token"
 PATH_AUTH_TOKEN_BY_IDX = "/token/{token_idx}"
+# Revoke the caller's own tokens of one origin (POST, `?origin=` required).
+PATH_AUTH_TOKEN_REVOKE_ALL = "/token/revoke-all"
 PATH_AUTH_LOGIN = "/login"
 PATH_AUTH_HANDOFF = "/handoff"
 PATH_AUTH_CLI_EXCHANGE = "/cli-exchange"
@@ -834,9 +865,23 @@ URL_AUTH_WHOAMI = f"{URL_AUTH_PREFIX}{PATH_AUTH_WHOAMI}"
 URL_AUTH_PAT = f"{URL_AUTH_PREFIX}{PATH_AUTH_PAT}"
 URL_AUTH_TOKEN = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN}"
 URL_AUTH_TOKEN_BY_IDX = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_BY_IDX}"
+URL_AUTH_TOKEN_REVOKE_ALL = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_REVOKE_ALL}"
 URL_AUTH_LOGIN = f"{URL_AUTH_PREFIX}{PATH_AUTH_LOGIN}"
 URL_AUTH_HANDOFF = f"{URL_AUTH_PREFIX}{PATH_AUTH_HANDOFF}"
 URL_AUTH_CLI_EXCHANGE = f"{URL_AUTH_PREFIX}{PATH_AUTH_CLI_EXCHANGE}"
+
+
+# =============================================================================
+# /terms — the terms of use (anonymous read) and the caller's acceptance
+# =============================================================================
+
+PATH_TERMS_PREFIX = "/terms"
+PATH_TERMS_ROOT = ""  # GET against the prefix itself
+PATH_TERMS_ACCEPTANCE = "/acceptance"
+
+URL_TERMS_PREFIX = f"{API_PREFIX}{PATH_TERMS_PREFIX}"
+URL_TERMS = f"{URL_TERMS_PREFIX}{PATH_TERMS_ROOT}"
+URL_TERMS_ACCEPTANCE = f"{URL_TERMS_PREFIX}{PATH_TERMS_ACCEPTANCE}"
 
 
 # =============================================================================
@@ -851,20 +896,19 @@ PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL = "/principal/lookup-by-email"
 PATH_ADMIN_PRINCIPAL_DISABLED = "/principal/{principal_idx}/disabled"
 PATH_ADMIN_PRINCIPAL_RETIRED = "/principal/{principal_idx}/retired"
 PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE = "/principal/{principal_idx}/system-role"
+# Delete a user's account (system_admin). POST: the body carries the reason.
+PATH_ADMIN_PRINCIPAL_DELETE = "/principal/{principal_idx}/delete"
+# Move a user's studies and biosamples to another user (system_admin): POST.
+PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP = "/principal/{principal_idx}/transfer-ownership"
 PATH_ADMIN_AUDIT = "/audit"
 PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = "/principal/{principal_idx}/revoke-all-tokens"
+# Revoke one principal's tokens of one origin (POST, `?origin=` required).
+PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS = "/principal/{principal_idx}/revoke-tokens"
 # Re-identification export: owner-submitted sample names for a study (optionally
 # filtered to one sequenced_pool via ?sequenced_pool_idx=). system_admin only.
 PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = "/study/{study_idx}/owner-biosample-id"
 # Set or clear a biosample's retired flag (system_admin): PATCH.
 PATH_ADMIN_BIOSAMPLE_RETIRED = "/biosample/{biosample_idx}/retired"
-# Masked-read export (system_admin only): the manifest GET lists a
-# sequenced_pool's non-retired samples to export under ?mask_idx=; the ticket
-# POST mints a per-sample DoGet ticket on the data plane's read_masked macro.
-PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT = (
-    "/sequenced-pool/{sequenced_pool_idx}/masked-read-export"
-)
-PATH_ADMIN_MASKED_READ_EXPORT_TICKET = "/masked-read-export/ticket"
 # Output equivalences between two definitions of one kind (system_admin, the kind's
 # lifecycle scope): list (GET) and open (POST) on the root, show one, decide, revoke.
 PATH_ADMIN_OUTPUT_EQUIVALENCE = "/output-equivalence"
@@ -881,16 +925,17 @@ URL_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_
 URL_ADMIN_PRINCIPAL_DISABLED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_DISABLED}"
 URL_ADMIN_PRINCIPAL_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_RETIRED}"
 URL_ADMIN_PRINCIPAL_SYSTEM_ROLE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE}"
+URL_ADMIN_PRINCIPAL_DELETE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_DELETE}"
+URL_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP = (
+    f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP}"
+)
 URL_ADMIN_AUDIT = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_AUDIT}"
 URL_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS = (
     f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS}"
 )
+URL_ADMIN_PRINCIPAL_REVOKE_TOKENS = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS}"
 URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID}"
 URL_ADMIN_BIOSAMPLE_RETIRED = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_BIOSAMPLE_RETIRED}"
-URL_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT = (
-    f"{URL_ADMIN_PREFIX}{PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT}"
-)
-URL_ADMIN_MASKED_READ_EXPORT_TICKET = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_MASKED_READ_EXPORT_TICKET}"
 URL_ADMIN_OUTPUT_EQUIVALENCE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE_BY_IDX}"
 URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION = (
@@ -930,12 +975,15 @@ PATH_STUDY_LOOKUP = "/lookup"
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
 PATH_STUDY_ACCESS_BY_PRINCIPAL = "/{study_idx}/access/{principal_idx}"
+# The owner's traditional-knowledge answer (PUT).
+PATH_STUDY_TRADITIONAL_KNOWLEDGE = "/{study_idx}/traditional-knowledge"
 
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
+URL_STUDY_TRADITIONAL_KNOWLEDGE = f"{URL_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}"
 
 
 # =============================================================================
@@ -1280,19 +1328,6 @@ PATH_EXPORTED_PROCESSING_ROOT = ""  # POST against the prefix itself
 
 URL_EXPORTED_PROCESSING_PREFIX = f"{API_PREFIX}{PATH_EXPORTED_PROCESSING_PREFIX}"
 URL_EXPORTED_PROCESSING = f"{URL_EXPORTED_PROCESSING_PREFIX}{PATH_EXPORTED_PROCESSING_ROOT}"
-
-
-# =============================================================================
-# Mask kind of /exported-processing and /exported-identifier
-# =============================================================================
-# The public handles for a mask and for a prep_sample masked under it, which a
-# masked-read export cites. system_admin + admin:masked_read_export.
-
-PATH_EXPORTED_PROCESSING_MASK = "/mask"
-PATH_EXPORTED_IDENTIFIER_MASK = "/mask"
-
-URL_EXPORTED_PROCESSING_MASK = f"{URL_EXPORTED_PROCESSING_PREFIX}{PATH_EXPORTED_PROCESSING_MASK}"
-URL_EXPORTED_IDENTIFIER_MASK = f"{URL_EXPORTED_IDENTIFIER_PREFIX}{PATH_EXPORTED_IDENTIFIER_MASK}"
 
 
 URL_PREP_SAMPLE_PREFIX = f"{API_PREFIX}{PATH_PREP_SAMPLE_PREFIX}"

@@ -16,6 +16,7 @@ import pyarrow as pa
 import pytest
 from qiita_common.api_paths import URL_FEATURE_TABLE
 from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
+from qiita_common.models import ReferenceStatus
 from qiita_common.sylph_constants import SYLPH_PROFILE_TABLE
 from qiita_common.taxonomy import RANK_COLUMNS
 
@@ -220,12 +221,16 @@ async def test_runs_against_different_references_are_refused_until_one_is_named(
     resp = await _post(role_keyed_clients["wet"], _body(run, "ps_a"))
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
-    # Each reference by its name and version, never by its reference_idx.
+    # Each reference by its name and version, never by its reference_idx. The names are
+    # taken out before the search: the version `1.0` holds the idx 1.
     assert "runs disagree on sylph_reference" in detail, detail
+    unnamed = detail
     for reference in (run["reference"], second):
-        handle = reference["handle"]
-        assert f"{handle['name']} {handle['version']}" in detail, detail
-        assert not re.search(rf"\b{reference['reference_idx']}\b", detail), detail
+        named = f"{reference['handle']['name']} {reference['handle']['version']}"
+        assert named in detail, detail
+        unnamed = unnamed.replace(named, "")
+    for reference in (run["reference"], second):
+        assert not re.search(rf"\b{reference['reference_idx']}\b", unnamed), detail
     assert "sylph_reference_idx" not in detail, detail
     assert run["fetched"] == []
 
@@ -247,7 +252,9 @@ async def genome_reference(role_keyed_clients, sylph_run, monkeypatch):
         "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
     )
     await db.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
+        "UPDATE qiita.reference SET status = $2 WHERE reference_idx = $1",
+        reference_idx,
+        ReferenceStatus.ACTIVE.value,
     )
     with_members, _ = await seed_genome(db)
     without_members, _ = await seed_genome(db)

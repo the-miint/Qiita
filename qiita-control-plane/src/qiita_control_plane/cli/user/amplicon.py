@@ -19,31 +19,26 @@ has no BCL folder, such as one carried over from legacy Qiita: there is no run
 folder to resolve, so the run identity is the submitted `--instrument-run-id` and
 `--instrument-model`, and the ticket is `golay-demux-fastq`, which demuxes the
 named files directly. `--sequenced-pool-idx` places the pool at an explicit idx in
-the reserved legacy band; it is system_admin only, which the CLI checks before its
-first write and the pool route enforces.
+the reserved legacy band; system_admin only (`_provision_run_pool_roster`).
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from pydantic import ValidationError
 from qiita_common.actions import (
     GOLAY_DEMUX_ACTION_ID,
     GOLAY_DEMUX_BARCODE_MAP_KEY,
     GOLAY_DEMUX_FASTQ_ACTION_ID,
+    GOLAY_INDEX_READS_ARE_RC_KEY,
 )
 from qiita_common.api_paths import PATH_WORK_TICKET_PREFIX
-from qiita_common.auth_constants import SystemRole, role_at_least
 from qiita_common.models import (
     Platform,
     ScopeTargetKind,
-    SequencedPoolCreateRequest,
     SequencingRunCreateRequest,
     WorkTicketCreateRequest,
 )
@@ -53,6 +48,7 @@ from .. import _common
 from ._helpers import (
     _follow_on_from_args,
     _load_preflight_conn,
+    _pool_create_body,
     _read_preflight_blob,
     _resolve_run_folder,
 )
@@ -187,31 +183,9 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
     preflight_rows = _read_amplicon_preflight_rows(blob_bytes, args.preflight_blob, parser)
     fastq_paths = _fastq_mode_paths(args, parser)
 
-    pool_fields: dict[str, Any] = {}
-    if args.sequenced_pool_idx is not None:
-        pool_fields["sequenced_pool_idx"] = args.sequenced_pool_idx
-    try:
-        pool_body = SequencedPoolCreateRequest(
-            run_preflight_blob=base64.b64encode(blob_bytes).decode("ascii"),
-            run_preflight_filename=args.preflight_blob.name,
-            **pool_fields,
-        ).model_dump(exclude_unset=True, mode="json")
-    except ValidationError as exc:
-        parser.error(f"invalid --sequenced-pool-idx: {_common.validation_messages(exc)}")
+    pool_body = _pool_create_body(blob_bytes, args.preflight_blob, args.sequenced_pool_idx, parser)
 
     def _run(token: str) -> dict[str, Any]:
-        # An explicit pool idx is system_admin only (the pool route's 403, by the
-        # same role_at_least). Refuse it here, before the run POST, so a refused
-        # submission leaves no run row behind.
-        if args.sequenced_pool_idx is not None:
-            role = _common.whoami(args.base_url, token).get("system_role")
-            if role not in SystemRole or not role_at_least(role, SystemRole.SYSTEM_ADMIN):
-                yours = f"your role: {role}" if role is not None else "you have no system role"
-                print(
-                    f"--sequenced-pool-idx requires system_admin ({yours}); nothing was created",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
         if fastq_paths is None:
             # Resolve the run folder from its run id on the control plane, and read
             # the instrument identity from its RunInfo.xml — the same server-side
@@ -281,7 +255,11 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             for s in provision.samples
         ]
 
-        action_context: dict[str, Any] = {**read_source, GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map}
+        action_context: dict[str, Any] = {
+            **read_source,
+            GOLAY_DEMUX_BARCODE_MAP_KEY: barcode_map,
+            GOLAY_INDEX_READS_ARE_RC_KEY: not args.index_reads_not_rc,
+        }
 
         ticket_body = WorkTicketCreateRequest(
             action_id=action_id,
@@ -318,6 +296,8 @@ def _handle_submit_golay_demux(args: argparse.Namespace, parser: argparse.Argume
             "instrument_run_id": instrument_run_id,
             "instrument_model": instrument_model,
             "prep_protocol_idx": args.prep_protocol_idx,
+            # Whether the demux reverse-complements each index read, as sent.
+            GOLAY_INDEX_READS_ARE_RC_KEY: action_context[GOLAY_INDEX_READS_ARE_RC_KEY],
         }
 
     return _common.run_http_subcommand(_run)

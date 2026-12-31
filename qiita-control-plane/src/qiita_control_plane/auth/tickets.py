@@ -154,8 +154,9 @@ async def run_signed_flight_call[T](sign: Callable[[], bytes], call: Callable[[b
     waiting. Minting in the worker keeps that queue wait out of the token's TTL
     (`DEFAULT_TTL_SECONDS` above), which then spans mint -> the data plane's verify
     and nothing else. The data plane verifies before it does the work, so the call's
-    own duration is under no TTL either (see `routes.admin`, which states that
-    property where it acts on it by minting at the maximum lifetime).
+    own duration is under no TTL either (see `_EXPORT_TICKET_TTL_SECONDS` in
+    `routes.read_masked_export`, which states that property where it acts on it by
+    minting at the maximum lifetime).
 
     Lives here rather than beside a caller because `runner`, `actions` and `routes`
     all mint, and `runner` imports `actions` — a helper in either would invert that.
@@ -279,6 +280,41 @@ def sign_ticket(
         secret,
         ttl_seconds=ttl_seconds,
         expiry_epoch=expiry_epoch,
+    )
+
+
+def require_read_masked_pair(prep_sample_idx: int, mask_idx: int) -> None:
+    """Raise `ValueError` unless both idxs of a `read_masked` ticket are positive.
+    `sign_read_masked` runs it; a caller that signs inside a data-plane `try`
+    (`run_signed_flight_call`) runs it first, so a planning bug is not reported as a
+    data-plane failure."""
+    if prep_sample_idx <= 0 or mask_idx <= 0:
+        raise ValueError("read_masked ticket requires a positive prep_sample_idx and mask_idx")
+
+
+def sign_read_masked(
+    *,
+    prep_sample_idx: int,
+    mask_idx: int,
+    secret: bytes,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+) -> bytes:
+    """Sign a DoGet token on the data plane's `read_masked` macro, filtered to one
+    `(prep_sample_idx, mask_idx)`. Every `read_masked` token is signed here.
+
+    Both idxs must be positive (`require_read_masked_pair`), so a mis-scoped ticket
+    fails where it is minted rather than at DoGet. The macro also refuses an
+    unscoped read on its own (its comment in `qiita-data-plane/src/ducklake.rs`).
+    `columns` narrows each row to those of the macro's columns (`check_projection`).
+    """
+    require_read_masked_pair(prep_sample_idx, mask_idx)
+    return sign_ticket(
+        table=READ_MASKED_TABLE,
+        filter={"prep_sample_idx": [prep_sample_idx], "mask_idx": [mask_idx]},
+        columns=columns,
+        secret=secret,
+        ttl_seconds=ttl_seconds,
     )
 
 

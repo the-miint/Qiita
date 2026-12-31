@@ -4,7 +4,8 @@ Centralizing them keeps response wording consistent across parallel
 endpoints — same input shape, same on-the-wire output.
 """
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+import base64
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NoReturn, get_args
@@ -20,10 +21,12 @@ from qiita_common.models import (
     STUDY_FIELD_IDX_ATTR,
     AlignmentDefinitionStatus,
     AllOrNothingFailure,
+    DecisionProvenance,
     DefinitionGroupRefusal,
     DefinitionKind,
     DeprecatedUpstream,
     DeprecationRefusal,
+    DoGetTicketResponse,
     GlobalFieldTermsRefusal,
     IdxsListResponse,
     LookupReturnKey,
@@ -56,15 +59,18 @@ from qiita_common.models import (
 from qiita_common.models.reference import SERVABLE_REFERENCE_STATUSES
 from qiita_common.placement_constants import PLACEMENT_PROCESSING_WORKFLOW
 
+from .. import db
 from ..auth.guards import (
     COHORT_MIN_TIER,
     PrepSampleReadAccess,
+    caller_tiers_with_admin_on,
     filter_prep_samples_caller_can_read,
     resource_not_found_detail,
     resource_retired_detail,
     tier_at_least,
 )
 from ..auth.principal import HumanUser, Principal
+from ..auth.tickets import DEFAULT_TTL_SECONDS, sign_read_masked
 from ..decision_set import DecisionSetUnknown, load_decision_set
 from ..definition_similarity import (
     EquivalenceRefused,
@@ -128,27 +134,28 @@ from ..repositories.exported_entity import (
     fetch_export_entity_ids_by_idx,
     require_export_entity_id,
 )
-from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
+from ..repositories.exported_processing import mint_exported_mask_processing
+from ..repositories.mask_definition import (
+    MaskDefinitionDeprecated,
+    MaskDefinitionNotFound,
+    MaskHasLiveWork,
+)
 from ..repositories.processing import fetch_processing_by_idx
+from ..repositories.study import hold_studies
 from ..repositories.study_access import CallerMetadataTiers
 from ..runner._reference import _resolve_reference_index_path
 
 REFERENCE_NOT_FOUND_DETAIL = "Reference not found"
 
-# Bounds every lock wait in a PATCH that locks the metadata table -- declaring
-# a field unique, or widening one. Both operations refuse to run at all with no
-# bound in force, so this is also what keeps the API path out of that refusal.
-METADATA_LOCK_TIMEOUT_MS = 3_000
-
 # Study-field edit keys whose handling can lock the metadata table against
 # concurrent writers -- tightening unique_in_study, and widening a field --
-# and which therefore need the bound above in force before the edit takes its
-# first lock. Neither waits on how much data the field carries: a widen of a
-# field holding no values takes the table lock just the same. Membership is
-# judged on the key the body names rather than on what it asks for, the bound
-# having to be set before the row is read and so ahead of knowing which way
-# the key goes. A locking key left out of this set reaches its table lock with
-# no bound in force and is refused there.
+# and which therefore need `db.bound_lock_waits` in force before the edit takes its
+# first lock: both operations refuse to run with no bound. Neither waits on how
+# much data the field carries: a widen of a field holding no values takes the
+# table lock just the same. Membership is judged on the key the body names rather
+# than on what it asks for, the bound having to be set before the row is read and
+# so ahead of knowing which way the key goes. A locking key left out of this set
+# reaches its table lock with no bound in force and is refused there.
 _METADATA_LOCKING_PATCH_FIELDS = frozenset({"unique_in_study", "data_type"})
 
 # The `widen` DETAIL values qiita.widen_study_field_to_text tags its raises
@@ -385,22 +392,6 @@ def deprecated_upstream_read(
             "deprecated_upstreams": [u.model_dump(mode="json") for u in upstreams],
         },
     )
-
-
-async def refuse_deprecated_mask_read(
-    pool_or_conn: asyncpg.Pool | asyncpg.Connection, mask_idx: int
-) -> NoReturn:
-    """`deprecated_read`'s 409 for a mask that a mint found deprecated without
-    `include_deprecated` (`MaskDefinitionDeprecated`)."""
-    row = await fetch_mask_definition_by_idx(pool_or_conn, mask_idx)
-    deprecated_read(
-        kind=DefinitionKind.MASK,
-        idx=mask_idx,
-        deprecated=True,
-        deprecation_reason=None if row is None else row["deprecation_reason"],
-        include_deprecated=False,
-    )
-    raise AssertionError("deprecated_read returned for a deprecated mask without the flag")
 
 
 @dataclass(frozen=True)
@@ -1541,7 +1532,7 @@ async def patch_and_map_study_field(
 
     # Bound the waits before taking the first of the locks these keys cause.
     if named & _METADATA_LOCKING_PATCH_FIELDS:
-        await conn.execute(f"SET LOCAL lock_timeout = '{METADATA_LOCK_TIMEOUT_MS}ms'")
+        await db.bound_lock_waits(conn)
 
     try:
         row = await fetch_study_field_in_study(
@@ -2078,15 +2069,20 @@ def detail_for_biosample_link_rejection(detail_fields: dict[str, str]) -> str:
 # value.
 _TRANSIENT_RETRY_AFTER = "1"
 
+# A lock wait past a statement's timeout, or the pool's, surfaces as either of these.
+LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 
-def raise_transient_retry(detail: str) -> None:
+
+def raise_transient_retry(detail: str, *, retry_after: str = _TRANSIENT_RETRY_AFTER) -> NoReturn:
     """Answer a transient condition the identical request can retry.
 
-    Every caller states its own cause in `detail`; the status and the
-    Retry-After hint are decided here so they cannot drift between the
-    endpoints that answer for the same class of condition. 503 (transient),
+    Every caller states its own cause in `detail`; the status is decided here,
+    and so is the Retry-After hint unless the caller knows its condition to last
+    longer (`retry_after`), so they do not drift between the endpoints that
+    answer for the same class of condition. 503 (transient),
     not 409 (the state is not actually in conflict) and not 500 (the request
-    was not wrong and will likely succeed as sent).
+    was not wrong and will likely succeed as sent). A caller whose request can
+    also be too large to finish in time says in `detail` what to change in it.
 
     A deadlock reaching here is one the database chose to break, from whatever
     lock ordering produced it; nothing the losing transaction attempted was
@@ -2097,8 +2093,35 @@ def raise_transient_retry(detail: str) -> None:
     raise HTTPException(
         status_code=503,
         detail=detail,
-        headers={"Retry-After": _TRANSIENT_RETRY_AFTER},
+        headers={"Retry-After": retry_after},
     )
+
+
+async def hold_studies_or_503(conn: asyncpg.Connection, study_idxs: Collection[int]) -> set[int]:
+    """`hold_studies`, answering a wait that runs out with a retryable 503."""
+    try:
+        return await hold_studies(conn, study_idxs, timeout=db.LOCK_WAIT_TIMEOUT_MS / 1000)
+    except LOCK_WAIT_ERRORS:
+        raise_transient_retry(
+            "another request is changing a study that this one uses; nothing was stored —"
+            " resubmit the identical request"
+        )
+
+
+async def hold_study_as_admin(
+    conn: asyncpg.Connection, study_idx: int, *, caller: Principal
+) -> CallerMetadataTiers:
+    """Hold the study and check that the caller has admin on it, for a transaction that
+    goes on to create something in it. Returns the caller's tiers.
+
+    The route's dependencies check both before the transaction, and a transfer or a
+    delete of the study may have committed since. Taken first, it leaves two orders:
+    a transfer waits for this transaction, or this waits for the transfer and checks the
+    access that it left. 404 when the study is gone, 403 when the caller no longer has
+    admin."""
+    if not await hold_studies_or_503(conn, [study_idx]):
+        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
+    return await caller_tiers_with_admin_on(conn, caller=caller, study_idxs=[study_idx])
 
 
 def raise_all_or_nothing_failure(
@@ -2271,6 +2294,67 @@ def gate_roster_narrowing_idx(caller: HumanUser) -> int | None:
 # `truncated` above it; the export roster refuses instead, because its caller writes one
 # file set from the whole roster.
 GATE_ROSTER_HARD_CAP = 100_000
+
+
+MSG_MASK_NOT_FOUND = "Mask definition not found"
+
+
+async def mint_mask_handles(
+    pool: asyncpg.Pool,
+    mask_idxs: Iterable[int],
+    *,
+    caller: HumanUser,
+    include_deprecated: bool,
+    while_reading: str,
+) -> dict[int, str]:
+    """mask_idx -> its public handle (`QP<n>`), minted (idempotently) for each mask
+    that a read came from, for a read that hands out no `QM` under them. Each mint
+    is its own short transaction (`mint_exported_mask_processing`); a mask deprecated
+    or deleted since the read's snapshot is a 409 naming `while_reading`. A 409 on a
+    later mask leaves the earlier masks' handles minted, and a retry reuses them.
+    Each caller states where it runs this relative to its own refusals."""
+    handles: dict[int, str] = {}
+    for m in sorted(set(mask_idxs)):
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                row = await mint_exported_mask_processing(
+                    conn,
+                    mask_idx=m,
+                    created_by_idx=caller.principal_idx,
+                    include_deprecated=include_deprecated,
+                )
+        except (MaskDefinitionNotFound, MaskDefinitionDeprecated) as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"mask {m} changed while {while_reading}; retry: {exc}",
+            ) from exc
+        handles[m] = row["export_processing_id"]
+    return handles
+
+
+def sign_read_masked_ticket(
+    *,
+    prep_sample_idx: int,
+    mask_idx: int,
+    signing_key: bytes,
+    columns: list[str] | None = None,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    decisions: DecisionProvenance | None = None,
+) -> DoGetTicketResponse:
+    """A route's `read_masked` DoGet ticket (`auth.tickets.sign_read_masked`), at the
+    route's own TTL. What the signer refuses, a non-positive idx or an unknown or
+    repeated column, is a 422."""
+    try:
+        ticket_bytes = sign_read_masked(
+            prep_sample_idx=prep_sample_idx,
+            mask_idx=mask_idx,
+            columns=columns,
+            secret=signing_key,
+            ttl_seconds=ttl_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return DoGetTicketResponse(ticket=base64.b64encode(ticket_bytes).decode(), decisions=decisions)
 
 
 def cap_rows[T](rows: list[T], cap: int) -> tuple[list[T], bool]:

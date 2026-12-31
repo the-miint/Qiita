@@ -64,7 +64,8 @@ qiita/
 │   │           ├── prep_protocol.py         # prep-protocol discovery for the bcl-convert flow
 │   │           ├── prep_sample.py           # prep-sample reads, retirement, study-local field CRUD
 │   │           ├── read.py                  # block-read DoGet ticket minting
-│   │           ├── read_masked.py           # mask_idx minting + masked-read DoGet ticket
+│   │           ├── read_masked.py           # mask_idx minting, mask reads, the service's masked-read DoGet ticket
+│   │           ├── read_masked_export.py    # the masked-read export a person drives (roster + ticket)
 │   │           ├── reference.py             # reference CRUD, membership, genome/feature minting
 │   │           ├── sequence_range.py        # contiguous sequence-range allocation per prep_sample
 │   │           ├── sequenced_sample.py      # sequenced-sample import + study-scoped reads / metadata

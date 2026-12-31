@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import sqlite3
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from qiita_common.api_paths import URL_RUN_FOLDER_INSPECT
 from qiita_common.models import BiosampleRef, PacbioRunIndex, StudyRef
 from qiita_common.pacbio import index_run_bams
 
@@ -515,7 +517,7 @@ def test_submit_pacbio_ingest_ambiguous_barcode_aborts_before_network(
     # The run folder is indexed server-side now, so that one call happens; the
     # pairing against the roster still runs on this machine, and still aborts
     # before anything is minted.
-    assert [r["url"].split("/api/v1")[-1] for r in captured["requests"]] == ["/run-folder/inspect"]
+    assert [urlsplit(r["url"]).path for r in captured["requests"]] == [URL_RUN_FOLDER_INSPECT]
 
 
 def test_submit_pacbio_ingest_missing_bam_aborts_before_network(
@@ -534,7 +536,7 @@ def test_submit_pacbio_ingest_missing_bam_aborts_before_network(
     with pytest.raises(SystemExit) as ei:
         main(_submit_args(run, db))
     assert ei.value.code == 2
-    assert [r["url"].split("/api/v1")[-1] for r in captured["requests"]] == ["/run-folder/inspect"]
+    assert [urlsplit(r["url"]).path for r in captured["requests"]] == [URL_RUN_FOLDER_INSPECT]
 
 
 def test_submit_pacbio_ingest_names_missing_rows_as_pacbio_sample_rows(

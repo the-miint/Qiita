@@ -182,6 +182,7 @@ from ._helpers import (
     GENERIC_CHECK_VIOLATION,
     GENERIC_FK_VIOLATION,
     GLOBAL_FIELD_TERMS_RESPONSES,
+    LOCK_WAIT_ERRORS,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
@@ -192,6 +193,7 @@ from ._helpers import (
     detail_for_retired_unique_field_entity,
     detail_for_unique_field_miss,
     etag_for_updated_at,
+    hold_study_as_admin,
     map_global_field_row,
     map_study_field_row,
     metadata_entries_from_rows,
@@ -221,8 +223,9 @@ global_field_router = APIRouter(prefix=PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX, tags=
 _MSG_OWNER_NOT_ELIGIBLE = "owner is not eligible to own biosamples"
 # The role that both the study gate and the ownership check of a biosample-study
 # link let through, so the wet lab can link a plate's controls into every study
-# that shared the plate.
-_BIOSAMPLE_LINK_BYPASS_ROLE = SystemRole.WET_LAB_ADMIN
+# that shared the plate. It is the role that `hold_study_as_admin` lets through when it
+# checks the study again.
+_BIOSAMPLE_LINK_BYPASS_ROLE = METADATA_BYPASS_ROLE
 # Each refusal of one value of a bulk link, worded around the phrase that names its
 # biosample by that value.
 _BULK_LINK_REFUSAL_MESSAGES: dict[OwnedResourceRefusal, str] = {
@@ -254,8 +257,6 @@ _CHECK_VIOLATION_MESSAGES: dict[str, str] = {
     "biosample_matrix_tube_id_format": ("matrix_tube_id must be exactly 10 digits"),
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing biosample"
-# A lock wait past the pool's command timeout surfaces as either of these.
-_LOCK_WAIT_ERRORS = (TimeoutError, asyncpg.QueryCanceledError)
 _AUTO_CREATED_FIELD_DATA_TYPE = FieldDataType.TEXT
 _MSG_BULK_IMPORT_INTERRUPTED = (
     "a concurrent change interrupted the batch; nothing was stored — resubmit the identical request"  # noqa: E501
@@ -325,9 +326,12 @@ async def import_biosample(
     `require_study_access` so role-bypass callers still get 404 on a
     non-existent study_idx rather than slipping through to an FK violation.
     An owner biosample id held by a retired biosample in the study is a 409
-    naming that biosample's handle.
+    naming that biosample's handle. Access is checked again once the transaction
+    holds the study (`hold_study_as_admin`); a retryable 503 when another request
+    holds it for too long.
     """
     async with tx() as conn:
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
         await _require_eligible_import_owner(conn, body.owner_idx)
         owner_fields = await fetch_study_fields_by_display_names(
             conn,
@@ -345,7 +349,7 @@ async def import_biosample(
             study_idx=study_idx,
             body=body,
             caller_idx=user.principal_idx,
-            tiers=await caller_metadata_tiers(conn, user),
+            tiers=tiers,
             metadata_checklist_idx=await resolve_metadata_checklist_idx(
                 conn, body.metadata_checklist_name
             ),
@@ -552,7 +556,7 @@ async def _with_import_error_mapping[T](
             "a concurrent edit of one of this study's fields interrupted the"
             " import; nothing was stored — resubmit the identical request"
         )
-    except _LOCK_WAIT_ERRORS:
+    except LOCK_WAIT_ERRORS:
         # A lock wait past the pool's command timeout lands here. Each biosample
         # INSERT takes the owner lock shared (`tg_principal_must_be_user`), so it
         # waits while a delete of that user holds the lock exclusive.
@@ -571,7 +575,7 @@ async def _bulk_transient_errors():
         if exc.status_code != 503:
             raise
         raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
-    except (asyncpg.DeadlockDetectedError, *_LOCK_WAIT_ERRORS):
+    except (asyncpg.DeadlockDetectedError, *LOCK_WAIT_ERRORS):
         raise_transient_retry(_MSG_BULK_IMPORT_INTERRUPTED)
 
 
@@ -837,7 +841,8 @@ async def import_biosamples_bulk(
     for each column that the report lists as new, in the same transaction.
 
     A row whose owner biosample id is held by a retired biosample in the study is a
-    409 naming that biosample's handle, before anything is reported or created.
+    409 naming that biosample's handle, before anything is reported or created. A
+    retryable 503 when another request holds the study for too long.
     """
     # Two rows naming the same owner biosample id would collide on the id field's unique
     # index mid-write, and the error would blame "another biosample" that is in
@@ -855,8 +860,8 @@ async def import_biosamples_bulk(
             )
 
     async with tx() as conn:
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
         await _require_eligible_import_owner(conn, body.rows[0].owner_idx)
-        tiers = await caller_metadata_tiers(conn, user)
         report = await _approved_bulk_import_report(
             conn, study_idx=study_idx, body=body, tiers=tiers
         )
@@ -1443,7 +1448,7 @@ async def get_biosample_in_study(
         )
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409))
+@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409, 503))
 async def create_biosample_study_link(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1463,9 +1468,11 @@ async def create_biosample_study_link(
     with the existing link when the pair is already actively linked. 403 below
     the tier or on a live biosample the caller does not own; 404 on a missing
     study or biosample, and on a retired one the caller does not own; 409 on a
-    retired biosample, or on a retired link for the pair.
+    retired biosample, or on a retired link for the pair; a retryable 503 when
+    another request holds the study for too long.
     """
     async with tx() as conn:
+        await hold_study_as_admin(conn, study_idx, caller=user)
         # The share lock holds from the ownership check through commit, so an
         # owner change or retirement cannot land between the check and the
         # insert; it leaves other inserts that reference the biosample unblocked.
@@ -1560,11 +1567,12 @@ async def link_biosamples_bulk(
     biosample, or one whose link to the study is retired refuses the whole
     request with a 422 listing every such value in request order, and nothing is
     linked. A retryable 503 when a named biosample's identifier changed while the
-    request ran.
+    request ran, or when another request holds the study for too long.
     """
     async with tx() as conn:
+        tiers = await hold_study_as_admin(conn, study_idx, caller=user)
+
         # Resolve every value to the idx of the biosample it names, if any
-        tiers = await caller_metadata_tiers(conn, user)
         idx_by_value = await resolve_biosample_idxs_by_kind(
             conn,
             study_idx=study_idx,

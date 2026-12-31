@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_ADMIN_STUDY_OWNER_BIOSAMPLE_ID
-from qiita_common.auth_constants import Scope
+from qiita_common.auth_constants import Scope, TokenOrigin
 
 from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_seeds import (
@@ -245,6 +245,7 @@ async def test_system_admin_missing_scope_403(ctx, seeded):
         principal_idx=ctx["admin_session"]["principal_idx"],
         label="admin-without-owner-id-scope",
         scopes=[Scope.SELF_PROFILE],
+        origin=TokenOrigin.CLI,
     )
     resp = await ctx["admin"].get(
         _url(seeded["study_idx"]), headers={"Authorization": f"Bearer {token}"}

@@ -24,6 +24,7 @@ from qiita_control_plane.repositories.alignment_definition import (
     mint_alignment_definition,
 )
 from qiita_control_plane.testing.db_seeds import seed_user_principal
+from qiita_control_plane.testing.db_teardown import teardown_principals
 
 pytestmark = pytest.mark.db
 
@@ -39,14 +40,7 @@ async def principal(postgres_pool):
         "DELETE FROM qiita.alignment_definition WHERE created_by_idx = $1",
         principal_idx,
     )
-    await postgres_pool.execute(
-        "DELETE FROM qiita.user WHERE principal_idx = $1",
-        principal_idx,
-    )
-    await postgres_pool.execute(
-        "DELETE FROM qiita.principal WHERE idx = $1",
-        principal_idx,
-    )
+    await teardown_principals(postgres_pool, principal_idx)
 
 
 def _params(**kw):

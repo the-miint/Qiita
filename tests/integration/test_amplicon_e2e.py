@@ -43,12 +43,14 @@ import json
 import shutil
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport
 from qiita_common.api_paths import LOOPBACK_HOST
 from qiita_common.backend_failure import BackendFailure
+from qiita_common.models import ReferenceStatus
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 
 from _runner_helpers import LocalComputeBackendClient
@@ -157,12 +159,17 @@ context_schema:
     golay_error_threshold:
       type: number
       minimum: 0
+    index_reads_are_rc:
+      type: boolean
+      default: true
 steps:
   - step: golay_demux
     step_type: singleton
     module: qiita_compute_orchestrator.jobs.golay_demux
     inputs: [convert_dir, barcode_map, reads_staging_root]
-    params: {golay_error_threshold: golay_error_threshold}
+    params:
+      golay_error_threshold: golay_error_threshold
+      index_reads_are_rc: index_reads_are_rc
     outputs: [read_staging_dir]
     baseline_resources:
       cpu: 8
@@ -238,58 +245,54 @@ async def _sync_workflow_yaml(postgres_pool, tmp_dir: Path, name: str, content: 
         await sync_actions(conn, actions)
 
 
+@asynccontextmanager
+async def _synced_actions(postgres_pool, tmp_dir: Path, workflows: dict[str, str]):
+    """Sync each `{action_id: yaml}` workflow into qiita.action for the block; delete
+    its work tickets and its action row after."""
+    for action_id, content in workflows.items():
+        await _sync_workflow_yaml(postgres_pool, tmp_dir / action_id, action_id, content)
+    try:
+        yield
+    finally:
+        for action_id in workflows:
+            await postgres_pool.execute(
+                "DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id
+            )
+            await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+
+
 @pytest.fixture
 async def synced_amplicon_actions(postgres_pool, tmp_path):
-    """Sync the trimmed golay-demux (native tail) + the real amplicon workflow into
-    qiita.action; clean both up after."""
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
-    )
-    await _sync_workflow_yaml(
-        postgres_pool,
-        tmp_path / "amp",
-        "amplicon",
-        (_WORKFLOWS / "amplicon" / "1.0.0.yaml").read_text(),
-    )
-    yield
-    for action_id in ("golay-demux", "amplicon"):
-        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
-        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+    """The trimmed golay-demux (native tail) and the real amplicon workflow."""
+    workflows = {
+        "golay-demux": _GOLAY_DEMUX_E2E_YAML,
+        "amplicon": (_WORKFLOWS / "amplicon" / "1.0.0.yaml").read_text(),
+    }
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 @pytest.fixture
 async def synced_amplicon_1_2_0_actions(postgres_pool, tmp_path):
-    """Sync the trimmed golay-demux, the shipped build-sortmerna-index and amplicon
-    1.2.0 into qiita.action; clean them up after."""
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
-    )
-    for name, version in (("build-sortmerna-index", "1.0.0"), ("amplicon", "1.2.0")):
-        await _sync_workflow_yaml(
-            postgres_pool,
-            tmp_path / name,
-            name,
-            (_WORKFLOWS / name / f"{version}.yaml").read_text(),
-        )
-    yield
-    for action_id in ("golay-demux", "build-sortmerna-index", "amplicon"):
-        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
-        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+    """The trimmed golay-demux, the shipped build-sortmerna-index and amplicon 1.2.0."""
+    workflows = {
+        "golay-demux": _GOLAY_DEMUX_E2E_YAML,
+        "build-sortmerna-index": (_WORKFLOWS / "build-sortmerna-index" / "1.0.0.yaml").read_text(),
+        "amplicon": (_WORKFLOWS / "amplicon" / "1.2.0.yaml").read_text(),
+    }
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 @pytest.fixture
 async def synced_verify_data_type_actions(postgres_pool, tmp_path):
-    """Sync the trimmed golay-demux and verify-data-type; clean both up."""
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "golay", "golay-demux", _GOLAY_DEMUX_E2E_YAML
-    )
-    await _sync_workflow_yaml(
-        postgres_pool, tmp_path / "vdt", "verify-data-type", _VERIFY_DATA_TYPE_E2E_YAML
-    )
-    yield
-    for action_id in ("golay-demux", "verify-data-type"):
-        await postgres_pool.execute("DELETE FROM qiita.work_ticket WHERE action_id = $1", action_id)
-        await postgres_pool.execute("DELETE FROM qiita.action WHERE action_id = $1", action_id)
+    """The trimmed golay-demux and verify-data-type."""
+    workflows = {
+        "golay-demux": _GOLAY_DEMUX_E2E_YAML,
+        "verify-data-type": _VERIFY_DATA_TYPE_E2E_YAML,
+    }
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
 
 
 @pytest.fixture
@@ -362,9 +365,10 @@ async def sortmerna_reference(postgres_pool, human_admin_session, data_plane):
 
     reference_idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.reference (name, version, kind, status, created_by_idx)"
-        " VALUES ($1, '1.0', 'sequence_reference', 'active', $2) RETURNING reference_idx",
+        " VALUES ($1, '1.0', 'sequence_reference', $3, $2) RETURNING reference_idx",
         f"sortmerna-16s-e2e-{uuid.uuid4()}",
         owner,
+        ReferenceStatus.ACTIVE.value,
     )
     feature_idxs: list[int] = []
     async with postgres_pool.acquire() as conn, conn.transaction():
@@ -541,6 +545,8 @@ async def _ticket_state(postgres_pool, work_ticket_idx: int) -> str:
 
 async def _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path) -> list[int]:
     """golay-demux the fixture run into the seeded pool; return its prep_sample_idxs."""
+    from qiita_common.models import WorkTicketState
+
     pool_idx = seeded_pool["pool_idx"]
     prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
 
@@ -565,13 +571,7 @@ async def _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path) -> lis
             "barcode_map": barcode_map,
         },
     )
-    assert (
-        await postgres_pool.fetchval(
-            "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            golay_ticket,
-        )
-        == "completed"
-    )
+    assert await _ticket_state(postgres_pool, golay_ticket) == WorkTicketState.COMPLETED
 
     # Every read matched a barcode (the fixture is 4 clean codewords x 500), so
     # the pool carries one sequence_range per sample and 2000 reads total.
@@ -613,6 +613,8 @@ async def test_golay_demux_then_amplicon(
     human_admin_session,
     tmp_path,
 ):
+    from qiita_common.models import WorkTicketState
+
     owner = human_admin_session["principal_idx"]
     pool_idx = seeded_pool["pool_idx"]
     prep_idxs = await _demux(postgres_pool, data_plane, seeded_pool, owner, tmp_path)
@@ -629,13 +631,7 @@ async def test_golay_demux_then_amplicon(
             "trim": _TRIM,
         },
     )
-    assert (
-        await postgres_pool.fetchval(
-            "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-            amplicon_ticket,
-        )
-        == "completed"
-    )
+    assert await _ticket_state(postgres_pool, amplicon_ticket) == WorkTicketState.COMPLETED
 
     # amplicon_membership carries the runner-minted processing_idx; scope the
     # ASV-yield assertions by this pool's prep_samples (unique to this test) and
@@ -854,3 +850,103 @@ async def test_golay_demux_then_verify_data_type(
     assert row["work_ticket_idx"] == second
     assert row["marker_16s_n"] == _READS_PER_SAMPLE
     assert row["unclassified_n"] == 0
+
+
+@pytest.fixture
+async def synced_golay_demux_fastq(postgres_pool, tmp_path):
+    """The shipped golay-demux-fastq workflow (native steps only, so LocalBackend runs
+    it as shipped)."""
+    workflows = {"golay-demux-fastq": (_WORKFLOWS / "golay-demux-fastq" / "1.0.0.yaml").read_text()}
+    async with _synced_actions(postgres_pool, tmp_path, workflows):
+        yield
+
+
+def _codeword_orientation_index_reads(dest: Path) -> Path:
+    """The fixture's I1 with every index read reverse-complemented (qualities
+    reversed to match), in record order: the reads of a run whose I1 reads are the
+    Golay codeword itself."""
+    from qiita_compute_orchestrator.miint import open_miint_conn
+
+    with open_miint_conn() as conn:
+        conn.execute(
+            "COPY (SELECT read_id, sequence_dna_reverse_complement(sequence1) AS sequence1,"
+            " list_reverse(qual1) AS qual1"
+            f" FROM read_fastx('{_FIXTURE / 'I1.fastq.gz'}') ORDER BY sequence_index)"
+            f" TO '{dest}' (FORMAT FASTQ, COMPRESSION 'gzip')"
+        )
+    return dest
+
+
+@pytest.mark.parametrize(
+    ("index_reads_are_rc", "all_reads_land"),
+    [(False, True), (None, False)],
+    ids=["index-reads-not-rc", "default"],
+)
+async def test_golay_demux_fastq_index_reads_in_codeword_orientation(
+    postgres_pool,
+    data_plane,
+    synced_golay_demux_fastq,
+    seeded_pool,
+    co_cp_bridge,
+    human_admin_session,
+    tmp_path,
+    index_reads_are_rc,
+    all_reads_land,
+):
+    """The shipped golay-demux-fastq over index reads in codeword orientation: with
+    `index_reads_are_rc: false` every prep_sample gets its 500 reads, as the
+    fixture's own orientation gives at the default; at the default the ticket fails,
+    naming the setting that matches them, and no read lands."""
+    from qiita_common.backend_failure import BackendFailure
+    from qiita_common.models import WorkTicketState
+
+    owner = human_admin_session["principal_idx"]
+    prep_idxs = [p for _, p, _ in seeded_pool["samples"]]
+    context: dict = {
+        "index_reads_path": str(_codeword_orientation_index_reads(tmp_path / "I1.fastq.gz")),
+        "forward_reads_path": str(_FIXTURE / "R1.fastq.gz"),
+        "reverse_reads_path": str(_FIXTURE / "R2.fastq.gz"),
+        "barcode_map": [
+            {"prep_sample_idx": prep_idx, "barcode": barcode, "barcodes_are_rc": True}
+            for prep_idx, barcode in zip(prep_idxs, _BARCODES, strict=True)
+        ],
+    }
+    if index_reads_are_rc is not None:
+        context["index_reads_are_rc"] = index_reads_are_rc
+    run = _run(
+        postgres_pool,
+        data_plane,
+        action_id="golay-demux-fastq",
+        pool_idx=seeded_pool["pool_idx"],
+        owner=owner,
+        action_context=context,
+    )
+    if all_reads_land:
+        await run
+    else:
+        with pytest.raises(BackendFailure, match="in the other orientation"):
+            await run
+    state, reason = await postgres_pool.fetchrow(
+        "SELECT state, failure_reason FROM qiita.work_ticket"
+        " WHERE action_id = 'golay-demux-fastq' AND sequenced_pool_idx = $1",
+        seeded_pool["pool_idx"],
+    )
+
+    lake = ducklake_connect(data_plane["data_path"])
+    try:
+        per_sample = dict(
+            lake.execute(
+                "SELECT prep_sample_idx, count(*) FROM qiita_lake.read"
+                " WHERE prep_sample_idx = ANY(?) GROUP BY prep_sample_idx",
+                [prep_idxs],
+            ).fetchall()
+        )
+    finally:
+        lake.close()
+    if all_reads_land:
+        assert state == WorkTicketState.COMPLETED
+        assert per_sample == {p: _READS_PER_SAMPLE for p in prep_idxs}
+    else:
+        assert state == WorkTicketState.FAILED
+        assert "resubmit with --index-reads-not-rc" in reason
+        assert per_sample == {}

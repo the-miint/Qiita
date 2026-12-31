@@ -3,8 +3,10 @@ it names, so a system_admin token minted with narrow scopes cannot reach a route
 outside its grant.
 """
 
-import base64
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -15,14 +17,15 @@ from pydantic import Field
 from qiita_common.api_paths import (
     PATH_ADMIN_AUDIT,
     PATH_ADMIN_BIOSAMPLE_RETIRED,
-    PATH_ADMIN_MASKED_READ_EXPORT_TICKET,
     PATH_ADMIN_PREFIX,
+    PATH_ADMIN_PRINCIPAL_DELETE,
     PATH_ADMIN_PRINCIPAL_DISABLED,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_ADMIN_PRINCIPAL_RETIRED,
     PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS,
+    PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS,
     PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE,
-    PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT,
+    PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP,
     PATH_ADMIN_SERVICE_ACCOUNT,
     PATH_ADMIN_STUDY_OWNER_BIOSAMPLE_ID,
 )
@@ -34,55 +37,50 @@ from qiita_common.auth_constants import (
     AuthEventType,
     Scope,
     SystemRole,
+    TokenOrigin,
+    TokenRevokeReason,
 )
 from qiita_common.models import (
-    AS_OF_SCOPE,
     AuthEventResponse,
     BiosampleRetiredUpdate,
-    DecisionSetToken,
-    DefinitionKind,
-    DoGetTicketResponse,
-    MaskedReadExportManifest,
-    MaskedReadExportSample,
-    MaskedReadExportTicketRequest,
     OwnerBiosampleIdExportResponse,
     OwnerBiosampleIdRow,
+    PrincipalDeleteRequest,
+    PrincipalDeleteResponse,
     PrincipalDisabledUpdate,
     PrincipalLookupRequest,
     PrincipalLookupResponse,
     PrincipalRetiredUpdate,
     PrincipalSystemRoleUpdate,
+    PrincipalTransferOwnershipRequest,
+    PrincipalTransferOwnershipResponse,
     RevokeAllTokensResponse,
     ServiceAccountCreate,
     ServiceAccountCreateResponse,
 )
 
-from ..auth.audit import AuthEvent, record_event, record_event_bulk
+from ..auth.audit import record_event
 from ..auth.db import insert_principal, rows_affected
 from ..auth.guards import require_human_with_role, require_scope, resource_not_found_detail
-from ..auth.principal import HumanUser, Principal
+from ..auth.ownership_transfer import StudiesNotHeld, transfer_ownership
+from ..auth.principal import HumanUser, Principal, hold_acting_admin
+from ..auth.principal_delete import PrincipalDeleteBlocked, delete_user_principal
 from ..auth.scopes import (
     SERVICE_ACCOUNT_SCOPE_CEILING,
     validate_scopes_against_ceiling,
 )
-from ..auth.tickets import sign_ticket
-from ..auth.token import mint_api_token
-from ..block_read import READ_MASKED_TABLE
-from ..definition_resolver import cohort_refusal, resolve_exact, resolve_group
+from ..auth.system_role import set_system_role
+from ..auth.token import mint_api_token, revoke_principal_tokens
 from ..deps import (
     TxConnFactory,
     get_db_pool,
-    get_flight_signing_key,
-    get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
 from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
-from ..repositories.block import MASK_SAMPLE_COMPLETED
-from ..repositories.mask_definition import fetch_mask_definition_by_idx
 from ..repositories.study_access import fetch_grantee_by_email
-from ._helpers import load_groups_as_of, mask_exact_read
+from ._helpers import LOCK_WAIT_ERRORS, raise_transient_retry
 
 router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 
@@ -90,6 +88,32 @@ router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _principal_change_tx(
+    tx: TxConnFactory, actor: HumanUser, *, if_repeated: str = ""
+) -> AsyncIterator[asyncpg.Connection]:
+    """The transaction of an admin's change to a principal's standing or to what they
+    own: holds the actor (`hold_acting_admin`), and answers 503 for a deadlock, for a
+    lock wait that ran out (`db.bound_lock_waits`, which the delete and the transfer
+    call), and for a statement that reached the pool's command_timeout. `if_repeated`
+    says what to change in the request when it keeps getting that answer."""
+    async with tx() as conn:
+        # Not around the COMMIT: one that times out can have been applied.
+        try:
+            await hold_acting_admin(conn, actor)
+            yield conn
+        except (
+            asyncpg.DeadlockDetectedError,
+            asyncpg.LockNotAvailableError,
+            *LOCK_WAIT_ERRORS,
+        ):
+            raise_transient_retry(
+                "another request, or an ENA import, is using that principal, your account or a"
+                " record this would change, or the change itself took too long; nothing was"
+                f" changed, retry shortly{if_repeated}"
+            )
 
 
 def _decode_detail(raw) -> dict:
@@ -161,6 +185,7 @@ async def create_service_account(
                 principal_idx=principal_idx,
                 label=body.label,
                 scopes=body.scopes,
+                origin=TokenOrigin.SERVICE,
                 expires_at=expires_at,
             )
             await record_event(
@@ -172,6 +197,7 @@ async def create_service_account(
                     "token_idx": token_idx,
                     "scopes": body.scopes,
                     "kind": "service_account_initial",
+                    "origin": TokenOrigin.SERVICE,
                 },
             )
         except asyncpg.UniqueViolationError as exc:
@@ -225,7 +251,7 @@ async def lookup_principal_by_email(
 
 
 @router.patch(
-    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422)
+    PATH_ADMIN_PRINCIPAL_DISABLED, status_code=204, responses=error_responses(404, 409, 422, 503)
 )
 async def set_principal_disabled(
     principal_idx: int,
@@ -240,10 +266,13 @@ async def set_principal_disabled(
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot disable system principal")
 
+    if body.disabled and actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot disable themselves")
+
     if body.disabled and not body.reason:
         raise HTTPException(status_code=422, detail="reason is required when disabling")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         if body.disabled:
             try:
                 result = await conn.execute(
@@ -304,7 +333,9 @@ async def set_principal_disabled(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_RETIRED, status_code=204, responses=error_responses(404, 409, 503)
+)
 async def retire_principal(
     principal_idx: int,
     body: PrincipalRetiredUpdate,
@@ -322,7 +353,7 @@ async def retire_principal(
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot retire themselves")
 
-    async with tx() as conn:
+    async with _principal_change_tx(tx, actor) as conn:
         try:
             result = await conn.execute(
                 "UPDATE qiita.principal SET"
@@ -365,7 +396,9 @@ async def retire_principal(
 # ---------------------------------------------------------------------------
 
 
-@router.patch(PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404))
+@router.patch(
+    PATH_ADMIN_PRINCIPAL_SYSTEM_ROLE, status_code=204, responses=error_responses(404, 503)
+)
 async def set_principal_system_role(
     principal_idx: int,
     body: PrincipalSystemRoleUpdate,
@@ -373,34 +406,147 @@ async def set_principal_system_role(
     actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
     _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
 ) -> None:
-    """Set the principal's system_role. The DB enum validates the value;
-    Pydantic's SystemRole StrEnum narrows it before we hit the DB."""
+    """Set the principal's system_role through `auth.system_role.set_system_role`,
+    which also revokes its browser tokens when the role changes, and record a
+    `system_role_change` event. The DB enum validates the value; Pydantic's
+    SystemRole StrEnum narrows it before we hit the DB."""
     if principal_idx == SYSTEM_PRINCIPAL_IDX:
         raise HTTPException(status_code=403, detail="cannot modify system principal's role")
 
     if actor.principal_idx == principal_idx:
         raise HTTPException(status_code=403, detail="admin cannot change their own role")
 
-    async with tx() as conn:
-        old_role = await conn.fetchval(
-            "SELECT system_role FROM qiita.principal WHERE idx = $1", principal_idx
+    async with _principal_change_tx(tx, actor) as conn:
+        change = await set_system_role(
+            conn,
+            principal_idx=principal_idx,
+            role=body.system_role,
+            actor_principal_idx=actor.principal_idx,
         )
-        if old_role is None:
+        if change is None:
             raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
-
-        await conn.execute(
-            "UPDATE qiita.principal SET system_role = $1 WHERE idx = $2",
-            body.system_role,
-            principal_idx,
-        )
 
         await record_event(
             conn,
             event_type=AuthEventType.SYSTEM_ROLE_CHANGE,
             principal_idx=principal_idx,
             actor_principal_idx=actor.principal_idx,
-            detail={"from": old_role, "to": body.system_role, "reason": body.reason},
+            detail={"from": change.old_role, "to": body.system_role, "reason": body.reason},
         )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/delete
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_DELETE, responses=error_responses(404, 409, 503))
+async def delete_principal(
+    principal_idx: int,
+    body: PrincipalDeleteRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalDeleteResponse:
+    """Delete a user's account: profile, login identity, tokens and study access.
+
+    What the user created stays, linked to the principal, which is kept retired
+    under the name `deleted user`. The same person can log in again and gets a new
+    account; retire the principal instead to keep them out. 409 listing the
+    records when the user owns a study, is admin on one, is a study's principal
+    investigator, owns a biosample, or has an unfinished work ticket or ENA
+    import. 404 when the principal has no user account. 503 with Retry-After when
+    another request holds the account."""
+    if principal_idx == SYSTEM_PRINCIPAL_IDX:
+        raise HTTPException(status_code=403, detail="cannot delete system principal")
+
+    if actor.principal_idx == principal_idx:
+        raise HTTPException(status_code=403, detail="admin cannot delete themselves")
+
+    try:
+        async with _principal_change_tx(tx, actor) as conn:
+            deleted = await delete_user_principal(
+                conn,
+                principal_idx=principal_idx,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except PrincipalDeleteBlocked as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "principal_in_use",
+                "detail": f"principal {principal_idx} cannot be deleted: {exc}",
+                "blockers": {
+                    kind: {"count": b.count, "idxs": b.idxs} for kind, b in exc.blockers.items()
+                },
+            },
+        ) from exc
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalDeleteResponse(
+        principal_idx=principal_idx,
+        revoked_token_idxs=deleted.revoked_token_idxs,
+        removed_study_access_count=deleted.removed_study_access_count,
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /admin/principal/{idx}/transfer-ownership
+# ---------------------------------------------------------------------------
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_TRANSFER_OWNERSHIP, responses=error_responses(404, 422, 503))
+async def transfer_principal_ownership(
+    principal_idx: int,
+    body: PrincipalTransferOwnershipRequest,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    _scope: Principal = Depends(require_scope(Scope.ADMIN_USER)),
+) -> PrincipalTransferOwnershipResponse:
+    """Move a user's studies and biosamples to the recipient, `to_principal_idx`.
+
+    Moves the studies the user owns, their `admin` right on studies others own, and
+    the biosamples they own: those linked to the listed studies, or every one for
+    `study_idxs: "all"`. The user keeps no access row on a study moved. Its principal
+    investigator stays, as does what the user created. The user may be disabled or
+    retired, and either side may be the caller.
+
+    404 when the path's principal has no user account. 422 when the recipient may not
+    own a study (not a user, profile incomplete, disabled or retired) or is the same
+    user, or when a listed study is one the user neither owns nor is admin on; nothing
+    moves then. 503 with Retry-After when another request holds one of the accounts or
+    a record this would move, or when the transfer is too slow."""
+    try:
+        async with _principal_change_tx(
+            tx, actor, if_repeated="; if this repeats, name the studies, a few at a time"
+        ) as conn:
+            moved = await transfer_ownership(
+                conn,
+                from_idx=principal_idx,
+                to_idx=body.to_principal_idx,
+                study_idxs=body.study_idxs,
+                actor_principal_idx=actor.principal_idx,
+                reason=body.reason,
+            )
+    except StudiesNotHeld as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "reason": "study_not_held",
+                "detail": f"principal {principal_idx} {exc}; nothing was moved",
+                "study_idxs": list(exc.export_id_by_idx),
+            },
+        ) from exc
+    if moved is None:
+        raise HTTPException(status_code=404, detail=MSG_PRINCIPAL_NOT_FOUND)
+    return PrincipalTransferOwnershipResponse(
+        from_principal_idx=principal_idx,
+        to_principal_idx=body.to_principal_idx,
+        studies=[asdict(s) for s in moved.studies],
+        biosample_count=len(moved.biosample_idxs),
+        remaining={kind: asdict(b) for kind, b in moved.remaining.items()},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -449,30 +595,34 @@ async def get_audit_log(
 
 # ---------------------------------------------------------------------------
 # POST /admin/principal/{idx}/revoke-all-tokens
+# POST /admin/principal/{idx}/revoke-tokens?origin=
 # ---------------------------------------------------------------------------
 
 
-@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
-async def revoke_all_principal_tokens(
+async def _admin_revoke_principal_tokens(
+    tx: TxConnFactory,
+    *,
     principal_idx: int,
-    tx: TxConnFactory = Depends(get_tx_conn_factory),
-    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+    actor: HumanUser,
+    origin: TokenOrigin | None,
 ) -> RevokeAllTokensResponse:
-    """Bulk-revoke every active token belonging to the target principal.
+    """Bulk-revoke the target principal's active tokens of `origin`, or of every
+    origin when `origin` is None.
 
-    Scope policy: targeting a user-kind principal requires `admin:users`;
-    targeting a service-kind principal requires `admin:service_accounts`.
+    Scope policy: targeting a user-kind principal requires `admin:user`;
+    targeting any other kind (a service account, or a principal that is
+    neither) requires `admin:service_account`.
     The route resolves the target's kind first and demands the matching
     scope so an admin can be issued a narrower-than-full token (e.g. for
     a workflow that only manages workers) and have the route layer enforce
     the boundary.
 
-    Idempotent on already-revoked tokens (counted separately). Emits one
-    token_revoke audit event per newly-revoked token so the audit trail
-    records the bulk action atomically per token.
+    Idempotent on already-revoked tokens (counted separately, over the same
+    selection). Emits one token_revoke audit event per newly-revoked token so
+    the audit trail records the bulk action atomically per token.
     """
     async with tx() as conn:
-        kind = await conn.fetchval(
+        principal_kind = await conn.fetchval(
             "SELECT CASE"
             " WHEN EXISTS (SELECT 1 FROM qiita.user WHERE principal_idx = $1) THEN 'user'"
             " WHEN EXISTS (SELECT 1 FROM qiita.service_account WHERE principal_idx = $1)"
@@ -480,8 +630,10 @@ async def revoke_all_principal_tokens(
             " ELSE 'bare' END",
             principal_idx,
         )
-        required_scope = Scope.ADMIN_USER if kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
-        if kind == "bare":
+        required_scope = (
+            Scope.ADMIN_USER if principal_kind == "user" else Scope.ADMIN_SERVICE_ACCOUNT
+        )
+        if principal_kind == "bare":
             # No subtype row, so no tokens either — but still surface 404 instead
             # of silently succeeding so the caller's intent is verified.
             principal_exists = await conn.fetchval(
@@ -493,42 +645,51 @@ async def revoke_all_principal_tokens(
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"missing required scope {str(required_scope)!r} for {kind}-kind principal"
+                    f"missing required scope {str(required_scope)!r}"
+                    f" for {principal_kind}-kind principal"
                 ),
             )
 
-        rows = await conn.fetch(
-            "UPDATE qiita.api_token SET revoked_at = now()"
-            " WHERE principal_idx = $1 AND revoked_at IS NULL"
-            " RETURNING token_idx",
-            principal_idx,
-        )
-        revoked_idxs = [r["token_idx"] for r in rows]
-
-        already_revoked = await conn.fetchval(
-            "SELECT count(*) FROM qiita.api_token"
-            " WHERE principal_idx = $1 AND revoked_at IS NOT NULL"
-            "   AND token_idx <> ALL($2::bigint[])",
-            principal_idx,
-            revoked_idxs,
-        )
-
-        await record_event_bulk(
+        return await revoke_principal_tokens(
             conn,
-            events=[
-                AuthEvent(
-                    event_type=AuthEventType.TOKEN_REVOKE,
-                    principal_idx=principal_idx,
-                    actor_principal_idx=actor.principal_idx,
-                    detail={"token_idx": tidx, "reason": "admin_bulk"},
-                )
-                for tidx in revoked_idxs
-            ],
+            principal_idx=principal_idx,
+            origin=origin,
+            actor_principal_idx=actor.principal_idx,
+            reason=TokenRevokeReason.ADMIN_BULK,
         )
 
-    return RevokeAllTokensResponse(
-        revoked_token_idxs=revoked_idxs,
-        already_revoked_count=already_revoked or 0,
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_ALL_TOKENS, responses=error_responses(404))
+async def revoke_all_principal_tokens(
+    principal_idx: int,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke every active token belonging to the target principal, of every
+    origin. Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=None
+    )
+
+
+@router.post(PATH_ADMIN_PRINCIPAL_REVOKE_TOKENS, responses=error_responses(404))
+async def revoke_principal_tokens_of_origin(
+    principal_idx: int,
+    origin: Annotated[
+        TokenOrigin,
+        Query(description="The origin of the tokens to revoke. Required."),
+    ],
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    actor: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
+) -> RevokeAllTokensResponse:
+    """Bulk-revoke the target principal's active tokens whose `origin` is
+    `origin`. `origin` is required: a request without it is refused with 422
+    rather than revoking every token, which is what `revoke-all-tokens` does.
+    Scope policy, idempotency and audit events: see
+    `_admin_revoke_principal_tokens`."""
+    return await _admin_revoke_principal_tokens(
+        tx, principal_idx=principal_idx, actor=actor, origin=origin
     )
 
 
@@ -748,224 +909,3 @@ def _biosample_retire_refusal(biosample: asyncpg.Record, *, has_prep_sample: boo
     if biosample["last_submission_at"] is not None:
         return "it has a recorded submission attempt"
     return None
-
-
-# ---------------------------------------------------------------------------
-# Masked-read export (system_admin + admin:masked_read_export)
-# ---------------------------------------------------------------------------
-
-
-# Export tickets are minted at the data plane's MAX_TICKET_LIFETIME (3600 s).
-# The data plane verifies expiry only at DoGet initiation, never mid-stream, so
-# this bounds mint -> stream-start (sub-second with just-in-time per-sample
-# minting), not the download — a multi-hour single-sample stream is unaffected.
-_EXPORT_TICKET_TTL_SECONDS = 3600
-
-# Roster of a sequenced_pool's non-retired, non-ENA-flagged samples to export:
-# the prep_sample_idx (the read_masked join key) + biosample_accession (the
-# filename's leading part; NULL until NCBI submission, surfaced so the export
-# fails loudly rather than silently dropping the sample) + the per-(mask_idx,
-# prep_sample) completion gate state under the named mask (LEFT JOIN mask_sample —
-# NULL when no gate row exists there). The pool-wide run/pool idxs live on the
-# manifest. `$2` is the named mask_idx.
-_MASKED_EXPORT_ROSTER_SQL = (
-    "SELECT ss.prep_sample_idx, bs.biosample_accession, msamp.state AS mask_state"
-    "  FROM qiita.sequenced_sample ss"
-    "  JOIN qiita.prep_sample ps ON ps.idx = ss.prep_sample_idx"
-    "  JOIN qiita.biosample bs ON bs.idx = ps.biosample_idx"
-    "  LEFT JOIN qiita.mask_sample msamp"
-    "    ON msamp.prep_sample_idx = ss.prep_sample_idx AND msamp.mask_idx = $2"
-    " WHERE ss.sequenced_pool_idx = $1 AND ps.retired = false"
-    "   AND ss.ena_status IS NULL"
-    " ORDER BY ss.prep_sample_idx"
-)
-
-
-@router.get(PATH_ADMIN_SEQUENCED_POOL_MASKED_READ_EXPORT, responses=error_responses(404, 409, 422))
-async def export_masked_read_manifest(
-    sequenced_pool_idx: int,
-    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
-    _role: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
-    _scope: Principal = Depends(require_scope(Scope.ADMIN_MASKED_READ_EXPORT)),
-    mask_idx: int = Query(gt=0),
-    include_deprecated: bool = Query(
-        default=False, description="Read a deprecated mask's own runs (refused without it)."
-    ),
-    as_of_event: DecisionSetToken | None = Query(
-        default=None,
-        description=(
-            "Group the masks under this earlier decision set (a `decisions.decision_set`);"
-            f" {AS_OF_SCOPE}."
-        ),
-    ),
-) -> MaskedReadExportManifest:
-    """Roster manifest for a per-pool masked-read export: one row per
-    non-retired, non-ENA-flagged sample on the pool, each with the filename
-    parts the qiita-admin masked-read-export CLI needs and its resolution across
-    `mask_idx`'s group (`definition_resolver`): `processed` under which member, or
-    `incomplete` / `not_processed` and why. The caller then mints a per-sample DoGet
-    ticket under each processed prep_sample's member and streams its read_masked rows
-    from the data plane.
-
-    Gated by system_admin PLUS admin:masked_read_export — the first human
-    masked-read pull. `mask_idx` is mandatory (the data plane keys read_masked
-    on (prep_sample_idx, mask_idx)). 404 if the pool or mask does not exist — an
-    empty roster for a real pool is a valid answer, but a typo'd idx fails loudly
-    rather than masquerading as "no prep_samples". A deprecated mask is 409 unless
-    `include_deprecated`, which resolves each prep_sample to that mask alone
-    (`deprecated_read`) and marks the manifest `deprecated`.
-    Entity-level prep_sample retirement is excluded (ps.retired = false);
-    biosample_accession is surfaced even when NULL so the CLI fails loudly on an
-    unsubmitted prep_sample rather than the route silently dropping it.
-
-    One read-only snapshot, so the roster and its resolution see one state of the
-    gates, tickets and output-equivalence verdicts.
-    """
-    async with snapshot() as conn:
-        run_idx = await conn.fetchval(
-            "SELECT sequencing_run_idx FROM qiita.sequenced_pool WHERE idx = $1",
-            sequenced_pool_idx,
-        )
-        if run_idx is None:
-            raise HTTPException(
-                status_code=404, detail=f"no sequenced_pool with idx={sequenced_pool_idx}"
-            )
-        groups = await load_groups_as_of(conn, as_of_event)
-        mask = groups.definitions.get((DefinitionKind.MASK, mask_idx))
-        if mask is None:
-            raise HTTPException(
-                status_code=404, detail=f"no mask_definition with mask_idx={mask_idx}"
-            )
-        row = await fetch_mask_definition_by_idx(conn, mask_idx)
-        exact = mask_exact_read(row, include_deprecated=include_deprecated)
-        db_rows = await conn.fetch(_MASKED_EXPORT_ROSTER_SQL, sequenced_pool_idx, mask_idx)
-        resolution = await (resolve_exact if exact else resolve_group)(
-            conn,
-            kind=DefinitionKind.MASK,
-            definition_idx=mask_idx,
-            prep_sample_idxs=[r["prep_sample_idx"] for r in db_rows],
-            groups=groups,
-        )
-
-    samples = [
-        MaskedReadExportSample(**dict(row), resolution=resolution.samples[row["prep_sample_idx"]])
-        for row in db_rows
-    ]
-    return MaskedReadExportManifest(
-        sequenced_pool_idx=sequenced_pool_idx,
-        sequencing_run_idx=run_idx,
-        mask_idx=mask_idx,
-        group=list(resolution.group),
-        samples=samples,
-        deprecated=exact,
-        deprecation_reason=row["deprecation_reason"] if exact else None,
-        decisions=resolution.decisions,
-    )
-
-
-@router.post(
-    PATH_ADMIN_MASKED_READ_EXPORT_TICKET, status_code=201, responses=error_responses(409, 422)
-)
-async def create_masked_read_export_ticket(
-    body: MaskedReadExportTicketRequest,
-    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
-    signing_key: bytes = Depends(get_flight_signing_key),
-    _role: HumanUser = Depends(require_human_with_role(SystemRole.SYSTEM_ADMIN)),
-    _scope: Principal = Depends(require_scope(Scope.ADMIN_MASKED_READ_EXPORT)),
-) -> DoGetTicketResponse:
-    """Mint a Flight DoGet ticket scoped to one (prep_sample_idx, mask_idx) on
-    the data plane's read_masked macro — the human (system_admin) counterpart to
-    the service-account POST /read-masked/ticket/doget. The export CLI mints one
-    just-in-time per sample.
-
-    Gated by system_admin PLUS admin:masked_read_export. Both identifiers are
-    mandatory (Pydantic gt=0), so the signed filter is always non-empty; the
-    route re-asserts that before signing as defense in depth — the data plane's
-    empty-filter path would otherwise dump every sample's pass reads. Minted at
-    the 3600 s max (the data plane's ceiling; expiry is checked only at DoGet
-    initiation, so it never bounds the download).
-
-    A deprecated mask is 409 unless `include_deprecated` (`deprecated_read`); with
-    it, the prep_sample must resolve to the mask exactly.
-
-    Completion gate (contract: see `fetch_mask_sample_state`): the sample must be
-    'completed' under this `mask_idx`, else 409 — a 'pending' row (a covering block
-    still in flight) or NO row (absence is not exempt) both mean the read_masked
-    pass-set would be absent or partial, and a pull would silently truncate.
-
-    Then the prep_sample must resolve to this mask in its group
-    (`definition_resolver`), else 409 with the `DefinitionGroupRefusal` code and
-    the resolution, as the alignment cohort DoGet refuses.
-    """
-    filter_ = {
-        "prep_sample_idx": [body.prep_sample_idx],
-        "mask_idx": [body.mask_idx],
-    }
-    if not filter_ or any(not v for v in filter_.values()):
-        raise HTTPException(
-            status_code=422,
-            detail="masked-read export ticket requires a non-empty prep_sample_idx and mask_idx",
-        )
-
-    # One snapshot for the mask's status, its gate and the resolution, so the mode
-    # picked (exact or group) matches the status the resolution reads.
-    async with snapshot() as conn:
-        row = await conn.fetchrow(
-            "SELECT md.mask_idx, md.status, md.deprecation_reason, msamp.state AS mask_state"
-            "  FROM qiita.mask_definition md"
-            "  LEFT JOIN qiita.mask_sample msamp"
-            "    ON msamp.mask_idx = md.mask_idx AND msamp.prep_sample_idx = $2"
-            " WHERE md.mask_idx = $1",
-            body.mask_idx,
-            body.prep_sample_idx,
-        )
-        exact = row is not None and mask_exact_read(row, include_deprecated=body.include_deprecated)
-        mask_state = None if row is None else row["mask_state"]
-        if mask_state != MASK_SAMPLE_COMPLETED:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "reason": (
-                        "the sample is not masked-complete under this mask_idx "
-                        f"(mask_sample.state={mask_state!r}). Either no read-mask has "
-                        "completed for this (prep_sample, mask_idx), a covering block is "
-                        "still in flight, or the run was withdrawn as untrustworthy "
-                        "('invalidated'). The read_masked pass-set would be absent, "
-                        "partial, or unfit. Refusing to export; a withdrawn run is not "
-                        "retryable — re-mask under a corrected config."
-                    ),
-                    "prep_sample_idx": body.prep_sample_idx,
-                    "mask_idx": body.mask_idx,
-                    "mask_state": mask_state,
-                },
-            )
-        resolution = await (resolve_exact if exact else resolve_group)(
-            conn,
-            kind=DefinitionKind.MASK,
-            definition_idx=body.mask_idx,
-            prep_sample_idxs=[body.prep_sample_idx],
-            groups=await load_groups_as_of(conn, body.as_of_event),
-        )
-    resolved = resolution.samples[body.prep_sample_idx]
-    refusal = cohort_refusal(resolved, body.mask_idx)
-    if refusal is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "detail": f"{resolved.describe()}; it does not resolve to mask {body.mask_idx}",
-                "reason": refusal.value,
-                "prep_sample_idx": body.prep_sample_idx,
-                "mask_idx": body.mask_idx,
-                "resolution": resolved.model_dump(mode="json"),
-            },
-        )
-
-    ticket_bytes = sign_ticket(
-        table=READ_MASKED_TABLE,
-        filter=filter_,
-        secret=signing_key,
-        ttl_seconds=_EXPORT_TICKET_TTL_SECONDS,
-    )
-    return DoGetTicketResponse(
-        ticket=base64.b64encode(ticket_bytes).decode(), decisions=resolution.decisions
-    )

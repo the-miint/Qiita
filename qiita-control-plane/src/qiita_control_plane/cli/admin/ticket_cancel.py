@@ -25,7 +25,7 @@ def _render_cancel(body: dict | list) -> None:
     if not isinstance(body, dict):
         return
     print(
-        f"cancelled {body.get('cancelled')}/{body.get('requested')} ticket(s).",
+        f"canceled {body.get('cancelled')}/{body.get('requested')} ticket(s).",
         file=sys.stderr,
     )
     for r in body.get("results", []):

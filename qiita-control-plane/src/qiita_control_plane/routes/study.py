@@ -25,6 +25,7 @@ from qiita_common.api_paths import (
     PATH_STUDY_LOOKUP,
     PATH_STUDY_PREFIX,
     PATH_STUDY_ROOT,
+    PATH_STUDY_TRADITIONAL_KNOWLEDGE,
 )
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
@@ -42,6 +43,7 @@ from qiita_common.models import (
     StudySummary,
     StudySummaryListResponse,
     Tier,
+    TraditionalKnowledgeUpdate,
 )
 
 from ..actions.library import DataPlaneRefused, delete_pool_reads_data
@@ -58,6 +60,7 @@ from ..auth.guards import (
     require_complete_profile,
     require_eligible_owner,
     require_human,
+    require_readable_study,
     require_scope,
     require_study_access,
     require_study_exists,
@@ -66,6 +69,7 @@ from ..auth.guards import (
     study_record_view,
 )
 from ..auth.principal import HumanUser, Principal
+from ..db import bound_lock_waits
 from ..deps import (
     TxConnFactory,
     get_data_plane_url,
@@ -83,9 +87,10 @@ from ..repositories.study import (
     fetch_study,
     fetch_study_idxs_by_natural_key,
     fetch_study_list_candidates,
+    set_study_traditional_knowledge,
     update_study,
 )
-from ..repositories.study_access import CallerStudyAccessRow, fetch_caller_study_access
+from ..repositories.study_access import CallerStudyAccessRow
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     etag_for_updated_at,
@@ -118,12 +123,6 @@ _UNIQUE_VIOLATION_MESSAGES: dict[str, str] = {
 }
 _GENERIC_UNIQUE_VIOLATION = "conflicts with an existing study"
 
-# Bounds a study INSERT or UPDATE's wait on another transaction's uncommitted
-# study holding the same accession or idx. A first ENA import holds the study it
-# creates uncommitted until registration ends (`ena_import.batch._process_one_study`),
-# which can outlast the app pool's command_timeout (`db.get_pool`) and end the
-# request in a 500. Set below that, so the wait answers 409 instead.
-_ACCESSION_WRITE_LOCK_TIMEOUT_MS = 3_000
 _MSG_DEADLOCK = "the study write lost a deadlock with a concurrent write; re-issue the request"
 _MSG_ACCESSION_HELD = (
     "a study with this accession or study_idx is being created (most likely by an ENA"
@@ -165,20 +164,14 @@ def _study_response_from_row(row: asyncpg.Record) -> StudyResponse:
 
 
 def _accession_held() -> HTTPException:
-    """The answer to a write whose wait under `_bound_accession_wait` ran out.
+    """The answer to a write whose wait (`bound_lock_waits`) for an uncommitted study with
+    the same accession or idx ran out.
 
     409, not `raise_transient_retry`'s 503: the accession is held by another
     study's in-flight registration, which usually commits, so the client treats
     it like the unique violation it usually becomes.
     """
     return HTTPException(status_code=409, detail=_MSG_ACCESSION_HELD)
-
-
-async def _bound_accession_wait(conn: asyncpg.Connection) -> None:
-    """Bound every lock wait for the rest of the caller's transaction by
-    `_ACCESSION_WRITE_LOCK_TIMEOUT_MS`; a wait that runs out raises
-    LockNotAvailableError."""
-    await conn.execute(f"SET LOCAL lock_timeout = '{_ACCESSION_WRITE_LOCK_TIMEOUT_MS}ms'")
 
 
 @router.post(PATH_STUDY_ROOT, status_code=201, responses=error_responses(409, 503))
@@ -199,7 +192,7 @@ async def create_study_route(
     reserved for studies carried over from legacy Qiita) requires
     system_admin; one already in use is a 409. A study another transaction
     holds uncommitted under the same accession or idx (an ENA import creating
-    it) is a 409 once `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` runs out.
+    it) is a 409 once `LOCK_WAIT_TIMEOUT_MS` runs out.
     """
     # Resolve the effective owner: caller's principal_idx when the body
     # leaves it null, otherwise the body value.
@@ -226,7 +219,7 @@ async def create_study_route(
 
         # Map known FK / trigger / unique violations to user-friendly responses.
         try:
-            await _bound_accession_wait(conn)
+            await bound_lock_waits(conn)
             row = await create_study(
                 conn,
                 owner_idx=effective_owner_idx,
@@ -404,18 +397,8 @@ async def get_study(
     require_study_exists answers 404 first, for every caller including the
     wet_lab_admin+ that `study_record_view` admits without a lookup.
     """
-    access = await fetch_caller_study_access(
-        pool, principal_idx=principal.principal_idx, study_idx=study_idx
-    )
-    if access is None:
-        # Deleted between the existence guard and here.
-        raise HTTPException(status_code=404, detail=resource_not_found_detail("study", study_idx))
-    view = study_record_view(access, caller=principal)
-    if view is None:
-        raise HTTPException(
-            status_code=403,
-            detail=f"requires a grant on study {study_idx}",
-        )
+    # A 404 here is a study deleted between the existence guard and the read.
+    view = await require_readable_study(pool, principal, study_idx, named_as=study_idx)
     row = await fetch_study(pool, study_idx)
     if row is None:
         # Deleted between the existence guard and here.
@@ -474,7 +457,7 @@ async def patch_study(
     412s on its now-stale If-Match header. Uniqueness violations on
     ena_study_accession map to 409 via the shared helper, and a wait on an
     uncommitted study holding the accession (an ENA import creating it)
-    that outlasts `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` to 409; FK violations
+    that outlasts `LOCK_WAIT_TIMEOUT_MS` to 409; FK violations
     to the generic 422; the role-typed FK trigger on
     principal_investigator_idx (a candidate non-user principal) to a
     disambiguated 422.
@@ -510,7 +493,7 @@ async def patch_study(
             # rethinking) fails loudly rather than indexing into None.
             # Bounded only from here: the preflight's wait on a concurrent
             # PATCH of this row stays unbounded, so that PATCH still answers 412.
-            await _bound_accession_wait(conn)
+            await bound_lock_waits(conn)
             updated_row = await update_study(conn, study_idx, fields=fields)
             if updated_row is None:
                 raise HTTPException(
@@ -541,6 +524,48 @@ async def patch_study(
     # Set the new ETag from the updated row's bumped updated_at.
     response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
 
+    return _study_response_from_row(updated_row)
+
+
+@router.put(PATH_STUDY_TRADITIONAL_KNOWLEDGE, responses=error_responses(404))
+async def put_study_traditional_knowledge(
+    study_idx: Annotated[int, Field(gt=0)],
+    body: TraditionalKnowledgeUpdate,
+    response: Response,
+    tx: TxConnFactory = Depends(get_tx_conn_factory),
+    user: HumanUser = Depends(require_human),
+    _scope: Principal = Depends(require_scope(Scope.STUDY_WRITE)),
+    _exists: None = Depends(require_study_exists),
+) -> StudyResponse:
+    """Record the study owner's traditional-knowledge answer
+    (`TraditionalKnowledgeAnswer`).
+
+    The owner only: the answer is theirs to give, so no role bypasses it, and a
+    grant on the study does not either (403). The body never accepts `unanswered`
+    (422, on any study); separately, the `study_traditional_knowledge_no_reset`
+    trigger refuses setting an answered study back to `unanswered` for every
+    writer. Every call
+    records who answered and when, and bumps `updated_at`; the response carries the
+    new `ETag`. No If-Match: the body is the whole of what the route writes, so a
+    later write replaces an earlier one whole and leaves no stale field behind.
+    """
+    async with tx() as conn:
+        row = await fetch_study(conn, study_idx, lock="update")
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=resource_not_found_detail("study", study_idx)
+            )
+        if row["owner_idx"] != user.principal_idx:
+            raise HTTPException(
+                status_code=403,
+                detail=f"only the owner of study {study_idx} may answer its"
+                " traditional-knowledge question",
+            )
+        # The row lock above holds until commit, so the study is still there.
+        updated_row = await set_study_traditional_knowledge(
+            conn, study_idx, answer=body.answer, answered_by_idx=user.principal_idx
+        )
+    response.headers[ETAG_HEADER] = etag_for_updated_at(updated_row["updated_at"])
     return _study_response_from_row(updated_row)
 
 

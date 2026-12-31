@@ -18,7 +18,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from qiita_common.actions import GOLAY_DEMUX_FASTQ_ACTION_ID
+from qiita_common.actions import GOLAY_DEMUX_ACTION_ID, GOLAY_DEMUX_FASTQ_ACTION_ID
+from qiita_common.api_paths import URL_AUTH_WHOAMI, URL_RUN_FOLDER_INSPECT
 from qiita_common.auth_constants import SystemRole
 
 from qiita_control_plane.cli import _common
@@ -102,10 +103,10 @@ def _stub_submit_flow(monkeypatch, captured: dict) -> None:
         def resp(status, body):
             return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
-        if url.endswith("/auth/whoami"):
+        if url.endswith(URL_AUTH_WHOAMI):
             role = captured.get("system_role", SystemRole.SYSTEM_ADMIN)
             return resp(200, {"kind": "human", "principal_idx": 7, "system_role": role})
-        if url.endswith("/run-folder/inspect"):
+        if url.endswith(URL_RUN_FOLDER_INSPECT):
             return resp(
                 200,
                 {
@@ -356,7 +357,7 @@ def test_submit_golay_demux_fastq_mode_submits_golay_demux_fastq(
     _stub_submit_flow(monkeypatch, captured)
     assert main(_fastq_argv(build_amplicon_preflight())) == 0
 
-    assert not [r for r in captured["requests"] if r["url"].endswith("/run-folder/inspect")]
+    assert not [r for r in captured["requests"] if r["url"].endswith(URL_RUN_FOLDER_INSPECT)]
     (run_post,) = [
         r
         for r in captured["requests"]
@@ -375,6 +376,7 @@ def test_submit_golay_demux_fastq_mode_submits_golay_demux_fastq(
         "index_reads_path": _FASTQ["--index-reads"],
         "forward_reads_path": _FASTQ["--forward-reads"],
         "reverse_reads_path": _FASTQ["--reverse-reads"],
+        "index_reads_are_rc": True,
     }
     assert len(ctx["barcode_map"]) == 181
 
@@ -385,6 +387,38 @@ def test_submit_golay_demux_fastq_mode_single_end(monkeypatch, build_amplicon_pr
     _stub_submit_flow(monkeypatch, captured)
     assert main(_fastq_argv(build_amplicon_preflight(), **{"--reverse-reads": None})) == 0
     assert "reverse_reads_path" not in _golay_ticket_body(captured)["action_context"]
+
+
+def test_submit_golay_demux_fastq_mode_index_reads_not_rc(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """--index-reads-not-rc sets the ticket's index_reads_are_rc to false and the
+    answer echoes it; without the flag the ticket says true, and so does the answer."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight()) + ["--index-reads-not-rc"]) == 0
+    assert _golay_ticket_body(captured)["action_context"]["index_reads_are_rc"] is False
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is False
+
+    captured = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight())) == 0
+    assert _golay_ticket_body(captured)["action_context"]["index_reads_are_rc"] is True
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is True
+
+
+def test_submit_golay_demux_index_reads_not_rc_in_run_folder_mode(
+    monkeypatch, build_amplicon_preflight, capsys
+):
+    """--index-reads-not-rc applies to a run-folder submission too: its golay-demux
+    ticket carries index_reads_are_rc false and the answer echoes it."""
+    captured: dict = {}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_golay_argv(build_amplicon_preflight(), "--index-reads-not-rc")) == 0
+    body = _golay_ticket_body(captured)
+    assert body["action_id"] == GOLAY_DEMUX_ACTION_ID
+    assert body["action_context"]["index_reads_are_rc"] is False
+    assert json.loads(capsys.readouterr().out)["index_reads_are_rc"] is False
 
 
 def test_submit_golay_demux_sends_the_explicit_pool_idx(monkeypatch, build_amplicon_preflight):
@@ -442,7 +476,24 @@ def test_submit_golay_demux_refuses_the_explicit_pool_idx_below_system_admin(
     assert (
         "you have no system role" if system_role is None else f"your role: {system_role}"
     ) in err
-    assert [r["url"].rsplit("/", 2)[-2:] for r in captured["requests"]] == [["auth", "whoami"]]
+    assert len(captured["requests"]) == 1
+    assert captured["requests"][0]["url"].endswith(URL_AUTH_WHOAMI)
+
+
+def test_submit_golay_demux_skips_the_role_check_without_a_pool_idx(
+    monkeypatch, build_amplicon_preflight
+):
+    """Without --sequenced-pool-idx a wet_lab_admin submits: the system_admin check
+    applies only to an explicit idx, and the pool body carries none."""
+    captured: dict = {"system_role": SystemRole.WET_LAB_ADMIN}
+    _stub_submit_flow(monkeypatch, captured)
+    assert main(_fastq_argv(build_amplicon_preflight())) == 0
+    (pool_post,) = [
+        r
+        for r in captured["requests"]
+        if r["method"] == "POST" and r["url"].endswith("/sequenced-pool")
+    ]
+    assert "sequenced_pool_idx" not in pool_post["json"]
 
 
 def test_submit_golay_demux_refuses_a_pool_idx_outside_the_band(

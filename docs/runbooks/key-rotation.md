@@ -88,8 +88,13 @@ sudo systemctl restart qiita-control-plane qiita-data-plane@50051   # + any extr
 
 ```bash
 make verify-health         # DP gRPC health SERVING
-# and one live DoGet (as a system_admin with a fresh PAT):
-qiita-admin masked-read-export --sequenced-pool-idx <P> --mask-idx <M> --allow-partial \
+# and one live DoGet (as a system_admin with a fresh PAT). Pick <M> from the masks
+# already published:
+#   SELECT DISTINCT mask_idx FROM qiita.exported_processing
+#    WHERE mask_idx IS NOT NULL AND NOT retired;
+# The export publishes a QP for each mask of <M>'s group that the run's prep_samples
+# resolve to, which locks that mask's settings.
+qiita mask export --run <instrument_run_id> --mask-idx <M> --allow-partial \
     --output-dir /tmp/rot-check --data-plane-url grpc+tls://<fqdn>:443
 ```
 
@@ -117,7 +122,11 @@ sudo systemctl restart qiita-control-plane
 
 Verify with a fresh `qiita-admin login` (or `qiita login`) round-trip — the
 handoff must complete. In-flight login cookies from before the restart are
-invalidated (users re-click login); nothing else is affected.
+invalidated (users re-click login); nothing else is affected. For
+`LOGIN_COOKIE_MAX_AGE_SECONDS` (`qiita_control_plane/auth/handoff.py`) after
+the restart, a `login handoff refused: refusal=forged reason=bad signature`
+line in the control-plane log can come from a sign-in begun before the
+restart, whose cookie was signed with the old key.
 
 ## If it doesn't work — rollback
 

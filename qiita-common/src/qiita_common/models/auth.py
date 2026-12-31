@@ -4,15 +4,17 @@ discriminated union, and the audit-event / revoke responses."""
 
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from qiita_common.auth_constants import (
     MAX_NAME_LENGTH,
     PAT_MAX_TTL_DAYS,
     SERVICE_TOKEN_MAX_TTL_DAYS,
     SystemRole,
+    TokenOrigin,
 )
-from qiita_common.models._base import LookupEmail
+from qiita_common.models._base import MAX_NATURAL_KEY_LOOKUP_VALUES, LookupEmail
+from qiita_common.models.terms import TermsAcceptanceState
 
 # ============================================================================
 # Auth: API token mint / list models
@@ -51,6 +53,8 @@ class ApiTokenSummary(BaseModel):
     token_idx: Annotated[int, Field(gt=0)]
     label: str
     scopes: list[str]
+    # The mint path (`qiita.api_token.origin`; see `TokenOrigin`).
+    origin: TokenOrigin
     expires_at: AwareDatetime | None
     revoked_at: AwareDatetime | None
     last_used_at: AwareDatetime | None
@@ -117,6 +121,9 @@ class WhoAmIHumanResponse(BaseModel):
     system_role: str
     scopes: list[str]
     profile_complete: bool
+    # Whether this caller has accepted the current terms of use; the API refuses a
+    # human's other requests until they have (`auth.terms_gate`).
+    terms_acceptance: TermsAcceptanceState
 
 
 class WhoAmIServiceResponse(BaseModel):
@@ -192,6 +199,80 @@ class PrincipalSystemRoleUpdate(BaseModel):
     reason: str | None = None
 
 
+class PrincipalDeleteRequest(BaseModel):
+    """Body for POST /api/v1/admin/principal/{idx}/delete. `reason` must not be
+    blank; it is recorded in the audit event, which cannot be edited or deleted
+    afterwards, so it should not identify the person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class PrincipalDeleteResponse(BaseModel):
+    """What POST /api/v1/admin/principal/{idx}/delete removed."""
+
+    principal_idx: Annotated[int, Field(gt=0)]
+    revoked_token_idxs: list[int]
+    removed_study_access_count: Annotated[int, Field(ge=0)]
+
+
+# The value of `study_idxs` that selects every study.
+ALL_STUDIES = "all"
+
+# The studies a transfer takes: every one, or a list.
+StudySelection = (
+    Literal[ALL_STUDIES]  # type: ignore[valid-type]
+    | Annotated[
+        list[Annotated[int, Field(gt=0)]],
+        Field(min_length=1, max_length=MAX_NATURAL_KEY_LOOKUP_VALUES),
+    ]
+)
+
+
+class PrincipalTransferOwnershipRequest(BaseModel):
+    """Body for POST /api/v1/admin/principal/{idx}/transfer-ownership. The path names
+    the user the studies are taken from, `to_principal_idx` the recipient.
+    `study_idxs` is "all" or the studies to move, and has no default. `reason` must not
+    be blank; it is recorded in the audit event, which cannot be edited or deleted
+    afterwards, so it should not identify the person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    to_principal_idx: Annotated[int, Field(gt=0)]
+    study_idxs: StudySelection
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class TransferredStudyResponse(BaseModel):
+    """A study a transfer moved. `was_owner` is false when the user was `admin` on a
+    study someone else owns: that right moved, and the study's owner did not change."""
+
+    study_idx: Annotated[int, Field(gt=0)]
+    export_entity_id: str
+    was_owner: bool
+
+
+class PrincipalBlockerResponse(BaseModel):
+    """Records of one kind that refuse the delete of a user's account: how many, and
+    the lowest idxs."""
+
+    count: Annotated[int, Field(gt=0)]
+    idxs: list[int]
+
+
+class PrincipalTransferOwnershipResponse(BaseModel):
+    """What POST /api/v1/admin/principal/{idx}/transfer-ownership moved. `remaining` is
+    what the user still holds that refuses the delete of their account, by the kinds
+    that delete's 409 names."""
+
+    from_principal_idx: Annotated[int, Field(gt=0)]
+    to_principal_idx: Annotated[int, Field(gt=0)]
+    studies: list[TransferredStudyResponse]
+    biosample_count: Annotated[int, Field(ge=0)]
+    remaining: dict[str, PrincipalBlockerResponse]
+
+
 class PrincipalLookupRequest(BaseModel):
     """Body for POST /api/v1/admin/principal/lookup-by-email. A body, not a
     query parameter, so the email stays out of access logs."""
@@ -222,7 +303,9 @@ class AuthEventResponse(BaseModel):
 
 
 class RevokeAllTokensResponse(BaseModel):
-    """Returned by POST /api/v1/admin/principal/{idx}/revoke-all-tokens."""
+    """The outcome of revoking a principal's tokens over one selection (every
+    token, or those of one origin): the tokens this call revoked, and how many
+    tokens of the same selection were revoked before it."""
 
     revoked_token_idxs: list[int]
     already_revoked_count: int

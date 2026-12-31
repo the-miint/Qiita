@@ -9,16 +9,28 @@ from .catalog import (
     EnaSubmissionCatalog,
     EnaSubmissionError,
 )
-from .mapping import EnaProjectRow, EnaSampleRow
+from .deposit import EnaDepositRefused, EnaDepositStudyNotFound, submit_project, submit_samples
+from .mapping import (
+    EnaDepositStudy,
+    EnaProjectRow,
+    EnaSampleRow,
+    EnaSampleSource,
+)
 
 __all__ = [
     "EnaAliasCheckBlockedError",
     "EnaAlreadySubmittedError",
     "EnaChecklistValidationError",
+    "EnaDepositRefused",
+    "EnaDepositStudy",
+    "EnaDepositStudyNotFound",
     "EnaExistingAccession",
     "EnaObjectKind",
     "EnaProjectRow",
     "EnaSampleRow",
+    "EnaSampleSource",
     "EnaSubmissionCatalog",
     "EnaSubmissionError",
+    "submit_project",
+    "submit_samples",
 ]

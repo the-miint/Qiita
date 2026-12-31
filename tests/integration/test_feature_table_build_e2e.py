@@ -574,13 +574,15 @@ async def test_a_user_builds_a_publishable_feature_table(
     assert _read_artifact(per_sample, fmt="biom") == [(handles[ps0], src["C"], 2.0)]
 
     # Both builds' bundles coexist, which is what naming the map after the table buys —
-    # and this build asked for neither companion, so a bundle is three files or five.
+    # and this build asked for neither companion, so a bundle is four files or six.
     assert sorted(p.name for p in out_dir.iterdir()) == [
         "per-sample.biom",
         "per-sample.exported-identifier.json",
         "per-sample.manifest.json",
+        "per-sample.notice.txt",
         "pooled.exported-identifier.json",
         "pooled.manifest.json",
+        "pooled.notice.txt",
         "pooled.parquet",
         "pooled.taxonomy.parquet",
         "pooled.tree.parquet",
@@ -620,6 +622,7 @@ async def test_a_user_builds_a_publishable_feature_table(
         "pooled.parquet",
         "pooled.exported-identifier.json",
         "pooled.manifest.json",
+        "pooled.notice.txt",
         "pooled.taxonomy.parquet",
         "pooled.tree.parquet",
     ]
@@ -627,6 +630,7 @@ async def test_a_user_builds_a_publishable_feature_table(
         "per-sample.biom",
         "per-sample.exported-identifier.json",
         "per-sample.manifest.json",
+        "per-sample.notice.txt",
     ]
 
 

@@ -27,10 +27,11 @@ from qiita_common.auth_constants import MAX_REASON_LENGTH, Scope
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import FieldDataType, Tier
 
+from qiita_control_plane.db import bound_lock_waits
 from qiita_control_plane.repositories._sample_helpers import EntityMetadataSpec
 from qiita_control_plane.repositories.biosample_metadata import BIOSAMPLE_METADATA_SPEC
 from qiita_control_plane.repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
-from qiita_control_plane.routes._helpers import METADATA_LOCK_TIMEOUT_MS, etag_for_updated_at
+from qiita_control_plane.routes._helpers import etag_for_updated_at
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample,
     seed_biosample_to_study_link,
@@ -941,7 +942,7 @@ async def test_put_racing_a_unique_declaration_is_409(ctx, surface):
         await tx.start()
         try:
             # The unique_in_study propagation refuses to run without a bound.
-            await declarer.execute(f"SET LOCAL lock_timeout = '{METADATA_LOCK_TIMEOUT_MS}ms'")
+            await bound_lock_waits(declarer)
             await declarer.execute(
                 f"UPDATE {s.spec.study_field_table} SET unique_in_study = true WHERE idx = $1",
                 field_idx,

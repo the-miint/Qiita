@@ -11,11 +11,12 @@ readiness checker GETs this path and the CP must actually serve it.
 from httpx import ASGITransport, AsyncClient
 
 from qiita_control_plane.main import app
+from qiita_control_plane.root_paths import HEALTHZ_PATH
 
 
 async def test_healthz_returns_200_ok():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.get("/healthz")
+        response = await ac.get(HEALTHZ_PATH)
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
@@ -27,7 +28,7 @@ async def test_healthz_needs_no_auth_header():
     it — an unauthenticated GET must still 200. Guards against the
     route accidentally acquiring an auth dependency later."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.get("/healthz")  # no Authorization header
+        response = await ac.get(HEALTHZ_PATH)  # no Authorization header
     assert response.status_code == 200
 
 
@@ -36,5 +37,5 @@ async def test_healthz_omits_aggregate_services_breakdown():
     job. A populated `services` here would mean the route is doing the
     heavier aggregation it exists to avoid."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        response = await ac.get("/healthz")
+        response = await ac.get(HEALTHZ_PATH)
     assert response.json().get("services") is None

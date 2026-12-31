@@ -8,6 +8,22 @@ import asyncpg
 # reads this constant instead of a default argument that happens to match today.
 PRODUCTION_POOL_FLOOR = 25
 
+# How long a request waits for each lock under `bound_lock_waits`, and for all of the
+# studies it holds (`routes._helpers.hold_studies_or_503`), where it is the timeout of
+# the one statement that locks them. Below `get_pool`'s command_timeout,
+# which would end the request in a 500 where the wait has no handler of its own: a
+# first ENA import holds its submitter's lock, and the study it creates, until it has
+# registered (`ena_import.batch._process_one_study`).
+LOCK_WAIT_TIMEOUT_MS = 3_000
+
+
+async def bound_lock_waits(conn: asyncpg.Connection) -> None:
+    """Bound every lock wait for the rest of the caller's transaction by
+    LOCK_WAIT_TIMEOUT_MS; a wait that runs out raises asyncpg.LockNotAvailableError.
+    The bound is on each wait: a statement that waits for several locks in turn can
+    still reach the pool's command_timeout, which raises TimeoutError."""
+    await conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT_TIMEOUT_MS}ms'")
+
 
 async def get_pool(
     database_url: str,

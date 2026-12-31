@@ -58,11 +58,22 @@ def _write_barcode_map(path: Path, roster: list[tuple[int, str, bool]]) -> None:
         conn.execute(f"COPY t TO '{path}' (FORMAT PARQUET)")
 
 
-def _demux(tmp_path, bc_map, i1, r1, r2=None, *, threshold: float | None = 1.5):
+def _demux(
+    tmp_path,
+    bc_map,
+    i1,
+    r1,
+    r2=None,
+    *,
+    threshold: float | None = 1.5,
+    index_reads_are_rc: bool | None = None,
+):
     """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
     (the reads are located from it in execute), so any dir stands in here.
-    `threshold=None` leaves `golay_error_threshold` at the job's default."""
-    chosen = {} if threshold is None else {"golay_error_threshold": threshold}
+    `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
+    chosen: dict[str, object] = {} if threshold is None else {"golay_error_threshold": threshold}
+    if index_reads_are_rc is not None:
+        chosen["index_reads_are_rc"] = index_reads_are_rc
     inputs = Inputs(
         convert_dir=tmp_path,
         barcode_map=bc_map,
@@ -280,6 +291,118 @@ def test_run_demux_raises_on_barcode_that_is_not_a_codeword(tmp_path):
     ):
         inputs, reads = _demux(tmp_path, bc_map, i1, r1)
         _run_demux(inputs, reads, tmp_path / "_demuxed", duckdb_tmp, memory_gb=2)
+
+
+_WORDS = [_bits_to_dna(_golay_codeword(m)) for m in (1, 2, 3, 4)]
+
+
+# One base substitution, 1 or 2 Golay bit-errors (see the cloud's comment in the job).
+_SUBSTITUTE = {"A": "C", "C": "A", "G": "T", "T": "G"}
+
+
+def _orientation_reads(tmp_path, *, n_rc: int, n_codeword: int, n_rc_errored: int = 0):
+    """(barcode_map, I1, R1) for prep_samples 11..14 (`_WORDS`), with `n_rc` index reads
+    that are a barcode's reverse complement, `n_rc_errored` that are one with its last
+    base substituted, and `n_codeword` that are a barcode as written, cycling through
+    the four barcodes; the first index read is lower case."""
+    assert all(w != _rc(w) for w in _WORDS)
+    rc_words = [_rc(w) for w in _WORDS]
+    errored = [w[:-1] + _SUBSTITUTE[w[-1]] for w in rc_words]
+    index = (
+        [rc_words[i % 4] for i in range(n_rc)]
+        + [errored[i % 4] for i in range(n_rc_errored)]
+        + [_WORDS[i % 4] for i in range(n_codeword)]
+    )
+    index[0] = index[0].lower()
+    i1, r1 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz"
+    _write_fastq(i1, [(f"read{i}", seq) for i, seq in enumerate(index)])
+    _write_fastq(r1, [(f"read{i}", "ACGTACGTACGTACGT") for i in range(len(index))])
+    bc_map = tmp_path / "barcode_map.parquet"
+    _write_barcode_map(bc_map, [(11 + i, w, False) for i, w in enumerate(_WORDS)])
+    return bc_map, i1, r1
+
+
+def _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc):
+    demuxed = tmp_path / "_demuxed"
+    with duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp:
+        inputs, reads = _demux(
+            tmp_path, bc_map, i1, r1, threshold=None, index_reads_are_rc=index_reads_are_rc
+        )
+        _run_demux(inputs, reads, demuxed, duckdb_tmp, memory_gb=2)
+    return demuxed
+
+
+def test_run_demux_matches_index_reads_as_read_when_they_are_the_codeword(tmp_path):
+    """A run whose I1 reads are the codeword itself, not its reverse complement:
+    with `index_reads_are_rc=False` every read lands under its own prep_sample."""
+    bc_map, i1, r1 = _orientation_reads(tmp_path, n_rc=0, n_codeword=120)
+    demuxed = _demux_orientation(tmp_path, bc_map, i1, r1, False)
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            f"SELECT read_id, prep_sample_idx FROM read_parquet('{demuxed}/*.parquet')"
+        ).fetchall()
+    assert dict(rows) == {f"read{i}": 11 + i % 4 for i in range(120)}
+
+
+_DEFAULT_REFUSED = r"decode to a roster barcode when not reverse-complemented and"
+
+
+@pytest.mark.parametrize(
+    ("n_rc", "n_rc_errored", "n_codeword", "index_reads_are_rc", "refusal"),
+    [
+        (
+            0,
+            0,
+            120,
+            None,
+            r"120 decode to a roster barcode when not reverse-complemented and 0 as"
+            r" .*; resubmit with --index-reads-not-rc \(index_reads_are_rc false\)$",
+        ),
+        (
+            120,
+            0,
+            0,
+            False,
+            r"120 decode to a roster barcode when reverse-complemented and 0 as"
+            r" .*; resubmit without --index-reads-not-rc \(index_reads_are_rc true\)$",
+        ),
+        (0, 0, 100, None, rf"100 {_DEFAULT_REFUSED} 0 as"),
+        (0, 0, 99, None, None),
+        (200, 0, 150, None, None),
+        (50, 0, 150, None, rf"150 {_DEFAULT_REFUSED} 50 as"),
+        (100, 0, 101, None, rf"101 {_DEFAULT_REFUSED} 100 as"),
+        (120, 0, 120, None, None),
+        (0, 150, 120, None, None),
+    ],
+    ids=[
+        "codeword-reads-at-default",
+        "rc-reads-matched-as-read",
+        "at-the-floor",
+        "below-the-floor",
+        "more-in-chosen",
+        "more-in-opposite",
+        "one-more-in-opposite",
+        "tie",
+        "chosen-reads-with-correctable-errors",
+    ],
+)
+def test_run_demux_refuses_index_reads_in_the_other_orientation(
+    tmp_path, n_rc, n_rc_errored, n_codeword, index_reads_are_rc, refusal
+):
+    """The demux refuses when the orientation the ticket does not use has more reads
+    that decode to a roster barcode and at least `_ORIENTATION_REFUSAL_MIN_MATCHES`, in
+    both directions, naming the orientation and whether to resubmit with or without
+    the flag; otherwise it runs. Reads in the chosen orientation that carry a
+    correctable error count for it, as the assignment does."""
+    assert golay._ORIENTATION_REFUSAL_MIN_MATCHES == 100
+    bc_map, i1, r1 = _orientation_reads(
+        tmp_path, n_rc=n_rc, n_codeword=n_codeword, n_rc_errored=n_rc_errored
+    )
+    if refusal is None:
+        _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc)
+    else:
+        with pytest.raises(ValueError, match=refusal):
+            _demux_orientation(tmp_path, bc_map, i1, r1, index_reads_are_rc)
 
 
 def test_run_demux_carries_r2(tmp_path):
