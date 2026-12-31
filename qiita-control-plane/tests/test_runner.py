@@ -4988,9 +4988,7 @@ async def test_amplicon_refuses_a_reference_without_a_sortmerna_index_before_any
 ):
     """A pool ticket whose denoise step loads the SortMeRNA index, on an ACTIVE
     reference with none, fails at submission, and no step is dispatched."""
-    await postgres_pool.execute(
-        "UPDATE qiita.reference SET status = 'active' WHERE reference_idx = $1", reference_idx
-    )
+    await _activate(postgres_pool, reference_idx)
     owner = human_admin_session["principal_idx"]
     version = f"runner-test-{uuid.uuid4()}"
     await postgres_pool.execute(

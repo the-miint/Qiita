@@ -897,7 +897,6 @@ async def test_golay_demux_fastq_index_reads_in_codeword_orientation(
     `index_reads_are_rc: false` every prep_sample gets its 500 reads, as the
     fixture's own orientation gives at the default; at the default the ticket fails,
     naming the setting that matches them, and no read lands."""
-    from qiita_common.backend_failure import BackendFailure
     from qiita_common.models import WorkTicketState
 
     owner = human_admin_session["principal_idx"]
