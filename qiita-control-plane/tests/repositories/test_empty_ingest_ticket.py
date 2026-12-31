@@ -27,7 +27,11 @@ from qiita_common.actions import (
 from qiita_common.work_ticket_constants import ENA_RUN_ACCESSIONS_KEY
 
 from qiita_control_plane.repositories.sequenced_sample import fetch_empty_ingest_tickets
-from qiita_control_plane.testing.db_seeds import delete_action_if_created, seed_action_if_absent
+from qiita_control_plane.testing.db_seeds import (
+    delete_action_if_created,
+    seed_action_if_absent,
+    seed_sequence_range,
+)
 
 pytestmark = pytest.mark.db
 
@@ -127,17 +131,7 @@ async def ingest_ctx(pool_ctx):
         return await add_pool_ticket(DOWNLOAD_ENA_STUDY_ACTION_ID, state, action_context, None)
 
     async def add_range(prep_sample_idx):
-        # A start far from anything else this worker seeds; ranges must not overlap.
-        start = 10**12 + secrets.randbelow(10**9) * 1000
-        await pg.execute(
-            "INSERT INTO qiita.sequence_range"
-            " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx)"
-            " VALUES ($1, $2, $3, $4)",
-            prep_sample_idx,
-            start,
-            start + 9,
-            owner_idx,
-        )
+        await seed_sequence_range(pg, prep_sample_idx=prep_sample_idx, created_by_idx=owner_idx)
 
     extra_pools: list[int] = []
 

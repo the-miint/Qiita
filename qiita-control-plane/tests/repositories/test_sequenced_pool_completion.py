@@ -40,6 +40,7 @@ from qiita_control_plane.repositories.sequencing_run import (
     fetch_sequenced_pool_read_mask_coverage,
     fetch_sequenced_pool_read_mask_ticket_state_counts,
 )
+from qiita_control_plane.testing.db_seeds import seed_sequence_range
 
 pytestmark = pytest.mark.db
 
@@ -396,16 +397,8 @@ async def pool_ctx(pool_ctx, postgres_pool):
         )
 
     async def add_range(prep_sample_idx):
-        # A start far from anything else this worker seeds; ranges must not overlap.
-        start = 10**12 + secrets.randbelow(10**9) * 1000
-        await postgres_pool.execute(
-            "INSERT INTO qiita.sequence_range"
-            " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx)"
-            " VALUES ($1, $2, $3, $4)",
-            prep_sample_idx,
-            start,
-            start + 9,
-            owner_idx,
+        await seed_sequence_range(
+            postgres_pool, prep_sample_idx=prep_sample_idx, created_by_idx=owner_idx
         )
 
     async def fail_download(sequenced_sample_idx):
