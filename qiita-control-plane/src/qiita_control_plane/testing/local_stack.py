@@ -239,25 +239,38 @@ def _with_nonce(app, nonce: str):
     return wrapped
 
 
-# A path `main`'s server answers as `/auth/handoff`, except that the page a
-# successful browser sign-in ends on (`pages.sign_in.render_sign_in_continue`)
-# becomes a 303 to the page it moves on to, with the same other headers, the session
-# cookie included. The browser tier uses it to show why the handoff answers that
-# page rather than a redirect.
+# Paths that `main`'s server answers as another path, except that a page that moves
+# on at once by a meta refresh (status 200) becomes a 303 to the address it moves on
+# to, with the same other headers, a cookie that the page sets or clears included.
+# The browser tier uses them to show why those answers are pages rather than
+# redirects:
+# - `HANDOFF_AS_REDIRECT_PATH` is answered as `/auth/handoff`, whose page is the one
+#   that a successful browser sign-in ends on (`pages.sign_in.render_sign_in_continue`);
+# - `SETTINGS_AS_REDIRECT_PATH` is answered as `/settings`, whose page for a form
+#   posted after its session ended is `pages.csrf._sign_in_again`'s.
 HANDOFF_AS_REDIRECT_PATH = "/_local-stack/handoff-as-303"
+SETTINGS_AS_REDIRECT_PATH = "/_local-stack/settings-as-303"
 
 
-def _with_handoff_as_redirect(app):
-    """`app`, answering `HANDOFF_AS_REDIRECT_PATH` as described there."""
+def _with_pages_as_redirects(app):
+    """`app`, answering `HANDOFF_AS_REDIRECT_PATH` and `SETTINGS_AS_REDIRECT_PATH` as
+    described there."""
     from qiita_common.api_paths import URL_AUTH_HANDOFF
+    from qiita_common.page_paths import PAGE_SETTINGS
 
     from .html_checks import meta_refresh_location
 
+    answered_as = {
+        HANDOFF_AS_REDIRECT_PATH: URL_AUTH_HANDOFF,
+        SETTINGS_AS_REDIRECT_PATH: PAGE_SETTINGS,
+    }
+
     async def wrapped(scope, receive, send):
-        if scope["type"] != "http" or scope["path"] != HANDOFF_AS_REDIRECT_PATH:
+        path = answered_as.get(scope["path"]) if scope["type"] == "http" else None
+        if path is None:
             await app(scope, receive, send)
             return
-        scope = {**scope, "path": URL_AUTH_HANDOFF, "raw_path": URL_AUTH_HANDOFF.encode()}
+        scope = {**scope, "path": path, "raw_path": path.encode()}
         start: dict = {}
         chunks: list[bytes] = []
 
@@ -296,7 +309,8 @@ def main(argv: list[str] | None = None) -> None:
     `--bibliography`. It binds a free port on `--host` and writes the port's number
     to `--port-file` once bound; `/healthz` answers carry `--nonce` in
     `NONCE_HEADER`. The address the pages name (`QIITA_ENDPOINT_URL`) is
-    `https://<--public-host>:<port>`. It also answers `HANDOFF_AS_REDIRECT_PATH`.
+    `https://<--public-host>:<port>`. It also answers `HANDOFF_AS_REDIRECT_PATH` and
+    `SETTINGS_AS_REDIRECT_PATH`.
     The browser tier starts it as a subprocess."""
     import argparse
 
@@ -321,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
 
     app.state.bibliography_path = args.bibliography
     config = uvicorn.Config(
-        _with_nonce(_with_handoff_as_redirect(app), args.nonce),
+        _with_nonce(_with_pages_as_redirects(app), args.nonce),
         ssl_certfile=str(args.certfile),
         ssl_keyfile=str(args.keyfile),
         log_level="warning",

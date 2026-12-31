@@ -42,14 +42,17 @@
   `PATCH /api/v1/user/me` with `fill_empty: true`, only while the profile's
   `ui_preferences_settled_at` is null (both under Changed).
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
-  es-MX catalogs. A string the es-MX catalog lacks shows in English, marked
-  `lang="en"`. `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
+  es-MX catalogs. After a change to the page text, `make update-catalogs` brings
+  both catalogs up to date: a new string is added untranslated, one that no page
+  uses is dropped, and the other translations are kept; the deploy does not run it.
+  A string that the es-MX catalog lacks shows in English, marked `lang="en"`.
+  `GET /api/v1/admin/translation` (`qiita-admin translation list`, new scope
   `admin:translation_read` on the wet_lab_admin and system_admin roles) lists, per
   language, the messages with no translation, and the translations whose
-  placeholders differ from the English text or that fail to format. `CONTENT_LANGUAGE` in
-  `control-plane.env` (`en-US` or `es-MX`; `en-US` when unset; any other value
-  keeps the control plane down) names the language of user-entered text, such as
-  study titles and abstracts, which the pages mark with it.
+  placeholders differ from the English text or that fail to format.
+  `CONTENT_LANGUAGE` in `control-plane.env` (`en-US` or `es-MX`; `en-US` when unset;
+  any other value keeps the control plane down) names the language of user-entered
+  text, such as study titles and abstracts, which the pages mark with it.
 - **Public studies without signing in (#TBD).** `GET /api/v1/study/public` lists the
   public studies in their public view, paged by `after`, the handle of the previous
   page's last study; `GET /api/v1/study/handle/{handle}` reads one study by its `QS`
@@ -88,8 +91,8 @@
 - **The license files of the vendored Swagger UI and ReDoc bundles and of the logo
   and icon copied from classic Qiita (#TBD),** beside those files in the control
   plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which lists the files copied
-  from other projects that the control plane serves or the tests use, with their
-  version, license and source.
+  from other projects that the control plane serves, and the code the browser tier
+  injects into the pages, with their version, license and source.
 
 ### Changed
 

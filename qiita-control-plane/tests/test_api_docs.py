@@ -158,6 +158,7 @@ def test_vendored_assets_contain_no_cdn_references():
 
 
 _NOTICES = _STATIC_DIR.parents[3] / "THIRD_PARTY_NOTICES.md"
+_BIBLIOGRAPHY = _NOTICES.parent / "docs" / "web-ui-bibliography.md"
 
 
 def test_each_vendored_bundle_has_the_license_file_its_header_names():
@@ -178,15 +179,28 @@ _COPIED_IMAGES = ("pages/logo.png", "pages/logo-clear.png", "pages/favicon.ico")
 
 def test_the_third_party_notice_names_every_vendored_file_and_its_license_files():
     """THIRD_PARTY_NOTICES.md lists each vendored asset and each copied image, each
-    in static/, and each license file it names is in static/ and holds the license
-    its row names."""
+    in static/, and each license file that it names is in static/ and holds the
+    license that its row names. The About page's bibliography credits the copied
+    images to the commit that their row names."""
     rows = {}
+    versions = {}
     for line in _NOTICES.read_text().splitlines():
         cells = [cell.strip() for cell in line.strip("|").split("|")]
         if len(cells) == 6 and cells[0].startswith("`"):
             for name in re.findall(r"`([^`]+)`", cells[0]):
                 rows[name] = (cells[3], re.findall(r"`([^`]+)`", cells[4]))
+                versions[name] = cells[2]
     assert set(rows) == set(_VENDORED_ASSETS) | set(_COPIED_IMAGES)
+
+    image_versions = {versions[name] for name in _COPIED_IMAGES}
+    assert len(image_versions) == 1, image_versions
+    (image_version,) = image_versions
+    commit = re.fullmatch(r"commit `([0-9a-f]{40})`", image_version)
+    assert commit is not None, image_version
+    bibliography = _BIBLIOGRAPHY.read_text()
+    assert "\n## Logo\n" in bibliography
+    logo_section = bibliography.split("\n## Logo\n", 1)[1].split("\n## ", 1)[0]
+    assert re.findall(r"\b[0-9a-f]{40}\b", logo_section) == [commit.group(1)], logo_section
 
     # How each license's text, as its project ships it, names the license: the Apache
     # and MIT texts open with their name; the BSD text opens with its copyright line,

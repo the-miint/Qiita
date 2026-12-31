@@ -100,11 +100,13 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
   Guide's descriptions, with no copied example code. The browser tier checks every
   page with axe in each of its views, and the keyboard, the Tab order and the
   accessibility tree against stored snapshots, small screens, text spacing and zoom
-  in each page's first view and in the anonymous view of every page the
+  in each page's first view and in the anonymous view of every page that the
   accessibility claim covers ([`testing.md`](testing.md), "Browser tier").
 - **The accessibility statement** on the About page (`pages/about.py`) carries the
   claim's date, `ACCESSIBILITY_CLAIM_DATE` (its comment says which day that is and
-  when it changes).
+  when it changes). A page added to or removed from the claim's "Pages covered" list
+  (`templates/pages/about.html`) is added to or removed from
+  `tests/browser/pages_catalog.CLAIM_PAGES` too.
 
 ## Adding or changing a page
 
@@ -122,7 +124,8 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
    fails until the route's method and path are added to
    `auth.terms_gate.TERMS_ROUTES_WITHOUT_PRINCIPAL` (the comment above it says why
    page routes are listed there).
-5. Add the page's views to `tests/browser/pages_catalog.py`, run `make test-browser
-   BROWSER_ARGS=--update-snapshots`, and review the new snapshots.
+5. Add the page's views to `tests/browser/pages_catalog.py` and, if the About page's
+   "Pages covered" list names the page, its name to `CLAIM_PAGES` there; run
+   `make test-browser BROWSER_ARGS=--update-snapshots`, and review the new snapshots.
 6. Look at it in `make demo`, as each role and in both languages; `make
    browser-screenshots` writes a page of every view for a PR's reviewers.

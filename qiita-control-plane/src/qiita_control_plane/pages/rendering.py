@@ -409,13 +409,12 @@ async def render_without_page_handler(
     status_code: int,
     headers: Mapping[str, str] | None = None,
 ) -> HTMLResponse:
-    """Render a page without a page route's handler (`routing.PageRoute`): an error
-    page, including the one a page route answers when its own handler or session
-    read fails, or a sign-in problem page. It reads the viewer itself (a failure is
-    logged, and the viewer kept on the request, else anonymous, is used), sets the
-    page language from it, and calls `build_context` inside that language, so the
-    text it builds is translated. The page shows without JavaScript (`requires_js`
-    False) and issues no CSRF value (`render_page`'s `issue_csrf_value`)."""
+    """Render a page without a page route's handler (`routing.PageRoute`). It reads
+    the viewer itself (a failure is logged, and the viewer kept on the request, else
+    anonymous, is used), sets the page language from it, and calls `build_context`
+    inside that language, so the text it builds is translated. The page shows
+    without JavaScript (`requires_js` False) and issues no CSRF value
+    (`render_page`'s `issue_csrf_value`)."""
     try:
         viewer = await load_page_viewer(request)
     except Exception:

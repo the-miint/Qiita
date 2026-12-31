@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% import "_ticket.html" as tk with context %}
+{% import "_display.html" as display with context %}
 {% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("Rerun ticket %(n)s", n=ticket.work_ticket_idx) }}{% endblock %}
 {% block content %}
 <p><a href="{{ ticket_href }}">← {{ _("Ticket %(n)s", n=ticket.work_ticket_idx) }}</a></p>
 <h1>{{ _("Rerun ticket %(n)s", n=ticket.work_ticket_idx) }}</h1>
-<p>{{ _("State:") }} {{ tk.badge(badge) }} · <code translate="no">{{ ticket.action_id }}</code> <code translate="no">{{ ticket.action_version }}</code></p>
+<p>{{ _("State:") }} {{ display.badge(badge) }} · <code translate="no">{{ ticket.action_id }}</code> <code translate="no">{{ ticket.action_version }}</code></p>
 {% if offer.shown %}
 {% for paragraph in confirmation %}<p>{{ paragraph }}</p>{% endfor %}
 <form method="post" action="{{ rerun_path }}">

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% import "_ticket.html" as tk with context %}
+{% import "_display.html" as display with context %}
 {% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("Studies") }}{% endblock %}
 {% macro study_table(rows, caption) -%}
@@ -20,7 +20,7 @@
   <td data-label="{{ _attr('Title') }}"><div lang="{{ content_lang }}">{{ row.title }}{% if row.alias %} <span class="muted">({{ row.alias }})</span>{% endif %}</div></td>
   {% if signed_in_list %}<td data-label="{{ _attr('Your access') }}"><div>{{ row.tier }}</div></td>{% endif %}
   <td data-label="{{ _attr('Accession') }}"><div>{% if row.accession %}<code translate="no">{{ row.accession }}</code>{% else %}—{% endif %}</div></td>
-  {% if signed_in_list %}<td data-label="{{ _attr('Last change') }}"><div>{% if row.updated_at %}{{ tk.time(row.updated_at) }}{% else %}—{% endif %}</div></td>{% endif %}
+  {% if signed_in_list %}<td data-label="{{ _attr('Last change') }}"><div>{% if row.updated_at %}{{ display.time(row.updated_at) }}{% else %}—{% endif %}</div></td>{% endif %}
 </tr>
 {% endfor %}
 </tbody>

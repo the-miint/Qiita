@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% import "_ticket.html" as tk with context %}
+{% import "_display.html" as display with context %}
 {% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("References") }}{% endblock %}
 {% block content %}
@@ -24,9 +24,9 @@
   <td data-label="{{ _attr('Name') }}"><div><code translate="no">{{ row.name }}</code></div></td>
   <td data-label="{{ _attr('Version') }}"><div><code translate="no">{{ row.version }}</code></div></td>
   <td data-label="{{ _attr('Kind') }}"><div><code translate="no">{{ row.kind }}</code></div></td>
-  <td data-label="{{ _attr('Status') }}"><div>{{ tk.badge(row.badge) }}</div></td>
+  <td data-label="{{ _attr('Status') }}"><div>{{ display.badge(row.badge) }}</div></td>
   <td data-label="{{ _attr('Host reference') }}"><div>{% if row.is_host %}{{ _("Yes") }}{% else %}{{ _("No") }}{% endif %}</div></td>
-  <td data-label="{{ _attr('Added') }}"><div>{{ tk.time(row.created_at) }}</div></td>
+  <td data-label="{{ _attr('Added') }}"><div>{{ display.time(row.created_at) }}</div></td>
 </tr>
 {% endfor %}
 </tbody>

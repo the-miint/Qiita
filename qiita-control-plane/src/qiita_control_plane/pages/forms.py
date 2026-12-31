@@ -2,10 +2,10 @@
 
 Starlette's `Request.form()` limits a form's field and file count and each field's
 size, but not the size of the whole body, which it reads from the request's stream
-as it parses (Starlette 1.11.2, `Request._get_form`). Page forms read their body
-here instead: `read_bounded_body` reads it from the stream once, at most
-`max_body_bytes` bytes, and `parse_form_body` parses those bytes with Starlette's
-own parsers (python-multipart underneath), at most `max_fields` fields and no file.
+as it parses (Starlette 1.11.2). Page forms read their body here instead:
+`read_bounded_body` reads it from the stream once, at most `max_body_bytes` bytes,
+and `parse_form_body` parses those bytes with Starlette's own parsers
+(python-multipart underneath), at most `max_fields` fields and no file.
 Because the bytes are kept, the pages' CSRF check (`csrf`) reads the body before
 routing and hands the same bytes to the route, which parses them again with its own
 field limit. A body beyond a limit answers the 400 page.

@@ -1,16 +1,8 @@
 {# Work-ticket pieces: a ticket table, a ticket's target and step, and the note
-   under a cut-off ticket list; and a status badge (`badge.Badge`) and a time, which
-   are not specific to tickets. The command-line panel is in `_cli.html`. Import
-   with context: they call the formatting helpers the page context carries
-   (`formatting.template_helpers`). #}
-
-{% macro badge(b) -%}
-<span class="badge {{ b.css }}"><span class="icon" aria-hidden="true">{{ b.icon }}</span>{{ b.label }}</span>
-{%- endmacro %}
-
-{% macro time(value) -%}
-<time datetime="{{ iso_time(value) }}">{{ format_time(value) }}</time>
-{%- endmacro %}
+   under a cut-off ticket list. The status badge and the time are in `_display.html`,
+   the command-line panel in `_cli.html`. Import with context: they call the
+   formatting helpers that the page context carries (`formatting.template_helpers`). #}
+{% import "_display.html" as display with context %}
 
 {% macro target(kind, parts) -%}
 <code translate="no">{{ kind }}</code>{% for part in parts %} <span class="target-part"><code translate="no">{{ part.key }}</code> {% if part.label %}<span class="muted">{{ part.value }}</span>{% else %}<code translate="no">{{ part.value }}</code>{% endif %}</span>{% endfor %}
@@ -37,10 +29,10 @@
 <tr>
   <td data-label="{{ _attr('Ticket') }}"><div><a href="{{ row.href }}"><code translate="no">{{ row.ticket.work_ticket_idx }}</code></a></div></td>
   <td data-label="{{ _attr('Workflow') }}"><div><code translate="no">{{ row.ticket.action_id }}</code></div></td>
-  <td data-label="{{ _attr('State') }}"><div>{{ badge(row.badge) }}</div></td>
+  <td data-label="{{ _attr('State') }}"><div>{{ display.badge(row.badge) }}</div></td>
   <td data-label="{{ _attr('Current step') }}"><div>{{ step_label(row) }}</div></td>
   <td data-label="{{ _attr('Target') }}"><div>{{ target(row.target_kind, row.target) }}</div></td>
-  <td data-label="{{ _attr('Last change') }}"><div>{{ time(row.ticket.updated_at) }}</div></td>
+  <td data-label="{{ _attr('Last change') }}"><div>{{ display.time(row.ticket.updated_at) }}</div></td>
 </tr>
 {% endfor %}
 </tbody>

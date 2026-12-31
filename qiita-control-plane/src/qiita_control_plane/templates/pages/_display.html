@@ -1,0 +1,11 @@
+{# A status badge (`badge.Badge`) and a time, for any page. Import with context:
+   `time` calls the formatting helpers that the page context carries
+   (`formatting.template_helpers`). #}
+
+{% macro badge(b) -%}
+<span class="badge {{ b.css }}"><span class="icon" aria-hidden="true">{{ b.icon }}</span>{{ b.label }}</span>
+{%- endmacro %}
+
+{% macro time(value) -%}
+<time datetime="{{ iso_time(value) }}">{{ format_time(value) }}</time>
+{%- endmacro %}

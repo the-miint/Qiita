@@ -1,7 +1,8 @@
-"""A signed-in page's session in the browser: the no-JavaScript message and a form
-posted after the session ended (Chromium, Firefox and WebKit), and the idle warning
-(Chromium): when it comes, its modal alert-dialog behavior (W3C APG), "Stay signed
-in", Escape (which does the same), "Close", and the page once the session has ended.
+"""A signed-in page's session in the browser: the no-JavaScript message, a form
+posted after the session ended, and the same form answered by a 303 to sign in
+instead (Chromium, Firefox and WebKit), and the idle warning (Chromium): when it
+comes, its modal alert-dialog behavior (W3C APG), "Stay signed in", Escape (which
+does the same), "Close", and the page once the session has ended.
 
 The idle limit is the server's 30 minutes: the tests move the page's clock
 (Playwright's `page.clock`) and the token's `last_used_at` in the database, and
@@ -11,13 +12,15 @@ change no constant.
 from __future__ import annotations
 
 import base64
+import time
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from checks import run_axe
 from conftest import ENGINES
-from qiita_common.api_paths import URL_AUTH_TOKEN_REVOKE_CURRENT
+from qiita_common.api_paths import URL_AUTH_LOGIN, URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
 from qiita_common.page_paths import PAGE_ABOUT, PAGE_HOME, PAGE_TICKET_LIST
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
@@ -29,6 +32,7 @@ from qiita_control_plane.auth.handoff import (
 )
 from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
 from qiita_control_plane.pages.rendering import IDLE_WARNING_LEAD
+from qiita_control_plane.testing.local_stack import SETTINGS_AS_REDIRECT_PATH
 
 LIMIT_MS = BROWSER_SESSION_IDLE_LIMIT.total_seconds() * 1000
 LEAD_MS = IDLE_WARNING_LEAD.total_seconds() * 1000
@@ -68,12 +72,9 @@ def test_with_javascript_a_signed_in_page_shows_its_content(stack, new_context, 
     assert not page.locator(".noscript-message").is_visible()
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_context, engine):
-    """A page loaded while its session lived, the session revoked (as a sign-out in
-    another browser does), then the page's language switch submitted: the browser
-    arrives at sign-in, the LoginRocket stand-in on another origin, and the sign-in
-    returns to the page (`pages.csrf._sign_in_again`). The session cookie is gone."""
+def _page_of_an_ended_session(stack, new_context, engine: str):
+    """A ticket list page loaded while its session lived, then the session revoked
+    (as a sign-out in another browser does); returns its context and the page."""
     session = stack.session("user")
     context = new_context(engine, session=session)
     page = context.new_page()
@@ -85,6 +86,16 @@ def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_contex
         verify=False,
     )
     assert revoked.status_code == 204, revoked.text
+    return context, page
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_context, engine):
+    """A page loaded while its session lived, the session revoked, then the page's
+    language switch submitted: the browser arrives at sign-in, the LoginRocket
+    stand-in on another origin, and the sign-in returns to the page
+    (`pages.csrf._sign_in_again`). The session cookie is gone."""
+    context, page = _page_of_an_ended_session(stack, new_context, engine)
     before = len(stack.stand_in.requests)
     # The stand-in answers with the return address instead of sending the browser
     # back to the handoff, so the page stays at sign-in.
@@ -103,6 +114,59 @@ def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_contex
         cookies[LOGIN_COOKIE_NAME]["value"], secret, max_age_seconds=LOGIN_COOKIE_MAX_AGE_SECONDS
     )
     assert login[LOGIN_RETURN_TO_KEY] == PAGE_TICKET_LIST
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_same_form_answered_by_a_303_to_sign_in_stops_in_chromium_and_webkit(
+    stack, new_context, engine
+):
+    """Why a form posted after its session ended gets a page: the same answer given
+    as a 303 to sign in (`local_stack.SETTINGS_AS_REDIRECT_PATH`). The browser
+    follows it to `/auth/login`, which redirects on to the LoginRocket stand-in,
+    another origin. Chromium and WebKit stop that redirect under the page's
+    `form-action 'self'`, report it on the console, and the page stays as it was;
+    Firefox arrives at the stand-in."""
+    _, page = _page_of_an_ended_session(stack, new_context, engine)
+    switch = page.locator("form.language-switch")
+    switch.evaluate("(form, path) => form.setAttribute('action', path)", SETTINGS_AS_REDIRECT_PATH)
+    requested: list[str] = []
+    page.on("request", lambda request: requested.append(urlsplit(request.url).path))
+    console: list[str] = []
+    page.on("console", lambda message: console.append(message.text))
+    sign_in = f"{stack.stand_in.url}/login?"
+    before = len(stack.stand_in.requests)
+    # The stand-in holds the browser at sign-in, as in the test above.
+    stack.stand_in.subject = "browser-ended-form-303"
+    stack.stand_in.hold = True
+    arrived = stopped = False
+    try:
+        switch.locator("button[value='es-MX']").click()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            arrived = page.url.startswith(sign_in)
+            stopped = any("form-action" in text for text in console)
+            if arrived or stopped:
+                break
+            page.wait_for_timeout(100)
+    finally:
+        stack.stand_in.hold = False
+    # The browser followed the 303 to `/auth/login` on this origin.
+    assert URL_AUTH_LOGIN in requested, requested
+    if engine == "firefox":
+        assert arrived, (
+            "Firefox now stops a form submission's redirect to another origin under"
+            " form-action 'self', which pages.csrf._sign_in_again says it follows:"
+            f" {page.url}, console {console}"
+        )
+        assert len(stack.stand_in.requests) == before + 1
+        return
+    assert stopped and not arrived, (
+        f"{engine} no longer stops a form submission's redirect to another origin under"
+        " form-action 'self', which is why pages.csrf._sign_in_again answers a page:"
+        f" {page.url}, console {console}"
+    )
+    assert page.url == stack.url(PAGE_TICKET_LIST)
+    assert len(stack.stand_in.requests) == before
 
 
 def _set_last_use(stack, token_idx: int, ago: timedelta) -> None:

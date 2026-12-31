@@ -499,7 +499,10 @@ def _messages(locale_dir, language: UiLanguage) -> dict[str, object]:
 
 def test_the_packaged_catalogs_are_as_update_catalogs_writes_them(tmp_path):
     """`make update-catalogs` on the packaged catalogs changes nothing: they list
-    every message the pages use and no other, in the form it writes."""
+    every message that the pages use and no other, in the form it writes. That form
+    includes the header's `Generated-By` line, which names the Babel version that
+    wrote the catalog, so a change of Babel's version (pinned exactly in
+    `pyproject.toml`) also needs `make update-catalogs`."""
     locale_dir = _copy_packaged_catalogs(tmp_path)
     assert update_catalogs(locale_dir) == [], (
         "the catalogs differ from what `make update-catalogs` writes; run it"

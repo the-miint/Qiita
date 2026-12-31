@@ -1,9 +1,9 @@
 """Every page, in Chromium: axe for each view and language; for each checked view
-(the page's first view, and the anonymous view of each page the accessibility claim
-covers: `pages_catalog.CHECKED_VIEWS`), the Tab order and accessibility tree against
-the stored ones, keyboard reachability, no focus trap, a visible focus outline, no
-sideways overflow and 24×24 targets at 390 and 320 px, and WCAG 1.4.12 text spacing
-and 200% zoom.
+(the page's first view, and the anonymous view of each page that the accessibility
+claim covers: `pages_catalog.CHECKED_VIEWS`), the Tab order and accessibility tree
+against the stored ones, keyboard reachability, no focus trap, a visible focus
+outline, no sideways overflow and 24×24 targets at 390 and 320 px, and WCAG 1.4.12
+text spacing and 200% zoom.
 
 The views and pages are in `pages_catalog.py`.
 """

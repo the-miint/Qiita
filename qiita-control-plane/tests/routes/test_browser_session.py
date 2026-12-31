@@ -1210,9 +1210,9 @@ async def test_logout_without_the_session_cookie_and_a_wrong_value_is_refused(cl
 
 
 def _assert_moves_on_to(response, location: str) -> None:
-    """The page a form posted after its session ended gets (`pages.csrf._sign_in_again`):
-    200, not stored, and on at once to `location` by a meta refresh and a link, with
-    no redirect."""
+    """The page that a form posted after its session ended gets
+    (`pages.csrf._sign_in_again`): 200, not stored, and on at once to `location` by a
+    meta refresh and a link, with no redirect."""
     assert response.status_code == 200
     assert "location" not in response.headers
     assert response.headers["cache-control"] == "no-store"

@@ -1,8 +1,9 @@
-# Third-party files in this repository
+# Third-party files the control plane serves or the browser tests inject
 
-Files copied from other projects that the control plane serves or the tests use.
-Each keeps its own license, not this repository's (`LICENSE`), and its license files
-sit beside it, unchanged from the package they came from.
+Files copied from other projects that the control plane serves, and the code the
+browser tier injects into the pages. Each keeps its own license, not this
+repository's (`LICENSE`), and its license files sit beside it, unchanged from the
+package or commit they came from.
 
 ## Served by the control plane
 

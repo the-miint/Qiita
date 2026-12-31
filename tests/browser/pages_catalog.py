@@ -5,7 +5,7 @@ accepted). `PAGES` lists each page with its path (from the seed) and its views; 
 page is visited as each of its views, in each language. `CHECKED_VIEWS` names the
 views whose Tab order and accessibility tree are stored and that the keyboard,
 small-screen and text-spacing tests check: each page's first view, and the anonymous
-view of each page the accessibility claim covers.
+view of each page that the accessibility claim covers.
 """
 
 from __future__ import annotations
@@ -113,8 +113,9 @@ PAGES: list[PageCase] = [
 # Every (page, view) the tier visits, each in both languages.
 PAGE_VIEWS: list[tuple[PageCase, str]] = [(case, view) for case in PAGES for view in case.views]
 
-# The pages the About page's accessibility claim covers, as its "Pages covered" list
-# names them (`templates/pages/about.html`); the claim covers their anonymous view.
+# The pages that the About page's accessibility claim covers, as its "Pages covered"
+# list names them (`templates/pages/about.html`); the claim covers their anonymous
+# view.
 CLAIM_PAGES = (
     "home",
     "study-list",
@@ -139,5 +140,5 @@ def _checked_views() -> list[tuple[PageCase, str]]:
 
 # The (page, view) pairs the Tab-order, accessibility-tree, keyboard, small-screen
 # and text-spacing tests check: every page's first view, then the anonymous view of
-# each page the accessibility claim covers.
+# each page that the accessibility claim covers.
 CHECKED_VIEWS: list[tuple[PageCase, str]] = _checked_views()

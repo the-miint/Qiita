@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% import "_display.html" as display with context %}
 {% from "_cli.html" import cli_panel, cli_script with context %}
 {% import "_refusal.html" as rf with context %}
 {% block title %}{{ record.title }}{% endblock %}
@@ -18,9 +19,9 @@
     {% if full %}
     {% if owner_email %}<dt>{{ _("Owner") }}</dt><dd translate="no">{{ owner_email }}</dd>{% endif %}
     {% if pi_email %}<dt>{{ _("Principal investigator") }}</dt><dd translate="no">{{ pi_email }}</dd>{% endif %}
-    <dt>{{ _("Created") }}</dt><dd>{{ tk.time(full.created_at) }}</dd>
+    <dt>{{ _("Created") }}</dt><dd>{{ display.time(full.created_at) }}</dd>
     {% endif %}
-    {% if record.updated_at is defined %}<dt>{{ _("Last change") }}</dt><dd>{{ tk.time(record.updated_at) }}</dd>{% endif %}
+    {% if record.updated_at is defined %}<dt>{{ _("Last change") }}</dt><dd>{{ display.time(record.updated_at) }}</dd>{% endif %}
   </dl>
   {% if record.abstract is defined and record.abstract %}
   <h3>{{ _("Abstract") }}</h3>
@@ -56,7 +57,7 @@
 {% if full %}
 <section aria-labelledby="h-tk">
   <h2 id="h-tk">{{ _glossed("Traditional knowledge%(english_term)s", tk_term) }}</h2>
-  <p>{{ tk_answer }}{% if full.traditional_knowledge_answered_at %} · {{ tk.time(full.traditional_knowledge_answered_at) }}{% endif %}{% if tk_answered_by %} · <span translate="no">{{ tk_answered_by }}</span>{% endif %}</p>
+  <p>{{ tk_answer }}{% if full.traditional_knowledge_answered_at %} · {{ display.time(full.traditional_knowledge_answered_at) }}{% endif %}{% if tk_answered_by %} · <span translate="no">{{ tk_answered_by }}</span>{% endif %}</p>
   {% if tk_form %}
   <form method="post" action="{{ tk_path }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
@@ -93,7 +94,7 @@
   <tr>
     <td data-label="{{ _attr('Person') }}"><div>{% if row.email %}<span translate="no">{{ row.email }}</span>{% else %}<span class="muted">{{ _("An account without an email") }}</span>{% endif %}</div></td>
     <td data-label="{{ _attr('Access') }}"><div>{{ tier_label(row.tier) }}</div></td>
-    <td data-label="{{ _attr('Given') }}"><div>{{ tk.time(row.granted_at) }}</div></td>
+    <td data-label="{{ _attr('Given') }}"><div>{{ display.time(row.granted_at) }}</div></td>
     {% if row_forms %}
     <td data-label="{{ _attr('Change') }}"><div class="row-forms">
       {% if row.email and row.change_tiers %}

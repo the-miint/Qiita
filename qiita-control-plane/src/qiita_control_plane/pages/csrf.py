@@ -160,21 +160,20 @@ async def _sign_in_again(request: Request, form_return_to: object) -> Response:
     It is a page that drops the dead session cookie, says the session ended, and
     moves on at once by a meta refresh (with a link, for a browser that does not
     follow one) to sign in. The sign-in comes back to the form's return page, else
-    to the page the form was on (the `Referer`, which `Referrer-Policy: same-origin`
-    sends with a same-origin post), else to the sign-in's default.
+    to the page that the form was on (the `Referer`, which `Referrer-Policy:
+    same-origin` sends with a same-origin post), else to the sign-in's default.
 
-    Its status is 200: the page is a step on the way to sign in, as the page a
-    sign-in ends on is (`sign_in.render_sign_in_continue`), and a 401 would call for
-    a `WWW-Authenticate` challenge, which this page does not have (RFC 9110
-    §15.5.2).
+    Its status is 200: the page is a step on the way to sign in, as the page that a
+    sign-in ends on is (`sign_in.render_sign_in_continue`).
 
     It is not a redirect to sign in: `/auth/login` redirects on to AuthRocket,
     another origin, and Chromium and WebKit check each redirect of a form submission
     against the page's `form-action 'self'` (`security.py`), so they stop the
-    submission there and the page the form was on stays as it was. A meta refresh
-    is a navigation the page starts, which `form-action` does not govern. The
-    browser tier posts such a form in Chromium, Firefox and WebKit
-    (`tests/browser/test_session.py`)."""
+    submission there and the page that the form was on stays as it was. Firefox
+    follows the redirect. A meta refresh is a navigation that the page starts,
+    which `form-action` does not govern. The browser tier posts such a form in the
+    three engines, answered once by this page and once by a 303 to sign in, and
+    fails when an engine stops behaving this way."""
     return_path = safe_return_path(form_return_to) or _referring_page(request)
     location = sign_in_location(return_path)
     response = await render_without_page_handler(
