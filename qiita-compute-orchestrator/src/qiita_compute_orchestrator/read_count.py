@@ -1,10 +1,6 @@
-"""Helper: write a step's read-count sidecar, `read_count.json`.
-
-fastq_to_parquet is its one caller: the sidecar records the reads that step
-stored, and the unpaired reads an `interleaved` input dropped. It is declared
-as a step output (`raw_read_count`), and no later step reads it. The per-stage
-counts on `sequenced_sample` (raw, biological, quality-filtered) come from the
-read mask, through the `persist-read-metrics` action.
+"""Helper: write a read-count sidecar, `read_count.json`, into a step's workspace:
+the reads its Parquet holds, both mates counted, and the unpaired reads the step
+left out.
 
 It is a SIBLING of `jobs/` (not inside it): every non-dunder file under
 `jobs/` must be a valid native job (Inputs + execute); shared helpers live
@@ -19,14 +15,12 @@ import duckdb
 from pydantic import BaseModel
 from qiita_common.parquet import parquet_source
 
-# Sidecar filename, written into each stage's own workspace. The binding
-# NAME disambiguates the three stages (raw_/biological_/quality_filtered_),
-# so the on-disk filename can be the same in every step's output dir.
+# Sidecar filename, written into the step's own workspace.
 READ_COUNT_FILENAME = "read_count.json"
 
 
 class ReadCount(BaseModel):
-    """Payload of a stage's `read_count.json`.
+    """Payload of `read_count.json`.
 
     `read_count_r1r2` is total reads counting BOTH mates (R1 + R2) — the
     `*_r1r2` convention SPP's prep file uses. For paired-end that is
@@ -36,8 +30,6 @@ class ReadCount(BaseModel):
     "single". `unpaired_reads_dropped` is the reads an `interleaved` input left
     out for having no mate in the file, which `read_count_r1r2` does not count;
     0 for any other input.
-
-    Lives orchestrator-side, beside its one writer.
     """
 
     read_count_r1r2: int
@@ -58,14 +50,13 @@ def write_read_count(
 
     r1r2 = `count(*) + count(sequence2)`: `count(*)` is every row's R1 and
     the non-null `sequence2` count is the R2s, so the sum is total reads
-    across both mates — correct for single-end (sequence2 all NULL),
-    paired-end, AND a host_filter pass-through, with no SE/PE branching.
+    across both mates — correct for single-end (sequence2 all NULL) and
+    paired-end, with no SE/PE branching.
     `count(*)` is answered from the Parquet footer; `count(sequence2)` reads
     only that column's row-group null-counts — both cheap, no full data scan.
 
-    The caller passes its already-open DuckDB connection (every stage has
-    one); a plain `read_parquet` count needs no miint extension, so any
-    connection works. The path is inlined via `parquet_source`
+    The caller passes an open DuckDB connection; a plain `read_parquet` count
+    needs no miint extension, so any connection works. The path is inlined via `parquet_source`
     (fail-fast on quote/backslash/control chars), converging with the sibling
     jobs' COPY/read_parquet literal convention — a filesystem path is the only
     injection surface here.

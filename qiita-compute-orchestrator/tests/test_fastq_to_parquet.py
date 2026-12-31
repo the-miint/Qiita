@@ -620,12 +620,10 @@ def test_inputs_reads_interleaved_as_the_runner_sends_it(raw, expected, tmp_path
     assert inputs.interleaved is expected
 
 
-# --- Mint-side failure mapping (S1-B) -------------------------------------
+# --- Mint-side failure mapping -------------------------------------------
 #
-# The mint helper raises typed Python exceptions; the framework dispatcher
-# only wraps NotImplementedError / FileNotFoundError / ValueError. So
-# execute() itself maps the mint exceptions to typed BackendFailures.
-# These tests inject a mint that raises and assert the right
+# `mint_or_reuse_sequence_range` maps the mint's typed exceptions to
+# BackendFailures. These tests inject a mint that raises and assert the right
 # (kind, step_name, reason) on the resulting BackendFailure.
 
 
