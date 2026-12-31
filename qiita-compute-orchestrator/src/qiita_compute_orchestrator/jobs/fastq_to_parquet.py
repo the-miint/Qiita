@@ -322,10 +322,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     interleaved=inputs.interleaved,
                 )
             except duckdb.Error as exc:
-                # miint raises the input it refuses (the reading docs linked at
-                # `stage_fastq_intermediate`) as a plain duckdb.Error; DuckDB's own
-                # failures are its subclasses, and propagate. A read that runs out of
-                # memory is killed instead (`read_staging.INTERLEAVED_MATES_RESERVE_GB`).
+                # miint reports the input it refuses (the reading docs linked at
+                # `stage_fastq_intermediate`) with a plain duckdb.Error, a class its docs
+                # do not state (duckdb-miint#604); DuckDB's own failures are subclasses,
+                # and propagate. An interleaved read whose waiting mates outgrow the
+                # allocation is killed instead (`read_staging.INTERLEAVED_MATES_RESERVE_GB`).
                 if type(exc) is not duckdb.Error:
                     raise
                 named = " and ".join(
@@ -363,7 +364,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     raise ValueError(
                         f"interleaved FASTQ repeats read ids: {total} pairs and unpaired"
                         f" reads in all, but only {distinct_read_ids} distinct read ids"
-                        f" (the first repeated: {repeated!r}): {inputs.fastq_path}"
+                        f" (a repeated read id: {repeated!r}): {inputs.fastq_path}"
                     )
             if pairs == 0:
                 raise ValueError(
@@ -423,8 +424,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 minted_count=count,
                 mates=mates,
             )
-        # Emit the raw read count: the reads out of bcl-convert, before
-        # qc/host_filter. write_read_count only does a footer-level count.
+        # The read-count sidecar: the reads stored, and the unpaired reads dropped.
+        # write_read_count only does a footer-level count.
         with open_conn() as conn:
             raw_read_count = write_read_count(
                 conn, read_dir, workspace, unpaired_reads_dropped=unpaired_reads_dropped

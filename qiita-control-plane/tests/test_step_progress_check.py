@@ -92,8 +92,8 @@ def test_a_refused_block_mask_ticket_is_told_to_re_mask():
 def test_a_fastq_to_parquet_1_3_0_ticket_stopped_before_the_reorder_is_refused():
     """A 1.3.0 ticket that ran under the old order holds completed rows for `fastq` and
     the reads' `register-files` at steps 0 and 1. Step 1 of the current 1.3.0 is
-    qc_report_raw, so the check refuses those rows: `/run` answers 409, and the
-    runner does not resume the ticket."""
+    qc_report_raw, so the check refuses the `register-files` row, and with it the
+    ticket: `/run` and the runner both run this check before resuming."""
     from pathlib import Path
 
     from qiita_control_plane.actions import load_actions

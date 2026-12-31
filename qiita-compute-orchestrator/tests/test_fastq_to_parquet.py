@@ -489,11 +489,12 @@ def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
     assert not (tmp_path / "ws" / "read").exists()
 
 
-# What miint refuses, then the repeats it stores that execute's distinct-id check refuses.
+# What miint refuses, then two repeats that miint stores and execute's distinct-id check
+# refuses.
 _INTERLEAVED_IDS_REFUSED = [
     *INTERLEAVED_IDS_MIINT_REFUSES,
-    ("repeat-after-pair", ["p1/1", "p1/2", "p1/1", "p1/2"], "repeats read ids.* 'p1'"),
-    ("repeat-unpaired", ["p1/1", "p1/2", "p1/1"], "repeats read ids.* 'p1'"),
+    ("repeat-after-pair", ["p1/1", "p1/2", "p1/1", "p1/2"], "repeated read id: 'p1'"),
+    ("repeat-unpaired", ["p1/1", "p1/2", "p1/1"], "repeated read id: 'p1'"),
 ]
 
 

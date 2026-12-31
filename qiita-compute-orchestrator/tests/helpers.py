@@ -128,9 +128,7 @@ def place_krepp_build(index: Path, folder: Path) -> Path:
 
 
 # Read ids that miint's `read_fastx(interleaved_shuffled := true)` refuses, each as
-# (pytest id, the file's read ids in order, a fragment of miint's message). The miint
-# contract test pins the exception class these raise, and fastq_to_parquet's tests
-# that the job fails them as bad input.
+# (pytest id, the file's read ids in order, a fragment of miint's message).
 INTERLEAVED_IDS_MIINT_REFUSES = [
     ("bare", ["a1", "a1"], "does not end in /1 or /2"),
     (

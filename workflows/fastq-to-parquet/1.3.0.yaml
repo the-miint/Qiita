@@ -164,11 +164,11 @@ steps:
     # `reverse_fastq_path` flows through only when the action_context carries it.
     optional_inputs: [reverse_fastq_path]
     params: {interleaved: interleaved}
-    # `reads` is the `read/` directory of read parts inside `read_staging_dir`, the
-    # workspace the reads' register-files step loads into the DuckLake `read` table.
-    # `raw_read_count` (read_count.json) is read by no later step; it records the
-    # stored reads and the unpaired reads an `interleaved` input dropped. The
-    # per-stage counts come from the mask, via persist-read-metrics.
+    # `reads` is the `read/` directory of read parts inside `read_staging_dir`;
+    # `read_staging_dir` is the workspace that the reads' register-files step loads
+    # into the DuckLake `read` table. `raw_read_count` (read_count.json) is read by no
+    # later step; it records the stored reads and the unpaired reads an `interleaved`
+    # input dropped.
     outputs: [reads, read_staging_dir, raw_read_count]
     baseline_resources:
       cpu: 8

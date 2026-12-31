@@ -8,7 +8,9 @@
   and as `unpaired_reads_dropped` in its `read_count.json`. The step's summary also
   counts the rows it stored (`read_rows`), for every input. The ticket fails (BAD_INPUT)
   for a file with no pairs, a read id that does not end in `/1` or `/2`, and a read id
-  that repeats. A context that sets `interleaved: true` and names a reverse file is
+  that repeats. An id without `/1` or `/2`, and one repeated while its first copy waits
+  for its mate, are refused by miint, which raises them as `duckdb.Error` itself
+  (duckdb-miint#604). A context that sets `interleaved: true` and names a reverse file is
   refused at submit. It reads through miint's `read_fastx(interleaved_shuffled)`, added
   by duckdb-miint#602; under SLURM, 4 GB of the step's allocation is held back from
   DuckDB for the reads waiting for their mate.
@@ -41,7 +43,8 @@
   It moved the reads into the lake right after the `fastq` step, so `qc_report_raw`, `qc`
   and `host_filter` found no files, and every 1.3.0 ticket that stored reads failed at
   `qc_report_raw` ("No files found"). The reads are now registered after `host_filter`.
-  A ticket that already failed this way cannot be finished: `qiita ticket run` refuses it
-  (409), since its completed steps no longer match 1.3.0's, and a new ticket for its
-  prep_sample stops at the mint, which the failed ticket holds. Loading those reads again
-  means removing their pool (`qiita delete-sequenced-pool --force`).
+  A ticket that already failed this way cannot be finished: `qiita ticket run` refuses it,
+  since its completed steps no longer match 1.3.0's, and a new ticket for its prep_sample
+  stops at the mint, which the failed ticket holds. Loading those reads again means
+  removing the pool (`qiita delete-sequenced-pool --force`, which takes all its
+  prep_samples, stored reads and study links) and registering it again.
