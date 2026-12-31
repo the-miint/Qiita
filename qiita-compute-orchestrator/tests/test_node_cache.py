@@ -174,6 +174,15 @@ def test_not_enough_space_fails_before_copying(world, monkeypatch):
     assert not world.copy.exists()
 
 
+def test_materialize_for_names_only_what_when_the_node_cannot_hold_a_copy(world, monkeypatch):
+    monkeypatch.setattr(nc.shutil, "disk_usage", lambda p: types.SimpleNamespace(free=10))
+    with pytest.raises(RuntimeError, match="could not hold a copy of the thing") as exc:
+        nc.materialize_for(REL, world.sums, what="the thing")
+    assert isinstance(exc.value.__cause__, nc.NodeCacheError)
+    for leaked in (REL, str(world.node), str(world.master)):
+        assert leaked not in str(exc.value)
+
+
 def test_a_disk_that_fills_during_the_copy_fails_and_leaves_nothing(world, monkeypatch):
     real = nc._copy_hashed
 

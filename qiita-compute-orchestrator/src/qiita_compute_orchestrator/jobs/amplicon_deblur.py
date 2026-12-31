@@ -26,19 +26,28 @@ from pathlib import Path
 from pydantic import BaseModel, field_validator
 from qiita_common.backend_failure import StepNoData
 from qiita_common.chunking import canonical_sequence_hash_expr
-from qiita_common.parquet import validate_parquet_path
-from qiita_common.step_log import listed, summarize
+from qiita_common.step_log import summarize
 
 from ..miint import (
-    PARQUET_OPTS_TRANSFER,
     apply_duckdb_settings,
     duckdb_tmp_dir,
     mafft_scratch_cwd,
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..publish import published
-from ..read_source import bind_step_reads
+from ._amplicon import (
+    MIN_COPIES,
+    MIN_SEQUENCES_PER_PREP_SAMPLE,
+    NO_16S_REASON,
+    NO_ASV_REASON,
+    NO_NONCHIMERIC_REASON,
+    RRNA_HIT_SQL,
+    UCHIME_DENOVO_SETTINGS,
+    kept,
+    pool_reads,
+    set_session_vars,
+    write_outputs,
+)
 
 YAML_STEP_NAME = "denoise"
 
@@ -80,7 +89,7 @@ class Inputs(BaseModel):
         if value:
             raise ValueError(
                 "primer orienting was removed from the amplicon denoise step;"
-                " submit amplicon 1.1.0, which does not offer it"
+                " submit the amplicon workflow's enabled version, which does not offer it"
             )
         return value
 
@@ -92,44 +101,39 @@ class Inputs(BaseModel):
 # functions"). A plain-DuckDB helper table (e.g. feature_map in amplicon_load)
 # is free to be TEMP; anything a miint call names by string must not be.
 
-# filter: trim, per-sample derep, SortMeRNA, drop samples with <2 ASVs.
-_FILTER_SQL = """
+# filter: trim, per-sample derep, SortMeRNA, drop samples with too few ASVs.
+_FILTER_SQL = f"""
 CREATE OR REPLACE VIEW trimmed AS
 SELECT sample_id, sample_id || '_r' || sequence_index AS read_id,
-       sequence1[:getvariable('rapid_trim')] AS sequence1
+       sequence1[:getvariable('trim')] AS sequence1
 FROM _inputs
-WHERE length(sequence1) >= getvariable('rapid_trim');
+WHERE length(sequence1) >= getvariable('trim');
 
 CREATE OR REPLACE TABLE derep AS
-SELECT sample_id, MIN(read_id) AS read_id, sequence1, COUNT(*)::BIGINT AS abundance
-FROM trimmed GROUP BY sample_id, sequence1 HAVING COUNT(*) >= 2;
+SELECT sample_id, MIN(read_id) AS read_id, sequence1, count(*) AS abundance
+FROM trimmed GROUP BY sample_id, sequence1 HAVING COUNT(*) >= {MIN_COPIES};
 
 CREATE OR REPLACE VIEW is_rrna AS
 SELECT DISTINCT read_id FROM align_sortmerna_rrna('derep',
-    ref_paths := [getvariable('miint_sortmerna_ref')]) WHERE aligned = 1 AND coverage >= 50;
+    ref_paths := [getvariable('sortmerna_ref')]) WHERE {RRNA_HIT_SQL};
 
 CREATE OR REPLACE TABLE alignable AS
-WITH joined AS (SELECT d.sample_id, d.read_id, d.sequence1, d.abundance
-                FROM derep d JOIN is_rrna USING (read_id))
-SELECT * FROM joined WHERE sample_id IN (
-    -- keep samples with >=2 distinct ASVs: MAFFT needs 2+ sequences to align.
-    SELECT sample_id FROM joined GROUP BY sample_id HAVING COUNT(DISTINCT sequence1) >= 2);
+SELECT d.sample_id, d.read_id, d.sequence1, d.abundance
+FROM derep d JOIN is_rrna USING (read_id)
+QUALIFY count(DISTINCT d.sequence1) OVER (PARTITION BY d.sample_id)
+        >= {MIN_SEQUENCES_PER_PREP_SAMPLE};
 """
 
-# chimera filter before the MSA, then drop samples left with <2 ASVs. the uchime parameters are
-# the biocore/deblur port (deblur/workflow.py): 1 mismatch in the A/B region cancels
-# a chimera call, ~3 unique reads per region without mismatches makes one.
-_CHIMERA_SQL = """
+# chimera filter before the MSA, then drop samples left with too few ASVs.
+_CHIMERA_SQL = f"""
 CREATE OR REPLACE TABLE chimera_calls AS
 SELECT * FROM detect_chimera_uchime_denovo('alignable', sample_id := 'sample_id',
-    dn := 0.000001, xn := 1000, minh := 10000000, mindiffs := 5, count_col := 'abundance');
-CREATE OR REPLACE TABLE nonchim AS
-SELECT a.sample_id, a.read_id, a.sequence1, a.abundance
-FROM alignable a JOIN (SELECT read_id FROM chimera_calls WHERE flag='N') USING (read_id);
+    {UCHIME_DENOVO_SETTINGS}, count_col := 'abundance');
 CREATE OR REPLACE TABLE alignable2 AS
-SELECT * FROM nonchim WHERE sample_id IN (
-    -- keep samples with >=2 distinct ASVs: MAFFT needs 2+ sequences to align.
-    SELECT sample_id FROM nonchim GROUP BY sample_id HAVING COUNT(DISTINCT sequence1) >= 2);
+SELECT a.sample_id, a.read_id, a.sequence1, a.abundance
+FROM alignable a JOIN (SELECT read_id FROM chimera_calls WHERE flag='N') USING (read_id)
+QUALIFY count(DISTINCT a.sequence1) OVER (PARTITION BY a.sample_id)
+        >= {MIN_SEQUENCES_PER_PREP_SAMPLE};
 """
 
 # per-sample MAFFT MSA, then deblur denoise.
@@ -141,35 +145,6 @@ CREATE OR REPLACE TABLE deblurred AS
 SELECT sample_id, read_id, sequence AS sequence1, abundance
 FROM deblur('aligned', sequence_col := 'aligned_sequence', sample_id := 'sample_id');
 """
-
-
-def _set_session_vars(conn, *, trim: int, sortmerna_ref: Path) -> None:
-    conn.execute(f"SET VARIABLE rapid_trim = {int(trim)};")
-    # reject unsafe path characters (applies to the FASTA too).
-    safe_ref = validate_parquet_path(sortmerna_ref)
-    conn.execute(f"SET VARIABLE miint_sortmerna_ref = '{safe_ref}';")
-
-
-def _kept(conn, table: str, stage: str, before: list[int]) -> list[int]:
-    """Log what a stage left in `table` (sample_id, sequence1, abundance), warn on
-    the samples it dropped from `before`, and return the samples it kept."""
-    per_sample = conn.execute(
-        f"SELECT sample_id, sum(abundance)::BIGINT FROM {table} GROUP BY 1 ORDER BY 1"
-    ).fetchall()
-    unique = conn.execute(f"SELECT count(DISTINCT sequence1) FROM {table}").fetchone()[0]
-    kept = [sample for sample, _ in per_sample]
-    _LOG.info(
-        "%s: %d unique sequences, %d reads, %d of %d samples",
-        stage,
-        unique,
-        sum(reads for _, reads in per_sample),
-        len(kept),
-        len(before),
-    )
-    dropped = sorted(set(before) - set(kept))
-    if dropped:
-        _LOG.warning("%s dropped %d samples: %s", stage, len(dropped), listed(dropped))
-    return kept
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
@@ -203,51 +178,48 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         open_miint_conn() as conn,
     ):
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
-        _set_session_vars(conn, trim=inputs.trim, sortmerna_ref=inputs.sortmerna_ref)
-        # stream the pool's reads from the data plane (the runner stages nothing;
-        # the stream spills transiently to the job workspace).
-        async with bind_step_reads(
+        set_session_vars(conn, trim=inputs.trim, sortmerna_ref=inputs.sortmerna_ref)
+        # prep_sample_idx is aliased to `sample_id`, the column that the per-sample miint
+        # calls below name, and aliased back in the asv table.
+        async with pool_reads(
             conn,
             reads=inputs.reads,
             work_ticket_idx=inputs.work_ticket_idx,
             workspace=duckdb_tmp,
-        ) as reads_rel:
-            # _inputs(sample_id, sequence_index, sequence1). The miint table functions
-            # below (align_mafft, detect_chimera_uchime_denovo, deblur) key on a column
-            # literally named `sample_id`, so prep_sample_idx is aliased to it here and
-            # aliased back on the way out (the asv table).
-            conn.execute(
-                "CREATE OR REPLACE VIEW _inputs AS "
-                "SELECT prep_sample_idx AS sample_id, sequence_idx AS sequence_index, sequence1 "
-                f"FROM {reads_rel}"
-            )
-            reads_in = conn.execute("SELECT count(*) FROM _inputs").fetchone()[0]
-            samples_in = [
-                row[0] for row in conn.execute("SELECT DISTINCT sample_id FROM _inputs").fetchall()
-            ]
-            _LOG.info("input: %d reads over %d samples", reads_in, len(samples_in))
+            columns="prep_sample_idx AS sample_id, sequence_idx AS sequence_index, sequence1",
+        ) as (reads_in, samples_in):
             started = time.monotonic()
             conn.execute(_FILTER_SQL)
-            derep = _kept(conn, "derep", "trim and dereplicate (>=2 copies)", samples_in)
-            alignable = _kept(conn, "alignable", "16S filter (>=2 sequences)", derep)
+            derep = kept(
+                conn,
+                "derep",
+                f"trim and dereplicate (>={MIN_COPIES} copies)",
+                samples_in,
+                sample_col="sample_id",
+            )
+            alignable = kept(
+                conn,
+                "alignable",
+                f"16S filter (>={MIN_SEQUENCES_PER_PREP_SAMPLE} sequences)",
+                derep,
+                sample_col="sample_id",
+            )
             _LOG.info("filtered in %.0fs", time.monotonic() - started)
             if not alignable:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason="no prep_sample retained >=2 unique 16S-matching dereplicated sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_16S_REASON)
             started = time.monotonic()
             conn.execute(_CHIMERA_SQL)
-            nonchimeric = _kept(conn, "alignable2", "chimera filter", alignable)
+            nonchimeric = kept(
+                conn, "alignable2", "chimera filter", alignable, sample_col="sample_id"
+            )
             _LOG.info("chimera filter took %.0fs", time.monotonic() - started)
             if not nonchimeric:
-                raise StepNoData(
-                    step_name=YAML_STEP_NAME,
-                    reason="no non-chimeric prep_sample retained >=2 unique sequences",
-                )
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_NONCHIMERIC_REASON)
             started = time.monotonic()
             conn.execute(_DENOISE_SQL)
-            denoised = _kept(conn, "deblurred", "align and deblur", nonchimeric)
+            denoised = kept(
+                conn, "deblurred", "align and deblur", nonchimeric, sample_col="sample_id"
+            )
             _LOG.info("aligned and deblurred in %.0fs", time.monotonic() - started)
 
             canon = canonical_sequence_hash_expr("sequence1")
@@ -258,20 +230,20 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 f"FROM deblurred GROUP BY prep_sample_idx, sequence_hash"
             )
             if not denoised:
-                raise StepNoData(step_name=YAML_STEP_NAME, reason="no ASV survived denoising")
+                raise StepNoData(step_name=YAML_STEP_NAME, reason=NO_ASV_REASON)
 
             # one representative sequence per canonical hash, so the ASV bytes are
             # stored (recovering them means re-running deblur). a sequence and its
             # revcomp share a hash; pick the lex-smaller bytes deterministically.
             conn.execute(
                 f"CREATE OR REPLACE TABLE asv_seq AS "
-                f"SELECT DISTINCT ON (sequence_hash) sequence_hash, sequence1, "
+                f"SELECT DISTINCT ON (sequence_hash) sequence_hash, sequence1 AS sequence, "
                 f"       length(sequence1) AS sequence_length_bp "
                 f"FROM (SELECT {canon} AS sequence_hash, sequence1 FROM deblurred) "
                 f"ORDER BY sequence_hash, sequence1"
             )
 
-            _write_outputs(
+            write_outputs(
                 conn, counts_out=counts_out, manifest_out=manifest_out, sequences_out=sequences_out
             )
             asvs, reads = conn.execute(
@@ -287,25 +259,3 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             )
 
     return {"asv_counts": counts_out, "manifest": manifest_out, "asv_sequences": sequences_out}
-
-
-def _write_outputs(conn, *, counts_out: Path, manifest_out: Path, sequences_out: Path) -> None:
-    """publish the three outputs atomically: per-sample counts, the mint-features
-    manifest (read_id, sequence_hash, sequence_length_bp), and `asv_sequences` — one row
-    per ASV, `(sequence_hash, sequence)`, the bytes inline. An ASV is shorter than one
-    chunk, so it is stored whole rather than split and reassembled. write each to
-    `.partial`, then rename in."""
-    with published(counts_out, manifest_out, sequences_out) as partials:
-        safe_counts, safe_manifest, safe_sequences = map(validate_parquet_path, partials)
-        conn.execute(
-            f"COPY (SELECT prep_sample_idx, sequence_hash, count FROM asv "
-            f"ORDER BY prep_sample_idx, sequence_hash) TO '{safe_counts}' ({PARQUET_OPTS_TRANSFER})"
-        )
-        conn.execute(
-            f"COPY (SELECT sequence_hash AS read_id, sequence_hash, sequence_length_bp "
-            f"FROM asv_seq ORDER BY sequence_hash) TO '{safe_manifest}' ({PARQUET_OPTS_TRANSFER})"
-        )
-        conn.execute(
-            f"COPY (SELECT sequence_hash, sequence1 AS sequence FROM asv_seq "
-            f"ORDER BY sequence_hash) TO '{safe_sequences}' ({PARQUET_OPTS_TRANSFER})"
-        )

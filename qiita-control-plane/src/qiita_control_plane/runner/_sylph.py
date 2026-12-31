@@ -16,9 +16,8 @@ from typing import Any
 
 import asyncpg
 from qiita_common.api_paths import LibraryPrimitive
-from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.models import INDEX_BUILD_TICKET_PARAM, INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
-    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
     SYLPH_PARAM_C,
@@ -30,8 +29,8 @@ from qiita_common.sylph_constants import (
 )
 
 from ..repositories.reference_handle import reference_label
+from ..repositories.reference_index import current_index_by_build_ticket
 from ..repositories.sylph import close_sylph_sample_no_data, create_sylph_sample_pending
-from ..repositories.sylph_index import current_sylph_database
 from ._base import _log, _workflow_declares_action
 from ._mask import _consume_mask
 from ._reference import (
@@ -82,7 +81,7 @@ async def _resolve_sylph_database(
     pool: asyncpg.Pool, *, reference_idx: int, fixed_reference_index_idx: int | None
 ) -> asyncpg.Record:
     """The sylph database row to profile against: the one the ticket is fixed to, or on
-    its first dispatch the reference's current one (`current_sylph_database`). Refused
+    its first dispatch the reference's current one (`current_index_by_build_ticket`). Refused
     as bad input when the reference is not active, has no sylph database, or the
     database was built at a `k` other than `SYLPH_PROFILE_K` or a `c` below
     `SYLPH_PROFILE_C`."""
@@ -90,22 +89,22 @@ async def _resolve_sylph_database(
         pool, reference_idx, purpose="to profile against its sylph database"
     )
     if fixed_reference_index_idx is None:
-        row = await current_sylph_database(pool, reference_idx)
+        row = await current_index_by_build_ticket(pool, reference_idx, INDEX_TYPE_SYLPH)
         if row is None:
             raise _submission_bad_input(
                 f"reference {await reference_label(pool, reference_idx)} has no sylph"
                 " database; build one with the build-sylph-index workflow"
             )
-        if SYLPH_BUILD_TICKET_PARAM not in _params(row):
+        if INDEX_BUILD_TICKET_PARAM not in _params(row):
             # The failure reason can reach a `user`; the operator finds the row here.
             _log.error(
                 "sylph database reference_index_idx=%s records no %s",
                 row["reference_index_idx"],
-                SYLPH_BUILD_TICKET_PARAM,
+                INDEX_BUILD_TICKET_PARAM,
             )
             raise RuntimeError(
                 f"a sylph database of reference {await reference_label(pool, reference_idx)}"
-                f" records no {SYLPH_BUILD_TICKET_PARAM}, so which of the reference's"
+                f" records no {INDEX_BUILD_TICKET_PARAM}, so which of the reference's"
                 " databases is current cannot be told"
             )
     else:

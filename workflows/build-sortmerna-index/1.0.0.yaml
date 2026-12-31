@@ -1,0 +1,50 @@
+action_id: build-sortmerna-index
+version: 1.0.0
+target_kind: reference
+
+description: >
+  Build the SortMeRNA index of an existing active 16S sequence_reference, which the
+  amplicon 1.2.0 `denoise` step requires. The step streams the reference's sequence
+  chunks from the data plane, writes them to a FASTA, builds the index of it (which
+  holds a copy of the FASTA) and seals the folder at
+  `references/{reference_idx}/sortmerna/{work_ticket_idx}/` under PATH_DERIVED, which
+  jobs read through the node cache. `register-index` records the folder in
+  qiita.reference_index as index_type `sortmerna`.
+
+  The reference stays active throughout, so the action carries no success_status or
+  failure_status.
+
+scopes:
+  - reference:write
+
+audience:
+  service: false
+  human_roles: [system_admin]
+
+context_schema:
+  type: object
+  properties: {}
+
+steps:
+  - step: build_sortmerna_index
+    step_type: singleton
+    module: qiita_compute_orchestrator.jobs.build_sortmerna_index
+    inputs: []
+    outputs: [sortmerna_index_meta]
+    # Measured on an Apple M4 Max laptop with the miint of duckdb-miint#599:
+    # greengenes 13_5's 88% OTUs (10,544 sequences, a 15 MB FASTA) built in 11 s at
+    # 0.5 GB peak RSS, into a 272 MB folder. save_sortmerna_index builds on one thread;
+    # the second CPU lets the seal hash the folder's files two at a time.
+    baseline_resources:
+      cpu: 2
+      mem_gb: 4
+      walltime: PT1H
+
+  - action: register-index
+    inputs: [sortmerna_index_meta]
+    outputs: []
+
+action_ceiling:
+  cpu: 2
+  mem_gb: 8
+  walltime: PT2H

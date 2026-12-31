@@ -1,6 +1,7 @@
-"""State changes of a krepp build (`qiita.reference_index` rows with index_type krepp).
+"""A reference's `qiita.reference_index` rows: which `sylph` or `sortmerna` build is
+current, and the state changes of a krepp build.
 
-A build is registered by `actions.library.register_index` (`registered`), activated
+A krepp build is registered by `actions.library.register_index` (`registered`), activated
 (`activate_krepp_build`), and
 removed once no ticket may still read it (`remove_krepp_build`). Each change locks the
 reference's krepp rows `FOR UPDATE` first, so two changes to one reference's builds
@@ -17,12 +18,37 @@ from dataclasses import dataclass
 
 import asyncpg
 from qiita_common.models import (
+    INDEX_BUILD_TICKET_PARAM,
     INDEX_TYPE_KREPP,
     NON_TERMINAL_WORK_TICKET_STATES,
     ReferenceIndexState,
 )
 
 from . import require_transaction
+
+# The columns `current_index_by_build_ticket` returns.
+REFERENCE_INDEX_COLUMNS = (
+    "reference_index_idx, reference_idx, index_type, fs_path, params, created_at, shard_id"
+)
+
+
+async def current_index_by_build_ticket(
+    conn: asyncpg.Connection | asyncpg.Pool, reference_idx: int, index_type: str
+) -> asyncpg.Record | None:
+    """The reference's current whole-reference `index_type` row
+    (`REFERENCE_INDEX_COLUMNS`): the one its newest build ticket made
+    (`INDEX_BUILD_TICKET_PARAM` says why not the newest row), or None when it has none.
+    A row that records no build ticket sorts first, so a caller sees it and refuses it
+    rather than ranking it."""
+    return await conn.fetchrow(
+        f"SELECT {REFERENCE_INDEX_COLUMNS} FROM qiita.reference_index"
+        " WHERE reference_idx = $1 AND index_type = $2 AND shard_id IS NULL"
+        " ORDER BY (params->>$3)::bigint DESC NULLS FIRST LIMIT 1",
+        reference_idx,
+        index_type,
+        INDEX_BUILD_TICKET_PARAM,
+    )
+
 
 # The columns `active_krepp_build` returns.
 KREPP_BUILD_COLUMNS = "reference_index_idx, reference_idx, fs_path, params, state"

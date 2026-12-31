@@ -19,9 +19,8 @@ import pytest
 import pytest_asyncio
 from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.backend_failure import BackendFailure, FailureKind
-from qiita_common.models import INDEX_TYPE_SYLPH
+from qiita_common.models import INDEX_BUILD_TICKET_PARAM, INDEX_TYPE_SYLPH
 from qiita_common.sylph_constants import (
-    SYLPH_BUILD_TICKET_PARAM,
     SYLPH_INDEX_PATH_BINDING,
     SYLPH_MASK_IDX_BINDING,
     SYLPH_PARAM_C,
@@ -124,7 +123,7 @@ async def _seed_database(
     """A sylph database row; each is built by a later ticket than the last unless
     `build_ticket` says otherwise."""
     params = {SYLPH_PARAM_K: k, SYLPH_PARAM_C: c, "two_stage": True}
-    params[SYLPH_BUILD_TICKET_PARAM] = (
+    params[INDEX_BUILD_TICKET_PARAM] = (
         next(_BUILD_TICKETS) if build_ticket is None else build_ticket
     )
     return await pool.fetchval(

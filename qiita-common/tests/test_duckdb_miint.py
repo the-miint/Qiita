@@ -14,6 +14,7 @@ import gzip
 import os
 import tempfile
 
+import duckdb
 import pytest
 
 from qiita_common.duckdb_miint import (
@@ -22,6 +23,7 @@ from qiita_common.duckdb_miint import (
     MIINT_REQUIRED_JOB_VARS,
     gpl_boundary_is_outdated,
     is_empty_sequence_file,
+    linked_library_version,
     miint_connect_config,
     miint_install_sql,
     miint_job_env,
@@ -281,3 +283,32 @@ def test_gpl_boundary_is_outdated_compares_numerically(version, outdated):
     it; components compare as integers, so 0.10.0 is newer than 0.5.0."""
     report = '{\n  "gpl_boundary": "' + version + '",\n  "tools": []\n}'
     assert gpl_boundary_is_outdated(report) is outdated
+
+
+def _versions_conn(rows: list[tuple[str, str]]) -> duckdb.DuckDBPyConnection:
+    """A connection whose `miint_versions()` is a stand-in table macro over `rows`, so
+    the row-count cases run without miint loaded."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE v (library VARCHAR, version VARCHAR)")
+    if rows:
+        conn.executemany("INSERT INTO v VALUES (?, ?)", rows)
+    conn.execute("CREATE MACRO miint_versions() AS TABLE SELECT * FROM v")
+    return conn
+
+
+def test_linked_library_version_returns_the_libraries_row_and_reads_it_whole():
+    with _versions_conn([("sortmerna", "4.3.7"), ("duckdb", "2.0.0")]) as conn:
+        assert linked_library_version(conn, "sortmerna") == "4.3.7"
+        # A part-read result left on the connection makes DuckDB refuse a register
+        # (`qiita_common.duckdb_relation`).
+        conn.register("t", conn.sql("SELECT 1"))
+
+
+@pytest.mark.parametrize("n", [0, 2])
+def test_linked_library_version_raises_unless_exactly_one_row(n):
+    rows = [("sortmerna", f"v{i}") for i in range(n)] + [("duckdb", "2.0.0")]
+    with (
+        _versions_conn(rows) as conn,
+        pytest.raises(RuntimeError, match=f"{n} sortmerna row"),
+    ):
+        linked_library_version(conn, "sortmerna")

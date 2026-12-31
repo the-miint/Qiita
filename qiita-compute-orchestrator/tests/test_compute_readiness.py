@@ -391,6 +391,52 @@ def test_probe_script_checks_the_sylph_build_function():
     assert "miint-sylph-build-fn=fail" in script
 
 
+def test_probe_script_checks_amplicon_1_2_0s_miint_functions():
+    """The probe asserts `save_sortmerna_index`, which `build-sortmerna-index` builds
+    with, and the named parameters that amplicon 1.2.0's denoise step passes."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "'save_sortmerna_index'" in script
+    assert "{'align_sortmerna_rrna': ['index'], 'deblur': ['alignment']}" in script
+    assert "miint-amplicon-1-2-fns=ok" in script
+    assert "miint-amplicon-1-2-fns=fail" in script
+
+
+def test_a_registration_probe_reports_a_missing_named_parameter(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    body = _extract_probe_bodies(cr.build_probe_script(path_scratch="/scratch"))[
+        "MIINT_AMPLICON_1_2_PROBE"
+    ]
+    _write_duckdb_miint_stubs(tmp_path)
+    (tmp_path / "duckdb.py").write_text(
+        "class _Conn:\n"
+        "    def execute(self, *args, **kwargs):\n"
+        "        return self\n"
+        "    def fetchall(self):\n"
+        "        return [('save_sortmerna_index', ['col0', 'col1']),"
+        " ('align_sortmerna_rrna', ['col0', 'ref_paths']), ('deblur', ['col0', 'alignment'])]\n"
+        "\n"
+        "def connect(*args, **kwargs):\n"
+        "    return _Conn()\n"
+    )
+    probe = tmp_path / "probe.py"
+    probe.write_text(body)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
+    env["PYTHONPATH"] = str(tmp_path)
+    proc = subprocess.run(
+        [sys.executable, "-P", str(probe)], capture_output=True, text=True, env=env
+    )
+    assert proc.returncode == 1
+    assert proc.stdout.splitlines() == ["missing miint functions: align_sortmerna_rrna(index)"]
+
+
+def test_a_registration_probe_refuses_parameters_of_an_unchecked_function():
+    with pytest.raises(ValueError, match="does not check"):
+        cr._registration_probe("V", "row", ["deblur"], {"align_mafft": ["x"]})
+
+
 def test_probe_script_checks_the_sylph_profile_function():
     """The probe asserts `sylph_profile`, which `sylph-profile` profiles reads with, is
     registered in the staged miint build."""
@@ -470,6 +516,9 @@ _EXPECTED_STUB_FAILURE = {
     "MIINT_ENA_MD5_PROBE": "missing miint functions: insdc_accession_kind",
     "MIINT_SYLPH_PROBE": "missing miint functions: sylph_index_create",
     "MIINT_SYLPH_PROFILE_PROBE": "missing miint functions: sylph_profile",
+    "MIINT_AMPLICON_1_2_PROBE": (
+        "missing miint functions: save_sortmerna_index, align_sortmerna_rrna, deblur"
+    ),
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }

@@ -225,10 +225,17 @@ async def check_cp_healthz(cp_url: str, co_to_cp_token: str) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
-def _registration_probe(var: str, row: str, functions: list[str]) -> str:
+def _registration_probe(
+    var: str, row: str, functions: list[str], parameters: dict[str, list[str]] | None = None
+) -> str:
     """Bash for a probe row that passes when every name in `functions` is registered
-    in the staged miint's `duckdb_functions()`, and otherwise reports the missing
-    ones. Existence only: for functions that cannot be invoked cheaply at deploy."""
+    in the staged miint's `duckdb_functions()`, with each named parameter `parameters`
+    lists for it, and otherwise reports the missing ones. Existence only: for functions
+    that cannot be invoked cheaply at deploy."""
+    parameters = parameters or {}
+    unknown = set(parameters) - set(functions)
+    if unknown:
+        raise ValueError(f"parameters name functions the probe does not check: {unknown}")
     names = ", ".join(f"'{f}'" for f in functions)
     return f"""{var}="$(mktemp)"
 cat > "${var}" <<'PYEOF'
@@ -239,12 +246,22 @@ try:
     conn = duckdb.connect(":memory:", config=miint_connect_config())
     conn.execute(miint_load_sql())
     want = [{names}]
+    want_params = {parameters!r}
     rows = conn.execute(
-        "SELECT DISTINCT function_name FROM duckdb_functions() "
+        "SELECT function_name, parameters FROM duckdb_functions() "
         "WHERE function_name IN ({names})"
     ).fetchall()
-    have = [r[0] for r in rows]
+    have = {{}}
+    for name, params in rows:
+        have.setdefault(name, set()).update(params or [])
     missing = [f for f in want if f not in have]
+    missing += [
+        f + "(" + p + ")"
+        for f, ps in want_params.items()
+        if f in have
+        for p in ps
+        if p not in have[f]
+    ]
     if missing:
         print("missing miint functions: " + ", ".join(missing))
         sys.exit(1)
@@ -322,6 +339,12 @@ fi
     )
     sylph_profile_probe = _registration_probe(
         "MIINT_SYLPH_PROFILE_PROBE", "miint-sylph-profile-fn", ["sylph_profile"]
+    )
+    amplicon_1_2_probe = _registration_probe(
+        "MIINT_AMPLICON_1_2_PROBE",
+        "miint-amplicon-1-2-fns",
+        ["save_sortmerna_index", "align_sortmerna_rrna", "deblur"],
+        {"align_sortmerna_rrna": ["index"], "deblur": ["alignment"]},
     )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
@@ -578,6 +601,11 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # `sylph-profile` profiles a prep_sample's reads with `sylph_profile`. Registration only:
 # invoking it needs a database.
 {sylph_profile_probe}
+
+# `build-sortmerna-index` builds its index with `save_sortmerna_index`, and amplicon
+# 1.2.0's denoise step loads it with `align_sortmerna_rrna`'s `index` and deblurs with
+# `deblur`'s `alignment`. Registration only: invoking the build writes an index.
+{amplicon_1_2_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"

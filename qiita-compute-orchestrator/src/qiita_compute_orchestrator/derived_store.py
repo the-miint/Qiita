@@ -26,19 +26,19 @@ Every touch point of derived storage is an orchestrator concern:
     through ``node_cache``;
   * ``jobs/build_sylph_index`` writes a sylph database (``sylph_index_path``), and
     ``jobs/sylph_profile`` reads it;
+  * ``jobs/build_sortmerna_index`` writes a sealed SortMeRNA index folder
+    (``sortmerna_index_relpath``), and ``jobs/amplicon_denoise`` reads it through
+    ``node_cache``;
   * the ``DELETE /reference-artifact/{idx}`` endpoint (``reference_artifact``)
     purges the whole per-reference subtree, and
     ``DELETE /reference-artifact/{idx}/sylph/{build_ticket_idx}`` removes one sylph
     database.
 
-A krepp build's row holds a path relative to ``PATH_DERIVED``; ``node_cache`` copies
-it to the same relative path under ``PATH_NODE_LOCAL`` (on each compute node's own
-disk). ``relative_path_under`` resolves it under either, so the node cache shares this
-module's layout rather than having one of its own.
-
-Before this module the ``{PATH_DERIVED}/references/{idx}/...`` layout was
-reconstructed by hand in each of those places; centralizing it here removes the
-duplication and gives the convention one owner.
+A node-cached row (a krepp build, a SortMeRNA index) holds a path relative
+to ``PATH_DERIVED``; ``node_cache`` copies it to the same relative path under
+``PATH_NODE_LOCAL`` (on each compute node's own disk). ``relative_path_under`` resolves
+it under either, so the node cache shares this module's layout rather than having one of
+its own.
 
 These paths live **outside** ``$QIITA_OUTPUT_PATH`` on purpose. A native job
 must therefore never declare a derived path as a step output: the launcher's
@@ -71,6 +71,7 @@ __all__ = [
     "shard_bowtie2_index_prefix",
     "shard_minimap2_dir",
     "shard_minimap2_index_path",
+    "sortmerna_index_relpath",
     "sylph_index_path",
 ]
 
@@ -120,7 +121,7 @@ def sylph_index_path(derived_root: Path | str, reference_idx: int, work_ticket_i
     One file per build ticket, not one per reference. A rebuild is a new ticket, so it
     writes beside the previous database instead of over it, and registers another
     ``reference_index`` row; which one a profile reads is decided in the control plane
-    (``repositories.sylph_index.current_sylph_database``). A retry of the same ticket
+    (``repositories.reference_index.current_index_by_build_ticket``). A retry of the same ticket
     rewrites its own file and registers the same path again, which records no second
     row. ``qiita-admin sylph-index remove`` deletes a database that is no longer read.
     """
@@ -208,6 +209,14 @@ def krepp_build_relpath(reference_idx: int, build_label: str) -> str:
     if not _BUILD_LABEL.fullmatch(build_label):
         raise ValueError(f"krepp build label {build_label!r} must match {_BUILD_LABEL.pattern}")
     return f"references/{reference_idx}/krepp/{build_label}"
+
+
+def sortmerna_index_relpath(reference_idx: int, work_ticket_idx: int) -> str:
+    """``references/{reference_idx}/sortmerna/{work_ticket_idx}``, the SortMeRNA index
+    folder a build ticket writes, relative to either root (``reference_derived_dir``'s
+    subtree). One folder per build ticket, as for ``sylph_index_path``: a rebuild writes
+    beside the previous index."""
+    return f"references/{int(reference_idx)}/sortmerna/{int(work_ticket_idx)}"
 
 
 def relative_path_under(root: Path | str, relpath: str) -> Path:

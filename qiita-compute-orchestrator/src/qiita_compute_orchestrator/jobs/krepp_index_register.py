@@ -21,8 +21,7 @@ import json
 from pathlib import Path
 
 from pydantic import BaseModel
-from qiita_common.krepp import SHA256SUMS_SHA256_PARAM
-from qiita_common.models import INDEX_TYPE_KREPP, ReferenceIndexState
+from qiita_common.models import INDEX_TYPE_KREPP, SHA256SUMS_SHA256_PARAM, ReferenceIndexState
 
 from ..config import get_settings
 from ..derived_store import krepp_build_relpath, relative_path_under

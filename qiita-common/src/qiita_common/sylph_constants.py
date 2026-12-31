@@ -35,12 +35,6 @@ SYLPH_PROFILE_C = 200
 SYLPH_PARAM_K = "k"
 SYLPH_PARAM_C = "c"
 
-# The `reference_index.params` key holding the work ticket that built a database. Of a
-# reference's sylph databases the one built by the newest ticket is read: a redrive of
-# an older build ticket registers later, and its exclusion set is the one its first
-# dispatch took, so registration order does not say which build is current.
-SYLPH_BUILD_TICKET_PARAM = "work_ticket_idx"
-
 # `sylph_profile`'s settings, passed explicitly so that the processing params record
 # what the run used: miint's documented defaults
 # (https://the-miint.github.io/duckdb-miint/profiling/#sylph_profile) except

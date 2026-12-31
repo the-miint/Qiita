@@ -50,8 +50,28 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import duckdb
 
 MIINT_MIRROR_URL = "https://ftp.microbio.me/pub/miint"
+
+
+def linked_library_version(conn: duckdb.DuckDBPyConnection, library: str) -> str:
+    """The version of `library` linked into the miint loaded on `conn`, as its
+    `miint_versions()` row names it.
+
+    Reads the result to the end, so it leaves no part-read result on `conn`
+    (`qiita_common.duckdb_relation`). Raises unless there is exactly one row."""
+    rows = conn.execute(
+        "SELECT version FROM miint_versions() WHERE library = ?", [library]
+    ).fetchall()
+    if len(rows) != 1:
+        raise RuntimeError(
+            f"the loaded miint reports {len(rows)} {library} row(s) in miint_versions(), expected 1"
+        )
+    return rows[0][0]
 
 
 def miint_repo() -> str:
