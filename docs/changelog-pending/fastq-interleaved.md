@@ -27,7 +27,8 @@
   context against the new schema and refuses such a ticket with a 422.
 - **fastq-to-parquet fails mismatched mates as BAD_INPUT (#1140).** R1 and R2 files whose
   read ids differ failed the step's SLURM job with a non-zero exit (EXIT_NONZERO), its
-  stderr tail as the reason; they now fail as BAD_INPUT, with miint's message.
+  stderr tail as the reason; they now fail as BAD_INPUT, with miint's message, which
+  miint raises as `duckdb.Error` itself (duckdb-miint#604).
 - **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#1140).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
   as `.env.compute-orchestrator.example` says; before, they always used the team mirror.

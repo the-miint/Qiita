@@ -12,8 +12,9 @@ which `stage_local_fasta` relies on when it hands its whole manifest to one call
 The reading page does not state it (duckdb-miint#378).
 
 The last two pin the exception class of the reads miint refuses: a plain `duckdb.Error`,
-not one of its subclasses (out of memory, I/O). `fastq_to_parquet` turns exactly that
-class into BAD_INPUT and lets the subclasses propagate.
+not one of its subclasses (out of memory, I/O). The reading page does not state the class
+(duckdb-miint#604). `fastq_to_parquet` turns exactly that class into BAD_INPUT and lets
+the subclasses propagate.
 
 Runs against the team-mirror miint build staged by the session-autouse fixture in
 tests/conftest.py (`open_miint_conn` is LOAD-only).

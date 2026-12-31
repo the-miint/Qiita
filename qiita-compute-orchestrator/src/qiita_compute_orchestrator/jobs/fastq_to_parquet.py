@@ -418,7 +418,6 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 minted_count=count,
                 mates=mates,
             )
-        # The read-count sidecar: the reads stored, and the unpaired reads dropped.
         # write_read_count only does a footer-level count.
         with open_conn() as conn:
             raw_read_count = write_read_count(
