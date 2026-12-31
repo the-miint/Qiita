@@ -23,7 +23,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `[operator]` (#1122) Run `make migrate` — adds `20261222000000_reference_index_sortmerna_type`: admits `sortmerna` in the `reference_index.index_type` CHECK, with its `fs_path` relative to `PATH_DERIVED`. No out-of-band setup.
+- `[operator]` (#1122) Run `make migrate` — adds `20261230000000_reference_index_sortmerna_type`: admits `sortmerna` in the `reference_index.index_type` CHECK, with its `fs_path` relative to `PATH_DERIVED`. No out-of-band setup.
 
 ### 4. Deploy
 
