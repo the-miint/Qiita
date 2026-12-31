@@ -1893,8 +1893,7 @@ def test_load_actions_read_mask_persists_syndna_counts_after_the_gate():
 
 def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     """1.3.0 owes read-mask's completion gate (`finalize-mask-sample` right after the
-    read_mask `register-files`), then persists the raw QC report alone. Earlier entries
-    keep their index and name so resume matches in-flight tickets."""
+    read_mask `register-files`), then persists the raw QC report alone."""
     from pathlib import Path
 
     from qiita_control_plane.actions import load_actions
@@ -1908,10 +1907,10 @@ def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     names = [s.name for s in ftp_130.steps]
     assert names == [
         "fastq",
-        "register-files",
         "qc_report_raw",
         "qc",
         "host_filter",
+        "register-files",
         "persist-read-metrics",
         "register-files",
         "finalize-mask-sample",
@@ -1920,6 +1919,45 @@ def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     persist = ftp_130.steps[-1]
     assert persist.inputs == ["raw_qc_report"]
     assert persist.outputs == []
+
+
+def test_load_actions_fastq_to_parquet_v130_registers_reads_after_their_readers():
+    """The `fastq` step's `reads` is the `read/` directory inside its `read_staging_dir`,
+    and register-files moves the staged parts into the lake. An entry that reads
+    `reads` after that register-files finds the directory empty, which is how every
+    1.3.0 ticket failed at qc_report_raw. So each reader of `reads` runs first, and
+    finalize-mask-sample runs after the reads are registered."""
+    from pathlib import Path
+
+    from qiita_common.actions import WorkflowStep
+
+    from qiita_control_plane.actions import load_actions
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    steps = ftp_130.steps
+    fastq = next(s for s in steps if s.name == "fastq")
+    assert {"reads", "read_staging_dir"} <= set(fastq.outputs)
+
+    (register_reads,) = (
+        i
+        for i, s in enumerate(steps)
+        if s.name == "register-files" and s.inputs == ["read_staging_dir"]
+    )
+    # Only a `step:` entry has optional_inputs; an `action:` entry has inputs alone.
+    readers = [
+        i
+        for i, s in enumerate(steps)
+        if "reads" in [*s.inputs, *(s.optional_inputs if isinstance(s, WorkflowStep) else [])]
+    ]
+    assert [steps[i].name for i in readers] == ["qc_report_raw", "qc", "host_filter"]
+    assert max(readers) < register_reads
+    names = [s.name for s in steps]
+    assert register_reads < names.index("finalize-mask-sample")
 
 
 def test_load_actions_long_read_assembly_finalizes_gate_after_register_files():

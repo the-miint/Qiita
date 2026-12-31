@@ -15,8 +15,9 @@ description: >
   whichever one you are reading. Nothing already stored changes.
 
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
-  writes the reads as a directory of parts (with prep_sample_idx) — then a register-files step loads
-  those full reads into the DuckLake `read` table. With `interleaved` (one file
+  writes the reads as a directory of parts (with prep_sample_idx); once qc_report_raw,
+  qc and host_filter have read them, a register-files step loads those full reads
+  into the DuckLake `read` table. With `interleaved` (one file
   holding both mates) it stores the pairs, and a read whose mate is not in the
   file is not stored. The reads are stored ONCE per
   prep_sample, independent of any mask; a new host reference is a new mask over the
@@ -174,15 +175,7 @@ steps:
       mem_gb: 13
       walltime: PT30M
 
-  # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
-  # the read parts, which register-files maps to the `read` table.
-  - action: register-files
-    inputs: [read_staging_dir]
-    outputs: []
-
-  # fastqc-equivalent QC summary on the RAW reads (fastq's output). Reports on the
-  # `reads` binding; the qc step below does NOT re-emit `reads`, so order is not
-  # load-bearing here, but keep it before qc for symmetry with prior versions.
+  # fastqc-equivalent QC summary on the RAW reads (fastq's `reads` output).
   # This is the ONLY QC report: nothing is physically filtered (qc/host_filter
   # emit masks, not new read files), so there is no filtered-reads file to report
   # on. The absence of a post-filter QC report is intentional, not a regression.
@@ -233,14 +226,25 @@ steps:
       mem_gb: 32
       walltime: PT4H
 
+  # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
+  # the read parts, which register-files maps to the `read` table. register-files
+  # moves the staged files into the lake (`_register_files_payload` in
+  # qiita-control-plane's runner/_reconstruct.py), and `reads` is that same
+  # directory, so this runs after every step that reads `reads` (qc_report_raw, qc,
+  # host_filter) and before finalize-mask-sample.
+  - action: register-files
+    inputs: [read_staging_dir]
+    outputs: []
+
   # Persist the three per-stage read counts onto this prep_sample's 1:1
   # sequenced_sample row, DERIVED from the read_mask (raw / biological /
   # quality-filtered, both-mates r1r2). In-process control-plane action (direct
   # DB write, no backend hop) — it reads the read_mask Parquet and counts by
   # reason. Writing a prep_sample subtype row is why the workflow declares
-  # prep_sample:write in `scopes` above. MUST run before register-files:
-  # register-files MOVES read_mask.parquet out of the staging dir into permanent
-  # DuckLake storage, so this read of the staging path must happen first.
+  # prep_sample:write in `scopes` above. MUST run before the read_mask
+  # register-files below: register-files MOVES read_mask.parquet out of the staging
+  # dir into permanent DuckLake storage, so this read of the staging path must
+  # happen first.
   - action: persist-read-metrics
     inputs: [read_mask]
     outputs: []
@@ -267,8 +271,7 @@ steps:
     outputs: []
 
   # Store the qc_report_raw sidecar on this prep_sample's sequenced_sample. Binds the
-  # raw report only: the pool QC report route reads it from there. Last so steps
-  # already recorded keep their indexes on resume.
+  # raw report only: the pool QC report route reads it from there.
   - action: persist-qc-report
     inputs: [raw_qc_report]
     outputs: []
