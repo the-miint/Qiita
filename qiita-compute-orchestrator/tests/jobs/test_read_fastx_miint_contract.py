@@ -174,7 +174,7 @@ def _truncated_gzip(path):
     ],
 )
 def test_a_malformed_fastq_raises_a_plain_duckdb_error(tmp_path, write, message):
-    """A FASTQ miint cannot parse raises `duckdb.Error` itself."""
+    """Each of these FASTQ shapes, which miint cannot parse, raises `duckdb.Error` itself."""
     path = tmp_path / ("reads.fastq.gz" if callable(write) else "reads.fastq")
     if callable(write):
         write(path)

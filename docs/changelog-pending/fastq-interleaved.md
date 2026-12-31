@@ -25,10 +25,12 @@
   `interleave`, is refused at submit (422) instead of the key being ignored. A ticket
   queued before the deploy still runs, but `qiita ticket run` validates its stored
   context against the new schema and refuses such a ticket with a 422.
-- **fastq-to-parquet fails mismatched mates as BAD_INPUT (#1140).** R1 and R2 files whose
-  read ids differ failed the step's SLURM job with a non-zero exit (EXIT_NONZERO), its
-  stderr tail as the reason; they now fail as BAD_INPUT with miint's message; miint
-  raises the mismatch as `duckdb.Error` itself (duckdb-miint#604).
+- **fastq-to-parquet fails FASTQ that miint refuses as BAD_INPUT (#1140).** R1 and R2
+  files whose read ids differ, a record with no `+` line or with a quality line of another
+  length, a file that ends inside a record, and a truncated gzip failed the step's SLURM
+  job with a non-zero exit (EXIT_NONZERO), its stderr tail as the reason; they now fail as
+  BAD_INPUT with miint's message; miint raises them as `duckdb.Error` itself
+  (duckdb-miint#604).
 - **golay-demux-fastq fails FASTQ that miint refuses as BAD_INPUT (#1140).** Index,
   forward and reverse files that a golay-demux-fastq ticket names and that miint refuses,
   such as R1 and R2 files whose read ids differ, failed the step with a non-zero exit
