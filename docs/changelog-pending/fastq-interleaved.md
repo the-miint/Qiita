@@ -36,6 +36,12 @@
   such as R1 and R2 files whose read ids differ, failed the step with a non-zero exit
   (EXIT_NONZERO); they now fail as BAD_INPUT with miint's message (duckdb-miint#604).
   golay-demux, which reads bcl-convert's output, is unchanged.
+- **A refused redrive of a ticket that holds read numbering names the pool removal
+  (#1140).** A ticket refused because its workflow was edited after its steps ran (the
+  409 from `qiita ticket run`, or the failure reason when the runner resumes it) was told
+  to submit a new ticket, whose mint then sent the user back to `qiita ticket run`. When
+  the refused ticket minted read numbering, the refusal now says that a new ticket would
+  stop at it and that loading the reads again means removing the pool.
 - **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#1140).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
   as `.env.compute-orchestrator.example` says; before, they always used the team mirror.
@@ -56,9 +62,3 @@
   ticket holds. Loading those reads again means removing the pool
   (`qiita delete-sequenced-pool --force`, which takes all its prep_samples, stored reads
   and study links) and registering it again.
-- **A refused redrive of a ticket that holds read numbering names the pool removal
-  (#1140).** A ticket refused because its workflow was edited after its steps ran (the
-  409 from `qiita ticket run`, or the failure reason when the runner resumes it) was told
-  to submit a new ticket, whose mint then sent the user back to `qiita ticket run`. When
-  the refused ticket minted read numbering, the refusal now says that a new ticket would
-  stop at it and that loading the reads again means removing the pool.

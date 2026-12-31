@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 import duckdb
 import pytest
@@ -249,6 +250,35 @@ def test_execute_raises_on_missing_reverse_fastq(fake_mint, tmp_path):
             ),
             tmp_path / "ws",
         )
+    assert fake_mint == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+@pytest.mark.parametrize("unreadable", ["forward", "reverse", "interleaved"])
+def test_execute_reports_an_unreadable_fastq_as_a_permission_error(fake_mint, tmp_path, unreadable):
+    """miint raises a file it cannot open as the class `fastq_refusal_is_bad_input`
+    marks bad input; the empty-input check opens each file first, so an unreadable one
+    is a PermissionError naming it, and the mint is not reached."""
+    r1 = tmp_path / "r1.fastq"
+    r2 = tmp_path / "r2.fastq"
+    r1.write_text(fastq_text(["a/1", "a/2"] if unreadable == "interleaved" else ["a"]))
+    r2.write_text(fastq_text(["a"]))
+    locked = r2 if unreadable == "reverse" else r1
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError, match=str(locked)):
+            _run(
+                Inputs(
+                    fastq_path=r1,
+                    reverse_fastq_path=r2 if unreadable == "reverse" else None,
+                    interleaved=unreadable == "interleaved",
+                    prep_sample_idx=42,
+                    work_ticket_idx=1,
+                ),
+                tmp_path / "ws",
+            )
+    finally:
+        locked.chmod(0o600)
     assert fake_mint == []
 
 
@@ -547,9 +577,9 @@ def test_execute_lets_a_duckdb_failure_that_is_not_a_refused_read_propagate(
 def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
     fake_mint, tmp_path, monkeypatch, interleaved, staging_gb
 ):
-    """Under a SLURM allocation that leaves DuckDB 7 GB (13 GB at 8 threads), the
-    staging read of an interleaved file runs at 3 GB, `INTERLEAVED_MATES_RESERVE_GB`
-    held back; any other read, and every later phase, gets the 7 GB."""
+    """Under a SLURM allocation that leaves DuckDB 7 GB, the staging read of an
+    interleaved file runs at 3 GB, `INTERLEAVED_MATES_RESERVE_GB` held back; any other
+    read, and every later phase, gets the 7 GB."""
     alloc_gb = 7 + duckdb_headroom_gb(fastq_to_parquet._DUCKDB_THREADS)
     monkeypatch.setenv("SLURM_MEM_PER_NODE", str(alloc_gb * 1024))
 

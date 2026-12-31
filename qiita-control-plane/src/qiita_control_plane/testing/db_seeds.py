@@ -803,6 +803,31 @@ async def seed_biosample_with_sequenced_prep_sample(
     return biosample_idx, prep_sample_idx
 
 
+async def seed_sequence_range(
+    db: asyncpg.Pool | asyncpg.Connection,
+    *,
+    prep_sample_idx: int,
+    created_by_idx: int,
+    minted_by_work_ticket_idx: int | None = None,
+) -> None:
+    """Give `prep_sample_idx` a qiita.sequence_range of ten, as a stored load does,
+    minted by `minted_by_work_ticket_idx` when given. Ranges must not overlap, so the
+    start is drawn far from anything else a worker seeds. The teardown sweep deletes
+    the range with its prep_sample."""
+    start = 10**12 + secrets.randbelow(10**9) * 1000
+    await db.execute(
+        "INSERT INTO qiita.sequence_range"
+        " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx,"
+        "  minted_by_work_ticket_idx)"
+        " VALUES ($1, $2, $3, $4, $5)",
+        prep_sample_idx,
+        start,
+        start + 9,
+        created_by_idx,
+        minted_by_work_ticket_idx,
+    )
+
+
 async def seed_sequenced_sample_subtype(
     pool: asyncpg.Pool,
     *,

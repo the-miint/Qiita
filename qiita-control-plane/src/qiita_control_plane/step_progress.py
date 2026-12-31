@@ -33,6 +33,8 @@ from qiita_common.actions import BLOCK_MASK_ACTION_ID, WorkflowAction, WorkflowS
 from qiita_common.models import ComputeTarget, StepProgressState
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
+from .repositories.sequence_range import work_ticket_minted_a_sequence_range
+
 # The runner cuts each failure reason it stores, on a step's progress row or on the
 # ticket, to this many characters; the full text goes to the step's receipt.
 FAILURE_REASON_MAX_CHARS = 2000
@@ -351,25 +353,13 @@ def _runs_where_recorded(entry: WorkflowStep | WorkflowAction, row: StepProgress
     return row.compute_target is not ComputeTarget.CONTROL_PLANE
 
 
-async def ticket_holds_read_numbering(
-    db: asyncpg.Pool | asyncpg.Connection, work_ticket_idx: int
-) -> bool:
-    """Whether `work_ticket_idx` minted a `qiita.sequence_range`. While it holds one, a
-    new ticket for those prep_samples stops at their mint, which names this ticket as
-    the range's owner (`sequence_range_retry` in the orchestrator)."""
-    return await db.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM qiita.sequence_range WHERE minted_by_work_ticket_idx = $1)",
-        work_ticket_idx,
-    )
-
-
 def _resubmit_advice(action_id: str, *, holds_read_numbering: bool) -> str:
     """What to do with a ticket whose progress rows no longer match its steps."""
     if holds_read_numbering:
         return (
             "a new ticket for its prep_samples would stop at the read numbering this"
             " ticket reserved, so loading their reads again means removing their pool"
-            f" first: {POOL_REMOVAL_RECOVERY}. Then submit again"
+            f" first: {POOL_REMOVAL_RECOVERY}. Then register the pool again and submit"
         )
     if action_id == BLOCK_MASK_ACTION_ID:
         # The block planner refuses a fresh plan for a sample whose mask gate is
@@ -407,7 +397,8 @@ def check_step_progress(
 ) -> None:
     """Raise `StepProgressMismatch` when any of `rows` names an entry `entries` does
     not have at the row's `step_index` (`_unmatched_rows`), naming those rows and what
-    to do instead. `holds_read_numbering` is `ticket_holds_read_numbering`'s answer."""
+    to do instead. `holds_read_numbering` says whether the ticket minted a sequence
+    range."""
     unmatched = _unmatched_rows(rows, entries)
     if not unmatched:
         return
@@ -426,23 +417,24 @@ def check_step_progress(
 
 
 async def check_ticket_step_progress(
-    db: asyncpg.Pool | asyncpg.Connection,
+    executor: _Executor,
     work_ticket_idx: int,
     action_id: str,
     rows: Sequence[StepProgressRow],
     entries: Sequence[WorkflowStep | WorkflowAction],
 ) -> None:
-    """`check_step_progress` for a stored ticket. The runner checks before it resumes,
-    and `/run` before it redrives, so a ticket that cannot resume is refused rather
-    than failed again. Whether the ticket holds read numbering is read only when a row
-    does not match, since only the refusal's advice depends on it."""
+    """`check_step_progress` for a stored ticket, so a ticket that cannot resume is
+    refused rather than failed again. Whether the ticket minted a sequence range is
+    read only when a row does not match, since only the refusal's advice uses it."""
     if _unmatched_rows(rows, entries):
         check_step_progress(
             work_ticket_idx,
             action_id,
             rows,
             entries,
-            holds_read_numbering=await ticket_holds_read_numbering(db, work_ticket_idx),
+            holds_read_numbering=await work_ticket_minted_a_sequence_range(
+                executor, work_ticket_idx
+            ),
         )
 
 

@@ -509,9 +509,9 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             p.stat()
         except FileNotFoundError:
             raise FileNotFoundError(f"golay_demux input not found: {p}") from None
-        # miint raises a file it cannot open as the same `duckdb.Error` as input it
-        # refuses (duckdb-miint#604), which `fastq_refusal_is_bad_input` would report
-        # as bad input; an unreadable file is a permission problem.
+        # miint raises the same plain `duckdb.Error` when it cannot open a file as when
+        # it refuses the input (duckdb-miint#604), so `fastq_refusal_is_bad_input` would
+        # report an unreadable file as bad input; it is a permission problem.
         if not os.access(p, os.R_OK):
             raise PermissionError(f"golay_demux input not readable: {p}")
 

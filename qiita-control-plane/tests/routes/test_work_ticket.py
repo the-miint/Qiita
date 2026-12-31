@@ -50,6 +50,7 @@ from qiita_control_plane.testing.db_seeds import (
     seed_biosample_to_study_link,
     seed_biosample_with_sequenced_prep_sample,
     seed_prep_sample_to_study_link,
+    seed_sequence_range,
     seed_sequenced_sample_subtype,
     seed_study,
     seed_study_access,
@@ -3285,12 +3286,14 @@ async def test_run_refuses_rows_no_entry_of_the_steps_matches(
     assert state == WorkTicketState.FAILED.value
 
 
+@pytest.mark.parametrize("minted_by", ["this ticket", "another ticket"])
 async def test_run_tells_a_refused_ticket_that_holds_read_numbering_to_remove_its_pool(
-    wt_client, postgres_pool, admin_token, reference_action, reference_idx
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx, minted_by
 ):
     """A ticket that minted a prep_sample's read numbering, refused for rows its steps
     no longer match, is told to remove the pool: a new ticket would stop at that
-    numbering."""
+    numbering. A ticket refused while another holds the numbering is told to submit a
+    new ticket."""
     token, admin_idx = admin_token
     action_id, version = reference_action
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
@@ -3309,18 +3312,17 @@ async def test_run_tells_a_refused_ticket_that_holds_read_numbering_to_remove_it
             ComputeTarget.LOCAL.value,
             StepProgressState.COMPLETED.value,
         )
-        # A start far from anything else this worker seeds; ranges must not overlap.
-        start = 10**12 + secrets.randbelow(10**9) * 1000
-        await postgres_pool.execute(
-            "INSERT INTO qiita.sequence_range"
-            " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx,"
-            "  minted_by_work_ticket_idx)"
-            " VALUES ($1, $2, $3, $4, $5)",
-            prep_sample_idx,
-            start,
-            start + 9,
-            admin_idx,
-            idx,
+        minter = idx
+        if minted_by == "another ticket":
+            minter = await _seed_failed_reference_ticket(
+                postgres_pool, action_id, version, admin_idx, reference_idx
+            )
+            wt_client._created_tickets.append(minter)
+        await seed_sequence_range(
+            postgres_pool,
+            prep_sample_idx=prep_sample_idx,
+            created_by_idx=admin_idx,
+            minted_by_work_ticket_idx=minter,
         )
 
         resp = await wt_client.post(
@@ -3330,8 +3332,9 @@ async def test_run_tells_a_refused_ticket_that_holds_read_numbering_to_remove_it
 
         assert resp.status_code == 409, resp.text
         detail = resp.json()["detail"]
-        assert POOL_REMOVAL_RECOVERY in detail
-        assert "submit a new ticket instead" not in detail
+        holds = minted_by == "this ticket"
+        assert (POOL_REMOVAL_RECOVERY in detail) is holds
+        assert ("submit a new ticket instead" in detail) is not holds
     finally:
         await teardown_entity_graph(
             postgres_pool,
