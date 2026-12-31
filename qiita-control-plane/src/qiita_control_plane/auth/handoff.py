@@ -67,8 +67,9 @@ LOGIN_NONCE_KEY = "n"
 # parameter and in the cookie payload, which carries it to the handoff.
 LOGIN_RETURN_TO_KEY = "next"
 
-# The `token_idx` of the live browser session a browser held when it started a
-# browser sign-in, in the cookie payload. The handoff revokes that token in the
+# The `token_idx` of the live browser session whose cookie `/auth/login`'s request
+# carried, in the cookie payload (when a request carries none:
+# `routes.auth._live_session_token_idx`). The handoff revokes that token in the
 # transaction that mints the new one, whichever principal signs in, so the session
 # the new cookie replaces does not stay live until it expires. It
 # travels in the login cookie because the handoff cannot read the session cookie:

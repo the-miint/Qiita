@@ -10,11 +10,11 @@ carries the wrong value: the route's own answer, when it declares one
 (`refused_form_answer`) and that answer applies (sign-out: `sign_out.ended_sign_out`;
 Settings: `settings.render_form_again`); else, when the session the form was
 rendered for has ended since (`session.session_ended`), a page that says so and moves
-on to sign in, coming back to the form's return page (`_sign_in_again`). A request
-whose header carries the wrong value gets the 403 page, or a 401 when its session
-has ended since (`_session_ended_status`). A body that is not a form, or is over the form
-limits, is the 400 page. A method and path no route answers pass through to the
-router's 404 or 405 page, since no handler runs.
+on to sign in, coming back to the page the form was on when a GET answers it
+(`_sign_in_again`). A request whose header carries the wrong value gets the 403 page,
+or a 401 when its session has ended since (`_session_ended_status`). A body that is
+not a form, or is over the form limits, is the 400 page. A method and path no route
+answers pass through to the router's 404 or 405 page, since no handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
 Under `/api/v1` the session cookie counts only with the header carrying the
@@ -24,7 +24,7 @@ session's value, on every method (`auth.browser_session`), and a request with an
 
 import logging
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi.routing import RouteContext
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -42,7 +42,7 @@ from .names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from .paths import is_page_path
 from .preferences import read_preferences
 from .rendering import render_without_page_handler
-from .return_path import safe_return_path
+from .return_path import return_path_to, safe_return_path
 from .session import clear_session_cookie, load_page_viewer, session_ended
 
 _log = logging.getLogger(__name__)
@@ -159,9 +159,9 @@ async def _sign_in_again(request: Request, form_return_to: object) -> Response:
     """The answer to a form posted after its session ended: nothing is processed.
     It is a page that drops the dead session cookie, says the session ended, and
     moves on at once by a meta refresh (with a link, for a browser that does not
-    follow one) to sign in. The sign-in comes back to the form's return page, else
-    to the page that the form was on (the `Referer`, which `Referrer-Policy:
-    same-origin` sends with a same-origin post), else to the sign-in's default.
+    follow one) to sign in. The sign-in comes back to the form's return field
+    (`rendering.page_return_path`), else to the page that the form was on
+    (`_referring_page`), else to the sign-in's default.
 
     Its status is 200: the page is a step on the way to sign in, as the page that a
     sign-in ends on is (`sign_in.render_sign_in_continue`).
@@ -188,13 +188,18 @@ async def _sign_in_again(request: Request, form_return_to: object) -> Response:
 
 
 def _referring_page(request: Request) -> str | None:
-    """The path and query of the request's `Referer` when it is a page on this host,
-    else None."""
+    """The page the request's `Referer` names (`Referrer-Policy: same-origin` sends it
+    with a same-origin post), as `return_path.return_path_to` gives it, when it is on
+    this host and a GET route answers its path; else None. A page rendered in answer
+    to a post has the post's path, which may answer only the post
+    (`rendering.page_return_path`)."""
     referer = urlsplit(request.headers.get("referer", ""))
     if referer.netloc != request.headers.get("host"):
         return None
-    path = referer.path + (f"?{referer.query}" if referer.query else "")
-    return safe_return_path(path)
+    get_scope = {**request.scope, "method": "GET", "path": unquote(referer.path)}
+    if _matching_route(get_scope) is None:
+        return None
+    return return_path_to(referer.path, referer.query)
 
 
 def _matching_route(scope: Scope) -> RouteContext | None:

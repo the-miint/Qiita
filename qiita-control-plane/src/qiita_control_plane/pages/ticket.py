@@ -74,9 +74,8 @@ from .badge import Badge
 from .errors import render_api_error_page
 from .formatting import template_helpers
 from .forms import is_form, read_page_form
-from .home import DISMISSED_QUERY
 from .i18n import page_text
-from .names import FIELD_RETURN_TO
+from .names import DISMISSED_QUERY, FIELD_RETURN_TO, NOTICE_QUERY
 from .reference_name import with_reference_names
 from .refusal import Refusal
 from .rendering import render_page, render_read_error, set_form_page
@@ -464,7 +463,7 @@ async def _rerun_offer(request: Request, ticket: WorkTicket) -> RerunOffer:
 
 @router.get(PAGE_TICKET, response_class=HTMLResponse)
 async def ticket_page(
-    request: Request, n: int, notice: TicketNotice | None = Query(default=None)
+    request: Request, n: int, notice: TicketNotice | None = Query(default=None, alias=NOTICE_QUERY)
 ) -> Response:
     page = await _ticket_page(request, n)
     if isinstance(page, Response):
@@ -529,7 +528,7 @@ async def rerun(request: Request, n: int) -> Response:
     )
     if answer.ok:
         return RedirectResponse(
-            f"{PAGE_TICKET.format(n=n)}?notice={TicketNotice.RERUN.value}", status_code=303
+            f"{PAGE_TICKET.format(n=n)}?{NOTICE_QUERY}={TicketNotice.RERUN.value}", status_code=303
         )
     return await _refused(request, n, rerun_refusal(answer), answer.status_code)
 
@@ -552,5 +551,5 @@ async def dismiss(request: Request, n: int) -> Response:
     if return_path == PAGE_HOME:
         return RedirectResponse(f"{PAGE_HOME}?{DISMISSED_QUERY}={n}", status_code=303)
     return RedirectResponse(
-        f"{PAGE_TICKET.format(n=n)}?notice={TicketNotice.DISMISSED.value}", status_code=303
+        f"{PAGE_TICKET.format(n=n)}?{NOTICE_QUERY}={TicketNotice.DISMISSED.value}", status_code=303
     )

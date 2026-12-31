@@ -1,6 +1,7 @@
 # Vendored axe-core
 
-The browser tier injects `axe.min.js` into each page it checks (`tests/browser/axe.py`).
+The browser tier injects `axe.min.js` into each page it checks (`run_axe` in
+`tests/browser/checks.py`).
 It is a test-only file: nothing the control plane serves loads it.
 
 | | |
@@ -18,7 +19,7 @@ changed by hand fails the tier.
 
 ```bash
 V=4.14.1   # the new version
-mkdir -p ~/claude/tmp/axe-$V && cd ~/claude/tmp/axe-$V
+cd "$(mktemp -d)"
 curl -fsSLO https://registry.npmjs.org/axe-core/-/axe-core-$V.tgz
 # Compare with the registry's dist.integrity for the version:
 curl -s https://registry.npmjs.org/axe-core/$V | python3 -c 'import json,sys; print(json.load(sys.stdin)["dist"]["integrity"])'

@@ -85,7 +85,7 @@ from qiita_control_plane.pages.rendering import (
     SESSION_PAGE_CACHE_CONTROL,
     STATIC_DIR,
 )
-from qiita_control_plane.pages.return_path import safe_return_path
+from qiita_control_plane.pages.return_path import return_path_to, safe_return_path
 from qiita_control_plane.pages.routing import PageRoute, page_fragment, sends_profile_fill
 from qiita_control_plane.pages.session import (
     SETTLED_STAMP_FIELD,
@@ -147,6 +147,25 @@ def test_a_return_path_that_leaves_the_pages_is_refused(value):
 
 def test_a_page_path_with_a_query_is_a_return_path():
     assert safe_return_path("/study?after=QS12") == "/study?after=QS12"
+
+
+@pytest.mark.parametrize(
+    ("path", "query", "expected"),
+    [
+        (PAGE_SETTINGS, "saved=true", PAGE_SETTINGS),
+        (PAGE_SETTINGS, "profile=saved", PAGE_SETTINGS),
+        ("/study/QS1", "notice=access_granted", "/study/QS1"),
+        ("/ticket/1", "state=failed&notice=rerun", "/ticket/1?state=failed"),
+        (PAGE_HOME, "dismissed=3&x=a%20b", "/?x=a%20b"),
+        (PAGE_SETTINGS, "%73aved=true", PAGE_SETTINGS),
+        # A query with no notice parameter is kept as it was.
+        ("/study", "q=a+b&after=QS12", "/study?q=a+b&after=QS12"),
+        ("/study", "", "/study"),
+        (f"{API_PREFIX}/auth/whoami", "notice=rerun", None),
+    ],
+)
+def test_a_return_path_to_a_page_leaves_out_the_notice_of_a_post(path, query, expected):
+    assert return_path_to(path, query) == expected
 
 
 def test_sign_in_and_terms_locations_carry_the_return_path():

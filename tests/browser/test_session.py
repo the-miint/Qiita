@@ -1,6 +1,7 @@
 """A signed-in page's session in the browser: the no-JavaScript message, a form
 posted after the session ended, and the same form answered by a 303 to sign in
-instead (Chromium, Firefox and WebKit), and the idle warning (Chromium): when it
+instead (Chromium, Firefox and WebKit), a form posted after the session ended from
+a page rendered in answer to a post, and the idle warning (Chromium): when it
 comes, its modal alert-dialog behavior (W3C APG), "Stay signed in", Escape (which
 does the same), "Close", and the page once the session has ended.
 
@@ -22,7 +23,13 @@ from checks import run_axe
 from conftest import ENGINES
 from qiita_common.api_paths import URL_AUTH_LOGIN, URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
-from qiita_common.page_paths import PAGE_ABOUT, PAGE_HOME, PAGE_TICKET_LIST
+from qiita_common.page_paths import (
+    PAGE_ABOUT,
+    PAGE_HOME,
+    PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
+    PAGE_TICKET_LIST,
+)
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
 from qiita_control_plane.auth.handoff import (
     LOGIN_COOKIE_MAX_AGE_SECONDS,
@@ -167,6 +174,46 @@ def test_the_same_form_answered_by_a_303_to_sign_in_stops_in_chromium_and_webkit
     )
     assert page.url == stack.url(PAGE_TICKET_LIST)
     assert len(stack.stand_in.requests) == before
+
+
+def test_a_form_on_a_page_answered_to_a_post_does_not_return_to_the_posts_path(stack, new_context):
+    """Settings rendered in answer to a refused profile save, at the post's path
+    (`/settings/profile`), its session revoked, then its Settings form submitted: the
+    browser sends that page's address as the `Referer`, and the sign-in does not
+    return there, since a GET of that path answers 405 (`pages.csrf._referring_page`),
+    but to its default. Chromium."""
+    session = stack.session("user")
+    context = new_context("chromium", session=session)
+    page = context.new_page()
+    page.goto(stack.url(PAGE_SETTINGS))
+    page.get_by_label("ORCID iD").fill("not-an-orcid")
+    page.get_by_role("button", name="Save profile").click()
+    page.wait_for_url(stack.url(PAGE_SETTINGS_PROFILE))
+    page.wait_for_load_state("load")
+    revoked = httpx.post(
+        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
+        headers={"Authorization": f"Bearer {session.token}"},
+        verify=False,
+    )
+    assert revoked.status_code == 204, revoked.text
+    # The stand-in holds the browser at sign-in, as in the tests above.
+    stack.stand_in.subject = "browser-ended-form-post-page"
+    stack.stand_in.hold = True
+    try:
+        with page.expect_request(
+            lambda request: request.method == "POST" and urlsplit(request.url).path == PAGE_SETTINGS
+        ) as posted:
+            page.get_by_role("button", name="Save", exact=True).click()
+        page.wait_for_url(lambda url: url.startswith(f"{stack.stand_in.url}/login?"))
+    finally:
+        stack.stand_in.hold = False
+    assert posted.value.header_value("referer") == stack.url(PAGE_SETTINGS_PROFILE)
+    secret = base64.b64decode(stack.env["LOGIN_COOKIE_SECRET_KEY"])
+    cookies = {c["name"]: c for c in context.cookies()}
+    login = verify_login_cookie(
+        cookies[LOGIN_COOKIE_NAME]["value"], secret, max_age_seconds=LOGIN_COOKIE_MAX_AGE_SECONDS
+    )
+    assert LOGIN_RETURN_TO_KEY not in login, login
 
 
 def _set_last_use(stack, token_idx: int, ago: timedelta) -> None:

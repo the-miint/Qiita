@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from jinja2 import DictLoader, TemplateSyntaxError, UndefinedError
+from qiita_common.auth_constants import API_PREFIX
 from qiita_common.models.user import UiLanguage
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
@@ -24,6 +25,7 @@ from qiita_control_plane.pages.rendering import (
     load_page_templates,
     render_page,
 )
+from qiita_control_plane.pages.sign_in import render_sign_in_continue
 from qiita_control_plane.testing.html_checks import assert_no_inline_style_or_script
 
 from .conftest import client_for
@@ -190,11 +192,10 @@ class _MarkupCheck(HTMLParser):
             self.problems.append(f"<{self.stack[-1]}> holds markup: {data!r}")
 
 
-async def test_no_page_puts_untranslated_markup_in_an_attribute_or_text_only_element(
-    main_app, monkeypatch
-):
-    """With nothing translated, every string renders marked; the marks must land
-    only where an element can hold markup."""
+@pytest.fixture
+def nothing_translated_in_es_mx(monkeypatch):
+    """es-MX with nothing translated, so every string on an es-MX page renders marked
+    as English."""
     empty = _translations(UiLanguage.ES_MX, {})
     original = i18n.load_translations
     monkeypatch.setattr(
@@ -202,16 +203,45 @@ async def test_no_page_puts_untranslated_markup_in_an_attribute_or_text_only_ele
         "load_translations",
         lambda language: empty if language is UiLanguage.ES_MX else original(language),
     )
+
+
+def _assert_marks_only_where_markup_goes(response) -> None:
+    assert '<span lang="en">' in response.text, response.url
+    check = _MarkupCheck()
+    check.feed(response.text)
+    assert not check.problems, (response.url, check.problems)
+
+
+async def test_no_page_puts_untranslated_markup_in_an_attribute_or_text_only_element(
+    main_app, nothing_translated_in_es_mx
+):
+    """With nothing translated, every string renders marked; the marks must land
+    only where an element can hold markup."""
     async with client_for(main_app, raise_app_exceptions=False) as client:
         pages = [
             await client.get(path, headers={"accept-language": "es-MX"})
             for path in ("/", "/settings", "/no-such-page")
         ]
     for response in pages:
-        assert '<span lang="en">' in response.text, response.url
-        check = _MarkupCheck()
-        check.feed(response.text)
-        assert not check.problems, (response.url, check.problems)
+        _assert_marks_only_where_markup_goes(response)
+
+
+async def test_the_page_a_sign_in_ends_on_puts_no_untranslated_markup_in_its_title(
+    page_app, nothing_translated_in_es_mx
+):
+    """The page a browser sign-in ends on (`sign_in.render_sign_in_continue`), rendered
+    under the API as the handoff renders it, with nothing translated."""
+
+    @page_app.api.get("/probe-sign-in-continue")
+    async def probe(request: Request) -> HTMLResponse:
+        return await render_sign_in_continue(request, "/")
+
+    async with client_for(page_app.build()) as client:
+        response = await client.get(
+            f"{API_PREFIX}/probe-sign-in-continue", headers={"accept-language": "es-MX"}
+        )
+    assert response.status_code == 200
+    _assert_marks_only_where_markup_goes(response)
 
 
 def test_templates_carry_no_inline_style_script_or_handler():

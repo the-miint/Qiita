@@ -29,7 +29,7 @@ from .api_client import UnreadableAnswer, call_api, read_body
 from .badge import Badge
 from .formatting import template_helpers
 from .i18n import page_text
-from .names import FIELD_RETURN_TO
+from .names import DISMISSED_QUERY, FIELD_RETURN_TO
 from .rendering import render_page, render_read_error
 from .session import cached_viewer
 from .ticket_data import TicketRow, ticket_row_groups
@@ -41,12 +41,6 @@ from .ticket_view import (
     dismiss_offered,
     state_badge,
 )
-
-# The query parameter Home is opened with after a dismissal: the ticket dismissed.
-# The notice it opens does not name the ticket: a dismissed ticket has left the
-# summary Home reads, so the page cannot check the number against the user's
-# tickets.
-DISMISSED_QUERY = "dismissed"
 
 _SUMMARY = TypeAdapter(WorkTicketSummaryResponse)
 
@@ -125,6 +119,9 @@ def state_counts(counts: dict[WorkTicketState, int]) -> list[StateCount]:
 
 
 def _dismissed_notice(request: Request) -> Markup | None:
+    """The notice of a dismissal, whose query parameter holds the ticket dismissed.
+    It does not name the ticket: a dismissed ticket has left the summary Home reads,
+    so the page cannot check the number against the user's tickets."""
     value = request.query_params.get(DISMISSED_QUERY)
     if value is None or not (value.isascii() and value.isdigit()):
         return None

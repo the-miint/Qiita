@@ -574,7 +574,13 @@ async def begin_login(
 
 async def _live_session_token_idx(request: Request) -> int | None:
     """The `token_idx` of the live browser session the request's session cookie
-    names, or None (no cookie, or a token that is no live session). Records no use."""
+    names, or None (no cookie, or a token that is no live session). Records no use.
+
+    The request carries the cookie when the sign-in starts from a page of this site.
+    It does not when a link on another site (an email, a chat) starts the sign-in,
+    since the cookie is `SameSite=Strict` (`pages.session.SESSION_COOKIE_TRANSPORT`):
+    the session that the new cookie replaces is then not revoked, and ends at its
+    idle limit (`auth.token.BROWSER_SESSION_IDLE_LIMIT`) or its expiry."""
     plaintext = session_cookie(request)
     if plaintext is None:
         return None

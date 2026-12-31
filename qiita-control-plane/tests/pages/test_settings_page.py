@@ -280,6 +280,17 @@ async def test_every_page_carries_the_language_switch(main_app):
     assert response.headers["cache-control"] == "no-store"
 
 
+async def test_a_pages_return_paths_leave_out_the_notice_of_an_earlier_post(main_app):
+    """Settings opened with its notice (`?saved=true`) returns to itself without it,
+    from the language switch and the sign-in link (`return_path.return_path_to`)."""
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS, params={"saved": "true", "x": "1"})
+    assert "Settings saved." in response.text
+    assert return_fields(response.text) == {f"{PAGE_SETTINGS}?x=1"}
+    sign_in = sign_in_location(f"{PAGE_SETTINGS}?x=1")
+    assert f'<a class="btn" href="{sign_in}">Sign in</a>' in response.text
+
+
 async def test_an_error_page_gives_a_visitor_without_a_csrf_value_no_switch_or_cookie(main_app):
     async with client_for(main_app) as client:
         response = await client.get("/no-such-page")

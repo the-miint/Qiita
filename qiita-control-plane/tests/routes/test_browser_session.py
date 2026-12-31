@@ -34,6 +34,8 @@ from qiita_common.page_paths import (
     PAGE_SETTINGS,
     PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
     PAGE_STAY_SIGNED_IN,
+    PAGE_STUDY,
+    PAGE_STUDY_ACCESS,
     PAGE_TERMS_ACCEPT,
     PAGE_TICKET_DISMISS,
 )
@@ -1251,6 +1253,53 @@ async def test_a_form_posted_after_its_session_ended_goes_to_sign_in(client, pos
         follow_redirects=False,
     )
     _assert_moves_on_to(elsewhere, sign_in_location(None))
+
+
+async def test_a_form_from_a_page_answered_to_a_post_does_not_return_to_the_posts_path(
+    client, postgres_pool
+):
+    """A form on a page rendered in answer to a refused post (an access change,
+    rendered at the post's path), posted after its session ended: its `Referer` is the
+    post's path, which a GET answers with 405, so the sign-in goes to its default. A
+    form on the study page itself returns there."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    access = PAGE_STUDY_ACCESS.format(handle="QS1")
+    study = PAGE_STUDY.format(handle="QS1")
+    for referer, expected in ((access, None), (study, study)):
+        client.cookies.set(SESSION_COOKIE_NAME, session.token)
+        response = await client.post(
+            access,
+            data={CSRF_FORM_FIELD: session.csrf_value},
+            headers={"Referer": f"https://test{referer}"},
+            follow_redirects=False,
+        )
+        _assert_moves_on_to(response, sign_in_location(expected))
+    assert (await client.get(access)).status_code == 405
+
+
+async def test_a_form_posted_after_its_session_ended_returns_without_an_earlier_notice(
+    client, postgres_pool
+):
+    """The `Referer` of a page opened with the notice of an earlier post (Settings'
+    `?saved=true`, a ticket's `?notice=rerun`): the sign-in returns to the page
+    without it, since this post saved nothing; the page's other query parameters
+    stay."""
+    session = await _session(client, postgres_pool)
+    await _end_session(client, session)
+    for referer, expected in (
+        (f"{PAGE_SETTINGS}?saved=true", PAGE_SETTINGS),
+        ("/ticket/1?state=failed&notice=rerun", "/ticket/1?state=failed"),
+        (PAGE_SETTINGS, PAGE_SETTINGS),
+    ):
+        client.cookies.set(SESSION_COOKIE_NAME, session.token)
+        response = await client.post(
+            PAGE_SETTINGS,
+            data={CSRF_FORM_FIELD: session.csrf_value, FIELD_LANGUAGE: "en-US"},
+            headers={"Referer": f"https://test{referer}"},
+            follow_redirects=False,
+        )
+        _assert_moves_on_to(response, sign_in_location(expected))
 
 
 async def test_a_form_with_a_live_sessions_wrong_value_is_still_refused(client, postgres_pool):

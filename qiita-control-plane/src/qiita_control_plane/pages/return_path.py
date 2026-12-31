@@ -2,8 +2,9 @@
 carries (the header's language switch, `/auth/login?next=`, the terms prompt's
 `next`)."""
 
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
+from .names import NOTICE_QUERIES
 from .paths import is_page_path
 
 # A return path longer than this is refused.
@@ -39,3 +40,22 @@ def safe_return_path(value: object) -> str | None:
     if parts.scheme or parts.netloc or not is_page_path(parts.path):
         return None
     return value
+
+
+def return_path_to(path: str, query: str) -> str | None:
+    """The return path to the page at `path` with `query` (a page's URL), checked by
+    `safe_return_path`, or None.
+
+    It leaves out the query parameters that show a notice of a post
+    (`names.NOTICE_QUERIES`) and keeps the other parameters as they were. Such a
+    notice reports the post whose redirect opened the page. A browser that comes
+    back to the page later, after signing in or after the header's language switch,
+    did not make that post again, and the page would say it had: "Settings saved."
+    after a Settings form whose session had ended, which saved nothing. A name is
+    compared decoded, as the page reads it (`saved` and `%73aved` are one name)."""
+    kept = [
+        pair
+        for pair in query.split("&")
+        if pair and unquote_plus(pair.partition("=")[0]) not in NOTICE_QUERIES
+    ]
+    return safe_return_path(f"{path}?{'&'.join(kept)}" if kept else path)

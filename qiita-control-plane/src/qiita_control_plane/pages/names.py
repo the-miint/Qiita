@@ -1,6 +1,6 @@
-"""Names the pages share with browsers: the preferences cookie and the form fields.
-The session cookie and the CSRF and refresh headers are named in
-`auth.browser_session`."""
+"""Names the pages share with browsers: the preferences cookie, the form fields and
+the query parameters that show a notice. The session cookie and the CSRF and
+refresh headers are named in `auth.browser_session`."""
 
 # Holds an anonymous visitor's language, color scheme and density, and the random
 # value the Settings form echoes back (`pages.preferences`).
@@ -28,3 +28,13 @@ PROFILE_TEXT_FIELDS = ("affiliation", "address", "phone")
 FIELD_ORCID = "orcid"
 FIELD_RECEIVE_PROCESSING_EMAILS = "receive_processing_emails"
 SHOWN_FIELD_PREFIX = "shown_"
+
+# The query parameters a POST's redirect opens a page with, each showing a notice of
+# what the post did: Settings' save (`saved`) and profile save (`profile`), a study's
+# and a ticket's `notice`, and Home's dismissed ticket (`dismissed`). A path that
+# returns to a page leaves them out (`return_path.return_path_to`).
+SAVED_QUERY = "saved"
+PROFILE_QUERY = "profile"
+NOTICE_QUERY = "notice"
+DISMISSED_QUERY = "dismissed"
+NOTICE_QUERIES = frozenset({SAVED_QUERY, PROFILE_QUERY, NOTICE_QUERY, DISMISSED_QUERY})

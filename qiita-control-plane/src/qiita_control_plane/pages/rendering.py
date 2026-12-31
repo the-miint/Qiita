@@ -46,7 +46,7 @@ from .preferences import (
     set_preferences_cookie,
     with_csrf_value,
 )
-from .return_path import safe_return_path
+from .return_path import return_path_to, safe_return_path
 from .session import PageViewer, cached_viewer, load_page_viewer
 
 _log = logging.getLogger(__name__)
@@ -202,13 +202,6 @@ def language_flag(option: UiLanguage) -> str:
     assert_never(option)
 
 
-def request_page_path(request: Request) -> str:
-    """The path and query the request asked for, which a form on the page returns
-    to."""
-    query = request.url.query
-    return f"{request.url.path}?{query}" if query else request.url.path
-
-
 def page_preferences(stored: Preferences, viewer: PageViewer) -> Preferences:
     """The language, color scheme and density: `stored` (the preferences cookie's)
     when the viewer has no profile. With a profile, each setting the profile sets;
@@ -244,17 +237,18 @@ def set_form_page(request: Request, page_path: str) -> None:
 
 def page_return_path(request: Request) -> str | None:
     """The page to come back to, checked by `safe_return_path`, or None for the home
-    page. For a GET or HEAD it is the request's path and query. For another method
-    it is the page `set_form_page` named, else None: the request's own path may
-    answer only that method, and the browser comes back to a page with a GET, which
-    such a path answers with 405.
+    page. For a GET or HEAD it is the request's path and query, without a notice of
+    an earlier post (`return_path.return_path_to`). For another method it is the
+    page `set_form_page` named, else None: the request's own path may answer only
+    that method, and the browser comes back to a page with a GET, which such a path
+    answers with 405.
 
     Every value a page carries from its own URL (the sign-in and terms links, the
     forms' return field) comes from here: a page rendered under the API (the
     sign-in handoff's) has a query, the sign-in's token included, that must not be
     copied into the page."""
     if request.method in ("GET", "HEAD"):
-        return safe_return_path(request_page_path(request))
+        return return_path_to(request.url.path, request.url.query)
     return safe_return_path(getattr(request.state, _STATE_FORM_PAGE, None))
 
 

@@ -87,6 +87,7 @@ from .formatting import template_helpers
 from .forms import read_page_form
 from .i18n import page_text
 from .markdown import render_markdown
+from .names import NOTICE_QUERY
 from .refusal import Refusal
 from .rendering import failed_read_status, render_page, render_read_error, set_form_page
 from .routing import page_router
@@ -127,9 +128,6 @@ QUERY_MIN_TIER = "min_tier"
 QUERY_AFTER = "after"
 # `GET /study`'s longest `q`.
 _MAX_SEARCH_LENGTH = 200
-
-# The query parameter a POST's redirect opens the study page with.
-QUERY_NOTICE = "notice"
 
 # The access form's fields beside the CSRF value.
 FIELD_ACTION = "action"
@@ -632,13 +630,13 @@ async def _render_study(
 
 @router.get(PAGE_STUDY, response_class=HTMLResponse)
 async def study_page(
-    request: Request, handle: str, notice: StudyNotice | None = Query(None, alias=QUERY_NOTICE)
+    request: Request, handle: str, notice: StudyNotice | None = Query(None, alias=NOTICE_QUERY)
 ) -> Response:
     return await _render_study(request, handle, notice=notice)
 
 
 def _redirect_to_study(handle: str, notice: StudyNotice) -> RedirectResponse:
-    return RedirectResponse(f"{study_href(handle)}?{QUERY_NOTICE}={notice.value}", status_code=303)
+    return RedirectResponse(f"{study_href(handle)}?{NOTICE_QUERY}={notice.value}", status_code=303)
 
 
 async def _record_for_post(request: Request, handle: str) -> tuple[str, int | None] | Response:

@@ -65,7 +65,9 @@ from .names import (
     FIELD_RECEIVE_PROCESSING_EMAILS,
     FIELD_RETURN_TO,
     FIELD_SHOW_CLI_COMMANDS,
+    PROFILE_QUERY,
     PROFILE_TEXT_FIELDS,
+    SAVED_QUERY,
     SHOWN_FIELD_PREFIX,
 )
 from .preferences import (
@@ -98,8 +100,7 @@ router = page_router(PageAccess.PUBLIC)
 # The profile form saves to the user's profile, so it needs a user who has accepted.
 profile_router = page_router(PageAccess.SIGNED_IN)
 
-# The query parameter the redirect after a save carries, which shows the notice.
-SAVED_QUERY = "saved"
+# Where a save goes: Settings with its notice.
 SAVED_LOCATION = f"{PAGE_SETTINGS}?{SAVED_QUERY}=true"
 
 # The Settings form sends up to six fields (`csrf_token`, language, color scheme,
@@ -112,9 +113,6 @@ _MAX_FORM_FIELDS = 10
 # it; the last value wins. The profile form's processing-emails box does the same.
 _TOGGLE_ON = "true"
 _TOGGLE_OFF = "false"
-
-# The query parameter the redirect after a profile save carries.
-PROFILE_QUERY = "profile"
 
 # The profile form sends at most `csrf_token`, each text field and the ORCID iD with
 # its shown value, and the processing-emails box's hidden "false", checked "true"
@@ -489,7 +487,7 @@ async def render_form_again(request: Request) -> HTMLResponse | None:
 @router.get(PAGE_SETTINGS, response_class=HTMLResponse)
 async def settings_page(
     request: Request,
-    saved: bool = Query(False),
+    saved: bool = Query(False, alias=SAVED_QUERY),
     profile: ProfileNotice | None = Query(None, alias=PROFILE_QUERY),
 ) -> HTMLResponse:
     return await _render(
