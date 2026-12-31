@@ -54,11 +54,11 @@ READ_PART_TARGET_BYTES = 1024**3
 # 2.0.0, miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB; GB =
 # 10^9 bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate,
 # peaked at 3.54 GB in its own order, and at 0.57 GB read without
-# `interleaved_shuffled`, a gap of 2.97 GB; this value is that gap plus 1 GB that no
-# measurement sets. Its first 5M reads (2.30M pairs) peaked at 0.99 GB in their own
-# order and at 1.98 GB with every /1 read first: 0.99 GB more for 2.30M waiting /1
-# reads, about 430 bytes each, so the whole file with every /1 read first would peak
-# near 17 GB.
+# `interleaved_shuffled`, a gap of 2.97 GB; this value is that gap rounded up to 3 GB,
+# plus 1 GB that no measurement sets. Its first 5M reads (2.30M pairs) peaked at
+# 0.99 GB in their own order and at 1.98 GB with every /1 read first: 0.99 GB more
+# for 2.30M waiting /1 reads, about 430 bytes each, so the whole file with every /1
+# read first would peak near 17 GB.
 # A read that outgrows its allocation is killed rather than raising: under a 1 GB
 # container memory cap (Linux arm64, DuckDB 2.0.0, miint 6eadd0f2d3, memory_limit
 # 256 MB, 2 threads), 3M pairs with every /1 read first were killed by the kernel,
