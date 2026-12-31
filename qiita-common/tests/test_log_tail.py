@@ -51,9 +51,6 @@ def test_contains_oom_signature_matches_known_patterns():
     assert contains_oom_signature("oom_kill event in StepId=141763.0")
     assert contains_oom_signature("/bin/sh: line 1: 42 Killed   bcl-convert")
     assert contains_oom_signature("OUT OF MEMORY")  # case-insensitive
-    assert contains_oom_signature(
-        "terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc"
-    )
 
 
 def test_contains_oom_signature_no_false_positive_on_normal_error():

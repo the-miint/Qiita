@@ -146,14 +146,13 @@ def duckdb_tmp_dir(workspace: Path) -> Iterator[Path]:
 @contextmanager
 def fastq_refusal_is_bad_input(paths: Sequence[Path]) -> Iterator[None]:
     """Turn miint's refusal of a FASTQ named in the ticket into the job's bad-input
-    error: a plain `duckdb.Error` raised in the body becomes a ValueError, which the
-    dispatcher maps to BAD_INPUT, naming `paths` and carrying miint's message.
+    error: a plain `duckdb.Error` raised in the body becomes a ValueError that names
+    `paths` and carries miint's message, and the dispatcher maps a ValueError to
+    BAD_INPUT.
 
     miint raises the input it refuses (https://the-miint.github.io/duckdb-miint/reading/)
     as `duckdb.Error` itself, a class its docs do not state (duckdb-miint#604); DuckDB's
-    own failures, out of memory or I/O among them, are its subclasses and propagate.
-    A FASTQ that an earlier step of the same workflow wrote is not the submitter's
-    input, so a read of one stays outside this block."""
+    own failures, out of memory or I/O among them, are its subclasses and propagate."""
     try:
         yield
     except duckdb.Error as exc:

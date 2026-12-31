@@ -67,15 +67,20 @@ def _demux(
     *,
     threshold: float | None = 1.5,
     index_reads_are_rc: bool | None = None,
+    named: bool = False,
 ):
-    """(inputs, reads) for `_run_demux`. convert_dir is unused by the demux half
-    (the reads are located from it in execute), so any dir stands in here.
-    `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
+    """(inputs, reads) for `_run_demux`. By default the inputs name a convert_dir, as a
+    golay-demux ticket does; the reads are located from it in execute, so any dir stands
+    in here. `named=True` names the read paths instead, as a golay-demux-fastq ticket
+    does. `threshold=None` and `index_reads_are_rc=None` leave each at the job's default."""
     chosen: dict[str, object] = {} if threshold is None else {"golay_error_threshold": threshold}
     if index_reads_are_rc is not None:
         chosen["index_reads_are_rc"] = index_reads_are_rc
+    if named:
+        chosen.update(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
+    else:
+        chosen["convert_dir"] = tmp_path
     inputs = Inputs(
-        convert_dir=tmp_path,
         barcode_map=bc_map,
         reads_staging_root=tmp_path / "staging",
         sequenced_pool_idx=1,
@@ -483,34 +488,34 @@ def test_find_undetermined_rejects_multiple_lanes(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _mismatched_mates(tmp_path):
-    """I1, R1 and an R2 whose read id differs from R1's, which miint refuses."""
+def _mismatched_mates(tmp_path, *, records: int = 1, mismatch_at: int = 0):
+    """I1, R1 and R2 of `records` records, R2's read id at `mismatch_at` differing from
+    R1's, which miint refuses."""
     bc0 = _bits_to_dna(_golay_codeword(0))
     i1, r1, r2 = tmp_path / "I1.fastq.gz", tmp_path / "R1.fastq.gz", tmp_path / "R2.fastq.gz"
-    _write_fastq(i1, [("read0", _rc(bc0))])
-    _write_fastq(r1, [("read0", "ACGTACGTACGTACGT")])
-    _write_fastq(r2, [("other0", "TTTTGGGGCCCCAAAA")])
+    index_read = _rc(bc0)
+    _write_fastq(i1, [(f"read{n}", index_read) for n in range(records)])
+    _write_fastq(r1, [(f"read{n}", "ACGTACGTACGTACGT") for n in range(records)])
+    _write_fastq(
+        r2,
+        [("other" if n == mismatch_at else f"read{n}", "TTTTGGGGCCCCAAAA") for n in range(records)],
+    )
     bc_map = tmp_path / "barcode_map.parquet"
     _write_barcode_map(bc_map, [(11, bc0, False)])
     return bc_map, i1, r1, r2
 
 
-def test_run_demux_refuses_named_reads_miint_cannot_read_as_bad_input(tmp_path):
+@pytest.mark.parametrize(
+    ("records", "mismatch_at"),
+    [pytest.param(1, 0, id="first-record"), pytest.param(5000, 4000, id="record-4000-of-5000")],
+)
+def test_run_demux_refuses_named_reads_miint_cannot_read_as_bad_input(
+    tmp_path, records, mismatch_at
+):
     """Read paths the ticket named: miint's refusal becomes a ValueError (BAD_INPUT)
-    naming the three files and carrying miint's message."""
-    bc_map, i1, r1, r2 = _mismatched_mates(tmp_path)
-    inputs = Inputs(
-        index_reads_path=i1,
-        forward_reads_path=r1,
-        reverse_reads_path=r2,
-        barcode_map=bc_map,
-        golay_error_threshold=1.5,
-        reads_staging_root=tmp_path / "staging",
-        sequenced_pool_idx=1,
-        sequencing_run_idx=1,
-        work_ticket_idx=1,
-    )
-    reads = _MultiplexedReads(index_reads_path=i1, forward_reads_path=r1, reverse_reads_path=r2)
+    naming the three files and carrying miint's message, wherever in the files it is."""
+    bc_map, i1, r1, r2 = _mismatched_mates(tmp_path, records=records, mismatch_at=mismatch_at)
+    inputs, reads = _demux(tmp_path, bc_map, i1, r1, r2=r2, named=True)
     with (
         duckdb_tmp_dir(tmp_path / "ws") as duckdb_tmp,
         pytest.raises(

@@ -11,7 +11,7 @@ The third pins that one multi-path scan closes each file once it has read it,
 which `stage_local_fasta` relies on when it hands its whole manifest to one call.
 The reading page does not state it (duckdb-miint#378).
 
-The last two pin the exception class of the reads miint refuses: a plain `duckdb.Error`,
+The last three pin the exception class of the input miint refuses: a plain `duckdb.Error`,
 not one of its subclasses (out of memory, I/O). The reading page does not state the class
 (duckdb-miint#604). `miint.fastq_refusal_is_bad_input` turns exactly that class into
 BAD_INPUT and lets the subclasses propagate.
@@ -22,6 +22,7 @@ tests/conftest.py (`open_miint_conn` is LOAD-only).
 
 from __future__ import annotations
 
+import gzip
 import json
 import subprocess
 import sys
@@ -153,4 +154,33 @@ def test_mismatched_mates_raise_a_plain_duckdb_error(tmp_path):
 
     with open_miint_conn() as conn, pytest.raises(duckdb.Error) as caught:
         conn.execute("SELECT * FROM read_fastx(?, sequence2:=?)", [str(r1), str(r2)]).fetchall()
+    assert type(caught.value) is duckdb.Error
+
+
+def _truncated_gzip(path):
+    data = gzip.compress(fastq_text([f"r{n}" for n in range(2000)]).encode())
+    path.write_bytes(data[: len(data) // 2])
+
+
+@pytest.mark.parametrize(
+    ("write", "message"),
+    [
+        pytest.param("@r1\nACGT\nIIII\n@r2\nGGGG\n+\nIIII\n", "no '\\+' line", id="no-plus-line"),
+        pytest.param("@r1\nACGT\n+\nII\n", "does not match quality length", id="short-quality"),
+        pytest.param(
+            "@r1\nACGT\n+\nIIII\n@r2\nGG", "the input ends before", id="ends-inside-a-record"
+        ),
+        pytest.param(_truncated_gzip, "unexpected end of file", id="truncated-gzip"),
+    ],
+)
+def test_a_malformed_fastq_raises_a_plain_duckdb_error(tmp_path, write, message):
+    """A FASTQ miint cannot parse raises `duckdb.Error` itself."""
+    path = tmp_path / ("reads.fastq.gz" if callable(write) else "reads.fastq")
+    if callable(write):
+        write(path)
+    else:
+        path.write_text(write)
+
+    with open_miint_conn() as conn, pytest.raises(duckdb.Error, match=message) as caught:
+        conn.execute("SELECT * FROM read_fastx(?)", [str(path)]).fetchall()
     assert type(caught.value) is duckdb.Error

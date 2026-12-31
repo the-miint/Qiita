@@ -34,11 +34,6 @@
   such as R1 and R2 files whose read ids differ, failed the step with a non-zero exit
   (EXIT_NONZERO); they now fail as BAD_INPUT with miint's message (duckdb-miint#604).
   golay-demux, which reads bcl-convert's output, is unchanged.
-- **A SLURM step that aborts on a failed C++ allocation is retried with more memory
-  (#1140).** A failed step whose stderr tail carries `std::bad_alloc` was EXIT_NONZERO,
-  which is not retried; it is now OOM_KILLED, which the runner retries with a larger
-  memory floor, up to the action's ceiling. miint's interleaved read aborts this way when
-  its waiting reads outgrow an address-space limit (duckdb-miint#605).
 - **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#1140).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
   as `.env.compute-orchestrator.example` says; before, they always used the team mirror.
