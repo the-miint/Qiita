@@ -31,4 +31,5 @@ cp package/LICENSE-3RD-PARTY.txt <repo>/tests/browser/vendor/axe-core-LICENSE-3R
 shasum -a 256 <repo>/tests/browser/vendor/axe.min.js
 ```
 
-Then update the version, integrity and sha256 in this file and in `test_vendor.py`.
+Then update the version, integrity and sha256 in this file. `test_vendor.py` reads
+the sha256 and the version from it and holds no values of its own.

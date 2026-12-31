@@ -229,8 +229,8 @@ async def test_no_page_puts_untranslated_markup_in_an_attribute_or_text_only_ele
 async def test_the_page_a_sign_in_ends_on_puts_no_untranslated_markup_in_its_title(
     page_app, nothing_translated_in_es_mx
 ):
-    """The page a browser sign-in ends on (`sign_in.render_sign_in_continue`), rendered
-    under the API as the handoff renders it, with nothing translated."""
+    """The page that a browser sign-in ends on (`sign_in.render_sign_in_continue`),
+    rendered under the API as the handoff renders it, with nothing translated."""
 
     @page_app.api.get("/probe-sign-in-continue")
     async def probe(request: Request) -> HTMLResponse:

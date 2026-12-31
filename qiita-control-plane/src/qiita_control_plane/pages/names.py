@@ -17,7 +17,7 @@ FIELD_COLOR_SCHEME = "color_scheme"
 FIELD_DENSITY = "density"
 # The signed-in Settings form's toggle for showing the matching `qiita` command.
 FIELD_SHOW_CLI_COMMANDS = "show_cli_commands"
-# The page the header's language switch returns to after the save.
+# The page that the header's language switch returns to after the save.
 FIELD_RETURN_TO = "return_to"
 
 # The Settings page's profile form (`pages.settings`, `POST /settings/profile`): one
@@ -29,10 +29,10 @@ FIELD_ORCID = "orcid"
 FIELD_RECEIVE_PROCESSING_EMAILS = "receive_processing_emails"
 SHOWN_FIELD_PREFIX = "shown_"
 
-# The query parameters a POST's redirect opens a page with, each showing a notice of
-# what the post did: Settings' save (`saved`) and profile save (`profile`), a study's
-# and a ticket's `notice`, and Home's dismissed ticket (`dismissed`). A path that
-# returns to a page leaves them out (`return_path.return_path_to`).
+# The query parameters that a POST's redirect opens a page with, each showing a
+# notice of what the post did: Settings' save (`saved`) and profile save (`profile`),
+# a study's and a ticket's `notice`, and Home's dismissed ticket (`dismissed`). A
+# path that returns to a page leaves them out (`return_path.return_path_to`).
 SAVED_QUERY = "saved"
 PROFILE_QUERY = "profile"
 NOTICE_QUERY = "notice"

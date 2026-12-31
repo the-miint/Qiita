@@ -312,8 +312,13 @@ def set_session_cookie(response: Response, token: BrowserToken) -> None:
 
 async def session_ended(request: Request) -> bool:
     """Whether the request carries a session cookie that names no live session: the
-    session was revoked, expired or went idle after the page was loaded. The cookie
-    is SameSite=Strict, so a request another site starts never carries it."""
+    session was revoked from elsewhere after the page was loaded (by an admin, or by
+    "Sign out of all browsers" in another browser) or went idle. A browser stops
+    sending the cookie when a sign-out in another of its tabs clears it, and once the
+    cookie's `Max-Age` (`SESSION_COOKIE_MAX_AGE_SECONDS`, the token's lifetime) has
+    passed; a post it sends then gets a 403, as a post without the cookie does
+    (`pages.csrf`). The cookie is SameSite=Strict, so a request that another site
+    starts never carries it."""
     return session_cookie(request) is not None and (await load_page_viewer(request)).session is None
 
 

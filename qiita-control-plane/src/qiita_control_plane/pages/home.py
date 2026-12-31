@@ -120,8 +120,8 @@ def state_counts(counts: dict[WorkTicketState, int]) -> list[StateCount]:
 
 def _dismissed_notice(request: Request) -> Markup | None:
     """The notice of a dismissal, whose query parameter holds the ticket dismissed.
-    It does not name the ticket: a dismissed ticket has left the summary Home reads,
-    so the page cannot check the number against the user's tickets."""
+    It does not name the ticket: a dismissed ticket has left the summary that Home
+    reads, so the page cannot check the number against the user's tickets."""
     value = request.query_params.get(DISMISSED_QUERY)
     if value is None or not (value.isascii() and value.isdigit()):
         return None

@@ -8,13 +8,14 @@ preferences cookie's (`preferences`); a browser with neither has none, so its po
 is refused. A refusal is the 403 page, with two exceptions for a form whose field
 carries the wrong value: the route's own answer, when it declares one
 (`refused_form_answer`) and that answer applies (sign-out: `sign_out.ended_sign_out`;
-Settings: `settings.render_form_again`); else, when the session the form was
-rendered for has ended since (`session.session_ended`), a page that says so and moves
-on to sign in, coming back to the page the form was on when a GET answers it
-(`_sign_in_again`). A request whose header carries the wrong value gets the 403 page,
-or a 401 when its session has ended since (`_session_ended_status`). A body that is
-not a form, or is over the form limits, is the 400 page. A method and path no route
-answers pass through to the router's 404 or 405 page, since no handler runs.
+Settings: `settings.render_form_again`); else, when the request still carries the
+cookie of a session that has ended since (`session.session_ended`), a page that says
+so and moves on to sign in, coming back to the page that the form was on when a GET
+answers it (`_sign_in_again`). A request whose header carries the wrong value gets
+the 403 page, or a 401 when it carries such a cookie (`_session_ended_status`). A
+body that is not a form, or is over the form limits, is the 400 page. A method and
+path that no route answers pass through to the router's 404 or 405 page, since no
+handler runs.
 
 A page route cannot opt out: the middleware runs before routing, on every page path.
 Under `/api/v1` the session cookie counts only with the header carrying the
@@ -148,20 +149,21 @@ class CsrfMiddleware:
 
 
 def _session_ended_status() -> Response:
-    """The answer to a header-sent request (a page's script) posted after its
-    session ended: 401 with no body, nothing processed. A script does not go to
-    sign in as a form does (`_sign_in_again`); it reads the status, as it reads an
-    `/api/v1` answer."""
+    """The answer to a header-sent request (a page's script) posted with the cookie
+    of a session that has ended since (`session.session_ended`): 401 with no body,
+    nothing processed. A script does not go to sign in as a form does
+    (`_sign_in_again`); it reads the status, as it reads an `/api/v1` answer."""
     return Response(status_code=401, headers={"Cache-Control": "no-store"})
 
 
 async def _sign_in_again(request: Request, form_return_to: object) -> Response:
-    """The answer to a form posted after its session ended: nothing is processed.
-    It is a page that drops the dead session cookie, says the session ended, and
-    moves on at once by a meta refresh (with a link, for a browser that does not
-    follow one) to sign in. The sign-in comes back to the form's return field
-    (`rendering.page_return_path`), else to the page that the form was on
-    (`_referring_page`), else to the sign-in's default.
+    """The answer to a form posted with the cookie of a session that has ended since
+    (`session.session_ended`): nothing is processed. It is a page that drops the
+    dead session cookie, says the session ended, and moves on at once by a meta
+    refresh (with a link, for a browser that does not follow one) to sign in. The
+    sign-in comes back to the form's return field (`rendering.page_return_path`),
+    else to the page that the form was on (`_referring_page`), else to the sign-in's
+    default.
 
     Its status is 200: the page is a step on the way to sign in, as the page that a
     sign-in ends on is (`sign_in.render_sign_in_continue`).
@@ -188,10 +190,10 @@ async def _sign_in_again(request: Request, form_return_to: object) -> Response:
 
 
 def _referring_page(request: Request) -> str | None:
-    """The page the request's `Referer` names (`Referrer-Policy: same-origin` sends it
-    with a same-origin post), as `return_path.return_path_to` gives it, when it is on
-    this host and a GET route answers its path; else None. A page rendered in answer
-    to a post has the post's path, which may answer only the post
+    """The page that the request's `Referer` names (`Referrer-Policy: same-origin` sends
+    it with a same-origin post), as `return_path.return_path_to` gives it, when it is
+    on this host and a GET route answers its path; else None. A page rendered in
+    answer to a post has the post's path, which may answer only the post
     (`rendering.page_return_path`)."""
     referer = urlsplit(request.headers.get("referer", ""))
     if referer.netloc != request.headers.get("host"):

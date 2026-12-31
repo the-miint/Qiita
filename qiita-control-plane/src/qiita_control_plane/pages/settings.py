@@ -457,14 +457,14 @@ async def _render(
 
 
 async def render_form_again(request: Request) -> HTMLResponse | None:
-    """The Settings form again, status 403, for an anonymous post the CSRF check
-    refused although the browser's preferences cookie has a value (`pages.csrf`): two
-    pages loaded before the browser had the cookie each minted a value, and the
+    """The Settings form again, status 403, for an anonymous post that the CSRF
+    check refused although the browser's preferences cookie has a value (`pages.csrf`):
+    two pages loaded before the browser had the cookie each minted a value, and the
     cookie kept the other page's. Nothing is saved; the form carries the cookie's
     value, so submitting it again succeeds. None for a session's post, whose value is
-    the session's (the 403 page), a post whose session has ended since (the page
-    that moves on to sign in, `csrf._sign_in_again`), or a browser without the
-    cookie's value (the 403 page)."""
+    the session's (the 403 page), a post with the cookie of a session that has ended
+    since (`session.session_ended`; the page that moves on to sign in,
+    `csrf._sign_in_again`), or a browser without the cookie's value (the 403 page)."""
     if (
         cached_viewer(request).session is not None
         or await session_ended(request)

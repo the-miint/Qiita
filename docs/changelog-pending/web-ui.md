@@ -31,10 +31,14 @@
   user signing in as the actor); one started by a link on another site does not
   carry the session cookie, and the old session stays live until it goes idle or
   expires. Every page form carries a CSRF value; a form posted after its session
-  ended signs the browser out (Sign out) or, for any other form, gets a page (200)
-  that says the session ended and moves on to sign in, instead of the 403 page, and
-  "Stay signed in" gets 401. The session cookie is also accepted on `/api/v1`, only
-  with the `X-Qiita-CSRF` header carrying the session's CSRF value, on every method.
+  was revoked by an admin or from another browser, or went idle, signs the browser
+  out (Sign out) or, for any other form, gets a page (200) that says the session
+  ended and moves on to sign in, instead of the 403 page, and "Stay signed in" gets
+  401. After a sign-out in another tab of the same browser, or past the 8-hour
+  limit, the browser no longer sends the session cookie, and a form gets a 403, as a
+  post without the cookie does. The session cookie is also accepted on `/api/v1`,
+  only with the `X-Qiita-CSRF` header carrying the session's CSRF value, on every
+  method.
 - **Settings for everyone (#TBD).** Language (en-US or es-MX, or follow the
   browser), color scheme (Match my device, Light, Dark, High contrast, Classic) and
   density, and, signed in, whether each page shows the matching `qiita` command. A

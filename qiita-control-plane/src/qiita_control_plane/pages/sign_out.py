@@ -12,14 +12,16 @@
     (`auth.token.BROWSER_SESSION_IDLE_LIMIT`). The handler makes an in-process
     `whoami` with the session's token to answer whether the session lives. The idle
     warning (`static/pages/session.js`) posts it with the CSRF header and gets 204
-    while the session lives, 401 once it has ended (`pages.csrf._session_ended_status`
-    answers that before the handler runs); a plain form post goes back to its
-    return page.
+    while the session lives; once it has ended, 401 while the browser still sends the
+    session's cookie (`pages.csrf._session_ended_status` answers that before the
+    handler runs), else the 403 page (`pages.session.session_ended`); a plain form
+    post goes back to its return page.
 
 Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs. A
-sign-out form posted after its session ended is not refused: it signs the browser
-out (`ended_sign_out`). Any other signed-in form posted then gets a page that says
-the session ended and moves on to sign in (`pages.csrf._sign_in_again`).
+sign-out form posted with the cookie of a session that has ended since
+(`pages.session.session_ended`) is not refused: it signs the browser out
+(`ended_sign_out`). Any other signed-in form posted then gets a page that says the
+session ended and moves on to sign in (`pages.csrf._sign_in_again`).
 """
 
 from qiita_common.api_paths import (
@@ -83,13 +85,14 @@ def _require_ok(answer: ApiAnswer, what: str) -> None:
 
 
 async def ended_sign_out(request: Request) -> Response | None:
-    """Sign-out's answer to a form the CSRF check refused (`csrf.refused_form_answer`):
+    """Sign-out's answer to a form that the CSRF check refused (`csrf.refused_form_answer`):
     when its session has ended since the page was loaded (`session.session_ended`),
     there is no token left to revoke and the form carries the ended session's value,
     so the browser is signed out as `sign_out` does it, cookies and site data
     cleared, and goes to `/`. None otherwise (the 403 page): a live session's post
-    with the wrong value, or a post without the session cookie, as any post another
-    site starts is."""
+    with the wrong value, or a post without the session cookie
+    (`session.session_ended` says when a browser sends none), as any post that
+    another site starts is."""
     if not await session_ended(request):
         return None
     return _signed_out(RedirectResponse(PAGE_HOME, status_code=303))

@@ -112,7 +112,9 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
 
 1. Add its path constant to `page_paths.py` and to `PAGE_PATHS`.
 2. Add a handler on a page router with the right `PageAccess`, reading through the
-   in-process API; add the route to the API first if it is missing.
+   in-process API; add the route to the API first if it is missing. For a POST
+   whose redirect adds a new query parameter that shows a notice, add that
+   parameter's name to `pages.names.NOTICE_QUERIES` (the comment above it says why).
 3. Write the template on `base.html`, with every string through `_()` / `_attr()`.
    Run `make update-catalogs` and draft the es-MX text, which a Spanish speaker
    reviews in the PR.

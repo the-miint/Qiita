@@ -1170,7 +1170,8 @@ async def test_logout_without_the_csrf_value_is_refused_and_keeps_the_session(
 
 
 async def _end_session(client, session) -> None:
-    """Revoke the session's token, as another tab's sign-out or an admin does."""
+    """Revoke the session's token and leave the browser's cookies as they are, as an
+    admin does, or "Sign out of all browsers" in another browser."""
     response = await client.post(
         URL_AUTH_TOKEN_REVOKE_CURRENT, headers={"Authorization": f"Bearer {session.token}"}
     )
