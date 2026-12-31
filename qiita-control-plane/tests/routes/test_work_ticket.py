@@ -40,6 +40,7 @@ from qiita_common.models import (
     WorkTicketFailureStage,
     WorkTicketState,
 )
+from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
 from qiita_control_plane.dispatch import DATA_PLANE_GATE_REASON, build_dispatch_semaphore
 from qiita_control_plane.repositories.mask_definition import transition_mask_definition_status
@@ -3282,6 +3283,62 @@ async def test_run_refuses_rows_no_entry_of_the_steps_matches(
         "SELECT state FROM qiita.work_ticket WHERE work_ticket_idx = $1", idx
     )
     assert state == WorkTicketState.FAILED.value
+
+
+async def test_run_tells_a_refused_ticket_that_holds_read_numbering_to_remove_its_pool(
+    wt_client, postgres_pool, admin_token, reference_action, reference_idx
+):
+    """A ticket that minted a prep_sample's read numbering, refused for rows its steps
+    no longer match, is told to remove the pool: a new ticket would stop at that
+    numbering."""
+    token, admin_idx = admin_token
+    action_id, version = reference_action
+    biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
+        postgres_pool, owner_idx=admin_idx
+    )
+    try:
+        idx = await _seed_failed_reference_ticket(
+            postgres_pool, action_id, version, admin_idx, reference_idx
+        )
+        wt_client._created_tickets.append(idx)
+        await postgres_pool.execute(
+            "INSERT INTO qiita.work_ticket_step"
+            " (work_ticket_idx, step_index, attempt, step_name, compute_target, state)"
+            " VALUES ($1, 0, 0, 'renamed-away', $2, $3)",
+            idx,
+            ComputeTarget.LOCAL.value,
+            StepProgressState.COMPLETED.value,
+        )
+        # A start far from anything else this worker seeds; ranges must not overlap.
+        start = 10**12 + secrets.randbelow(10**9) * 1000
+        await postgres_pool.execute(
+            "INSERT INTO qiita.sequence_range"
+            " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx,"
+            "  minted_by_work_ticket_idx)"
+            " VALUES ($1, $2, $3, $4, $5)",
+            prep_sample_idx,
+            start,
+            start + 9,
+            admin_idx,
+            idx,
+        )
+
+        resp = await wt_client.post(
+            URL_WORK_TICKET_RUN.format(work_ticket_idx=idx),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert resp.status_code == 409, resp.text
+        detail = resp.json()["detail"]
+        assert POOL_REMOVAL_RECOVERY in detail
+        assert "submit a new ticket instead" not in detail
+    finally:
+        await teardown_entity_graph(
+            postgres_pool,
+            study_idxs=[],
+            biosample_idxs=[biosample_idx],
+            prep_sample_idxs=[prep_sample_idx],
+        )
 
 
 async def test_run_refuses_a_ticket_under_a_deprecated_mask(

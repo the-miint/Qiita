@@ -11,10 +11,10 @@ The third pins that one multi-path scan closes each file once it has read it,
 which `stage_local_fasta` relies on when it hands its whole manifest to one call.
 The reading page does not state it (duckdb-miint#378).
 
-The last three pin the exception class of the input miint refuses: a plain `duckdb.Error`,
-not one of its subclasses (out of memory, I/O). The reading page does not state the class
-(duckdb-miint#604). `miint.fastq_refusal_is_bad_input` turns exactly that class into
-BAD_INPUT and lets the subclasses propagate.
+The last four pin the exception class of the input miint refuses, and of a file it cannot
+open: a plain `duckdb.Error`, not one of its subclasses (out of memory, I/O). The reading
+page does not state the class (duckdb-miint#604). `miint.fastq_refusal_is_bad_input`
+turns exactly that class into BAD_INPUT and lets the subclasses propagate.
 
 Runs against the team-mirror miint build staged by the session-autouse fixture in
 tests/conftest.py (`open_miint_conn` is LOAD-only).
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -183,4 +184,23 @@ def test_a_malformed_fastq_raises_a_plain_duckdb_error(tmp_path, write, message)
 
     with open_miint_conn() as conn, pytest.raises(duckdb.Error, match=message) as caught:
         conn.execute("SELECT * FROM read_fastx(?)", [str(path)]).fetchall()
+    assert type(caught.value) is duckdb.Error
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+def test_an_unreadable_fastq_raises_a_plain_duckdb_error(tmp_path):
+    """A FASTQ miint cannot open raises the same class as input it refuses, so a job
+    checks readability before the read (golay_demux) or reads the file first
+    (`is_empty_sequence_file`, in fastq_to_parquet)."""
+    path = tmp_path / "reads.fastq"
+    path.write_text(fastq_text(["r1"]))
+    path.chmod(0)
+    try:
+        with (
+            open_miint_conn() as conn,
+            pytest.raises(duckdb.Error, match="Permission denied") as caught,
+        ):
+            conn.execute("SELECT * FROM read_fastx(?)", [str(path)]).fetchall()
+    finally:
+        path.chmod(0o600)
     assert type(caught.value) is duckdb.Error

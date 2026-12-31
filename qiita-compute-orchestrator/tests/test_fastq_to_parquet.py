@@ -35,13 +35,14 @@ from qiita_common.models import WorkTicketState
 from qiita_common.parquet import parquet_source
 from qiita_common.step_log import step_scope
 
-from qiita_compute_orchestrator import cp_retry, read_staging, sequence_range_retry
+from qiita_compute_orchestrator import cp_retry, sequence_range_retry
 from qiita_compute_orchestrator.jobs import fastq_to_parquet
 from qiita_compute_orchestrator.jobs.fastq_to_parquet import (
     YAML_STEP_NAME,
     Inputs,
     execute,
 )
+from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 from qiita_compute_orchestrator.read_count import ReadCount
 from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
@@ -542,21 +543,15 @@ def test_execute_lets_a_duckdb_failure_that_is_not_a_refused_read_propagate(
     assert fake_mint == []
 
 
-@pytest.mark.parametrize(
-    ("interleaved", "reserve_gb"),
-    [(True, read_staging.INTERLEAVED_MATES_RESERVE_GB), (False, 0)],
-)
+@pytest.mark.parametrize(("interleaved", "staging_gb"), [(True, 3), (False, 7)])
 def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
-    fake_mint, tmp_path, monkeypatch, interleaved, reserve_gb
+    fake_mint, tmp_path, monkeypatch, interleaved, staging_gb
 ):
-    """The staging read of an interleaved file runs with
-    `INTERLEAVED_MATES_RESERVE_GB` held back from DuckDB's limit; any other read,
-    and every later phase, gets the limit without it."""
-    reserves: list[int] = []
-
-    def _resolve(fallback_gb, *, threads, reserve_gb=0, cap_gb=None):
-        reserves.append(reserve_gb)
-        return 7 - reserve_gb
+    """Under a SLURM allocation that leaves DuckDB 7 GB (13 GB at 8 threads), the
+    staging read of an interleaved file runs at 3 GB, `INTERLEAVED_MATES_RESERVE_GB`
+    held back; any other read, and every later phase, gets the 7 GB."""
+    alloc_gb = 7 + duckdb_headroom_gb(fastq_to_parquet._DUCKDB_THREADS)
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", str(alloc_gb * 1024))
 
     staged_with: list[int] = []
     real_stage = fastq_to_parquet.stage_fastq_intermediate
@@ -581,7 +576,6 @@ def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
             intermediate, prep_sample_idx, start, read_dir, duckdb_tmp, memory_gb, *a, **k
         )
 
-    monkeypatch.setattr(fastq_to_parquet, "resolve_duckdb_memory_gb", _resolve)
     monkeypatch.setattr(fastq_to_parquet, "stage_fastq_intermediate", _stage)
     monkeypatch.setattr(fastq_to_parquet, "apply_duckdb_settings", _settings)
     monkeypatch.setattr(fastq_to_parquet, "write_read_parts", _write)
@@ -593,8 +587,7 @@ def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
         tmp_path / "ws",
     )
 
-    assert staged_with == [7 - reserve_gb]
-    assert sorted(set(reserves)) == sorted({0, reserve_gb})
+    assert staged_with == [staging_gb]
     assert later_with and set(later_with) == {7}
 
 

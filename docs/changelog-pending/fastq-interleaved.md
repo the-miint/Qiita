@@ -48,11 +48,17 @@
 ### Fixed
 
 - **fastq-to-parquet 1.3.0 registers the reads after the steps that read them (#1140).**
-  It moved the reads into the lake right after the `fastq` step, so `qc_report_raw`, `qc`
-  and `host_filter` found no files, and every 1.3.0 ticket that stored reads failed at
-  `qc_report_raw` ("No files found"). The reads are now registered after `host_filter`.
-  A ticket that already failed this way cannot be finished: `qiita ticket run` refuses it,
-  since its completed steps no longer match 1.3.0's, and a new ticket for its prep_sample
-  stops at the mint, which the failed ticket holds. Loading those reads again means
-  removing the pool (`qiita delete-sequenced-pool --force`, which takes all its
-  prep_samples, stored reads and study links) and registering it again.
+  It moved the reads into the lake right after the `fastq` step, so `qc_report_raw` found
+  no files, and every 1.3.0 ticket that stored reads failed there ("No files found"). The
+  reads are now registered after `host_filter`. A ticket that already failed this way
+  cannot be finished: `qiita ticket run` refuses it, since its completed steps no longer
+  match 1.3.0's, and a new ticket for its prep_sample stops at the mint, which the failed
+  ticket holds. Loading those reads again means removing the pool
+  (`qiita delete-sequenced-pool --force`, which takes all its prep_samples, stored reads
+  and study links) and registering it again.
+- **A refused redrive of a ticket that holds read numbering names the pool removal
+  (#1140).** A ticket refused because its workflow was edited after its steps ran (the
+  409 from `qiita ticket run`, or the failure reason when the runner resumes it) was told
+  to submit a new ticket, whose mint then sent the user back to `qiita ticket run`. When
+  the refused ticket minted read numbering, the refusal now says that a new ticket would
+  stop at it and that loading the reads again means removing the pool.
