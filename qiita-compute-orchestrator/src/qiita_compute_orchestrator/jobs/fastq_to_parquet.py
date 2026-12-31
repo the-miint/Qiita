@@ -156,11 +156,11 @@ from ._blob_input import resolve_reads_blob_input
 
 _LOG = logging.getLogger(__name__)
 
-# YAML step name this module implements. Hard-coded here because
-# execute() raises BackendFailures itself (the dispatcher only wraps
-# bare NotImplementedError/FileNotFoundError/ValueError) and a
-# BackendFailure needs a step_name. If the workflow YAML's
-# `- step: fastq` entry is ever renamed, this constant must follow —
+# YAML step name this module implements. Hard-coded here because the
+# failures this module raises itself (StepNoData, and the mint's
+# BackendFailures) need a step_name; the exceptions the framework maps on
+# its own are listed in `run_native_job`'s docstring (jobs/__init__.py).
+# If the workflow YAML's `- step: fastq` entry is ever renamed, this constant must follow —
 # the integration smoke test asserts work_ticket.failure_step_name,
 # so a mismatch fails loudly. Public so unit tests can import it
 # instead of duplicating the literal in step_name assertions.
@@ -388,14 +388,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # empty-input pre-check (and, with `interleaved`, the no-pairs check
         # above), so no zero-count special case here.
         #
-        # The mint helper raises typed Python exceptions; the framework
-        # dispatcher in jobs/__init__.py only wraps bare
-        # NotImplementedError/FileNotFoundError/ValueError, so we map
-        # each mint-side exception to an explicit BackendFailure here.
-        # Doing it at the call site (rather than upstream in
-        # sequence_range.py) keeps the helper transport-agnostic — the
-        # mapping from "how the CP responded" to "what BackendFailure
-        # kind the runner should see" is workflow-policy, not protocol.
+        # `mint_or_reuse_sequence_range` maps the mint's typed exceptions to
+        # BackendFailures, which `run_native_job` (jobs/__init__.py) would not;
+        # keeping that out of sequence_range.py keeps the helper
+        # transport-agnostic — the mapping from "how the CP responded" to "what
+        # BackendFailure kind the runner should see" is workflow-policy, not
+        # protocol.
         # A 409 is NOT a failure: `mint_or_reuse_sequence_range` reads back the
         # range a prior crashed attempt left and reuses it, so an OOM-escalated
         # retry completes instead of dying on the one-shot mint contract (and

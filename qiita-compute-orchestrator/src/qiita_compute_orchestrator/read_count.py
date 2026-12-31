@@ -1,18 +1,10 @@
-"""Shared helper: emit a per-step read-count sidecar.
+"""Helper: write a step's read-count sidecar, `read_count.json`.
 
-Each parquet stage of the prep-generation pipeline (`fastq` -> `qc` ->
-`host_filter`) emits a small `read_count.json` recording how many reads
-survive that stage, so the three SPP boundary counts are captured per
-`prep_sample`:
-
-  - `fastq`        -> raw reads (post bcl-convert, pre-filtering)
-  - `qc`           -> biological reads (adapter/quality-filtered)
-  - `host_filter`  -> quality-filtered reads (host-depleted)
-
-This module is the WRITE side only (emission); persisting the counts onto
-`sequenced_sample` and rolling them up to the pool are future work. The
-sidecar lives next to the stage's reads Parquet, is declared as a step
-output, and the runner forwards it in `bound` for a future consumer.
+fastq_to_parquet is its one caller: the sidecar records the reads that step
+stored, and the unpaired reads an `interleaved` input dropped. It is declared
+as a step output (`raw_read_count`), and no later step reads it. The per-stage
+counts on `sequenced_sample` (raw, biological, quality-filtered) come from the
+read mask, through the `persist-read-metrics` action.
 
 It is a SIBLING of `jobs/` (not inside it): every non-dunder file under
 `jobs/` must be a valid native job (Inputs + execute); shared helpers live
@@ -45,9 +37,7 @@ class ReadCount(BaseModel):
     out for having no mate in the file, which `read_count_r1r2` does not count;
     0 for any other input.
 
-    Lives here (orchestrator-side) for the step that only WRITES the sidecar.
-    When the CP-side consumer is added, lift this model to qiita-common so
-    both services share one contract.
+    Lives orchestrator-side, beside its one writer.
     """
 
     read_count_r1r2: int
