@@ -17,6 +17,7 @@ make dev-setup
 
 # Build all components (release data-plane binary uses bundled DuckDB)
 make build
+make update-catalogs               # after changing page text: refresh the pages' gettext catalogs (.po); a developer step, the deploy does not run it
 
 # Test
 make test                          # pure-unit tests (all components, no infrastructure required)

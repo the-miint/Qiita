@@ -29,7 +29,7 @@
   session, the same user's or another's (a `token_revoke` event on the session's
   holder with `reason: session_replaced`, the user signing in as the actor). Every
   page form carries a CSRF value; a form posted after its session ended signs the
-  browser out (Sign out) or, for any other form, gets a page (401) that says the
+  browser out (Sign out) or, for any other form, gets a page (200) that says the
   session ended and moves on to sign in, instead of the 403 page, and "Stay signed
   in" gets 401. The session cookie is also accepted on `/api/v1`, only with the
   `X-Qiita-CSRF` header carrying the session's CSRF value, on every method.
@@ -87,8 +87,9 @@
   and `hsts`, with the hatches `SKIP_ABOUT`, `SKIP_ES_MX` and `SKIP_NGINX_HEADERS`.
 - **The license files of the vendored Swagger UI and ReDoc bundles and of the logo
   and icon copied from classic Qiita (#TBD),** beside those files in the control
-  plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which lists every file copied
-  from another project with its version, license and source.
+  plane's `static/`, and `THIRD_PARTY_NOTICES.md`, which lists the files copied
+  from other projects that the control plane serves or the tests use, with their
+  version, license and source.
 
 ### Changed
 

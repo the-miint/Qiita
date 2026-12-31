@@ -30,11 +30,11 @@ from .routing import page_router
 
 router = page_router(PageAccess.PUBLIC)
 
-# The date of the accessibility claim (WCAG 2.2 §5.3.1): the day of the evaluation it
-# rests on, a passing run of the browser tier (`make test-browser`, docs/testing.md,
-# "Browser tier") over the pages it covers. A change to those pages or to the claim's
-# level is evaluated again, and the new run's day replaces this one.
-ACCESSIBILITY_CLAIM_DATE = date(2026, 12, 30)
+# The date of the accessibility claim (WCAG 2.2 §5.3.1): the UTC day on which the
+# evaluation it rests on ended, a passing run of the browser tier (`make test-browser`,
+# docs/testing.md, "Browser tier") over the pages it covers. A change to those pages or
+# to the claim's level is evaluated again, and the new run's UTC day replaces this one.
+ACCESSIBILITY_CLAIM_DATE = date(2026, 12, 31)
 WCAG_URL = "https://www.w3.org/TR/WCAG22/"
 
 

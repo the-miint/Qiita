@@ -157,13 +157,16 @@ def _session_ended_status() -> Response:
 
 async def _sign_in_again(request: Request, form_return_to: object) -> Response:
     """The answer to a form posted after its session ended: nothing is processed.
-    It is a page, status 401 as for the same request sent by a script
-    (`_session_ended_status`), that drops the dead session cookie, says the session
-    ended, and moves on at once by a meta refresh (with a link, for a browser that
-    does not follow one) to sign in. The sign-in comes back to the form's return
-    page, else to the page the form was on (the `Referer`, which
-    `Referrer-Policy: same-origin` sends with a same-origin post), else to the
-    sign-in's default.
+    It is a page that drops the dead session cookie, says the session ended, and
+    moves on at once by a meta refresh (with a link, for a browser that does not
+    follow one) to sign in. The sign-in comes back to the form's return page, else
+    to the page the form was on (the `Referer`, which `Referrer-Policy: same-origin`
+    sends with a same-origin post), else to the sign-in's default.
+
+    Its status is 200: the page is a step on the way to sign in, as the page a
+    sign-in ends on is (`sign_in.render_sign_in_continue`), and a 401 would call for
+    a `WWW-Authenticate` challenge, which this page does not have (RFC 9110
+    §15.5.2).
 
     It is not a redirect to sign in: `/auth/login` redirects on to AuthRocket,
     another origin, and Chromium and WebKit check each redirect of a form submission
@@ -178,7 +181,7 @@ async def _sign_in_again(request: Request, form_return_to: object) -> Response:
         request,
         "session_ended.html",
         lambda: {"location": location, "show_session_controls": False},
-        status_code=401,
+        status_code=200,
         headers={"Cache-Control": "no-store"},
     )
     clear_session_cookie(response)

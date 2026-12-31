@@ -103,8 +103,8 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
   in each page's first view and in the anonymous view of every page the
   accessibility claim covers ([`testing.md`](testing.md), "Browser tier").
 - **The accessibility statement** on the About page (`pages/about.py`) carries the
-  claim's date, `ACCESSIBILITY_CLAIM_DATE`: the day of the browser-tier run the
-  claim rests on (the constant's comment says when it changes).
+  claim's date, `ACCESSIBILITY_CLAIM_DATE` (its comment says which day that is and
+  when it changes).
 
 ## Adding or changing a page
 

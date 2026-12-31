@@ -1,8 +1,7 @@
-{# Pieces of the pages that show work tickets (Home, the ticket pages, the study
-   page): a ticket table, a state badge, a time, a ticket's target and step, and the
-   note under a cut-off list. The study list also uses the time, and References the
-   badge and the time. The command-line panel is in `_cli.html`. Import with context:
-   they call the formatting helpers the page context carries
+{# Work-ticket pieces: a ticket table, a ticket's target and step, and the note
+   under a cut-off ticket list; and a status badge (`badge.Badge`) and a time, which
+   are not specific to tickets. The command-line panel is in `_cli.html`. Import
+   with context: they call the formatting helpers the page context carries
    (`formatting.template_helpers`). #}
 
 {% macro badge(b) -%}

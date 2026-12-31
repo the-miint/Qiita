@@ -1,8 +1,8 @@
 # Third-party files in this repository
 
-Files copied into this repository from other projects. Each keeps its own license,
-not this repository's (`LICENSE`), and its license files sit beside it, unchanged
-from the package they came from.
+Files copied from other projects that the control plane serves or the tests use.
+Each keeps its own license, not this repository's (`LICENSE`), and its license files
+sit beside it, unchanged from the package they came from.
 
 ## Served by the control plane
 
