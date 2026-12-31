@@ -41,7 +41,9 @@ class ReadCount(BaseModel):
     `2 * read_pairs`; for single-end it equals `read_pairs` (R1 only).
     `read_pairs` is the Parquet row count (one row == one pair (PE) or one
     single-end read). `layout` is "paired" when any R2 is present, else
-    "single".
+    "single". `unpaired_reads_dropped` is the reads an `interleaved` input left
+    out for having no mate in the file, which `read_count_r1r2` does not count;
+    0 for any other input.
 
     Lives here (orchestrator-side) for the step that only WRITES the sidecar.
     When the CP-side consumer is added, lift this model to qiita-common so
@@ -51,9 +53,16 @@ class ReadCount(BaseModel):
     read_count_r1r2: int
     read_pairs: int
     layout: str
+    unpaired_reads_dropped: int = 0
 
 
-def write_read_count(conn: duckdb.DuckDBPyConnection, reads_parquet: Path, workspace: Path) -> Path:
+def write_read_count(
+    conn: duckdb.DuckDBPyConnection,
+    reads_parquet: Path,
+    workspace: Path,
+    *,
+    unpaired_reads_dropped: int = 0,
+) -> Path:
     """Count the reads in `reads_parquet` and write `read_count.json` into
     `workspace`; return the sidecar path.
 
@@ -69,7 +78,10 @@ def write_read_count(conn: duckdb.DuckDBPyConnection, reads_parquet: Path, works
     connection works. The path is inlined via `parquet_source`
     (fail-fast on quote/backslash/control chars), converging with the sibling
     jobs' COPY/read_parquet literal convention — a filesystem path is the only
-    injection surface here."""
+    injection surface here.
+
+    `unpaired_reads_dropped` is the caller's count of reads it did not store, which
+    the stored rows cannot show; it is written as given (`ReadCount`)."""
     path_sql = parquet_source(reads_parquet)
     read_pairs, r2_reads = conn.execute(
         f"SELECT count(*), count(sequence2) FROM read_parquet('{path_sql}')"
@@ -78,6 +90,7 @@ def write_read_count(conn: duckdb.DuckDBPyConnection, reads_parquet: Path, works
         read_count_r1r2=read_pairs + r2_reads,
         read_pairs=read_pairs,
         layout="paired" if r2_reads > 0 else "single",
+        unpaired_reads_dropped=unpaired_reads_dropped,
     )
     out = workspace / READ_COUNT_FILENAME
     out.write_text(payload.model_dump_json())

@@ -25,6 +25,7 @@ MIINT_EXTENSION_REPO if your host installs from the team mirror.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import duckdb
 import pytest
@@ -32,8 +33,10 @@ from helpers import write_chunked_blob_upload
 from qiita_common.backend_failure import StepNoData
 from qiita_common.models import WorkTicketState
 from qiita_common.parquet import parquet_source
+from qiita_common.step_log import step_scope
 
-from qiita_compute_orchestrator import cp_retry, sequence_range_retry
+from qiita_compute_orchestrator import cp_retry, read_staging, sequence_range_retry
+from qiita_compute_orchestrator.jobs import fastq_to_parquet
 from qiita_compute_orchestrator.jobs.fastq_to_parquet import (
     YAML_STEP_NAME,
     Inputs,
@@ -248,19 +251,17 @@ def test_execute_raises_on_missing_reverse_fastq(fake_mint, tmp_path):
     assert fake_mint == []
 
 
-def test_execute_paired_mate_id_mismatch_surfaces_as_duckdb_error(fake_mint, tmp_path):
-    """When R1 and R2 carry different read_ids at the same position,
-    miint's SequenceReader::read_pe calls check_ids and throws; that
-    surfaces as a duckdb.Error here. (The framework dispatcher does
-    not wrap duckdb.Error today — these propagate so the orchestrator
-    log carries the full message.) The mint is NOT reached because
-    the failure happens in phase 1."""
+def test_execute_paired_mate_id_mismatch_is_bad_input(fake_mint, tmp_path):
+    """When R1 and R2 carry different read_ids at the same position, miint raises a
+    plain duckdb.Error, which execute turns into a ValueError carrying miint's
+    message (the dispatcher maps ValueError to BAD_INPUT). The mint is NOT reached
+    because the failure happens in phase 1."""
     r1 = tmp_path / "r1.fastq"
     r2 = tmp_path / "r2.fastq"
     r1.write_text("@r1\nACGT\n+\n!!!!\n")
     r2.write_text("@different\nGGGG\n+\n####\n")
 
-    with pytest.raises(duckdb.Error):
+    with pytest.raises(ValueError, match="miint refused .*r1.fastq"):
         _run(
             Inputs(
                 fastq_path=r1,
@@ -372,27 +373,35 @@ _INTERLEAVED_FASTQ_CONTENT = (
 
 
 def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(
-    fake_mint, tmp_path, capsys
+    fake_mint, tmp_path, caplog
 ):
     """One file holding both mates in any order: each pair becomes one row with
     its /1 read in sequence1 and its /2 read in sequence2, the reads whose mate
-    is not in the file are dropped and counted on stderr, and the range is minted
-    for the pairs alone and assigned densely."""
+    is not in the file are dropped, and the range is minted for the pairs alone
+    and assigned densely. The drop is a WARNING, and its count is in the step's
+    summary and in raw_read_count."""
     fastq = tmp_path / "both.fastq"
     fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
 
-    outputs = _run(
-        Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
-        tmp_path / "ws",
-    )
+    with caplog.at_level(logging.WARNING), step_scope(YAML_STEP_NAME) as scope:
+        outputs = _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
 
-    assert (
-        "dropping 2 reads with no mate in the file, of 6 reads; storing 2 pairs"
-        in capsys.readouterr().err
-    )
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        "interleaved: dropping 2 reads with no mate in the file, of 6 reads; storing 2 pairs"
+    ]
+    assert scope.summary == {"read_rows": 2, "unpaired_reads_dropped": 2}
     assert fake_mint == [(42, 2)]
     rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
-    assert (rc.read_pairs, rc.read_count_r1r2, rc.layout) == (2, 4, "paired")
+    assert (rc.read_pairs, rc.read_count_r1r2, rc.layout, rc.unpaired_reads_dropped) == (
+        2,
+        4,
+        "paired",
+        2,
+    )
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
             "SELECT sequence_idx, read_id, sequence1, qual1, sequence2, qual2"
@@ -407,7 +416,7 @@ def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(
     }
 
 
-def test_execute_interleaved_with_every_read_paired_keeps_them_all(fake_mint, tmp_path, capsys):
+def test_execute_interleaved_with_every_read_paired_keeps_them_all(fake_mint, tmp_path, caplog):
     """An interleaved file in which every read finds its mate drops nothing: both
     pairs are stored, numbered from the minted start, and nothing is reported
     dropped."""
@@ -419,12 +428,16 @@ def test_execute_interleaved_with_every_read_paired_keeps_them_all(fake_mint, tm
         "@p2/2\nTTGCA\n+\n#####\n"
     )
 
-    outputs = _run(
-        Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
-        tmp_path / "ws",
-    )
+    with caplog.at_level(logging.WARNING), step_scope(YAML_STEP_NAME) as scope:
+        outputs = _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
 
-    assert "dropping" not in capsys.readouterr().err
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert scope.summary == {"read_rows": 2, "unpaired_reads_dropped": 0}
+    rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
+    assert rc.unpaired_reads_dropped == 0
     assert fake_mint == [(42, 2)]
     with duckdb.connect(":memory:") as conn:
         rows = conn.execute(
@@ -472,6 +485,96 @@ def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
         )
     assert fake_mint == []
     assert not (tmp_path / "ws" / "read").exists()
+
+
+_FOUR_BASES = "\nACGT\n+\n!!!!\n"
+
+
+@pytest.mark.parametrize(
+    ("ids", "message"),
+    [
+        (["a1", "a1"], "does not end in /1 or /2"),
+        (["M1:1:FC:1:1:1:1 1:N:0:ACGT", "M1:1:FC:1:1:1:1 2:N:0:ACGT"], "does not end in /1 or /2"),
+        (["p1/1", "p1/1", "p1/2"], "appears more than once"),
+        (["p1/1", "p1/2", "p1/1", "p1/2"], "repeats read ids"),
+        (["p1/1", "p1/2", "p1/1"], "repeats read ids"),
+    ],
+    ids=["bare", "casava-1.8", "repeat-while-waiting", "repeat-after-pair", "repeat-unpaired"],
+)
+def test_execute_interleaved_read_ids_it_cannot_pair_once_are_bad_input(
+    fake_mint, tmp_path, ids, message
+):
+    """An id without /1 or /2 and an id repeated while its first copy waits fail in
+    miint; a repeat after the pair is complete, which miint stores as another row,
+    fails execute's distinct-id check. Each is a ValueError (BAD_INPUT), before
+    the mint."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text("".join(f"@{read_id}{_FOUR_BASES}" for read_id in ids))
+
+    with pytest.raises(ValueError, match=message):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+def test_execute_lets_a_duckdb_failure_that_is_not_a_refused_read_propagate(
+    fake_mint, tmp_path, monkeypatch
+):
+    """Only a plain duckdb.Error is a refused read. A subclass, such as running out
+    of memory, keeps its type, so the runner's retry and escalation see it."""
+
+    def _out_of_memory(*_args, **_kwargs):
+        raise duckdb.OutOfMemoryException("could not allocate block")
+
+    monkeypatch.setattr(fastq_to_parquet, "stage_fastq_intermediate", _out_of_memory)
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    with pytest.raises(duckdb.OutOfMemoryException):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+@pytest.mark.parametrize(
+    ("interleaved", "reserve_gb"),
+    [(True, read_staging.INTERLEAVED_MATES_RESERVE_GB), (False, 0)],
+)
+def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
+    fake_mint, tmp_path, monkeypatch, interleaved, reserve_gb
+):
+    """The staging read of an interleaved file runs with
+    `INTERLEAVED_MATES_RESERVE_GB` held back from DuckDB's limit; any other read,
+    and every later phase, gets the limit without it."""
+    reserves: list[int] = []
+
+    def _resolve(fallback_gb, *, threads, reserve_gb=0, cap_gb=None):
+        reserves.append(reserve_gb)
+        return 7 - reserve_gb
+
+    staged_with: list[int] = []
+    real_stage = fastq_to_parquet.stage_fastq_intermediate
+
+    def _stage(fastq, reverse, intermediate, duckdb_tmp, memory_gb, threads, **kwargs):
+        staged_with.append(memory_gb)
+        return real_stage(fastq, reverse, intermediate, duckdb_tmp, memory_gb, threads, **kwargs)
+
+    monkeypatch.setattr(fastq_to_parquet, "resolve_duckdb_memory_gb", _resolve)
+    monkeypatch.setattr(fastq_to_parquet, "stage_fastq_intermediate", _stage)
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text("@p1/1\nACGTA\n+\n!!!!!\n@p1/2\nCCATG\n+\n#####\n")
+
+    _run(
+        Inputs(fastq_path=fastq, interleaved=interleaved, prep_sample_idx=42, work_ticket_idx=1),
+        tmp_path / "ws",
+    )
+
+    assert staged_with == [7 - reserve_gb]
+    assert sorted(set(reserves)) == sorted({0, reserve_gb})
 
 
 @pytest.mark.parametrize(("raw", "expected"), [("True", True), ("False", False)])

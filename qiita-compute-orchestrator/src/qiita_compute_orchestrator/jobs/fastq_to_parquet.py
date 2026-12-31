@@ -13,16 +13,17 @@ in the file.
 Paired-end: pass `reverse_fastq_path`. The two files are read as one row
 per pair (`read_staging.stage_fastq_intermediate`), so the pair shares one
 `sequence_idx` (paired reads correspond to one molecular event and must not
-be assigned independent identifiers). A mate-id mismatch raises a
-duckdb.Error; the framework dispatcher does not map that type, so it
-propagates to the backend's classification (`jobs/__init__.py`).
+be assigned independent identifiers). A mate-id mismatch is BAD_INPUT: miint
+raises it as a plain duckdb.Error, which `execute` turns into a ValueError.
 
 Both mates in one file: `interleaved` says `fastq_path` holds R1 and R2,
 which miint pairs by read id (`read_staging.stage_fastq_intermediate`). A
 read whose mate is not in the file comes back single-end, and this step
 drops it, since a prep_sample is stored all paired or all single-end
-(`read_staging.Mates`). The range is minted for the pairs alone.
-`interleaved` with `reverse_fastq_path` is BAD_INPUT.
+(`read_staging.Mates`); it logs a WARNING with the count, and records the
+count in the step's summary and in `raw_read_count`. The range is minted for
+the pairs alone. BAD_INPUT: `interleaved` with `reverse_fastq_path`, a read id
+that does not end in `/1` or `/2`, and a read id that repeats.
 
 Input-immutability assumption: `fastq_path` and (when set)
 `reverse_fastq_path` MUST NOT be modified, renamed, or replaced
@@ -99,7 +100,8 @@ Pipeline:
 
   3. The count is step 2's row count, the COPY's return (no second
      pass). With `interleaved`, also count the pairs
-     (`read_staging.count_kept_rows`, a scan of `sequence2`).
+     (`read_staging.count_kept_rows`, a scan of `sequence2`) and the distinct
+     read ids.
 
   4. POST /api/v1/sequence-range with the exact count. The CP
      function holds an advisory lock for the nextval/setval/INSERT
@@ -125,13 +127,14 @@ Pipeline:
 
 from __future__ import annotations
 
-import sys
+import logging
 from pathlib import Path
 
 import duckdb
 from pydantic import BaseModel
 from qiita_common.backend_failure import StepNoData
 from qiita_common.duckdb_miint import is_empty_sequence_file
+from qiita_common.step_log import summarize
 
 from ..cp_client import make_cp_client
 from ..miint import (
@@ -141,9 +144,17 @@ from ..miint import (
     resolve_duckdb_memory_gb,
 )
 from ..read_count import write_read_count
-from ..read_staging import Mates, count_kept_rows, stage_fastq_intermediate, write_read_parts
+from ..read_staging import (
+    INTERLEAVED_MATES_RESERVE_GB,
+    Mates,
+    count_kept_rows,
+    stage_fastq_intermediate,
+    write_read_parts,
+)
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 from ._blob_input import resolve_reads_blob_input
+
+_LOG = logging.getLogger(__name__)
 
 # YAML step name this module implements. Hard-coded here because
 # execute() raises BackendFailures itself (the dispatcher only wraps
@@ -163,8 +174,8 @@ YAML_STEP_NAME = "fastq"
 # from the real cgroup by `resolve_duckdb_memory_gb`, so a `--mem-gb` override
 # and the runner's OOM escalation reach DuckDB; `_DUCKDB_MEMORY_GB` is the
 # off-SLURM ceiling. An `interleaved` read also holds reads waiting for their
-# mate outside the limit; what that costs is measured at its read clause in
-# `read_staging.stage_fastq_intermediate`.
+# mate outside the limit, so that read runs with
+# `read_staging.INTERLEAVED_MATES_RESERVE_GB` held back from it.
 _DUCKDB_MEMORY_GB = 7
 # 8 threads because the final write compresses at the at-rest zstd level, one row
 # group per thread. On an unsorted COPY of synthetic paired reads, whose row groups
@@ -212,6 +223,13 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
 
     workspace.mkdir(parents=True, exist_ok=True)
     memory_gb = resolve_duckdb_memory_gb(_DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS)
+    staging_memory_gb = (
+        resolve_duckdb_memory_gb(
+            _DUCKDB_MEMORY_GB, threads=_DUCKDB_THREADS, reserve_gb=INTERLEAVED_MATES_RESERVE_GB
+        )
+        if inputs.interleaved
+        else memory_gb
+    )
 
     # Two front-ends reach this step. A wet-lab admin names a host path under
     # PATH_INGEST_ROOTS and the value here IS the FASTQ; a regular user DoPuts
@@ -294,17 +312,28 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # return. Empty inputs exited via StepNoData above, so there is at least one
         # record here.
         with duckdb_tmp_dir(workspace) as duckdb_tmp:
-            total = stage_fastq_intermediate(
-                fastq_path,
-                reverse_fastq_path,
-                intermediate,
-                duckdb_tmp,
-                memory_gb,
-                _DUCKDB_THREADS,
-                interleaved=inputs.interleaved,
-            )
+            try:
+                total = stage_fastq_intermediate(
+                    fastq_path,
+                    reverse_fastq_path,
+                    intermediate,
+                    duckdb_tmp,
+                    staging_memory_gb,
+                    _DUCKDB_THREADS,
+                    interleaved=inputs.interleaved,
+                )
+            except duckdb.Error as exc:
+                # miint raises a read it cannot take (mates whose ids differ, an
+                # interleaved read id without /1 or /2, one repeated while its first
+                # copy waits for its mate) as a plain duckdb.Error. DuckDB's own
+                # failures, out of memory or I/O among them, are subclasses of it,
+                # and propagate.
+                if type(exc) is not duckdb.Error:
+                    raise
+                raise ValueError(f"miint refused {inputs.fastq_path}: {exc}") from exc
         count = total
         mates = Mates.KEEP
+        unpaired_reads_dropped = 0
         if inputs.interleaved:
             # A scan of `sequence2`: the rows that `Mates.PAIRS_ONLY` would keep.
             with duckdb_tmp_dir(workspace) as duckdb_tmp, open_conn() as conn:
@@ -315,6 +344,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     threads=_DUCKDB_THREADS,
                 )
                 pairs = count_kept_rows(conn, intermediate, Mates.PAIRS_ONLY)
+                (distinct_read_ids,) = conn.execute(
+                    "SELECT count(DISTINCT read_id) FROM read_parquet(?)", [str(intermediate)]
+                ).fetchone()
+            # miint stores a read id that repeats after its pair is complete as another
+            # row (the reading docs linked at `stage_fastq_intermediate`). A pair and a
+            # read without its mate both carry the id without its /1 or /2, so a repeat
+            # leaves fewer distinct ids than rows.
+            if distinct_read_ids != total:
+                raise ValueError(
+                    f"interleaved FASTQ repeats read ids: its {total} pairs and unpaired"
+                    f" reads carry {distinct_read_ids} distinct read ids: {inputs.fastq_path}"
+                )
             if pairs == 0:
                 raise ValueError(
                     f"interleaved FASTQ has no read pairs among its {total} reads:"
@@ -323,12 +364,15 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             if pairs < total:
                 mates = Mates.PAIRS_ONLY
                 count = pairs
+                unpaired_reads_dropped = total - pairs
                 # A pair is one row holding two reads, so the file held
                 # total + pairs reads.
-                print(
-                    f"{YAML_STEP_NAME}: interleaved: dropping {total - pairs} reads with"
-                    f" no mate in the file, of {total + pairs} reads; storing {pairs} pairs",
-                    file=sys.stderr,
+                _LOG.warning(
+                    "interleaved: dropping %d reads with no mate in the file, of %d reads;"
+                    " storing %d pairs",
+                    unpaired_reads_dropped,
+                    total + pairs,
+                    pairs,
                 )
 
         # Mint the sequence_idx range from the CP. count > 0 by the
@@ -375,7 +419,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         # Emit the raw read count: the reads out of bcl-convert, before
         # qc/host_filter. write_read_count only does a footer-level count.
         with open_conn() as conn:
-            raw_read_count = write_read_count(conn, read_dir, workspace)
+            raw_read_count = write_read_count(
+                conn, read_dir, workspace, unpaired_reads_dropped=unpaired_reads_dropped
+            )
+        summarize(read_rows=count)
+        if inputs.interleaved:
+            summarize(unpaired_reads_dropped=unpaired_reads_dropped)
     finally:
         # Clean up the intermediate Parquet BEFORE returning so the SLURM
         # launcher's manifest walker (which runs after execute()) sees only

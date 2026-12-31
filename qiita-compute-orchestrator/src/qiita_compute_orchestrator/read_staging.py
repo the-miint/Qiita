@@ -47,6 +47,15 @@ from .publish import published
 # up to 0.8 GB where 1 GiB parts spilled nothing.
 READ_PART_TARGET_BYTES = 1024**3
 
+# Memory (GB) a caller holds back from DuckDB's limit while `stage_fastq_intermediate`
+# reads an `interleaved` file, for the reads waiting for their mate, which sit outside
+# that limit. In the runs measured at the read clause there, the 3.39 GB file in its
+# own order peaked at 3.54 GB, against 0.57 GB read without pairing (DuckDB's own
+# share, with a 7 GB limit), so its waiting reads held about 3 GB. A file whose mates
+# sit farther apart needs more, and runs out of memory into the runner's escalation,
+# which raises the allocation while DuckDB's own share of the read stays small.
+INTERLEAVED_MATES_RESERVE_GB = 4
+
 
 def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) -> tuple[int, int]:
     """Per-slot DuckDB ``(memory_gb, threads)`` for `concurrency` samples/runs in
@@ -116,11 +125,11 @@ def stage_fastq_intermediate(
 
     `interleaved` says `fastq_path` holds R1 and R2, read ids ending in `/1` and `/2`,
     in any order. miint pairs them by read id (`read_fastx(?, interleaved_shuffled :=
-    true)`; "Read one file that holds both mates" at
-    https://the-miint.github.io/duckdb-miint/reading/). A read whose mate is not in
-    the file is a row with `sequence2` NULL, counted like a pair; the caller chooses
-    what to keep (`Mates`, `count_kept_rows`). `interleaved` with a
-    `reverse_fastq_path` raises ValueError."""
+    true)`; what it refuses and what it lets through are at
+    https://the-miint.github.io/duckdb-miint/reading/#read-one-file-that-holds-both-mates).
+    A read whose mate is not in the file is a row with `sequence2` NULL, counted like a
+    pair; the caller chooses what to keep (`Mates`, `count_kept_rows`). `interleaved`
+    with a `reverse_fastq_path` raises ValueError."""
     intermediate = validate_parquet_path(intermediate_path)
     if reverse_fastq_path is not None:
         if interleaved:
@@ -141,9 +150,8 @@ def stage_fastq_intermediate(
         # in their own order and at 1.98 GB with every /1 read first: 0.99 GB more
         # for 2.30M waiting /1 reads, about 430 bytes each. At that rate the whole
         # file's 31.2M pairs with every /1 read first would take about 13.4 GB more
-        # than its own order, a peak near 17 GB. That is above fastq-to-parquet's
-        # `mem_gb` baseline in its workflow YAML, so the runner's OOM escalation
-        # would supply it.
+        # than its own order, a peak near 17 GB. `INTERLEAVED_MATES_RESERVE_GB` is
+        # sized from these runs.
         read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
         read_fastx_args = [str(fastq_path)]
     else:
