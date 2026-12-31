@@ -11,7 +11,7 @@ The third pins that one multi-path scan closes each file once it has read it,
 which `stage_local_fasta` relies on when it hands its whole manifest to one call.
 The reading page does not state it (duckdb-miint#378).
 
-The last pins the exception class of the reads miint refuses: a plain `duckdb.Error`,
+The last two pin the exception class of the reads miint refuses: a plain `duckdb.Error`,
 not one of its subclasses (out of memory, I/O). `fastq_to_parquet` turns exactly that
 class into BAD_INPUT and lets the subclasses propagate.
 
@@ -28,7 +28,7 @@ import textwrap
 
 import duckdb
 import pytest
-from helpers import write_fasta
+from helpers import INTERLEAVED_IDS_MIINT_REFUSES, fastq_text, write_fasta
 
 from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -126,22 +126,15 @@ def test_a_scan_of_many_paths_closes_each_file_once_read(tmp_path):
     assert json.loads(result.stdout) == [_MANY_PATHS, _DESCRIPTOR_LIMIT]
 
 
-_RECORD = "@{}\nACGT\n+\nIIII\n"
-
-
 @pytest.mark.parametrize(
     ("ids", "message"),
-    [
-        (["a1", "a1"], "does not end in /1 or /2"),
-        (["M1:1:FC:1:1:1:1 1:N:0:ACGT", "M1:1:FC:1:1:1:1 2:N:0:ACGT"], "does not end in /1 or /2"),
-        (["p1/1", "p1/1", "p1/2"], "appears more than once"),
-    ],
-    ids=["bare", "casava-1.8", "repeat-while-waiting"],
+    [case[1:] for case in INTERLEAVED_IDS_MIINT_REFUSES],
+    ids=[case[0] for case in INTERLEAVED_IDS_MIINT_REFUSES],
 )
 def test_an_interleaved_read_miint_refuses_raises_a_plain_duckdb_error(tmp_path, ids, message):
     """An id `interleaved_shuffled` cannot pair raises `duckdb.Error` itself."""
     path = tmp_path / "both.fastq"
-    path.write_text("".join(_RECORD.format(i) for i in ids))
+    path.write_text(fastq_text(ids))
 
     with open_miint_conn() as conn, pytest.raises(duckdb.Error, match=message) as caught:
         conn.execute(
@@ -154,8 +147,8 @@ def test_mismatched_mates_raise_a_plain_duckdb_error(tmp_path):
     """R1 and R2 files whose ids differ at the same record raise `duckdb.Error` itself."""
     r1 = tmp_path / "r1.fastq"
     r2 = tmp_path / "r2.fastq"
-    r1.write_text(_RECORD.format("x/1"))
-    r2.write_text(_RECORD.format("y/2"))
+    r1.write_text(fastq_text(["x/1"]))
+    r2.write_text(fastq_text(["y/2"]))
 
     with open_miint_conn() as conn, pytest.raises(duckdb.Error) as caught:
         conn.execute("SELECT * FROM read_fastx(?, sequence2:=?)", [str(r1), str(r2)]).fetchall()

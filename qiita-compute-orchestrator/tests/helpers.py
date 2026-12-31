@@ -125,3 +125,23 @@ def place_krepp_build(index: Path, folder: Path) -> Path:
     (folder / "jest").mkdir()
     (folder / JEST_LABELLED_TREE).write_text(KREPP_JEST_LABELLED)
     return folder
+
+
+# Read ids that miint's `read_fastx(interleaved_shuffled := true)` refuses, each as
+# (pytest id, the file's read ids in order, a fragment of miint's message). The miint
+# contract test pins the exception class these raise, and fastq_to_parquet's tests
+# that the job fails them as bad input.
+INTERLEAVED_IDS_MIINT_REFUSES = [
+    ("bare", ["a1", "a1"], "does not end in /1 or /2"),
+    (
+        "casava-1.8",
+        ["M1:1:FC:1:1:1:1 1:N:0:ACGT", "M1:1:FC:1:1:1:1 2:N:0:ACGT"],
+        "does not end in /1 or /2",
+    ),
+    ("repeat-while-waiting", ["p1/1", "p1/1", "p1/2"], "appears more than once"),
+]
+
+
+def fastq_text(read_ids: list[str]) -> str:
+    """A FASTQ of one four-base record per id, in the order given."""
+    return "".join(f"@{read_id}\nACGT\n+\nIIII\n" for read_id in read_ids)

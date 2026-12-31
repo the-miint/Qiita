@@ -5,12 +5,13 @@
   `fastq_upload_idx`) holds R1 and R2, read ids ending in `/1` and `/2`, in any order.
   Each pair is stored as one paired read. A read whose mate is not in the file is
   dropped: the `fastq` step logs a WARNING with the count, and records it in its summary
-  and as `unpaired_reads_dropped` in its `read_count.json`. The ticket fails (BAD_INPUT)
+  and as `unpaired_reads_dropped` in its `read_count.json`. The step's summary also
+  counts the rows it stored (`read_rows`), for every input. The ticket fails (BAD_INPUT)
   for a file with no pairs, a read id that does not end in `/1` or `/2`, and a read id
   that repeats. A context that sets `interleaved: true` and names a reverse file is
   refused at submit. It reads through miint's `read_fastx(interleaved_shuffled)`, added
-  by duckdb-miint#602, with 4 GB of the step's memory held back from DuckDB for the
-  reads waiting for their mate.
+  by duckdb-miint#602; under SLURM, 4 GB of the step's allocation is held back from
+  DuckDB for the reads waiting for their mate.
 - **A compute-readiness row checks that the staged miint reads interleaved FASTQ
   (#1140).** `probe/miint-read-fastx-interleaved` fails when the staged `read_fastx` has
   no `interleaved_shuffled` parameter.
@@ -23,8 +24,8 @@
   queued before the deploy still runs, but `qiita ticket run` validates its stored
   context against the new schema and refuses such a ticket with a 422.
 - **fastq-to-parquet fails mismatched mates as BAD_INPUT (#1140).** R1 and R2 files whose
-  read ids differ failed the ticket as UNKNOWN_PERMANENT; they are now BAD_INPUT, with
-  miint's message as the reason.
+  read ids differ failed the step's SLURM job with a non-zero exit (EXIT_NONZERO), its
+  stderr tail as the reason; they now fail as BAD_INPUT, with miint's message.
 - **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#1140).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,
   as `.env.compute-orchestrator.example` says; before, they always used the team mirror.
@@ -38,7 +39,9 @@
 
 - **fastq-to-parquet 1.3.0 registers the reads after the steps that read them (#1140).**
   It moved the reads into the lake right after the `fastq` step, so `qc_report_raw`, `qc`
-  and `host_filter` found no files and every 1.3.0 ticket failed at `qc_report_raw` ("No
-  files found"). The reads are now registered after `host_filter`. A ticket that already
-  failed this way does not finish when rerun with `qiita ticket run`: the rerun skips the
-  `fastq` step, which completed, and the reads it staged were moved.
+  and `host_filter` found no files, and every 1.3.0 ticket that stored reads failed at
+  `qc_report_raw` ("No files found"). The reads are now registered after `host_filter`.
+  A ticket that already failed this way cannot be finished: `qiita ticket run` refuses it
+  (409), since its completed steps no longer match 1.3.0's, and a new ticket for its
+  prep_sample stops at the mint, which the failed ticket holds. Loading those reads again
+  means removing their pool (`qiita delete-sequenced-pool --force`).

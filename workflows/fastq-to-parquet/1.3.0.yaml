@@ -15,9 +15,8 @@ description: >
   whichever one you are reading. Nothing already stored changes.
 
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
-  writes the reads as a directory of parts (with prep_sample_idx); once qc_report_raw,
-  qc and host_filter have read them, a register-files step loads those full reads
-  into the DuckLake `read` table. With `interleaved` (one file
+  writes the reads as a directory of parts (with prep_sample_idx), which a
+  register-files step after host_filter loads into the DuckLake `read` table. With `interleaved` (one file
   holding both mates) it stores the pairs, and a read whose mate is not in the
   file is not stored. The reads are stored ONCE per
   prep_sample, independent of any mask; a new host reference is a new mask over the
@@ -165,10 +164,11 @@ steps:
     # `reverse_fastq_path` flows through only when the action_context carries it.
     optional_inputs: [reverse_fastq_path]
     params: {interleaved: interleaved}
-    # `reads` is the directory of read parts qc/host_filter consume; `read_staging_dir`
-    # is the workspace the register-read step loads into the DuckLake `read`
-    # table. `raw_read_count` is retained for back-compat (counts now come from
-    # the mask via persist-read-metrics).
+    # `reads` is the `read/` directory of read parts inside `read_staging_dir`, the
+    # workspace the reads' register-files step loads into the DuckLake `read` table.
+    # `raw_read_count` (read_count.json) is read by no later step; it records the
+    # stored reads and the unpaired reads an `interleaved` input dropped. The
+    # per-stage counts come from the mask, via persist-read-metrics.
     outputs: [reads, read_staging_dir, raw_read_count]
     baseline_resources:
       cpu: 8
@@ -228,10 +228,9 @@ steps:
 
   # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
   # the read parts, which register-files maps to the `read` table. register-files
-  # moves the staged files into the lake (`_register_files_payload` in
-  # qiita-control-plane's runner/_reconstruct.py), and `reads` is that same
-  # directory, so this runs after every step that reads `reads` (qc_report_raw, qc,
-  # host_filter) and before finalize-mask-sample.
+  # moves the staged files into the lake, and `reads` is the `read/` directory inside
+  # read_staging_dir, so this runs after every step that reads `reads` (qc_report_raw,
+  # qc, host_filter) and before finalize-mask-sample.
   - action: register-files
     inputs: [read_staging_dir]
     outputs: []

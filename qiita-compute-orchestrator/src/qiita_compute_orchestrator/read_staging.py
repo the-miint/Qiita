@@ -48,12 +48,21 @@ from .publish import published
 READ_PART_TARGET_BYTES = 1024**3
 
 # Memory (GB) a caller holds back from DuckDB's limit while `stage_fastq_intermediate`
-# reads an `interleaved` file, for the reads waiting for their mate, which sit outside
-# that limit. In the runs measured at the read clause there, the 3.39 GB file in its
-# own order peaked at 3.54 GB, against 0.57 GB read without pairing (DuckDB's own
-# share, with a 7 GB limit), so its waiting reads held about 3 GB. A file whose mates
-# sit farther apart needs more, and runs out of memory into the runner's escalation,
-# which raises the allocation while DuckDB's own share of the read stays small.
+# reads an `interleaved` file. Reads wait for their mate in memory outside DuckDB's
+# memory_limit (miint's reading docs, linked at that function), so the read's peak
+# depends on how far apart mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB
+# 2.0.0, miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB; GB =
+# 10^9 bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate,
+# peaked at 3.54 GB in its own order, and at 0.57 GB read without
+# `interleaved_shuffled`. That gap, about 3 GB, sets this value. Its first 5M reads
+# (2.30M pairs) peaked at 0.99 GB in their own order and at 1.98 GB with every /1 read
+# first: 0.99 GB more for 2.30M waiting /1 reads, about 430 bytes each, so the whole
+# file with every /1 read first would peak near 17 GB.
+# A read that outgrows its allocation is killed rather than raising: under a 1 GB
+# container memory cap (Linux arm64, DuckDB 2.0.0, miint 6eadd0f2d3, memory_limit
+# 256 MB, 2 threads), 3M pairs with every /1 read first were killed by the kernel,
+# and the same file read without pairing finished. SLURM reports such a kill as out of
+# memory, which the runner retries with a larger allocation.
 INTERLEAVED_MATES_RESERVE_GB = 4
 
 
@@ -140,18 +149,8 @@ def stage_fastq_intermediate(
         read_fastx_clause = "read_fastx(?, sequence2:=?)"
         read_fastx_args = [str(fastq_path), str(reverse_fastq_path)]
     elif interleaved:
-        # Reads wait for their mate in memory outside DuckDB's memory_limit (miint's
-        # reading docs, linked above), so the COPY's peak depends on how far apart
-        # mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB 2.0.0, miint
-        # built from duckdb-miint#602's code, threads 8, memory_limit 7 GB; GB = 10^9
-        # bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate,
-        # peaked at 3.54 GB in its own order, and at 0.57 GB read without
-        # `interleaved_shuffled`. Its first 5M reads (2.30M pairs) peaked at 0.99 GB
-        # in their own order and at 1.98 GB with every /1 read first: 0.99 GB more
-        # for 2.30M waiting /1 reads, about 430 bytes each. At that rate the whole
-        # file's 31.2M pairs with every /1 read first would take about 13.4 GB more
-        # than its own order, a peak near 17 GB. `INTERLEAVED_MATES_RESERVE_GB` is
-        # sized from these runs.
+        # The memory this read takes beyond DuckDB's limit is measured at
+        # `INTERLEAVED_MATES_RESERVE_GB`.
         read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
         read_fastx_args = [str(fastq_path)]
     else:

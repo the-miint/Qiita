@@ -40,7 +40,7 @@ _None yet._
 ### Notes (no host action)
 
 - (#1140) fastq-to-parquet 1.3.0 gains an optional `interleaved` context key, edited into the YAML in place; the deploy's `actions sync` loads it. Tickets without the key run as before. Do not submit `interleaved: true` before that sync: the 1.3.0 YAML it replaces accepts the key and does not pass it to the step, which then stores each mate as a single-end read. After that sync, 1.3.0 refuses (422 at submit) a context that names a key its schema does not declare, such as a misspelled `interleave`. A ticket queued before the sync still runs, but `qiita ticket run` validates its stored context against the new schema and refuses such a ticket with a 422.
-- (#1140) The same sync also moves 1.3.0's reads `register-files` from right after the `fastq` step to after `host_filter`: in the old order every 1.3.0 ticket failed at `qc_report_raw` ("No files found"). A ticket that already failed that way does not finish when rerun with `qiita ticket run`: the rerun skips the completed `fastq` step, whose staged reads were moved into the lake.
+- (#1140) The same sync also moves 1.3.0's reads `register-files` from right after the `fastq` step to after `host_filter`: in the old order every 1.3.0 ticket that stored reads failed at `qc_report_raw` ("No files found"). Such a ticket cannot be finished: `qiita ticket run` refuses it with a 409 (its completed steps no longer match 1.3.0's), and a new ticket for the same prep_sample stops at the `fastq` step's mint, which the failed ticket holds. Loading those prep_samples again means removing their pool with `qiita delete-sequenced-pool --force` (system_admin), which also deletes the reads the failed tickets stored.
 
 ## Deployed history
 

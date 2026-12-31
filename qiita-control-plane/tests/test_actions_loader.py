@@ -1922,11 +1922,9 @@ def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
 
 
 def test_load_actions_fastq_to_parquet_v130_registers_reads_after_their_readers():
-    """The `fastq` step's `reads` is the `read/` directory inside its `read_staging_dir`,
-    and register-files moves the staged parts into the lake. An entry that reads
-    `reads` after that register-files finds the directory empty, which is how every
-    1.3.0 ticket failed at qc_report_raw. So each reader of `reads` runs first, and
-    finalize-mask-sample runs after the reads are registered."""
+    """Each entry that reads `reads` runs before the register-files that loads
+    `read_staging_dir`, and finalize-mask-sample runs after it. The comment on that
+    register-files entry in the workflow YAML says why."""
     from pathlib import Path
 
     from qiita_common.actions import WorkflowStep

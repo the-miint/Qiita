@@ -87,3 +87,28 @@ def test_a_refused_block_mask_ticket_is_told_to_re_mask():
     with pytest.raises(step_progress.StepProgressMismatch) as raised:
         step_progress.check_step_progress(7, BLOCK_MASK_ACTION_ID, _ROWS, [_step_entry("hash")])
     assert str(raised.value).endswith("re-mask its prep_samples under a new mask version instead.")
+
+
+def test_a_fastq_to_parquet_1_3_0_ticket_stopped_before_the_reorder_is_refused():
+    """A 1.3.0 ticket that ran under the old order holds completed rows for `fastq` and
+    the reads' `register-files` at steps 0 and 1. Step 1 of the current 1.3.0 is
+    qc_report_raw, so the check refuses those rows: `/run` answers 409, and the
+    runner does not resume the ticket."""
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    rows = [
+        _row(0, "fastq", ComputeTarget.SLURM),
+        _row(1, "register-files", ComputeTarget.CONTROL_PLANE),
+    ]
+    with pytest.raises(step_progress.StepProgressMismatch) as raised:
+        step_progress.check_step_progress(7, "fastq-to-parquet", rows, ftp_130.steps)
+    assert "'register-files' at step 1" in str(raised.value)
+    assert "'fastq'" not in str(raised.value)

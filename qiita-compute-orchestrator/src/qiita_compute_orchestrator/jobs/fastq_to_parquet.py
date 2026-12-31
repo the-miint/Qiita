@@ -173,8 +173,7 @@ YAML_STEP_NAME = "fastq"
 # above-limit overshoot (a workflow test pins both). The limit itself is sized
 # from the real cgroup by `resolve_duckdb_memory_gb`, so a `--mem-gb` override
 # and the runner's OOM escalation reach DuckDB; `_DUCKDB_MEMORY_GB` is the
-# off-SLURM ceiling. An `interleaved` read also holds reads waiting for their
-# mate outside the limit, so that read runs with
+# off-SLURM ceiling. The `interleaved` staging read runs with
 # `read_staging.INTERLEAVED_MATES_RESERVE_GB` held back from it.
 _DUCKDB_MEMORY_GB = 7
 # 8 threads because the final write compresses at the at-rest zstd level, one row
@@ -323,14 +322,18 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     interleaved=inputs.interleaved,
                 )
             except duckdb.Error as exc:
-                # miint raises a read it cannot take (mates whose ids differ, an
-                # interleaved read id without /1 or /2, one repeated while its first
-                # copy waits for its mate) as a plain duckdb.Error. DuckDB's own
-                # failures, out of memory or I/O among them, are subclasses of it,
-                # and propagate.
+                # miint raises the input it refuses (the reading docs linked at
+                # `stage_fastq_intermediate`) as a plain duckdb.Error; DuckDB's own
+                # failures are its subclasses, and propagate. A read that runs out of
+                # memory is killed instead (`read_staging.INTERLEAVED_MATES_RESERVE_GB`).
                 if type(exc) is not duckdb.Error:
                     raise
-                raise ValueError(f"miint refused {inputs.fastq_path}: {exc}") from exc
+                named = " and ".join(
+                    str(path)
+                    for path in (inputs.fastq_path, inputs.reverse_fastq_path)
+                    if path is not None
+                )
+                raise ValueError(f"could not read FASTQ {named}: {exc}") from exc
         count = total
         mates = Mates.KEEP
         unpaired_reads_dropped = 0
@@ -347,15 +350,21 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 (distinct_read_ids,) = conn.execute(
                     "SELECT count(DISTINCT read_id) FROM read_parquet(?)", [str(intermediate)]
                 ).fetchone()
-            # miint stores a read id that repeats after its pair is complete as another
-            # row (the reading docs linked at `stage_fastq_intermediate`). A pair and a
-            # read without its mate both carry the id without its /1 or /2, so a repeat
-            # leaves fewer distinct ids than rows.
-            if distinct_read_ids != total:
-                raise ValueError(
-                    f"interleaved FASTQ repeats read ids: its {total} pairs and unpaired"
-                    f" reads carry {distinct_read_ids} distinct read ids: {inputs.fastq_path}"
-                )
+                # miint stores a read id that repeats after its pair is complete as
+                # another row (the reading docs linked at `stage_fastq_intermediate`). A
+                # pair and a read without its mate both carry the id without its /1 or
+                # /2, so a repeat leaves fewer distinct ids than rows.
+                if distinct_read_ids != total:
+                    (repeated,) = conn.execute(
+                        "SELECT read_id FROM read_parquet(?) GROUP BY read_id"
+                        " HAVING count(*) > 1 ORDER BY read_id LIMIT 1",
+                        [str(intermediate)],
+                    ).fetchone()
+                    raise ValueError(
+                        f"interleaved FASTQ repeats read ids: {total} pairs and unpaired"
+                        f" reads in all, but only {distinct_read_ids} distinct read ids"
+                        f" (the first repeated: {repeated!r}): {inputs.fastq_path}"
+                    )
             if pairs == 0:
                 raise ValueError(
                     f"interleaved FASTQ has no read pairs among its {total} reads:"
@@ -443,8 +452,8 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     # unlinked in the finally above). A distinct
     # staging-dir binding (not the generic `staging_dir`) so it can't be
     # clobbered by host_filter's own staging dir later in the workflow.
-    # `raw_read_count` is retained for back-compat but read counts are now
-    # sourced from the mask.
+    # `raw_read_count` is read_count.json, which counts the stored reads and also the
+    # dropped unpaired reads, which are in no stored row.
     return {
         "reads": read_dir,
         "read_staging_dir": workspace,
