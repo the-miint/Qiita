@@ -260,8 +260,10 @@ async def test_about_renders_the_bibliography_and_the_statement(main_app):
 async def test_about_takes_its_limits_from_the_values_that_set_them(main_app, monkeypatch):
     from datetime import timedelta
 
-    monkeypatch.setattr(about_module, "BROWSER_SESSION_LIFETIME", timedelta(hours=5))
-    monkeypatch.setattr(about_module, "BROWSER_SESSION_IDLE_LIMIT", timedelta(minutes=12))
+    from qiita_control_plane.pages import rendering
+
+    monkeypatch.setattr(rendering, "BROWSER_SESSION_LIFETIME", timedelta(hours=5))
+    monkeypatch.setattr(rendering, "BROWSER_SESSION_IDLE_LIMIT", timedelta(minutes=12))
     main_app.state.settings = page_settings(auth_handoff_freshness_seconds=45)
     async with client_for(main_app) as client:
         response = await client.get(PAGE_ABOUT)
@@ -270,21 +272,19 @@ async def test_about_takes_its_limits_from_the_values_that_set_them(main_app, mo
     assert "within 45 seconds" in response.text
 
 
-def test_the_enforced_limits_are_whole_units_as_the_statement_prints_them():
-    """The statement prints the session's lifetime in hours and the idle limit and its
+def test_the_enforced_limits_are_whole_units_as_the_pages_print_them():
+    """The pages print the session's lifetime in hours and the idle limit and its
     warning in minutes; `whole_units` refuses a value those units would shorten."""
     from datetime import timedelta
 
-    from qiita_control_plane.pages.rendering import IDLE_WARNING_LEAD
+    from qiita_control_plane.pages.rendering import IDLE_WARNING_LEAD, whole_units
 
     hour, minute = timedelta(hours=1), timedelta(minutes=1)
-    assert about_module.whole_units(BROWSER_SESSION_LIFETIME, hour) * hour == (
-        BROWSER_SESSION_LIFETIME
-    )
+    assert whole_units(BROWSER_SESSION_LIFETIME, hour) * hour == BROWSER_SESSION_LIFETIME
     for limit in (BROWSER_SESSION_IDLE_LIMIT, IDLE_WARNING_LEAD):
-        assert about_module.whole_units(limit, minute) * minute == limit
+        assert whole_units(limit, minute) * minute == limit
     with pytest.raises(ValueError, match="not a whole number"):
-        about_module.whole_units(timedelta(minutes=90), hour)
+        whole_units(timedelta(minutes=90), hour)
 
 
 def test_the_session_limits_stay_within_the_nist_ones_the_bibliography_cites():

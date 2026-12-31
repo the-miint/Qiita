@@ -1,7 +1,9 @@
-"""Every page, in Chromium: axe for each view and language; for the page's first
-view, the Tab order and accessibility tree against the stored ones, keyboard
-reachability, no focus trap, a visible focus outline, no sideways overflow and
-24×24 targets at 390 and 320 px, and WCAG 1.4.12 text spacing and 200% zoom.
+"""Every page, in Chromium: axe for each view and language; for each checked view
+(the page's first view, and the anonymous view of each page the accessibility claim
+covers: `pages_catalog.CHECKED_VIEWS`), the Tab order and accessibility tree against
+the stored ones, keyboard reachability, no focus trap, a visible focus outline, no
+sideways overflow and 24×24 targets at 390 and 320 px, and WCAG 1.4.12 text spacing
+and 200% zoom.
 
 The views and pages are in `pages_catalog.py`.
 """
@@ -22,7 +24,14 @@ from checks import (
     tab_walk,
     unreachable_controls,
 )
-from pages_catalog import ANONYMOUS, LANGUAGES, LONG_PAGE_TAB_STOPS, PAGE_VIEWS, PAGES, PageCase
+from pages_catalog import (
+    ANONYMOUS,
+    CHECKED_VIEWS,
+    LANGUAGES,
+    LONG_PAGE_TAB_STOPS,
+    PAGE_VIEWS,
+    PageCase,
+)
 
 
 def _ids(value):
@@ -59,12 +68,20 @@ def test_axe_finds_nothing(open_page, case, view):
     assert not found, found
 
 
-@pytest.mark.parametrize("case", PAGES, ids=_ids)
+def _checked_id(value):
+    if isinstance(value, tuple):
+        case, view = value
+        return f"{case.name}--{view}"
+    return None
+
+
+@pytest.mark.parametrize("checked", CHECKED_VIEWS, ids=_checked_id)
 def test_keyboard_reaches_every_control_in_the_stored_order_with_a_visible_focus(
-    open_page, request, case
+    open_page, request, checked
 ):
-    page = open_page(case, case.views[0])
-    if case.long:
+    case, view = checked
+    page = open_page(case, view)
+    if case.lists_thousands(view):
         order, unoutlined, _ = tab_walk(page, limit=LONG_PAGE_TAB_STOPS)
         assert len(order) == LONG_PAGE_TAB_STOPS, order
         assert tab_leaves_after_the_last_control(page)
@@ -75,22 +92,23 @@ def test_keyboard_reaches_every_control_in_the_stored_order_with_a_visible_focus
     assert not unoutlined, unoutlined
     failure = compare_stored(
         "tab-order",
-        f"{case.name}--{case.views[0]}",
+        f"{case.name}--{view}",
         normalize_snapshot("\n".join(order) + "\n"),
         request.config.getoption("--update-snapshots"),
     )
     assert failure is None, failure
 
 
-@pytest.mark.parametrize("case", PAGES, ids=_ids)
-def test_the_accessibility_tree_matches_the_stored_snapshot(open_page, request, case):
-    page = open_page(case, case.views[0])
+@pytest.mark.parametrize("checked", CHECKED_VIEWS, ids=_checked_id)
+def test_the_accessibility_tree_matches_the_stored_snapshot(open_page, request, checked):
+    case, view = checked
+    page = open_page(case, view)
     snapshot = normalize_snapshot(page.locator("body").aria_snapshot() + "\n")
     if case.long:
         snapshot = collapse_rows(snapshot)
     failure = compare_stored(
         "accessibility-tree",
-        f"{case.name}--{case.views[0]}",
+        f"{case.name}--{view}",
         snapshot,
         request.config.getoption("--update-snapshots"),
     )
@@ -98,11 +116,12 @@ def test_the_accessibility_tree_matches_the_stored_snapshot(open_page, request, 
 
 
 @pytest.mark.parametrize("width", [390, 320])
-@pytest.mark.parametrize("case", PAGES, ids=_ids)
-def test_no_sideways_overflow_and_24px_targets_on_a_narrow_screen(open_page, case, width):
+@pytest.mark.parametrize("checked", CHECKED_VIEWS, ids=_checked_id)
+def test_no_sideways_overflow_and_24px_targets_on_a_narrow_screen(open_page, checked, width):
+    case, view = checked
     found = {}
     for language in LANGUAGES:
-        page = open_page(case, case.views[0], language, viewport={"width": width, "height": 800})
+        page = open_page(case, view, language, viewport={"width": width, "height": 800})
         overflow = sideways_overflow(page)
         small = small_targets(page)
         if overflow or small:
@@ -110,16 +129,17 @@ def test_no_sideways_overflow_and_24px_targets_on_a_narrow_screen(open_page, cas
     assert not found, found
 
 
-@pytest.mark.parametrize("case", PAGES, ids=_ids)
-def test_text_spacing_and_200_percent_zoom_lose_nothing(open_page, case):
+@pytest.mark.parametrize("checked", CHECKED_VIEWS, ids=_checked_id)
+def test_text_spacing_and_200_percent_zoom_lose_nothing(open_page, checked):
     """WCAG 1.4.12: with its spacing values set on every element, no text is cut off
     and nothing scrolls sideways. 200% zoom: a 1280-pixel window at 200% lays the
     page out in 640 CSS pixels, so the page is checked at that width. The spacing
     is set by a stylesheet the page's CSP would refuse, so the context bypasses
     the CSP for this test only."""
+    case, view = checked
     found = {}
     for language in LANGUAGES:
-        page = open_page(case, case.views[0], language, bypass_csp=True)
+        page = open_page(case, view, language, bypass_csp=True)
         set_text_spacing(page)
         spacing = {"overflow_px": sideways_overflow(page), "clipped": clipped_text(page)}
         page.set_viewport_size({"width": 640, "height": 450})

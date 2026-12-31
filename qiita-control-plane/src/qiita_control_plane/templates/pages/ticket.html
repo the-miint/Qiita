@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_script with context %}
 {% import "_refusal.html" as rf with context %}
 {% block title %}{{ _attr("Ticket %(n)s", n=ticket.work_ticket_idx) }}{% endblock %}
 {% block content %}
@@ -16,6 +17,6 @@
 {% include "_ticket_status_block.html" %}
 {% endblock %}
 {% block scripts %}
-{{ tk.cli_script() }}
+{{ cli_script() }}
 {% if not terminal %}<script src="{{ asset_url('pages/ticket_refresh.js') }}" data-refresh-header="{{ refresh_header }}"></script>{% endif %}
 {% endblock %}

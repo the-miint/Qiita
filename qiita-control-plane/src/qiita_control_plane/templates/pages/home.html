@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("Home") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Your work at a glance") }}</h1>
@@ -61,7 +62,7 @@
   <p class="muted">{{ _("You have no work tickets yet.") }}</p>
   {% endif %}
 </section>
-{{ tk.cli_panel([summary_command] + needs_attention_commands | list + [running_now_command]) }}
+{{ cli_panel([summary_command] + needs_attention_commands | list + [running_now_command]) }}
 {% endif %}
 {% endblock %}
-{% block scripts %}{{ tk.cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

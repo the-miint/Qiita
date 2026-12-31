@@ -1,0 +1,93 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita miint":
+    - /url: /
+    - img "Qiita"
+    - text: miint
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "English (United States)" [pressed]
+    - button "Español (México)"
+  - link "Sign in":
+    - /url: /api/v1/auth/login?next=/study%3Fq%3Dsoil
+- main:
+  - heading "Studies" [level=1]
+  - region "Public studies":
+    - heading "Public studies" [level=2]
+    - table "100 studies on this page":
+      - caption: 100 studies on this page
+      - rowgroup:
+        - row "Study Title Accession":
+          - columnheader "Study"
+          - columnheader "Title"
+          - columnheader "Accession"
+      - rowgroup:
+        - row "QS4003 Built Environment microbiome survey 3999, Lake Malawi (survey-3999) —":
+          - cell "QS4003":
+            - link "QS4003":
+              - /url: /study/QS4003
+              - code: QS4003
+          - cell "Built Environment microbiome survey 3999, Lake Malawi (survey-3999)"
+          - cell "—"
+        - row "QS4002 Human Gut microbiome survey 3998, Svalbard (survey-3998) —":
+          - cell "QS4002":
+            - link "QS4002":
+              - /url: /study/QS4002
+              - code: QS4002
+          - cell "Human Gut microbiome survey 3998, Svalbard (survey-3998)"
+          - cell "—"
+        - row "QS4001 Marine Sediment microbiome survey 3997, Oaxaca (survey-3997) —":
+          - cell "QS4001":
+            - link "QS4001":
+              - /url: /study/QS4001
+              - code: QS4001
+          - cell "Marine Sediment microbiome survey 3997, Oaxaca (survey-3997)"
+          - cell "—"
+        - row "QS4000 Soil microbiome survey 3996, San Diego (survey-3996) —":
+          - cell "QS4000":
+            - link "QS4000":
+              - /url: /study/QS4000
+              - code: QS4000
+          - cell "Soil microbiome survey 3996, San Diego (survey-3996)"
+          - cell "—"
+        - row "QS3999 Plant Root microbiome survey 3995, Borneo (survey-3995) —":
+          - cell "QS3999":
+            - link "QS3999":
+              - /url: /study/QS3999
+              - code: QS3999
+          - cell "Plant Root microbiome survey 3995, Borneo (survey-3995)"
+          - cell "—"
+        - (95 more rows)
+    - paragraph:
+      - link "Next page":
+        - /url: /study?after=QS3904
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

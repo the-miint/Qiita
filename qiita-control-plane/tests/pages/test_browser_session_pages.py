@@ -509,6 +509,23 @@ async def test_a_session_page_carries_the_sign_out_form_and_the_idle_limit(main_
     assert 'id="idle-warning"' in body and f'action="{PAGE_STAY_SIGNED_IN}"' in body
 
 
+async def test_the_idle_warning_prints_the_idle_limit_as_every_page_does(
+    main_app, as_viewer, monkeypatch
+):
+    """The warning's text reads the idle limit in whole minutes (`rendering.whole_units`),
+    the value the landing page and About print."""
+    from datetime import timedelta
+
+    from qiita_control_plane.pages import rendering
+
+    monkeypatch.setattr(rendering, "BROWSER_SESSION_IDLE_LIMIT", timedelta(minutes=12))
+    as_viewer(stub_session(accepted=False))
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS)
+    warning = response.text.split('id="idle-warning-text">')[1].split("</p>")[0]
+    assert warning.startswith("After 12 minutes without activity you are signed out.")
+
+
 def test_the_idle_warning_comes_at_least_20_seconds_before_the_server_refuses():
     """WCAG 2.2.1 Extend asks for at least 20 seconds. The script warns `lead` before
     (render - slack + limit), the earliest the server can refuse."""

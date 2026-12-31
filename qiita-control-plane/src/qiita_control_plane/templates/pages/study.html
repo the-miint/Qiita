@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
 {% import "_refusal.html" as rf with context %}
 {% block title %}{{ record.title }}{% endblock %}
 {% block content %}
@@ -156,6 +157,6 @@
   {% endif %}
 </section>
 {% endif %}
-{{ tk.cli_panel(commands) }}
+{{ cli_panel(commands) }}
 {% endblock %}
-{% block scripts %}{{ tk.cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

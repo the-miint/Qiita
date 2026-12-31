@@ -1209,10 +1209,21 @@ async def test_logout_without_the_session_cookie_and_a_wrong_value_is_refused(cl
     assert "set-cookie" not in response.headers
 
 
+def _assert_moves_on_to(response, location: str) -> None:
+    """The page a form posted after its session ended gets (`pages.csrf._sign_in_again`):
+    401, not stored, and on at once to `location` by a meta refresh and a link, with
+    no redirect."""
+    assert response.status_code == 401
+    assert "location" not in response.headers
+    assert response.headers["cache-control"] == "no-store"
+    assert f'<meta http-equiv="refresh" content="0; url={location}">' in response.text
+    assert f'<a class="btn btn-primary" href="{location}">' in response.text
+
+
 async def test_a_form_posted_after_its_session_ended_goes_to_sign_in(client, postgres_pool):
     """A dismiss form from a page loaded before the session ended: nothing is
-    dismissed, the dead session cookie is dropped, and the browser signs in and
-    comes back to the form's return page."""
+    dismissed, the dead session cookie is dropped, and the browser goes on to sign
+    in, coming back to the form's return page."""
     session = await _session(client, postgres_pool)
     await _end_session(client, session)
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
@@ -1222,10 +1233,9 @@ async def test_a_form_posted_after_its_session_ended_goes_to_sign_in(client, pos
         data={CSRF_FORM_FIELD: session.csrf_value, FIELD_RETURN_TO: PAGE_HOME},
         follow_redirects=False,
     )
-    assert (response.status_code, response.headers["location"]) == (
-        303,
-        sign_in_location(PAGE_HOME),
-    )
+    _assert_moves_on_to(response, sign_in_location(PAGE_HOME))
+    assert "<h1>You were signed out</h1>" in response.text
+    assert "Sign in again</a>" in response.text
     _assert_session_cookie_cleared(response)
     from_referer = await client.post(
         dismiss,
@@ -1233,14 +1243,14 @@ async def test_a_form_posted_after_its_session_ended_goes_to_sign_in(client, pos
         headers={"Referer": "https://test/ticket/1?state=failed"},
         follow_redirects=False,
     )
-    assert from_referer.headers["location"] == sign_in_location("/ticket/1?state=failed")
+    _assert_moves_on_to(from_referer, sign_in_location("/ticket/1?state=failed"))
     elsewhere = await client.post(
         dismiss,
         data={CSRF_FORM_FIELD: session.csrf_value},
         headers={"Referer": "https://evil.example/ticket/1"},
         follow_redirects=False,
     )
-    assert elsewhere.headers["location"] == sign_in_location(None)
+    _assert_moves_on_to(elsewhere, sign_in_location(None))
 
 
 async def test_a_form_with_a_live_sessions_wrong_value_is_still_refused(client, postgres_pool):
@@ -1256,8 +1266,8 @@ async def test_a_form_with_a_live_sessions_wrong_value_is_still_refused(client, 
 
 async def test_a_settings_post_after_its_session_ended_goes_to_sign_in(client, postgres_pool):
     """A Settings form from a page loaded before the session ended, in a browser
-    that also has a preferences cookie: the browser signs in and comes back to
-    Settings, rather than getting the anonymous form again."""
+    that also has a preferences cookie: the browser goes on to sign in and comes back
+    to Settings, rather than getting the anonymous form again."""
     session = await _session(client, postgres_pool)
     await _end_session(client, session)
     client.cookies.set(SESSION_COOKIE_NAME, session.token)
@@ -1268,10 +1278,7 @@ async def test_a_settings_post_after_its_session_ended_goes_to_sign_in(client, p
         headers={"Referer": f"https://test{PAGE_SETTINGS}"},
         follow_redirects=False,
     )
-    assert (response.status_code, response.headers["location"]) == (
-        303,
-        sign_in_location(PAGE_SETTINGS),
-    )
+    _assert_moves_on_to(response, sign_in_location(PAGE_SETTINGS))
     _assert_session_cookie_cleared(response)
 
 

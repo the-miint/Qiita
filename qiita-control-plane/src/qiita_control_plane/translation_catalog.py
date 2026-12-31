@@ -21,20 +21,14 @@ its value.
 
 `extract_messages` runs the same extraction as `pybabel extract` (the method map in
 `babel.cfg`, the keywords below). To refresh the catalogs after changing a page's
-text, from `qiita-control-plane/`:
-
-    uv run pybabel extract -F babel.cfg -k page_text -k attribute_text -k _attr \\
-        -k gettext_noop --no-location --omit-header -o messages.pot .
-    uv run pybabel update -i messages.pot -d src/qiita_control_plane/locale \\
-        -D messages --no-fuzzy-matching --ignore-obsolete
-    rm messages.pot
-
-then translate the new es-MX entries and run `make build-control-plane`, which
-compiles them.
+text, run `make update-catalogs` (`update_catalogs`), then translate the new es-MX
+entries and run `make build-control-plane`, which compiles them.
 """
 
+import io
 import logging
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -43,7 +37,7 @@ from pathlib import Path
 from babel.messages.catalog import Catalog, Message
 from babel.messages.extract import extract_from_dir
 from babel.messages.frontend import parse_mapping_cfg
-from babel.messages.pofile import PoFileError, read_po
+from babel.messages.pofile import PoFileError, read_po, write_po
 from fastapi import FastAPI
 from qiita_common.models import (
     LanguageTranslationGaps,
@@ -88,22 +82,64 @@ _PLACEHOLDER_RE = re.compile(
 _PLURAL_COUNT_VARIABLE = "num"
 
 
-def extract_messages() -> set[str]:
-    """Every message id the page templates and page modules use (the singular id
-    of a plural message). Reads the source tree (`babel.cfg`), not the wheel."""
+def extracted_catalog() -> Catalog:
+    """Every message the page templates and page modules use, as a template catalog
+    (what `pybabel extract` writes to a `.pot`). Reads the source tree (`babel.cfg`),
+    not the wheel."""
     with BABEL_CONFIG.open() as handle:
         method_map, options_map = parse_mapping_cfg(handle)
-    return {
-        message if isinstance(message, str) else message[0]
-        for _filename, _lineno, message, _comments, _context in extract_from_dir(
-            str(PACKAGE_ROOT), method_map, options_map, keywords=EXTRACT_KEYWORDS
-        )
-    }
+    template = Catalog()
+    for filename, lineno, message, comments, context in extract_from_dir(
+        str(PACKAGE_ROOT), method_map, options_map, keywords=EXTRACT_KEYWORDS
+    ):
+        template.add(message, None, [(filename, lineno)], auto_comments=comments, context=context)
+    return template
+
+
+def extract_messages() -> set[str]:
+    """Every message id the page templates and page modules use (the singular id
+    of a plural message)."""
+    return {_forms(message.id)[0] for message in extracted_catalog() if message.id}
 
 
 def catalog_path(locale_dir: Path, language: UiLanguage) -> Path:
     """Where `language`'s `.po` catalog lives under `locale_dir`."""
     return catalog_file(language, ".po", locale_dir)
+
+
+# How `update_catalogs` writes a catalog: sorted by message id, without source
+# locations, wrapped at this width.
+CATALOG_LINE_WIDTH = 88
+
+
+def update_catalogs(locale_dir: Path = LOCALE_DIR) -> list[Path]:
+    """Bring every interface language's catalog under `locale_dir` up to date with
+    the messages the pages use (`extracted_catalog`), as `pybabel update
+    --no-fuzzy-matching --ignore-obsolete` does: a new message is added untranslated,
+    one no page uses is dropped, every other translation is kept. Returns the
+    catalogs whose file changed; a catalog already current is not written."""
+    template = extracted_catalog()
+    changed: list[Path] = []
+    for language in INTERFACE_LANGUAGES:
+        path = catalog_path(locale_dir, language)
+        catalog = read_catalog(path)
+        catalog.update(template, no_fuzzy_matching=True, update_creation_date=False)
+        out = io.BytesIO()
+        write_po(
+            out,
+            catalog,
+            width=CATALOG_LINE_WIDTH,
+            no_location=True,
+            sort_output=True,
+            ignore_obsolete=True,
+        )
+        # `write_po` ends the file with a blank line; the end-of-file-fixer hook
+        # (`.pre-commit-config.yaml`) leaves one newline, which is what is written.
+        text = out.getvalue().rstrip(b"\n") + b"\n"
+        if path.read_bytes() != text:
+            path.write_bytes(text)
+            changed.append(path)
+    return changed
 
 
 class TranslationCatalogError(RuntimeError):
@@ -379,3 +415,18 @@ def load_app_translation_report(
         report = load_translation_report(LOCALE_DIR)
         app.state.translation_report = report
     return report
+
+
+def main() -> int:
+    """`make update-catalogs`: update the catalogs, then print each file it rewrote
+    and each message a language has yet to translate."""
+    for path in update_catalogs():
+        print(f"updated {path}")
+    for gaps in translation_report().languages:
+        for message in gaps.missing:
+            print(f"{gaps.language}: not translated: {message.msgid!r}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

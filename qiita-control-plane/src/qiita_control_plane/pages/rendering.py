@@ -28,7 +28,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
 from ..auth.browser_session import CSRF_HEADER, REFRESH_HEADER
-from ..auth.token import BROWSER_SESSION_IDLE_LIMIT
+from ..auth.token import BROWSER_SESSION_IDLE_LIMIT, BROWSER_SESSION_LIFETIME
 from ..config import Settings
 from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
@@ -69,6 +69,19 @@ SESSION_PAGE_VARY = "Cookie"
 # WCAG 2.2.1 asks for at least 20 seconds to extend a time limit; the warning comes
 # this long before the earliest moment the server can refuse.
 IDLE_WARNING_LEAD = timedelta(minutes=2)
+
+_HOUR = timedelta(hours=1)
+_MINUTE = timedelta(minutes=1)
+
+
+def whole_units(limit: timedelta, unit: timedelta) -> int:
+    """`limit` as a count of `unit`; raises ValueError when it is not a whole count,
+    since a page would then print a limit shorter than the one enforced."""
+    count, rest = divmod(limit, unit)
+    if rest:
+        raise ValueError(f"{limit} is not a whole number of {unit}")
+    return count
+
 
 # `<html data-scheme>` for a visitor who chose none: the stylesheet follows the
 # device's `prefers-color-scheme`.
@@ -248,7 +261,9 @@ def page_return_path(request: Request) -> str | None:
 def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, object]:
     """What the header and the idle warning need: the sign-in link without a
     session; with one, the sign-out form, the terms prompt link before acceptance,
-    and the idle limit for `session.js`, from the constants the server enforces."""
+    and the idle limit for `session.js`, from the constants the server enforces.
+    Also the session's limits as a page prints them, in whole hours and minutes
+    (`whole_units`)."""
     session = viewer.session
     return {
         # The header's sign-in link or sign-out form; a page may leave them out.
@@ -263,6 +278,9 @@ def _session_context(viewer: PageViewer, return_to: str | None) -> dict[str, obj
         "idle_limit_seconds": int(BROWSER_SESSION_IDLE_LIMIT.total_seconds()),
         "idle_slack_seconds": int(LAST_USED_AT_COALESCE_INTERVAL.total_seconds()),
         "idle_warning_lead_seconds": int(IDLE_WARNING_LEAD.total_seconds()),
+        "session_lifetime_hours": whole_units(BROWSER_SESSION_LIFETIME, _HOUR),
+        "idle_limit_minutes": whole_units(BROWSER_SESSION_IDLE_LIMIT, _MINUTE),
+        "idle_warning_lead_minutes": whole_units(IDLE_WARNING_LEAD, _MINUTE),
     }
 
 

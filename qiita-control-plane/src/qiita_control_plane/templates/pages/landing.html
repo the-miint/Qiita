@@ -38,13 +38,13 @@
        cli=cli_link, login=login_command) }}
 </p>
 
-<p>{{ ngettext("A browser session ends after %(num)s minute without activity.", "A browser session ends after %(num)s minutes without activity.", idle_limit_seconds // 60) }} {{ ngettext("It lasts at most %(num)s hour.", "It lasts at most %(num)s hours.", session_lifetime_hours) }}</p>
+<p>{{ ngettext("A browser session ends after %(num)s minute without activity.", "A browser session ends after %(num)s minutes without activity.", idle_limit_minutes) }} {{ ngettext("It lasts at most %(num)s hour.", "It lasts at most %(num)s hours.", session_lifetime_hours) }}</p>
 
 <p>{{ _("Your account sees your own studies, public studies, and studies others share with you.") }}</p>
 
 <nav aria-label="{{ _attr('Documentation') }}">
   <ul class="link-list">
-    <li><a href="https://github.com/the-miint/Qiita#readme">{{ _("About") }}</a></li>
+    <li><a href="https://github.com/the-miint/Qiita#readme">{{ _("About the project") }}</a></li>
     <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md">{{ _("Get started (CLI)") }}</a></li>
     <li><a href="{{ docs_path }}">{{ _("API reference") }}</a></li>
     <li><a href="https://github.com/the-miint/Qiita/blob/main/docs/architecture.md">{{ _("How it works") }}</a></li>

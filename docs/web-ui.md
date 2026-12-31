@@ -61,11 +61,13 @@ serves `static/` from disk with headers of its own, and HSTS on every answer
 - **Every string comes from a catalog.** Templates write text with `_()` and
   attributes with `_attr()`; the catalogs are under
   `qiita_control_plane/locale/`. en-US is the source language; es-MX is the other
-  one. `translation_catalog.py`'s docstring has the commands that refresh the
-  catalogs after a text change. A string missing from the es-MX catalog renders in
-  en-US, marked `lang="en"`, and is listed at `/admin/translation`; the browser tier
-  writes the same report (`strings-report.txt`). The `.mo` files are compiled, not
-  committed (`pages/compile_catalogs.py`).
+  one. `make update-catalogs` refreshes the catalogs after a text change. A string
+  missing from the es-MX catalog renders in en-US, marked `lang="en"`, and is listed
+  at `/admin/translation`, with the translations whose placeholders differ from the
+  en-US text. The browser tier's `strings-report.txt` lists those placeholder
+  mismatches, the es-MX translations that are the same as the en-US text, and the
+  page text shown the same in both languages; it does not list the missing strings.
+  The `.mo` files are compiled, not committed (`pages/compile_catalogs.py`).
 - **The same words as the CLI.** The en-US pages use the terms, state names and
   spellings that `qiita` prints, in American spelling: the state `cancelled` is
   labeled "Canceled", while a command shown on the page keeps the wire value
@@ -96,9 +98,10 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
 - **WCAG 2.2 AA.** Widgets that need more than HTML (the idle warning's dialog, the
   ticket refresh's pause toggle) are written from the ARIA Authoring Practices
   Guide's descriptions, with no copied example code. The browser tier checks every
-  page with axe, the keyboard, the Tab order and the accessibility tree against
-  stored snapshots, small screens, text spacing and zoom
-  ([`testing.md`](testing.md), "Browser tier").
+  page with axe in each of its views, and the keyboard, the Tab order and the
+  accessibility tree against stored snapshots, small screens, text spacing and zoom
+  in each page's first view and in the anonymous view of every page the
+  accessibility claim covers ([`testing.md`](testing.md), "Browser tier").
 - **The accessibility statement** on the About page (`pages/about.py`) carries the
   claim's date, `ACCESSIBILITY_CLAIM_DATE`: the day of the browser-tier run the
   claim rests on (the constant's comment says when it changes).
@@ -109,12 +112,16 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
 2. Add a handler on a page router with the right `PageAccess`, reading through the
    in-process API; add the route to the API first if it is missing.
 3. Write the template on `base.html`, with every string through `_()` / `_attr()`.
-   Refresh the catalogs and draft the es-MX text, which a Spanish speaker reviews in
-   the PR.
+   Run `make update-catalogs` and draft the es-MX text, which a Spanish speaker
+   reviews in the PR.
 4. Pure-unit tests render it against stubbed API answers (`tests/pages/`); the
    route-coverage tests in `tests/pages/test_page_security.py` and
    `tests/pages/test_browser_session_pages.py` fail until the route has its headers
-   and, for a form, its CSRF rule.
+   and, for a form, its CSRF rule, and
+   `tests/auth/test_terms_route_coverage.py::test_every_route_refuses_or_is_listed`
+   fails until the route's method and path are added to
+   `auth.terms_gate.TERMS_ROUTES_WITHOUT_PRINCIPAL` (the comment above it says why
+   page routes are listed there).
 5. Add the page's views to `tests/browser/pages_catalog.py`, run `make test-browser
    BROWSER_ARGS=--update-snapshots`, and review the new snapshots.
 6. Look at it in `make demo`, as each role and in both languages; `make

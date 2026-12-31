@@ -1,12 +1,14 @@
 """Reading a page form's body, with limits on its size and its field count.
 
-Starlette's `Request.form()` limits the field and file count of a
-`multipart/form-data` body only; it reads an `application/x-www-form-urlencoded`
-body, the encoding a browser's `<form method="post">` sends, whole and with no
-field limit (Starlette 1.0.0, `Request._get_form`). Page forms read their body
-here instead: at most `max_body_bytes` bytes, then parsed with Starlette's own
-parsers (python-multipart underneath), at most `max_fields` fields and no file.
-A body beyond a limit answers the 400 page.
+Starlette's `Request.form()` limits a form's field and file count and each field's
+size, but not the size of the whole body, which it reads from the request's stream
+as it parses (Starlette 1.11.2, `Request._get_form`). Page forms read their body
+here instead: `read_bounded_body` reads it from the stream once, at most
+`max_body_bytes` bytes, and `parse_form_body` parses those bytes with Starlette's
+own parsers (python-multipart underneath), at most `max_fields` fields and no file.
+Because the bytes are kept, the pages' CSRF check (`csrf`) reads the body before
+routing and hands the same bytes to the route, which parses them again with its own
+field limit. A body beyond a limit answers the 400 page.
 """
 
 from collections.abc import AsyncGenerator
@@ -80,15 +82,11 @@ async def parse_form_body(headers: Headers, body: bytes, *, max_fields: int) -> 
     """Parse a form body already read (`read_bounded_body`), with the limits of
     `read_page_form`."""
     content_type = _require_form_content_type(headers)
-    if content_type == FORM_URLENCODED:
-        form = await FormParser(headers, _replay(body)).parse()
-    else:
-        try:
-            form = await MultiPartParser(
-                headers, _replay(body), max_files=0, max_fields=max_fields
-            ).parse()
-        except MultiPartException as exc:
-            raise _refuse(exc.message) from exc
-    if len(form.multi_items()) > max_fields:
-        raise _refuse(f"the form has more than {max_fields} fields")
-    return form
+    try:
+        if content_type == FORM_URLENCODED:
+            return await FormParser(headers, _replay(body), max_fields=max_fields).parse()
+        return await MultiPartParser(
+            headers, _replay(body), max_files=0, max_fields=max_fields
+        ).parse()
+    except MultiPartException as exc:
+        raise _refuse(exc.message) from exc

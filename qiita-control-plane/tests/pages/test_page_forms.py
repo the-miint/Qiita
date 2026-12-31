@@ -37,6 +37,17 @@ async def test_an_urlencoded_form_with_too_many_fields_is_refused(main_app):
     _assert_refused(response)
 
 
+async def test_an_urlencoded_form_past_the_parsers_own_field_limit_is_refused(main_app):
+    """More fields than Starlette's form parser allows by default (1000), in a body
+    within the byte limit: the 400 page, as for any form over the limits."""
+    async with client_for(main_app) as client:
+        csrf = await _csrf(client)
+        body = f"{CSRF_FORM_FIELD}={csrf}&" + "&".join(["x=y"] * 1100)
+        assert len(body) < DEFAULT_MAX_BODY_BYTES
+        response = await client.post(PAGE_SETTINGS, content=body, headers=_FORM)
+    _assert_refused(response)
+
+
 async def test_a_repeated_field_counts_toward_the_limit(main_app):
     async with client_for(main_app) as client:
         csrf = await _csrf(client)

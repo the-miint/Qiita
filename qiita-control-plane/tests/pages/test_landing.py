@@ -77,6 +77,30 @@ async def test_landing_states_the_session_limits_from_their_constants(app):
     assert f"It lasts at most {hours} hours." in response.text
 
 
+async def test_landing_prints_the_limits_in_whole_units_as_every_page_does(app, monkeypatch):
+    """The landing page reads the limits that every page prints
+    (`rendering.whole_units`): a lifetime that is not a whole number of hours, or an
+    idle limit that is not a whole number of minutes, raises instead of printing a
+    shorter one."""
+    from datetime import timedelta
+
+    from qiita_control_plane.pages import rendering
+
+    monkeypatch.setattr(rendering, "BROWSER_SESSION_LIFETIME", timedelta(hours=5))
+    monkeypatch.setattr(rendering, "BROWSER_SESSION_IDLE_LIMIT", timedelta(minutes=12))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        response = await ac.get(LANDING_PATH)
+        assert "ends after 12 minutes without activity" in response.text
+        assert "It lasts at most 5 hours." in response.text
+        monkeypatch.setattr(rendering, "BROWSER_SESSION_LIFETIME", timedelta(minutes=330))
+        with pytest.raises(ValueError, match="not a whole number"):
+            await ac.get(LANDING_PATH)
+        monkeypatch.setattr(rendering, "BROWSER_SESSION_LIFETIME", timedelta(hours=5))
+        monkeypatch.setattr(rendering, "BROWSER_SESSION_IDLE_LIMIT", timedelta(seconds=750))
+        with pytest.raises(ValueError, match="not a whole number"):
+            await ac.get(LANDING_PATH)
+
+
 async def test_landing_renders_contact_email_in_mailto_links(app):
     """The need-help mailto points at the configured CONTACT_EMAIL with a
     subject-prefilled URL so the recipient can triage on the subject line.
@@ -96,7 +120,8 @@ async def test_landing_links_into_repo_docs(app):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         response = await ac.get(LANDING_PATH)
     body = response.text
-    assert "https://github.com/the-miint/Qiita#readme" in body
+    # "About the project", so it is not read as the header's "About" (`/about`).
+    assert '<a href="https://github.com/the-miint/Qiita#readme">About the project</a>' in body
     assert "https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md" in body
     assert "https://github.com/the-miint/Qiita/blob/main/docs/architecture.md" in body
     # Same-origin link into the self-hosted Swagger UI (served by main.py).

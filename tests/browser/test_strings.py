@@ -1,22 +1,22 @@
 """es-MX against en-US, reported and not failed (the wording is left to a native
-speaker's review): the catalog's placeholder parity, catalog strings whose
-es-MX text is the en-US text, and page text that shows the same in both languages.
+speaker's review): the catalog's placeholder mismatches
+(`translation_catalog.translation_report`), catalog strings whose es-MX text is the
+en-US text, and page text that shows the same in both languages.
 
 The report is written to `<artifacts>/strings-report.txt`.
 """
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
-import qiita_control_plane
-from babel.messages.pofile import read_po
 from conftest import ARTIFACTS_DIR
 from pages_catalog import ANONYMOUS, PAGES
-
-LOCALE = Path(qiita_control_plane.__file__).parent / "locale"
-PLACEHOLDER = re.compile(r"%\((\w+)\)[sd]")
+from qiita_common.models import UiLanguage
+from qiita_control_plane.languages import LOCALE_DIR
+from qiita_control_plane.translation_catalog import (
+    catalog_path,
+    read_catalog,
+    translation_report,
+)
 
 # Text nodes of the page's own wording: not user content (marked with its own
 # `lang`), code, or text marked not to translate.
@@ -38,18 +38,18 @@ _PAGE_TEXT = """() => {
 
 
 def _catalog_findings() -> tuple[list[str], list[str]]:
-    with (LOCALE / "es_MX" / "LC_MESSAGES" / "messages.po").open("rb") as f:
-        catalog = read_po(f)
-    mismatches, equal = [], []
-    for message in catalog:
+    (gaps,) = [g for g in translation_report().languages if g.language is UiLanguage.ES_MX]
+    mismatches = [
+        f"{m.message.msgid!r}: {m.reference_placeholders} -> {m.placeholders}"
+        + "".join(f"; {note}" for note in (m.format_error, m.conversion_change) if note)
+        for m in gaps.placeholder_mismatches
+    ]
+    equal = []
+    for message in read_catalog(catalog_path(LOCALE_DIR, UiLanguage.ES_MX)):
         if not message.id:
             continue
         ids = message.id if isinstance(message.id, tuple) else (message.id,)
         strings = message.string if isinstance(message.string, tuple) else (message.string,)
-        wanted = set().union(*(PLACEHOLDER.findall(i) for i in ids))
-        for text in strings:
-            if text and set(PLACEHOLDER.findall(text)) != wanted:
-                mismatches.append(f"{ids[0]!r} -> {text!r}")
         if any(text == ids[0] for text in strings):
             equal.append(repr(ids[0]))
     return mismatches, equal

@@ -1,7 +1,7 @@
-"""A signed-in page's session in the browser: the no-JavaScript message (Chromium,
-Firefox and WebKit), and the idle warning (Chromium): when it comes, its modal
-alert-dialog behavior (W3C APG), "Stay signed in", Escape (which does the same),
-"Close", and the page once the session has ended.
+"""A signed-in page's session in the browser: the no-JavaScript message and a form
+posted after the session ended (Chromium, Firefox and WebKit), and the idle warning
+(Chromium): when it comes, its modal alert-dialog behavior (W3C APG), "Stay signed
+in", Escape (which does the same), "Close", and the page once the session has ended.
 
 The idle limit is the server's 30 minutes: the tests move the page's clock
 (Playwright's `page.clock`) and the token's `last_used_at` in the database, and
@@ -10,13 +10,23 @@ change no constant.
 
 from __future__ import annotations
 
+import base64
 from datetime import timedelta
 
+import httpx
 import pytest
 from checks import run_axe
 from conftest import ENGINES
+from qiita_common.api_paths import URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
 from qiita_common.page_paths import PAGE_ABOUT, PAGE_HOME, PAGE_TICKET_LIST
+from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
+from qiita_control_plane.auth.handoff import (
+    LOGIN_COOKIE_MAX_AGE_SECONDS,
+    LOGIN_COOKIE_NAME,
+    LOGIN_RETURN_TO_KEY,
+    verify_login_cookie,
+)
 from qiita_control_plane.auth.token import BROWSER_SESSION_IDLE_LIMIT
 from qiita_control_plane.pages.rendering import IDLE_WARNING_LEAD
 
@@ -56,6 +66,43 @@ def test_with_javascript_a_signed_in_page_shows_its_content(stack, new_context, 
     page.goto(stack.url(PAGE_TICKET_LIST))
     assert page.get_by_role("heading", level=1).is_visible()
     assert not page.locator(".noscript-message").is_visible()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_context, engine):
+    """A page loaded while its session lived, the session revoked (as a sign-out in
+    another browser does), then the page's language switch submitted: the browser
+    arrives at sign-in, the LoginRocket stand-in on another origin, and the sign-in
+    returns to the page (`pages.csrf._sign_in_again`). The session cookie is gone."""
+    session = stack.session("user")
+    context = new_context(engine, session=session)
+    page = context.new_page()
+    page.goto(stack.url(PAGE_TICKET_LIST))
+    page.wait_for_load_state("load")
+    revoked = httpx.post(
+        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
+        headers={"Authorization": f"Bearer {session.token}"},
+        verify=False,
+    )
+    assert revoked.status_code == 204, revoked.text
+    before = len(stack.stand_in.requests)
+    # The stand-in answers with the return address instead of sending the browser
+    # back to the handoff, so the page stays at sign-in.
+    stack.stand_in.subject = "browser-ended-form"
+    stack.stand_in.hold = True
+    try:
+        page.locator("form.language-switch button[value='es-MX']").click()
+        page.wait_for_url(lambda url: url.startswith(f"{stack.stand_in.url}/login?"))
+    finally:
+        stack.stand_in.hold = False
+    assert len(stack.stand_in.requests) == before + 1
+    cookies = {c["name"]: c for c in context.cookies()}
+    assert SESSION_COOKIE_NAME not in cookies
+    secret = base64.b64decode(stack.env["LOGIN_COOKIE_SECRET_KEY"])
+    login = verify_login_cookie(
+        cookies[LOGIN_COOKIE_NAME]["value"], secret, max_age_seconds=LOGIN_COOKIE_MAX_AGE_SECONDS
+    )
+    assert login[LOGIN_RETURN_TO_KEY] == PAGE_TICKET_LIST
 
 
 def _set_last_use(stack, token_idx: int, ago: timedelta) -> None:

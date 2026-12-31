@@ -1,0 +1,90 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita miint":
+    - /url: /
+    - img "Qiita"
+    - text: miint
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "English (United States)" [pressed]
+    - button "Español (México)"
+  - link "Sign in":
+    - /url: /api/v1/auth/login?next=/
+- main:
+  - heading "Qiita" [level=1]
+  - list "Service status":
+    - listitem:
+      - text: Control plane
+      - status: checking…
+    - listitem:
+      - text: Orchestrator
+      - status: checking…
+    - listitem:
+      - text: Data plane
+      - status: checking…
+  - paragraph:
+    - strong: "Status:"
+    - text: alpha · open sign-up
+  - paragraph:
+    - text: "Anyone can create an account: choose"
+    - link "Sign in":
+      - /url: /api/v1/auth/login?next=/
+    - text: ", create an account on the page it opens, and verify your email. Then fill in your profile."
+  - paragraph:
+    - text: You can work in these web pages or with the
+    - link "qiita command-line tool":
+      - /url: https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md
+      - code: qiita
+      - text: command-line tool
+    - text: ", which does everything the pages do. To sign in from the command line, install it and run"
+    - code: qiita login
+    - text: .
+  - paragraph: A browser session ends after <n> minutes without activity. It lasts at most <n> hours.
+  - paragraph: Your account sees your own studies, public studies, and studies others share with you.
+  - navigation "Documentation":
+    - list:
+      - listitem:
+        - link "About the project":
+          - /url: https://github.com/the-miint/Qiita#readme
+      - listitem:
+        - link "Get started (CLI)":
+          - /url: https://github.com/the-miint/Qiita/blob/main/docs/runbooks/getting-started.md
+      - listitem:
+        - link "API reference":
+          - /url: /docs
+      - listitem:
+        - link "How it works":
+          - /url: https://github.com/the-miint/Qiita/blob/main/docs/architecture.md
+      - listitem:
+        - link "Source":
+          - /url: https://github.com/the-miint/Qiita
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

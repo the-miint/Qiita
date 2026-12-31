@@ -4,6 +4,7 @@
    Each `data-part` element is always rendered, empty when it has nothing to show:
    the script replaces a part only when its HTML changed. #}
 {% import "_refusal.html" as rf with context %}
+{% from "_cli.html" import cli_panel with context %}
 <div id="ticket-status" class="ticket-status" data-status-url="{{ status_url }}" data-page-url="{{ page_url }}"{% if refresh_seconds is not none %} data-refresh-seconds="{{ refresh_seconds }}"{% endif %} data-refresh-slow-seconds="{{ slow_refresh_seconds }}" data-signature="{{ signature }}" data-announce="{{ announce | striptags }}">
 <div data-part="facts">
 <dl class="kv">
@@ -130,6 +131,6 @@
 {% endif %}
 </div>
 
-<div data-part="commands">{{ tk.cli_panel(commands) }}</div>
+<div data-part="commands">{{ cli_panel(commands) }}</div>
 <div data-part="read-at"><p class="muted read-at">{{ _("Read at %(time)s.", time=tk.time(read_at)) }}</p></div>
 </div>

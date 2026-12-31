@@ -9,10 +9,10 @@ is refused. A refusal is the 403 page, with two exceptions for a form whose fiel
 carries the wrong value: the route's own answer, when it declares one
 (`refused_form_answer`) and that answer applies (sign-out: `sign_out.ended_sign_out`;
 Settings: `settings.render_form_again`); else, when the session the form was
-rendered for has ended since (`session.session_ended`), a redirect to sign in that
-comes back to the form's return page (`_sign_in_again`). A request whose header
-carries the wrong value gets the 403 page, or a 401 when its session has ended
-since (`_session_ended_status`). A body that is not a form, or is over the form
+rendered for has ended since (`session.session_ended`), a page that says so and moves
+on to sign in, coming back to the form's return page (`_sign_in_again`). A request
+whose header carries the wrong value gets the 403 page, or a 401 when its session
+has ended since (`_session_ended_status`). A body that is not a form, or is over the form
 limits, is the 400 page. A method and path no route answers pass through to the
 router's 404 or 405 page, since no handler runs.
 
@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from fastapi.routing import RouteContext
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import Response
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -41,6 +41,7 @@ from .locations import sign_in_location
 from .names import CSRF_FORM_FIELD, FIELD_RETURN_TO
 from .paths import is_page_path
 from .preferences import read_preferences
+from .rendering import render_without_page_handler
 from .return_path import safe_return_path
 from .session import clear_session_cookie, load_page_viewer, session_ended
 
@@ -132,7 +133,7 @@ class CsrfMiddleware:
             answer: RefusedFormAnswer | None = getattr(route.endpoint, _REFUSED_FORM_ANSWER, None)
             response = await answer(request) if answer is not None else None
             if response is None and await session_ended(request):
-                response = _sign_in_again(request, form.get(FIELD_RETURN_TO))
+                response = await _sign_in_again(request, form.get(FIELD_RETURN_TO))
             if response is not None:
                 await response(scope, receive, send)
                 return
@@ -148,21 +149,38 @@ class CsrfMiddleware:
 
 def _session_ended_status() -> Response:
     """The answer to a header-sent request (a page's script) posted after its
-    session ended: 401 with no body, nothing processed. A script cannot follow the
-    form's redirect to sign in; it reads the status, as it reads an `/api/v1`
-    answer."""
+    session ended: 401 with no body, nothing processed. A script does not go to
+    sign in as a form does (`_sign_in_again`); it reads the status, as it reads an
+    `/api/v1` answer."""
     return Response(status_code=401, headers={"Cache-Control": "no-store"})
 
 
-def _sign_in_again(request: Request, form_return_to: object) -> Response:
-    """The answer to a form posted after its session ended: nothing is processed;
-    the browser drops the dead session cookie and goes to sign in, coming back to
-    the form's return page, else to the page the form was on (the `Referer`, which
+async def _sign_in_again(request: Request, form_return_to: object) -> Response:
+    """The answer to a form posted after its session ended: nothing is processed.
+    It is a page, status 401 as for the same request sent by a script
+    (`_session_ended_status`), that drops the dead session cookie, says the session
+    ended, and moves on at once by a meta refresh (with a link, for a browser that
+    does not follow one) to sign in. The sign-in comes back to the form's return
+    page, else to the page the form was on (the `Referer`, which
     `Referrer-Policy: same-origin` sends with a same-origin post), else to the
-    sign-in's default."""
+    sign-in's default.
+
+    It is not a redirect to sign in: `/auth/login` redirects on to AuthRocket,
+    another origin, and Chromium and WebKit check each redirect of a form submission
+    against the page's `form-action 'self'` (`security.py`), so they stop the
+    submission there and the page the form was on stays as it was. A meta refresh
+    is a navigation the page starts, which `form-action` does not govern. The
+    browser tier posts such a form in Chromium, Firefox and WebKit
+    (`tests/browser/test_session.py`)."""
     return_path = safe_return_path(form_return_to) or _referring_page(request)
-    response = RedirectResponse(sign_in_location(return_path), status_code=303)
-    response.headers["Cache-Control"] = "no-store"
+    location = sign_in_location(return_path)
+    response = await render_without_page_handler(
+        request,
+        "session_ended.html",
+        lambda: {"location": location, "show_session_controls": False},
+        status_code=401,
+        headers={"Cache-Control": "no-store"},
+    )
     clear_session_cookie(response)
     return response
 

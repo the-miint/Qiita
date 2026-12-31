@@ -18,8 +18,8 @@
 
 Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs. A
 sign-out form posted after its session ended is not refused: it signs the browser
-out (`ended_sign_out`). Any other signed-in form posted then goes to sign in
-(`pages.csrf`).
+out (`ended_sign_out`). Any other signed-in form posted then gets a page that says
+the session ended and moves on to sign in (`pages.csrf._sign_in_again`).
 """
 
 from qiita_common.api_paths import (

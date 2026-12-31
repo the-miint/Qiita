@@ -22,7 +22,6 @@ from qiita_common.page_paths import PAGE_HOME
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 
-from ..auth.token import BROWSER_SESSION_LIFETIME
 from ..root_paths import DOCS_PATH, HEALTH_PATH
 from .access import PageAccess
 from .home import render_home
@@ -64,6 +63,5 @@ async def landing(request: Request) -> HTMLResponse:
             "docs_path": DOCS_PATH,
             "health_path": HEALTH_PATH,
             "status_texts": status_texts,
-            "session_lifetime_hours": int(BROWSER_SESSION_LIFETIME.total_seconds() // 3600),
         },
     )

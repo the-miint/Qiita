@@ -1,5 +1,5 @@
 .PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser browser-screenshots demo lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
-.PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows
+.PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows update-catalogs
 .PHONY: test-common test-control-plane-without-db test-control-plane-with-db test-data-plane test-compute-orchestrator
 .PHONY: lint-common lint-control-plane lint-data-plane lint-compute-orchestrator lint-repo-python
 
@@ -46,6 +46,11 @@ build-common:
 build-control-plane:
 	cd qiita-control-plane && uv sync --reinstall-package qiita-common
 	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.pages.compile_catalogs
+
+# Refresh the pages' gettext catalogs after a change to their text
+# (`translation_catalog.update_catalogs`). A developer step; the deploy does not run it.
+update-catalogs: build-control-plane
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.translation_catalog
 
 build-data-plane:
 	cd qiita-data-plane && cargo build --release --features duckdb/bundled

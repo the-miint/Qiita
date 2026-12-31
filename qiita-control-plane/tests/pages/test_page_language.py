@@ -97,7 +97,7 @@ def test_a_missing_compiled_catalog_raises(monkeypatch, tmp_path):
 
 def test_every_page_string_is_in_the_en_us_catalog():
     """Fails when a template or page module uses a string the source catalog does
-    not list; `translation_catalog.py` has the commands that refresh the catalogs."""
+    not list; `make update-catalogs` refreshes the catalogs."""
     extracted = extract_messages()
     assert extracted, "extraction found no page strings"
     source = read_catalog(catalog_path(languages.LOCALE_DIR, EN))

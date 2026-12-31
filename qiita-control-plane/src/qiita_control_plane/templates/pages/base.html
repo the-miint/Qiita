@@ -67,7 +67,7 @@
 {% if session_active %}
 <div id="idle-warning" class="idle-warning" role="alertdialog" aria-modal="true" aria-labelledby="idle-warning-title" aria-describedby="idle-warning-text" hidden>
   <h2 id="idle-warning-title">{{ _("Are you still there?") }}</h2>
-  <p id="idle-warning-text">{{ ngettext("After %(num)s minute without activity you are signed out. To keep working, choose Stay signed in.", "After %(num)s minutes without activity you are signed out. To keep working, choose Stay signed in.", idle_limit_seconds // 60) }}</p>
+  <p id="idle-warning-text">{{ ngettext("After %(num)s minute without activity you are signed out. To keep working, choose Stay signed in.", "After %(num)s minutes without activity you are signed out. To keep working, choose Stay signed in.", idle_limit_minutes) }}</p>
   <form id="idle-warning-form" method="post" action="{{ paths.PAGE_STAY_SIGNED_IN }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
     <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">

@@ -2,8 +2,10 @@
 
 A view is anonymous, a `DEMO_ROLES` name, or "no_terms" (signed in, terms not yet
 accepted). `PAGES` lists each page with its path (from the seed) and its views; a
-page is visited as each of its views, in each language. The first view listed is the
-one whose Tab order and accessibility tree are stored.
+page is visited as each of its views, in each language. `CHECKED_VIEWS` names the
+views whose Tab order and accessibility tree are stored and that the keyboard,
+small-screen and text-spacing tests check: each page's first view, and the anonymous
+view of each page the accessibility claim covers.
 """
 
 from __future__ import annotations
@@ -41,10 +43,17 @@ class PageCase:
     name: str
     path: Callable[[DemoSeed], str]
     views: tuple[str, ...]
-    # A page whose first view lists thousands of rows (the signed-in study list
-    # shows every study the reader may read): its Tab walk covers the first
-    # `LONG_PAGE_TAB_STOPS` stops and then the way out after the last one.
+    # A page whose signed-in views list thousands of rows (the signed-in study list
+    # shows every study the reader may read): their Tab walk covers the first
+    # `LONG_PAGE_TAB_STOPS` stops and then the way out after the last one
+    # (`lists_thousands`). Its stored accessibility trees, of any view, keep the
+    # first rows of each table (`checks.collapse_rows`).
     long: bool = False
+
+    def lists_thousands(self, view: str) -> bool:
+        """Whether this page lists thousands of rows as `view`: a signed-in view of a
+        `long` page. Its anonymous view lists one page of public studies."""
+        return self.long and view in SIGNED_IN
 
 
 def _fixed(path: str) -> Callable[[DemoSeed], str]:
@@ -103,3 +112,32 @@ PAGES: list[PageCase] = [
 
 # Every (page, view) the tier visits, each in both languages.
 PAGE_VIEWS: list[tuple[PageCase, str]] = [(case, view) for case in PAGES for view in case.views]
+
+# The pages the About page's accessibility claim covers, as its "Pages covered" list
+# names them (`templates/pages/about.html`); the claim covers their anonymous view.
+CLAIM_PAGES = (
+    "home",
+    "study-list",
+    "study-list-search",
+    "study-public",
+    "reference",
+    "settings",
+    "about",
+    "terms",
+)
+
+
+def _checked_views() -> list[tuple[PageCase, str]]:
+    by_name = {case.name: case for case in PAGES}
+    missing = [name for name in CLAIM_PAGES if ANONYMOUS not in by_name[name].views]
+    if missing:
+        raise ValueError(f"claim pages without an anonymous view: {missing}")
+    checked = [(case, case.views[0]) for case in PAGES]
+    checked += [(by_name[name], ANONYMOUS) for name in CLAIM_PAGES]
+    return checked
+
+
+# The (page, view) pairs the Tab-order, accessibility-tree, keyboard, small-screen
+# and text-spacing tests check: every page's first view, then the anonymous view of
+# each page the accessibility claim covers.
+CHECKED_VIEWS: list[tuple[PageCase, str]] = _checked_views()

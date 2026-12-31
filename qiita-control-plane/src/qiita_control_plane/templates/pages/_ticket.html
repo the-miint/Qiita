@@ -1,5 +1,9 @@
-{# Pieces the Home and ticket pages share. Import with context: they call the
-   formatting helpers the page context carries (`formatting.template_helpers`). #}
+{# Pieces of the pages that show work tickets (Home, the ticket pages, the study
+   page): a ticket table, a state badge, a time, a ticket's target and step, and the
+   note under a cut-off list. The study list also uses the time, and References the
+   badge and the time. The command-line panel is in `_cli.html`. Import with context:
+   they call the formatting helpers the page context carries
+   (`formatting.template_helpers`). #}
 
 {% macro badge(b) -%}
 <span class="badge {{ b.css }}"><span class="icon" aria-hidden="true">{{ b.icon }}</span>{{ b.label }}</span>
@@ -49,17 +53,4 @@
 {% set filters %}<code translate="no">--state</code>, <code translate="no">--action-id</code>, <code translate="no">--study</code>{% endset %}
 {% set command %}<code translate="no">qiita ticket list</code>{% endset %}
 <p class="muted">{{ _("Only the newest %(shown)s of these %(total)s tickets are listed. The %(command)s command narrows them with its filters, such as %(filters)s.", shown=format_number(shown), total=format_number(total), command=command, filters=filters) }}</p>
-{%- endmacro %}
-
-{% macro cli_panel(commands) -%}
-{% if show_cli and commands %}
-<div class="cli">
-  <div class="cli-head"><span>{{ _("Command line") }}</span><button type="button" class="btn btn-small" data-copy data-copied-text="{{ _attr('Copied') }}">{{ _("Copy") }}</button></div>
-  <pre translate="no"><code>{{ commands | join("\n") }}</code></pre>
-</div>
-{% endif %}
-{%- endmacro %}
-
-{% macro cli_script() -%}
-{% if show_cli %}<script src="{{ asset_url('pages/cli.js') }}"></script>{% endif %}
 {%- endmacro %}

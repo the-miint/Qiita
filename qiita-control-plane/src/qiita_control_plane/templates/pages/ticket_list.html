@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("Work tickets") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Your work tickets") }}</h1>
@@ -24,7 +25,7 @@
 {% else %}
 <p class="empty">{{ _("No tickets match this filter.") }}</p>
 {% endif %}
-{{ tk.cli_panel([command] + narrowing_commands) }}
+{{ cli_panel([command] + narrowing_commands) }}
 {% endif %}
 {% endblock %}
-{% block scripts %}{{ tk.cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

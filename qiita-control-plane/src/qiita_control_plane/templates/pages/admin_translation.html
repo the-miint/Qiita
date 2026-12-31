@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("Missing translations") }}{% endblock %}
 {% macro message(m) -%}
 <code translate="no" lang="en">{{ m.msgid }}</code>{% if m.msgid_plural %}<br><code translate="no" lang="en">{{ m.msgid_plural }}</code>{% endif %}{% if m.context %} <span class="muted">({{ m.context }})</span>{% endif %}
@@ -54,6 +54,6 @@
   {% endif %}
 </section>
 {% endfor %}
-{{ tk.cli_panel(commands) }}
+{{ cli_panel(commands) }}
 {% endblock %}
-{% block scripts %}{{ tk.cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

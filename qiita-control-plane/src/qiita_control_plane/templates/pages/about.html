@@ -32,9 +32,9 @@
   <p>{{ _("Every page you see once signed in depends on that sign-in, so the claim leaves them out until these are fixed.") }}</p>
   <h3>{{ _("Time limits once signed in") }}</h3>
   <ul>
-    <li>{{ ngettext("A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be extended (an essential exception under the guidelines).", "A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be extended (an essential exception under the guidelines).", session_hours) }}</li>
+    <li>{{ ngettext("A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be extended (an essential exception under the guidelines).", "A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be extended (an essential exception under the guidelines).", session_lifetime_hours) }}</li>
     <li>{{ ngettext("Signing in must finish within %(num)s second of starting it, for the same reason.", "Signing in must finish within %(num)s seconds of starting it, for the same reason.", sign_in_window_seconds) }}</li>
-    <li>{{ ngettext("After %(num)s minute without activity you are signed out.", "After %(num)s minutes without activity you are signed out.", idle_minutes) }} {{ ngettext("About %(num)s minute before that, the page asks whether you are still there and offers to keep you signed in.", "About %(num)s minutes before that, the page asks whether you are still there and offers to keep you signed in.", idle_warning_minutes) }}</li>
+    <li>{{ ngettext("After %(num)s minute without activity you are signed out.", "After %(num)s minutes without activity you are signed out.", idle_limit_minutes) }} {{ ngettext("About %(num)s minute before that, the page asks whether you are still there and offers to keep you signed in.", "About %(num)s minutes before that, the page asks whether you are still there and offers to keep you signed in.", idle_warning_lead_minutes) }}</li>
   </ul>
   <h3>{{ _("Report a problem") }}</h3>
   {% set contact_link %}<a href="mailto:{{ contact_email }}?subject=Qiita%20accessibility" translate="no">{{ contact_email }}</a>{% endset %}

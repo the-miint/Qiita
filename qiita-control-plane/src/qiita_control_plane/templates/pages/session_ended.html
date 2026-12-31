@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("You were signed out") }}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="0; url={{ location }}">{% endblock %}
+{% block content %}
+<h1>{{ _("You were signed out") }}</h1>
+<p>{{ _("Your session ended before this form was sent, so nothing was changed.") }}</p>
+<p><a class="btn btn-primary" href="{{ location }}">{{ _("Sign in again") }}</a></p>
+{% endblock %}

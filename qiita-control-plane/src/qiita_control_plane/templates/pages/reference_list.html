@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
 {% block title %}{{ _attr("References") }}{% endblock %}
 {% block content %}
 <h1>{{ _("Reference databases") }}</h1>
@@ -34,6 +35,6 @@
 {% else %}
 <p class="empty">{{ _("There are no reference databases yet.") }}</p>
 {% endif %}
-{{ tk.cli_panel(commands) }}
+{{ cli_panel(commands) }}
 {% endblock %}
-{% block scripts %}{{ tk.cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

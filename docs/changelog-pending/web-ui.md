@@ -29,10 +29,10 @@
   session, the same user's or another's (a `token_revoke` event on the session's
   holder with `reason: session_replaced`, the user signing in as the actor). Every
   page form carries a CSRF value; a form posted after its session ended signs the
-  browser out (Sign out) or goes to sign in (any other form) instead of the 403
-  page, and "Stay signed in" gets 401. The session cookie is also accepted on
-  `/api/v1`, only with the `X-Qiita-CSRF` header carrying the session's CSRF
-  value, on every method.
+  browser out (Sign out) or, for any other form, gets a page (401) that says the
+  session ended and moves on to sign in, instead of the 403 page, and "Stay signed
+  in" gets 401. The session cookie is also accepted on `/api/v1`, only with the
+  `X-Qiita-CSRF` header carrying the session's CSRF value, on every method.
 - **Settings for everyone (#TBD).** Language (en-US or es-MX, or follow the
   browser), color scheme (Match my device, Light, Dark, High contrast, Classic) and
   density, and, signed in, whether each page shows the matching `qiita` command. A
@@ -68,8 +68,10 @@
   unless the browser tier starts it with `--browser-test-tier`, and it refuses to
   start when the environment it runs in, the container's own, holds a deployed
   control plane's settings.
-- **`make test-browser` (#TBD):** the pages in Chromium, Firefox and WebKit
-  (Playwright), with axe-core, keyboard, Tab-order and accessibility-tree checks;
+- **`make test-browser` (#TBD):** the pages driven by Playwright: signing in, the
+  pages without JavaScript and a form posted after its session ended in Chromium,
+  Firefox and WebKit, and the axe-core, keyboard, Tab-order and accessibility-tree
+  checks and the rest in Chromium (`docs/testing.md`, "What runs in which engine");
   a CI job of the same name uploads its reports as the `browser-pages` artifact.
   `make browser-screenshots` writes, on demand, one page with a screenshot of every
   page for each view, language and light and dark scheme. `make dev-setup` prints

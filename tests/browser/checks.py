@@ -141,8 +141,9 @@ SNAPSHOT_ROWS_KEPT = 5
 def collapse_rows(snapshot: str, keep: int = SNAPSHOT_ROWS_KEPT) -> str:
     """An accessibility-tree snapshot whose runs of sibling table rows keep their first
     `keep` rows, each whole with its cells, and give the rest as a count line. Used
-    for the pages that list thousands of rows, so the stored file stays small and a
-    change to a row's structure still shows in the rows kept."""
+    for every view of a page that lists thousands of rows (`PageCase.long`), so the
+    stored file stays small and a change to a row's structure still shows in the rows
+    kept."""
     out: list[str] = []
     lines = snapshot.splitlines()
     i = 0

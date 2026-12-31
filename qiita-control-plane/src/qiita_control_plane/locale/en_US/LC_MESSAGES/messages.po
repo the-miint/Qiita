@@ -118,6 +118,9 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
+msgid "About the project"
+msgstr ""
+
 msgid "About this site"
 msgstr ""
 
@@ -203,8 +206,8 @@ msgid "An account without an email"
 msgstr ""
 
 msgid ""
-"An operator canceled this ticket. Rerunning it undoes that step and starts the "
-"ticket again."
+"An operator canceled this ticket. Rerunning it undoes that step and starts the ticket"
+" again."
 msgstr ""
 
 msgid "Another access change on this study ran at the same time. Try again."
@@ -327,8 +330,8 @@ msgid "Dismiss"
 msgstr ""
 
 msgid ""
-"Dismissing takes this ticket off \"Needs your attention\". This page still shows "
-"its error."
+"Dismissing takes this ticket off \"Needs your attention\". This page still shows its "
+"error."
 msgstr ""
 
 msgid "Documentation"
@@ -677,8 +680,8 @@ msgstr ""
 
 #, python-format
 msgid ""
-"Qiita manages microbiome studies and their processing. Everything these pages do "
-"can also be done with the %(qiita)s command-line tool."
+"Qiita manages microbiome studies and their processing. Everything these pages do can "
+"also be done with the %(qiita)s command-line tool."
 msgstr ""
 
 msgid "Queued"
@@ -1110,15 +1113,15 @@ msgid "Title"
 msgstr ""
 
 #, python-format
-msgid "Traditional knowledge%(english_term)s"
-msgstr ""
-
-#, python-format
 msgid "Traditional knowledge was not used%(english_term)s"
 msgstr ""
 
 #, python-format
 msgid "Traditional knowledge was used%(english_term)s"
+msgstr ""
+
+#, python-format
+msgid "Traditional knowledge%(english_term)s"
 msgstr ""
 
 msgid "Version"
@@ -1190,6 +1193,9 @@ msgstr ""
 msgid "You have no work tickets yet."
 msgstr ""
 
+msgid "You were signed out"
+msgstr ""
+
 msgid "You were signed out because you were inactive."
 msgstr ""
 
@@ -1226,6 +1232,9 @@ msgstr ""
 msgid ""
 "Your profile could not be read, so your settings cannot be shown or saved right now. "
 "Try again in a moment."
+msgstr ""
+
+msgid "Your session ended before this form was sent, so nothing was changed."
 msgstr ""
 
 msgid "Your settings cannot be shown right now. Try again in a moment."

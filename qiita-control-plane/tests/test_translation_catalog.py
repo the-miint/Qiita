@@ -1,8 +1,9 @@
 """The missing-translations report: which messages a language's catalog lacks, and
 which translations name other placeholders than en-US, read from small `.po`
-fixtures."""
+fixtures; and `update_catalogs`, on copies of the packaged catalogs."""
 
 import pytest
+from babel.messages.pofile import write_po
 from qiita_common.models import TranslationMessage, UiLanguage
 
 from qiita_control_plane.languages import LOCALE_DIR, SOURCE_LANGUAGE
@@ -15,7 +16,9 @@ from qiita_control_plane.translation_catalog import (
     load_translation_report,
     placeholder_names,
     placeholders,
+    read_catalog,
     translation_report,
+    update_catalogs,
 )
 
 _HEADER = """msgid ""
@@ -475,3 +478,58 @@ def test_catalog_path_uses_the_pybabel_layout():
     )
     with pytest.raises(ValueError, match="UNSET"):
         catalog_path(LOCALE_DIR, UiLanguage.UNSET)
+
+
+def _copy_packaged_catalogs(tmp_path):
+    """The packaged `.po` catalogs, copied to `tmp_path` in the same layout."""
+    for language in (UiLanguage.EN_US, UiLanguage.ES_MX):
+        target = catalog_path(tmp_path, language)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(catalog_path(LOCALE_DIR, language).read_bytes())
+    return tmp_path
+
+
+def _messages(locale_dir, language: UiLanguage) -> dict[str, object]:
+    return {
+        m.id if isinstance(m.id, str) else m.id[0]: m.string
+        for m in read_catalog(catalog_path(locale_dir, language))
+        if m.id
+    }
+
+
+def test_the_packaged_catalogs_are_as_update_catalogs_writes_them(tmp_path):
+    """`make update-catalogs` on the packaged catalogs changes nothing: they list
+    every message the pages use and no other, in the form it writes."""
+    locale_dir = _copy_packaged_catalogs(tmp_path)
+    assert update_catalogs(locale_dir) == [], (
+        "the catalogs differ from what `make update-catalogs` writes; run it"
+    )
+
+
+def test_update_catalogs_adds_a_used_message_drops_an_unused_one_and_keeps_translations(
+    tmp_path,
+):
+    """A message the pages use but a catalog lacks is added untranslated, the glossed
+    ones (`_glossed`) included; a message no page uses is dropped; every other
+    translation is kept."""
+    locale_dir = _copy_packaged_catalogs(tmp_path)
+    glossed = "Traditional knowledge%(english_term)s"
+    before = _messages(locale_dir, UiLanguage.ES_MX)
+    assert glossed in before
+    for language in (UiLanguage.EN_US, UiLanguage.ES_MX):
+        path = catalog_path(locale_dir, language)
+        catalog = read_catalog(path)
+        catalog.delete(glossed)
+        catalog.add("No page uses this", "Ninguna página usa esto")
+        with path.open("wb") as handle:
+            write_po(handle, catalog)
+    assert update_catalogs(locale_dir) == [
+        catalog_path(locale_dir, UiLanguage.EN_US),
+        catalog_path(locale_dir, UiLanguage.ES_MX),
+    ]
+    after = _messages(locale_dir, UiLanguage.ES_MX)
+    assert after.pop(glossed) == ""
+    assert "No page uses this" not in after
+    assert after == {msgid: text for msgid, text in before.items() if msgid != glossed}
+    assert _messages(locale_dir, UiLanguage.EN_US)[glossed] == ""
+    assert update_catalogs(locale_dir) == []

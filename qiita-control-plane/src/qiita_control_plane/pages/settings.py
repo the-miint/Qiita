@@ -464,9 +464,9 @@ async def render_form_again(request: Request) -> HTMLResponse | None:
     pages loaded before the browser had the cookie each minted a value, and the
     cookie kept the other page's. Nothing is saved; the form carries the cookie's
     value, so submitting it again succeeds. None for a session's post, whose value is
-    the session's (the 403 page), a post whose session has ended since (the sign-in
-    redirect, `csrf._sign_in_again`), or a browser without the cookie's value (the
-    403 page)."""
+    the session's (the 403 page), a post whose session has ended since (the page
+    that moves on to sign in, `csrf._sign_in_again`), or a browser without the
+    cookie's value (the 403 page)."""
     if (
         cached_viewer(request).session is not None
         or await session_ended(request)
