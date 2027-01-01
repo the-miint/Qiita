@@ -40,6 +40,8 @@ from qiita_common.models import (
     EXPORT_ENTITY_ID,
     IDX_KEY,
     LEGACY_IDX_RESERVED_CEILING,
+    STUDY_LIST_MAX_LIMIT,
+    STUDY_LIST_MAX_QUERY_LENGTH,
     StudyAccessVia,
     StudyRecordView,
     Tier,
@@ -1814,9 +1816,9 @@ async def test_list_studies_explicit_public_min_tier_matches_no_filter(ctx):
     "params",
     [
         {"limit": 0},
-        {"limit": 501},
+        {"limit": STUDY_LIST_MAX_LIMIT + 1},
         {"q": ""},
-        {"q": "x" * 201},
+        {"q": "x" * (STUDY_LIST_MAX_QUERY_LENGTH + 1)},
         {"after_study_idx": 0},
         {"min_tier": "owner"},
         {"q": "a\x00b"},  # Postgres text cannot hold NUL
