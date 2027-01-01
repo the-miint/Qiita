@@ -14,6 +14,16 @@
   // closes, the focus goes back to where it was. The keys are read on the
   // document while it shows, so they work wherever the focus is (a click on the
   // dialog's text moves it to the body).
+  //
+  // A request a page script makes without the refresh header counts as the
+  // user's activity on the server, as a page load does (`records_use` in
+  // auth/browser_session.py). When a script has put such a request's answer in
+  // place, it dispatches `qiita-session-used` on the document with `detail.sent`,
+  // the time it sent the request, and the warning is scheduled from then, as from
+  // a page load (`schedule`). Only an answer put in place counts: a request
+  // aborted or answered otherwise may not have reached the server, and scheduling
+  // from it would promise time the server does not give; not counting it only
+  // brings the warning earlier.
   var script = document.currentScript;
   var limit = Number(script.getAttribute("data-idle-limit-seconds")) * 1000;
   var slack = Number(script.getAttribute("data-idle-slack-seconds")) * 1000;
@@ -233,6 +243,12 @@
       .then(function () {
         posting = false;
       });
+  });
+
+  document.addEventListener("qiita-session-used", function (event) {
+    var sent = event.detail ? Number(event.detail.sent) : NaN;
+    if (!(sent > 0)) throw new Error("qiita-session-used without a detail.sent time");
+    schedule(sent);
   });
 
   schedule(Date.now());

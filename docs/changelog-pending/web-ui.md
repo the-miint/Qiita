@@ -45,6 +45,32 @@
   chosen before signing in fill the profile's empty settings once, through
   `PATCH /api/v1/user/me` with `fill_empty: true`, only while the profile's
   `ui_preferences_settled_at` is null (both under Changed).
+- **Settings shows a color scheme or density as it is picked (#TBD).** With
+  JavaScript, picking one changes the page's colors or spacing at once, before Save;
+  "Undo" puts back the saved choices. Leaving the page with a choice not saved asks
+  first, in the browser's own leave-page dialog; Save does not. The language, the
+  command-line setting and the header's logo change on Save.
+- **The header's language control is a menu (#TBD).** A button shows the page's
+  language with its flag and opens the list of languages; Escape, a click outside
+  the list or moving the keyboard focus out of it closes the list. Without
+  JavaScript the languages show as buttons.
+- **The header links only to the pages the visitor may open (#TBD):** Home,
+  Studies, References, Settings and About for everyone; Work tickets and "What can
+  I run" for a signed-in user who has accepted the terms.
+- **The signed-in study list searches as you type (#TBD).** The list updates in
+  place after a pause in typing, and at once when the access filter changes or the
+  search is submitted, without a page load. The address follows the search, so
+  reloading shows the same results and Back leaves the list, and the number of
+  studies found is announced to screen readers. Each update is one request, which
+  reads every study the reader may see that matches, and counts as activity: the
+  idle warning counts again from it.
+- **About (#TBD):** the intro says that the `qiita` command-line tool is the main
+  way to work with Qiita and that the pages are a web interface that makes it
+  easier to use; an "On this page" list links to each section; the heading over the
+  pages the accessibility claim leaves out reads "Not covered: the pages you see
+  after signing in, and why"; each design reference is named by its link, and the
+  logo's entry links the Qiita repository at the commit the logo was copied from,
+  and its license.
 - **The pages in Spanish (Mexico) (#TBD).** Every page string is in the en-US and
   es-MX catalogs. After a change to the page text, `make update-catalogs` brings
   both catalogs up to date: a new string is added untranslated, one that no page

@@ -1,8 +1,8 @@
 """Settings' preview (`static/pages/settings_preview.js`): a color scheme or density
-picked shows on the page before Save, with the logo and color-scheme meta that go
-with it, "Undo" puts back the saved choices and their look, and leaving the page
-with a choice not saved raises the browser's leave-page dialog, which a Save does
-not. The preview and Undo in Chromium; the leave-page dialog in Chromium, Firefox
+picked shows on the page before Save, with the color-scheme meta that goes with it
+and the logo left as it is, "Undo" puts back the saved choices and their look, and
+leaving the page with a choice not saved raises the browser's leave-page dialog,
+which a Save does not. The preview and Undo in Chromium; the leave-page dialog in Chromium, Firefox
 and WebKit.
 """
 
@@ -55,16 +55,17 @@ def test_a_picked_scheme_and_density_show_before_save_and_undo_puts_them_back(st
     _choice(page, FIELD_COLOR_SCHEME, UiColorScheme.DARK.value).check()
     _choice(page, FIELD_DENSITY, UiDensity.COMPACT.value).check()
     expect(page.locator("html")).to_have_attribute("data-scheme", "dark")
+    # The logo changes on Save, not in the preview.
     assert _look(page) == {
         "scheme": "dark",
         "density": "compact",
         "meta": "dark",
-        "logo": "logo-clear.png",
+        "logo": "logo.png",
     }
     assert not run_axe(page)
     _choice(page, FIELD_COLOR_SCHEME, UiColorScheme.LIGHT.value).check()
     expect(page.locator("html")).to_have_attribute("data-scheme", "light")
-    assert _look(page)["logo"] == "logo.png"
+    assert _look(page)["meta"] == "light"
     page.get_by_role("button", name="Undo").click()
     expect(page.locator("html")).to_have_attribute("data-scheme", "system")
     assert _look(page) == saved

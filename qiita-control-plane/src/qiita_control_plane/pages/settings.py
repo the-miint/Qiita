@@ -80,12 +80,13 @@ from .preferences import (
 )
 from .refusal import Refusal, server_text
 from .rendering import (
+    color_scheme_meta,
     density_attribute,
     language_flag,
     language_name,
     page_preferences,
     render_page,
-    scheme_look,
+    scheme_attribute,
     set_form_page,
 )
 from .return_path import safe_return_path
@@ -428,10 +429,16 @@ async def _render(
                 ),
             ],
             "selected_language": shown.language,
-            # Each choice with what the page takes from it, which the page shows as it
-            # is picked (`static/pages/settings_preview.js`).
+            # Each choice with the `<html>` attribute and color-scheme meta the page
+            # takes from it, which the page shows as it is picked
+            # (`static/pages/settings_preview.js`).
             "color_schemes": [
-                (option, color_scheme_label(option), scheme_look(option))
+                (
+                    option,
+                    color_scheme_label(option),
+                    scheme_attribute(option),
+                    color_scheme_meta(option),
+                )
                 for option in UiColorScheme
             ],
             "selected_color_scheme": shown.color_scheme,

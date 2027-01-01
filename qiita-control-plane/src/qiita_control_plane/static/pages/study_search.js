@@ -7,6 +7,8 @@
   // follows (`history.replaceState`, so a reload shows the same results and Back
   // leaves the list), and so do the forms' return fields, which send a post back
   // to the results shown. The region's count is announced in a polite live region.
+  // An answer put in place tells the idle warning that the session was used
+  // (`session.js` says when and why).
   // The focus stays where it is; if it was on a link in the region, it goes to the
   // same link in the new one, or to the region itself when that link is gone.
   //
@@ -61,7 +63,7 @@
     results.focus();
   }
 
-  function apply(page, url) {
+  function apply(page, url, sent) {
     var fresh = page.getElementById("study-results");
     var active = document.activeElement;
     var wasInside = active !== null && active !== results && results.contains(active);
@@ -79,6 +81,7 @@
       for (var i = 0; i < fields.length; i++) fields[i].value = returnTo.value;
     }
     status.textContent = fresh.getAttribute("data-announce") || "";
+    document.dispatchEvent(new CustomEvent("qiita-session-used", { detail: { sent: sent } }));
   }
 
   function read(force) {
@@ -89,6 +92,7 @@
     if (reading !== null) reading.abort();
     var controller = new AbortController();
     reading = controller;
+    var sent = Date.now();
     fetch(url, { credentials: "same-origin", redirect: "manual", signal: controller.signal })
       .then(function (response) {
         if (controller.signal.aborted) return;
@@ -103,7 +107,7 @@
             window.location.assign(url);
             return;
           }
-          apply(holder.content, url);
+          apply(holder.content, url, sent);
         });
       })
       .catch(function () {

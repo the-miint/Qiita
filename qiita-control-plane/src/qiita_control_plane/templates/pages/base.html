@@ -14,10 +14,14 @@
 <a class="skip" href="#main">{{ _("Skip to main content") }}</a>
 <header class="topbar">
   <a class="brand" href="{{ paths.PAGE_HOME }}">
+    {% if logo_dark_device %}
     <picture>
       <source srcset="{{ asset_url(logo_dark_device) }}" media="(prefers-color-scheme: dark)">
       <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
     </picture>
+    {% else %}
+    <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
+    {% endif %}
   </a>
   <nav aria-label="{{ _attr('Main') }}">
     <ul class="nav">

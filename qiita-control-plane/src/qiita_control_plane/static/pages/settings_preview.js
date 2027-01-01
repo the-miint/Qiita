@@ -1,18 +1,17 @@
 (function () {
   // Settings: a color scheme or density shows on the page as soon as it is picked,
   // before Save. Each choice carries what the page takes from it (its data-
-  // attributes, from the server): `<html data-scheme>` and `data-density`, the
-  // `<meta name="color-scheme">`, and the header logo with the one a dark device
-  // swaps in. The form's reset button ("Undo") puts back the saved choices, which
-  // are the form's defaults, and their look. While a choice differs from the
-  // saved one, leaving the page raises the browser's own leave-page dialog
-  // (`beforeunload`); a Save does not. The other settings take effect on Save.
+  // attributes, from the server): `<html data-scheme>` and `data-density`, and the
+  // `<meta name="color-scheme">`, which the browser's own controls and scrollbars
+  // follow. The header logo changes on Save, with the rest of the settings. The
+  // form's reset button ("Undo") puts back the saved choices, which are the form's
+  // defaults, and their look. While a choice differs from the saved one, leaving
+  // the page raises the browser's own leave-page dialog (`beforeunload`); a Save
+  // does not.
   var form = document.getElementById("interface-settings");
   if (!form) return;
   var root = document.documentElement;
   var meta = document.querySelector('meta[name="color-scheme"]');
-  var logo = document.querySelector(".brand picture img");
-  var logoOnDarkDevice = document.querySelector(".brand picture source");
   var help = document.getElementById("settings-preview-help");
   var saving = false;
   var guarded = false;
@@ -32,8 +31,6 @@
     if (scheme) {
       setAttribute(root, "data-scheme", scheme.getAttribute("data-scheme"));
       setAttribute(meta, "content", scheme.getAttribute("data-color-scheme-meta"));
-      setAttribute(logoOnDarkDevice, "srcset", scheme.getAttribute("data-logo-dark-device"));
-      setAttribute(logo, "src", scheme.getAttribute("data-logo"));
     }
     var density = picked("data-density");
     if (density) setAttribute(root, "data-density", density.getAttribute("data-density"));

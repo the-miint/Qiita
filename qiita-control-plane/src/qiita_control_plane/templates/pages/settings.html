@@ -24,8 +24,8 @@
   <fieldset>
     <legend>{{ _("Color scheme") }}</legend>
     <div class="radio-row">
-      {% for option, label, look in color_schemes %}
-      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}" data-scheme="{{ look.scheme }}" data-color-scheme-meta="{{ look.color_scheme_meta }}" data-logo="{{ asset_url(look.logo) }}" data-logo-dark-device="{{ asset_url(look.logo_dark_device) }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
+      {% for option, label, scheme_value, meta_value in color_schemes %}
+      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}" data-scheme="{{ scheme_value }}" data-color-scheme-meta="{{ meta_value }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
       {% endfor %}
     </div>
   </fieldset>

@@ -16,7 +16,7 @@ from qiita_control_plane.pages.preferences import (
     parse_preferences_cookie,
     preferences_cookie_value,
 )
-from qiita_control_plane.pages.rendering import asset_url, scheme_look
+from qiita_control_plane.pages.rendering import asset_url, color_scheme_meta, scheme_attribute
 
 from .conftest import client_for, return_fields
 
@@ -263,22 +263,22 @@ async def test_a_stored_language_can_be_set_back_to_unset(main_app):
 
 
 async def test_each_choice_carries_what_the_page_takes_from_it(main_app):
-    """For `settings_preview.js`: each color scheme's `data-scheme`, color-scheme
-    meta and logos, as a page with that scheme renders them, and each density's
-    `data-density`; the reset button, and the line the script shows."""
+    """For `settings_preview.js`: each color scheme's `data-scheme` and color-scheme
+    meta, as a page with that scheme renders them, and no logo (the logo changes on
+    Save); each density's `data-density`; the reset button, and the line the script
+    shows."""
     async with client_for(main_app) as client:
         response = await client.get(PAGE_SETTINGS)
     body = response.text
     settings = main_app.state.settings
     for option in UiColorScheme:
-        look = scheme_look(option)
         radio = re.search(rf'<input type="radio" name="color_scheme" value="{option}"[^>]*>', body)
         assert radio is not None, option
         assert (
-            f'data-scheme="{look.scheme}" data-color-scheme-meta="{look.color_scheme_meta}"'
-            f' data-logo="{asset_url(settings, look.logo)}"'
-            f' data-logo-dark-device="{asset_url(settings, look.logo_dark_device)}"'
+            f'data-scheme="{scheme_attribute(option)}"'
+            f' data-color-scheme-meta="{color_scheme_meta(option)}"'
         ) in radio.group(0)
+        assert "logo" not in radio.group(0)
     densities = re.findall(r'name="density" value="([^"]*)" data-density="([^"]*)"', body)
     assert densities == [
         ("", "comfortable"),

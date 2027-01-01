@@ -3,7 +3,8 @@ posted after the session ended, and the same form answered by a 303 to sign in
 instead (Chromium, Firefox and WebKit), a form posted after the session ended from
 a page rendered in answer to a post, and the idle warning (Chromium): when it
 comes, its modal alert-dialog behavior (W3C APG), "Stay signed in", Escape (which
-does the same), "Close", and the page once the session has ended.
+does the same), "Close", the page once the session has ended, and a study search's
+answer scheduling it again.
 
 The idle limit is the server's 30 minutes: the tests move the page's clock
 (Playwright's `page.clock`) and the token's `last_used_at` in the database, and
@@ -28,6 +29,7 @@ from qiita_common.page_paths import (
     PAGE_HOME,
     PAGE_SETTINGS,
     PAGE_SETTINGS_PROFILE,
+    PAGE_STUDY_LIST,
     PAGE_TICKET_LIST,
 )
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
@@ -455,3 +457,37 @@ def test_the_warning_comes_at_least_20_s_before_the_server_refuses(stack, new_co
     assert _warning(page).is_visible()
     shown_at_ms = page.evaluate("() => Date.now()")
     assert refused_at_ms - shown_at_ms >= 20_000, (refused_at_ms - shown_at_ms) / 1000
+
+
+def test_a_search_put_in_place_schedules_the_warning_from_its_read(stack, new_context):
+    """The study list's search as you type: its read counts as a use of the session
+    on the server (the token's last use moves), and once its answer is in place the
+    page's warning is scheduled from when the read was sent, not from the page
+    load (`static/pages/session.js`)."""
+    session = stack.session("user")
+    page = new_context(session=session).new_page()
+    page.clock.install()
+    page.goto(stack.url(f"{PAGE_STUDY_LIST}?q=coastal"))
+    page.wait_for_load_state("load")
+    # Back past the coalescing interval, so that the read's use is written.
+    _set_last_use(stack, session.token_idx, timedelta(minutes=10))
+    search_at_ms = 10 * 60 * 1000
+    page.clock.run_for(search_at_ms)
+    page.get_by_role("searchbox", name="Search studies").fill("coastal sage")
+    with page.expect_response(lambda r: urlsplit(r.url).query.startswith("q=coastal+sage")):
+        page.clock.run_for(5000)
+    page.wait_for_function(
+        "() => document.getElementById('study-results-status').textContent !== ''"
+    )
+    sent_ms = page.evaluate("() => Date.now()") - 5000
+    deadline = time.monotonic() + 10
+    while _last_use_age(stack, session.token_idx) >= timedelta(minutes=1):
+        assert time.monotonic() < deadline, "the search's read recorded no use"
+        page.wait_for_timeout(100)
+    shown_after_ms = int(LIMIT_MS - SLACK_MS - LEAD_MS)
+    # 30 s past the moment the page load scheduled the warning for: none.
+    page.clock.run_for(shown_after_ms + 30_000 - (search_at_ms + 5000))
+    assert not _warning(page).is_visible()
+    # Past the moment the search's read scheduled it for.
+    page.clock.run_for(sent_ms + shown_after_ms + 3000 - page.evaluate("() => Date.now()"))
+    assert _warning(page).is_visible()
