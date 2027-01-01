@@ -1326,8 +1326,8 @@ msgstr "Todavía no tienes tickets de trabajo."
 msgid "You were signed out"
 msgstr "Se cerró tu sesión"
 
-msgid "You were signed out because you were inactive."
-msgstr "Se cerró tu sesión por inactividad."
+msgid "You were signed out."
+msgstr "Se cerró tu sesión."
 
 msgid "Your access"
 msgstr "Tu acceso"

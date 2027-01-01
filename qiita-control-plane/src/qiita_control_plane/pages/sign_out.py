@@ -13,9 +13,9 @@
     `whoami` with the session's token to answer whether the session lives. The idle
     warning (`static/pages/session.js`) posts it with the CSRF header and gets 204
     while the session lives; once it has ended, 401 while the browser still sends the
-    session's cookie (`pages.csrf._session_ended_status` answers that before the
-    handler runs), else the 403 page (`pages.session.session_ended`); a plain form
-    post goes back to its return page.
+    ended session's cookie (`pages.csrf._session_ended_status` answers that before
+    the handler runs), else the 403 page (`pages.session.session_ended`); a plain
+    form post goes back to its return page.
 
 Each POST passes the pages' CSRF check (`pages.csrf`) before its handler runs. A
 sign-out form posted with the cookie of a session that has ended since
@@ -90,9 +90,9 @@ async def ended_sign_out(request: Request) -> Response | None:
     there is no token left to revoke and the form carries the ended session's value,
     so the browser is signed out as `sign_out` does it, cookies and site data
     cleared, and goes to `/`. None otherwise (the 403 page): a live session's post
-    with the wrong value, or a post without the session cookie
-    (`session.session_ended` says when a browser sends none), as any post that
-    another site starts is."""
+    with the wrong value, or a post without the session cookie, as any post that
+    another site starts is (`session.session_ended` says when a form from a page of
+    an ended session is either)."""
     if not await session_ended(request):
         return None
     return _signed_out(RedirectResponse(PAGE_HOME, status_code=303))

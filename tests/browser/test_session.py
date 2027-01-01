@@ -81,7 +81,8 @@ def test_with_javascript_a_signed_in_page_shows_its_content(stack, new_context, 
 
 def _page_of_an_ended_session(stack, new_context, engine: str):
     """A ticket list page loaded while its session lived, then the session revoked
-    (as a sign-out in another browser does); returns its context and the page."""
+    from elsewhere, which leaves the cookie in place (`pages.session.session_ended`);
+    returns its context and the page."""
     session = stack.session("user")
     context = new_context(engine, session=session)
     page = context.new_page()
@@ -423,7 +424,7 @@ def test_at_the_limit_the_page_says_the_session_ended(stack, idle_page):
     page.clock.run_for(int(LIMIT_MS + 2000))
     page.wait_for_function("() => !document.getElementById('idle-expired').hidden")
     expired = page.locator("#idle-expired")
-    assert "You were signed out because you were inactive." in expired.inner_text()
+    assert "You were signed out." in expired.inner_text()
     assert expired.get_by_role("link", name="Sign in again").is_visible()
     assert not _warning(page).is_visible()
 

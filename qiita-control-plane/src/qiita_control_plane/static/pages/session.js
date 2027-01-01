@@ -201,9 +201,9 @@
 
   // "Stay signed in" posts the form in the background, with the CSRF value in
   // the header as well; the server answers 204 while the session lives, and 401
-  // once it has ended while the browser still sends the session cookie, else the
-  // 403 page (`session_ended` in pages/session.py). On any other answer, or none,
-  // the session check decides.
+  // once it has ended while the browser still sends that session's cookie, else
+  // the 403 page (`session_ended` in pages/session.py). On any other answer, or
+  // none, the session check decides.
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     if (ended || posting) return;

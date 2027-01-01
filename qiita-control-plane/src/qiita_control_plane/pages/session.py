@@ -311,14 +311,20 @@ def set_session_cookie(response: Response, token: BrowserToken) -> None:
 
 
 async def session_ended(request: Request) -> bool:
-    """Whether the request carries a session cookie that names no live session: the
-    session was revoked from elsewhere after the page was loaded (by an admin, or by
-    "Sign out of all browsers" in another browser) or went idle. A browser stops
-    sending the cookie when a sign-out in another of its tabs clears it, and once the
-    cookie's `Max-Age` (`SESSION_COOKIE_MAX_AGE_SECONDS`, the token's lifetime) has
-    passed; a post it sends then gets a 403, as a post without the cookie does
-    (`pages.csrf`). The cookie is SameSite=Strict, so a request that another site
-    starts never carries it."""
+    """Whether the request carries a session cookie that names no live session. The
+    answers to a post from the pages of a session that has ended (the session-ended
+    page, Sign out's signed-out answer and the script's 401, `pages.csrf`) apply
+    only while the request carries that session's cookie, whatever ended it: a
+    revoke from elsewhere (by an admin, by "Sign out of all browsers" in another
+    browser, or by `qiita token revoke-all --origin browser`) and going idle, for
+    example, leave the cookie in place. The browser stops sending it from every
+    tab when an answer in any tab clears it (a sign-out, or the session-ended page
+    itself) or once its `Max-Age` (`SESSION_COOKIE_MAX_AGE_SECONDS`, the token's
+    lifetime) has passed: a post then carries no session cookie and gets a 403. A
+    new sign-in in any tab replaces it with the live session's cookie: a post then
+    carries the ended session's value, the wrong value for the live session, and
+    gets the 403 page, Sign out included. The cookie is SameSite=Strict, so a
+    request that another site starts never carries it."""
     return session_cookie(request) is not None and (await load_page_viewer(request)).session is None
 
 

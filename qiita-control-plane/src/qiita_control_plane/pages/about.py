@@ -34,7 +34,7 @@ router = page_router(PageAccess.PUBLIC)
 # evaluation it rests on ended, a passing run of the browser tier (`make test-browser`,
 # docs/testing.md, "Browser tier") over the pages it covers. A change to those pages or
 # to the claim's level is evaluated again, and the new run's UTC day replaces this one.
-ACCESSIBILITY_CLAIM_DATE = date(2026, 12, 31)
+ACCESSIBILITY_CLAIM_DATE = date(2027, 1, 1)
 WCAG_URL = "https://www.w3.org/TR/WCAG22/"
 
 

@@ -1196,7 +1196,7 @@ msgstr ""
 msgid "You were signed out"
 msgstr ""
 
-msgid "You were signed out because you were inactive."
+msgid "You were signed out."
 msgstr ""
 
 msgid "Your access"
