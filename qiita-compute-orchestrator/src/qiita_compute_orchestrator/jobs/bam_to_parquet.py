@@ -4,7 +4,7 @@ CP-minted `sequence_idx` BIGINT.
 The BAM analog of `fastq_to_parquet`, and structurally near-identical to it:
 miint's `read_sequences_sam` emits the SAME read_fastx-compatible schema
 (`sequence_index, read_id, sequence1, qual1, sequence2, qual2`) that `read_fastx`
-does, so this job is fastq_to_parquet with the reader swapped — same B-staged
+does, so this job is fastq_to_parquet with the reader swapped — same staged
 pipeline (parse → intermediate → count → mint range → rewrite with sequence_idx),
 same `sequence_index + start - 1` assignment (no hand-rolled ordinal), same
 column shape into the DuckLake `read` table.
@@ -113,7 +113,7 @@ class Inputs(BaseModel):
 
 
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
-    """B-staged-Parquet pipeline. See module docstring for the full description."""
+    """The pipeline the module docstring describes."""
     if not inputs.bam_path.exists():
         raise FileNotFoundError(f"BAM file not found: {inputs.bam_path}")
 
@@ -262,6 +262,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                 duckdb_tmp,
                 memory_gb,
                 _DUCKDB_THREADS,
+                minted_count=count,
             )
     finally:
         # Clean up the intermediate BEFORE returning so the SLURM launcher's

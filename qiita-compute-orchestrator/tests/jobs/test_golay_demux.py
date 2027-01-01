@@ -202,6 +202,33 @@ def test_execute_reports_a_convert_dir_under_an_unsearchable_directory_as_a_perm
         locked.chmod(0o700)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+@pytest.mark.parametrize("unreadable", ["index", "forward", "reverse"])
+def test_execute_reports_an_unreadable_read_file_as_a_permission_error(tmp_path, unreadable):
+    """A named FASTQ the job may not read is a PermissionError naming it, before
+    miint's read would raise it as the class it raises for refused input."""
+    (tmp_path / "barcode_map.parquet").write_bytes(b"")
+    reads = {
+        "index": tmp_path / "idx.fastq",
+        "forward": tmp_path / "fwd.fastq.gz",
+        "reverse": tmp_path / "rev.fastq.gz",
+    }
+    for path in reads.values():
+        path.write_bytes(b"")
+    reads[unreadable].chmod(0)
+    try:
+        inputs = _inputs(
+            tmp_path,
+            index_reads_path=reads["index"],
+            forward_reads_path=reads["forward"],
+            reverse_reads_path=reads["reverse"],
+        )
+        with pytest.raises(PermissionError, match=f"not readable: {reads[unreadable]}"):
+            asyncio.run(golay.execute(inputs, tmp_path / "ws"))
+    finally:
+        reads[unreadable].chmod(0o600)
+
+
 def test_execute_names_a_convert_dir_that_is_a_file(tmp_path):
     """A convert_dir that is a regular file is refused as bad input (ValueError)."""
     (tmp_path / "barcode_map.parquet").write_bytes(b"")
@@ -229,15 +256,24 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
     def _demux(_inputs, _reads, demuxed, *_a, memory_gb, **_k):
         demux_targets.append((demuxed, memory_gb))
         demuxed.mkdir()
-        return [(7, 1), (8, 1)]
+        return [(7, 3), (8, 5)]
 
     async def _mint(_http, prep_sample_idx, _count, **_kw):
         return 1
 
-    def _write(src, *, prep_sample_idx, out_dir, memory_gb, numbered_across_prep_samples, **_kw):
+    def _write(
+        src,
+        *,
+        prep_sample_idx,
+        out_dir,
+        memory_gb,
+        minted_count,
+        numbered_across_prep_samples,
+        **_kw,
+    ):
         # a prep_sample's file keeps the lane's numbering, so it is renumbered.
         assert numbered_across_prep_samples is True
-        sources.append((prep_sample_idx, src, memory_gb))
+        sources.append((prep_sample_idx, src, memory_gb, minted_count))
         out_dir.mkdir()
         (out_dir / "part_00000.parquet").write_bytes(b"new")
 
@@ -252,9 +288,10 @@ def test_execute_writes_each_prep_sample_from_its_own_file(monkeypatch, tmp_path
     demuxed = ws.resolve() / "_demuxed"
     headroom = duckdb_headroom_gb(golay._DUCKDB_THREADS)
     assert demux_targets == [(demuxed, 32 - headroom - golay._SPLIT_RESERVE_GB)]
+    # each write is told the count that its prep_sample's range was minted for.
     assert sources == [
-        (7, demuxed / "7.parquet", 32 - headroom),
-        (8, demuxed / "8.parquet", 32 - headroom),
+        (7, demuxed / "7.parquet", 32 - headroom, 3),
+        (8, demuxed / "8.parquet", 32 - headroom, 5),
     ]
     assert not demuxed.exists()
 

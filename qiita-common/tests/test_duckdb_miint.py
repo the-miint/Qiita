@@ -53,6 +53,13 @@ def test_install_sql_force_for_deploy_staging(monkeypatch):
     )
 
 
+def test_install_sql_reads_an_empty_repo_override_as_the_mirror(monkeypatch):
+    """`make redeploy` passes the CO env's MIINT_EXTENSION_REPO to the miint stage
+    even when the file does not set it, so an empty value means the mirror."""
+    monkeypatch.setenv("MIINT_EXTENSION_REPO", "")
+    assert miint_install_sql() == f"INSTALL miint FROM '{MIINT_MIRROR_URL}'; INSTALL httpfs;"
+
+
 def test_install_sql_honors_repo_override(monkeypatch):
     """MIINT_EXTENSION_REPO remains an override for local/dev builds."""
     monkeypatch.setenv("MIINT_EXTENSION_REPO", "/local/repo")

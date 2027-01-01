@@ -163,7 +163,7 @@ from ..repositories.mask_definition import MaskDefinitionDeprecated, lock_active
 from ..repositories.reference_handle import reference_label
 from ..repositories.reference_index import removed_build_of_ticket
 from ..runner import _fetch_action
-from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
+from ..step_progress import StepProgressMismatch, check_ticket_step_progress, load_step_progress
 from ..ticket_dismissal import dismiss_work_ticket, dismissed_sql
 from ..ticket_redrive import (
     ReapPending,
@@ -1584,7 +1584,8 @@ async def run_work_ticket(
             # Rows that no longer match the action's steps would only fail the
             # ticket again at submission; refused here, it stays as it was.
             try:
-                check_step_progress(
+                await check_ticket_step_progress(
+                    conn,
                     work_ticket_idx,
                     row["action_id"],
                     await load_step_progress(conn, work_ticket_idx),

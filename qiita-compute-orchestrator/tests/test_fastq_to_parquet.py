@@ -25,20 +25,26 @@ MIINT_EXTENSION_REPO if your host installs from the team mirror.
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
+import re
 
 import duckdb
 import pytest
-from helpers import write_chunked_blob_upload
+from helpers import INTERLEAVED_IDS_MIINT_REFUSES, fastq_text, write_chunked_blob_upload
 from qiita_common.backend_failure import StepNoData
 from qiita_common.models import WorkTicketState
 from qiita_common.parquet import parquet_source
+from qiita_common.step_log import step_scope
 
 from qiita_compute_orchestrator import cp_retry, sequence_range_retry
+from qiita_compute_orchestrator.jobs import fastq_to_parquet
 from qiita_compute_orchestrator.jobs.fastq_to_parquet import (
     YAML_STEP_NAME,
     Inputs,
     execute,
 )
+from qiita_compute_orchestrator.miint import duckdb_headroom_gb
 from qiita_compute_orchestrator.read_count import ReadCount
 from qiita_compute_orchestrator.sequence_range import MintedSequenceRange
 
@@ -248,19 +254,47 @@ def test_execute_raises_on_missing_reverse_fastq(fake_mint, tmp_path):
     assert fake_mint == []
 
 
-def test_execute_paired_mate_id_mismatch_surfaces_as_duckdb_error(fake_mint, tmp_path):
-    """When R1 and R2 carry different read_ids at the same position,
-    miint's SequenceReader::read_pe calls check_ids and throws; that
-    surfaces as a duckdb.Error here. (The framework dispatcher does
-    not wrap duckdb.Error today — these propagate so the orchestrator
-    log carries the full message.) The mint is NOT reached because
-    the failure happens in phase 1."""
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+@pytest.mark.parametrize("unreadable", ["forward", "reverse", "interleaved"])
+def test_execute_reports_an_unreadable_fastq_as_a_permission_error(fake_mint, tmp_path, unreadable):
+    """An unreadable FASTQ is a PermissionError naming it, raised before miint reads
+    it; the mint is not reached."""
+    r1 = tmp_path / "r1.fastq"
+    r2 = tmp_path / "r2.fastq"
+    r1.write_text(fastq_text(["a/1", "a/2"] if unreadable == "interleaved" else ["a"]))
+    r2.write_text(fastq_text(["a"]))
+    locked = r2 if unreadable == "reverse" else r1
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError, match=re.escape(str(locked))):
+            _run(
+                Inputs(
+                    fastq_path=r1,
+                    reverse_fastq_path=r2 if unreadable == "reverse" else None,
+                    interleaved=unreadable == "interleaved",
+                    prep_sample_idx=42,
+                    work_ticket_idx=1,
+                ),
+                tmp_path / "ws",
+            )
+    finally:
+        locked.chmod(0o600)
+    assert fake_mint == []
+
+
+def test_execute_paired_mate_id_mismatch_is_bad_input(fake_mint, tmp_path):
+    """When R1 and R2 carry different read_ids at the same position, miint raises a
+    plain duckdb.Error, which execute turns into a ValueError naming both files and
+    carrying miint's message (the dispatcher maps ValueError to BAD_INPUT). The mint
+    is NOT reached because the failure happens in phase 1."""
     r1 = tmp_path / "r1.fastq"
     r2 = tmp_path / "r2.fastq"
     r1.write_text("@r1\nACGT\n+\n!!!!\n")
     r2.write_text("@different\nGGGG\n+\n####\n")
 
-    with pytest.raises(duckdb.Error):
+    with pytest.raises(
+        ValueError, match="could not read FASTQ .*r1.fastq and .*r2.fastq: Mismatched read IDs"
+    ):
         _run(
             Inputs(
                 fastq_path=r1,
@@ -292,7 +326,7 @@ def test_execute_empty_input_is_no_data(fake_mint, tmp_path):
             tmp_path / "ws",
         )
     assert excinfo.value.step_name == YAML_STEP_NAME
-    # No mint call for an empty sample (no_data happens before phase 3).
+    # No mint call for an empty prep_sample (no_data happens before the mint).
     assert fake_mint == []
     # No reads emitted — workspace contains no Parquet artifact.
     workspace = tmp_path / "ws"
@@ -358,12 +392,261 @@ def test_execute_raises_file_not_found(fake_mint, tmp_path):
     assert fake_mint == []
 
 
-# --- Mint-side failure mapping (S1-B) -------------------------------------
+# Two pairs whose mates are apart and out of order (p2's /2 comes before its /1),
+# and one read of each mate number with no partner in the file. R1 quality decodes
+# to phred 0s, R2 to 2s, so a swapped mate shows in both columns.
+_INTERLEAVED_FASTQ_CONTENT = (
+    "@p1/1\nACGTA\n+\n!!!!!\n"
+    "@p2/2\nTTGCA\n+\n#####\n"
+    "@lone1/1\nGGGGC\n+\n!!!!!\n"
+    "@p1/2\nCCATG\n+\n#####\n"
+    "@p2/1\nAACGT\n+\n!!!!!\n"
+    "@lone2/2\nTTTAC\n+\n#####\n"
+)
+
+
+def test_execute_interleaved_stores_the_pairs_and_drops_reads_without_a_mate(
+    fake_mint, tmp_path, caplog
+):
+    """One file holding both mates in any order: each pair becomes one row with
+    its /1 read in sequence1 and its /2 read in sequence2, the reads whose mate
+    is not in the file are dropped, and the range is minted for the pairs alone
+    and assigned densely. The drop is a WARNING, and its count is in the step's
+    summary and in raw_read_count."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    with caplog.at_level(logging.WARNING), step_scope(YAML_STEP_NAME) as scope:
+        outputs = _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        "interleaved: dropping 2 reads with no mate in the file, of 6 reads; storing 2 pairs"
+    ]
+    assert scope.summary == {"read_rows": 2, "unpaired_reads_dropped": 2}
+    assert fake_mint == [(42, 2)]
+    rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
+    assert (rc.read_pairs, rc.read_count_r1r2, rc.layout, rc.unpaired_reads_dropped) == (
+        2,
+        4,
+        "paired",
+        2,
+    )
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            "SELECT sequence_idx, read_id, sequence1, qual1, sequence2, qual2"
+            " FROM read_parquet(?) ORDER BY sequence_idx",
+            [parquet_source(outputs["reads"])],
+        ).fetchall()
+    assert [r[0] for r in rows] == [1000, 1001]
+    by_read_id = {r[1]: r[2:] for r in rows}
+    assert by_read_id == {
+        "p1": ("ACGTA", [0] * 5, "CCATG", [2] * 5),
+        "p2": ("AACGT", [0] * 5, "TTGCA", [2] * 5),
+    }
+
+
+def test_execute_interleaved_with_every_read_paired_keeps_them_all(fake_mint, tmp_path, caplog):
+    """An interleaved file in which every read finds its mate drops nothing: both
+    pairs are stored, numbered from the minted start, and nothing is reported
+    dropped."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(
+        "@p1/2\nCCATG\n+\n#####\n"
+        "@p2/1\nAACGT\n+\n!!!!!\n"
+        "@p1/1\nACGTA\n+\n!!!!!\n"
+        "@p2/2\nTTGCA\n+\n#####\n"
+    )
+
+    with caplog.at_level(logging.WARNING), step_scope(YAML_STEP_NAME) as scope:
+        outputs = _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert scope.summary == {"read_rows": 2, "unpaired_reads_dropped": 0}
+    rc = ReadCount.model_validate_json(outputs["raw_read_count"].read_text())
+    assert rc.unpaired_reads_dropped == 0
+    assert fake_mint == [(42, 2)]
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute(
+            "SELECT sequence_idx, read_id, sequence1, sequence2"
+            " FROM read_parquet(?) ORDER BY sequence_idx",
+            [parquet_source(outputs["reads"])],
+        ).fetchall()
+    assert [r[0] for r in rows] == [1000, 1001]
+    assert {r[1]: r[2:] for r in rows} == {"p1": ("ACGTA", "CCATG"), "p2": ("AACGT", "TTGCA")}
+
+
+def test_execute_interleaved_with_a_reverse_fastq_is_bad_input(fake_mint, tmp_path):
+    """With `interleaved` the forward file holds both mates, so a reverse file as
+    well is refused before anything is read (the dispatcher maps ValueError to
+    BAD_INPUT)."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    # execute's own message, not `stage_fastq_intermediate`'s ("a reverse FASTQ too").
+    with pytest.raises(ValueError, match="got a reverse_fastq_path too"):
+        _run(
+            Inputs(
+                fastq_path=fastq,
+                reverse_fastq_path=fastq,
+                interleaved=True,
+                prep_sample_idx=42,
+                work_ticket_idx=1,
+            ),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+def test_execute_interleaved_with_no_pairs_is_bad_input(fake_mint, tmp_path):
+    """A file flagged interleaved in which no read finds its mate (here, a forward
+    file alone) stores nothing and mints nothing: it fails naming the read count,
+    rather than ending NO_DATA as an empty prep_sample does."""
+    fastq = tmp_path / "r1_only.fastq"
+    fastq.write_text("@a/1\nACGTA\n+\n!!!!!\n@b/1\nTTGCA\n+\n!!!!!\n")
+
+    with pytest.raises(ValueError, match="no read pairs among its 2 reads"):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+    assert not (tmp_path / "ws" / "read").exists()
+
+
+# What miint refuses, then two repeats that miint stores and execute's distinct-id check
+# refuses.
+_INTERLEAVED_IDS_REFUSED = [
+    *INTERLEAVED_IDS_MIINT_REFUSES,
+    ("repeat-after-pair", ["p1/1", "p1/2", "p1/1", "p1/2"], "repeated read id: 'p1'"),
+    ("repeat-unpaired", ["p1/1", "p1/2", "p1/1"], "repeated read id: 'p1'"),
+]
+
+
+@pytest.mark.parametrize(
+    ("ids", "message"),
+    [case[1:] for case in _INTERLEAVED_IDS_REFUSED],
+    ids=[case[0] for case in _INTERLEAVED_IDS_REFUSED],
+)
+def test_execute_interleaved_read_ids_it_cannot_pair_once_are_bad_input(
+    fake_mint, tmp_path, ids, message
+):
+    """An id without /1 or /2 and an id repeated while its first copy waits fail in
+    miint; a repeat after the pair is complete, which miint stores as another row,
+    fails execute's distinct-id check. Each is a ValueError (BAD_INPUT), before
+    the mint."""
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(fastq_text(ids))
+
+    with pytest.raises(ValueError, match=message):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+def test_execute_lets_a_duckdb_failure_that_is_not_a_refused_read_propagate(
+    fake_mint, tmp_path, monkeypatch
+):
+    """Only a plain duckdb.Error is a refused read. A subclass, such as running out
+    of memory, keeps its type, so the runner's retry and escalation see it."""
+
+    def _out_of_memory(*_args, **_kwargs):
+        raise duckdb.OutOfMemoryException("could not allocate block")
+
+    monkeypatch.setattr(fastq_to_parquet, "stage_fastq_intermediate", _out_of_memory)
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text(_INTERLEAVED_FASTQ_CONTENT)
+
+    with pytest.raises(duckdb.OutOfMemoryException):
+        _run(
+            Inputs(fastq_path=fastq, interleaved=True, prep_sample_idx=42, work_ticket_idx=1),
+            tmp_path / "ws",
+        )
+    assert fake_mint == []
+
+
+@pytest.mark.parametrize(("interleaved", "staging_gb"), [(True, 3), (False, 7)])
+def test_execute_holds_memory_back_for_waiting_mates_only_when_interleaved(
+    fake_mint, tmp_path, monkeypatch, interleaved, staging_gb
+):
+    """Under a SLURM allocation that leaves DuckDB 7 GB, the staging read of an
+    interleaved file runs at 3 GB, `INTERLEAVED_MATES_RESERVE_GB` held back; any other
+    read, and every later phase, gets the 7 GB."""
+    alloc_gb = 7 + duckdb_headroom_gb(fastq_to_parquet._DUCKDB_THREADS)
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", str(alloc_gb * 1024))
+
+    staged_with: list[int] = []
+    real_stage = fastq_to_parquet.stage_fastq_intermediate
+
+    def _stage(fastq, reverse, intermediate, duckdb_tmp, memory_gb, threads, **kwargs):
+        staged_with.append(memory_gb)
+        return real_stage(fastq, reverse, intermediate, duckdb_tmp, memory_gb, threads, **kwargs)
+
+    # The later phases: the count's (and the upload stitch's) DuckDB settings, and the
+    # parts writer.
+    later_with: list[int] = []
+    real_settings = fastq_to_parquet.apply_duckdb_settings
+    real_write = fastq_to_parquet.write_read_parts
+
+    def _settings(conn, duckdb_tmp, *, memory_gb, threads):
+        later_with.append(memory_gb)
+        return real_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
+
+    def _write(intermediate, prep_sample_idx, start, read_dir, duckdb_tmp, memory_gb, *a, **k):
+        later_with.append(memory_gb)
+        return real_write(
+            intermediate, prep_sample_idx, start, read_dir, duckdb_tmp, memory_gb, *a, **k
+        )
+
+    monkeypatch.setattr(fastq_to_parquet, "stage_fastq_intermediate", _stage)
+    monkeypatch.setattr(fastq_to_parquet, "apply_duckdb_settings", _settings)
+    monkeypatch.setattr(fastq_to_parquet, "write_read_parts", _write)
+    fastq = tmp_path / "both.fastq"
+    fastq.write_text("@p1/1\nACGTA\n+\n!!!!!\n@p1/2\nCCATG\n+\n#####\n")
+
+    _run(
+        Inputs(fastq_path=fastq, interleaved=interleaved, prep_sample_idx=42, work_ticket_idx=1),
+        tmp_path / "ws",
+    )
+
+    assert staged_with == [staging_gb]
+    assert later_with and set(later_with) == {7}
+
+
+def test_execute_summarizes_the_rows_it_stored(fake_mint, tmp_path):
+    """A single-end FASTQ's receipt counts its stored rows, and names no dropped reads:
+    only an interleaved input can drop any."""
+    fastq = tmp_path / "in.fastq"
+    fastq.write_text(fastq_text(["a", "b", "c"]))
+
+    with step_scope(YAML_STEP_NAME) as scope:
+        _run(Inputs(fastq_path=fastq, prep_sample_idx=42, work_ticket_idx=1), tmp_path / "ws")
+
+    assert scope.summary == {"read_rows": 3}
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("True", True), ("False", False)])
+def test_inputs_reads_interleaved_as_the_runner_sends_it(raw, expected, tmp_path):
+    """A `params:` value arrives as a string (docs/writing-a-job.md, "Scalar build
+    params"), so a JSON `true` in the action_context arrives as "True"."""
+    inputs = Inputs(
+        fastq_path=tmp_path / "in.fastq", interleaved=raw, prep_sample_idx=42, work_ticket_idx=1
+    )
+    assert inputs.interleaved is expected
+
+
+# --- Mint-side failure mapping -------------------------------------------
 #
-# The mint helper raises typed Python exceptions; the framework dispatcher
-# only wraps NotImplementedError / FileNotFoundError / ValueError. So
-# execute() itself maps the mint exceptions to typed BackendFailures.
-# These tests inject a mint that raises and assert the right
+# `mint_or_reuse_sequence_range` maps the mint's typed exceptions to
+# BackendFailures. These tests inject a mint that raises and assert the right
 # (kind, step_name, reason) on the resulting BackendFailure.
 
 

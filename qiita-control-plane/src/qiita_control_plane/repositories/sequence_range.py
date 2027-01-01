@@ -120,6 +120,16 @@ async def release_sequence_range_minted_by(
     )
 
 
+async def work_ticket_holds_a_sequence_range(
+    pool_or_conn: asyncpg.Pool | asyncpg.Connection, work_ticket_idx: int
+) -> bool:
+    """Whether a qiita.sequence_range row that `work_ticket_idx` minted still exists."""
+    return await pool_or_conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM qiita.sequence_range WHERE minted_by_work_ticket_idx = $1)",
+        work_ticket_idx,
+    )
+
+
 async def fetch_sequence_range_by_prep_sample_idx(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     prep_sample_idx: int,

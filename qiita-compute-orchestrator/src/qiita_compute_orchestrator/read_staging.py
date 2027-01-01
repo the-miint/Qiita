@@ -6,9 +6,12 @@ Lives at the sibling level (NOT inside `jobs/`) for the same reason
 `Inputs` model and an `execute` coroutine (enforced by `scan_native_jobs`),
 so shared helpers go alongside, not inside (see `docs/writing-a-job.md`).
 
-It holds the one writer of a prep_sample's durable reads (`write_read_parts`) and the
-linking of them into a register dir (`link_read_parts`), so the jobs that store reads
-cannot silently diverge.
+It holds the FASTQ parse that fastq_to_parquet and ingest_reads stage through
+(`stage_fastq_intermediate`), the one writer of a prep_sample's durable reads
+(`write_read_parts`), which refuses to write when the number of reads that it keeps
+differs from the number of `sequence_idx` that its caller minted, and the linking of
+them into a register dir (`link_read_parts`), so the jobs that store reads cannot
+silently diverge.
 """
 
 from __future__ import annotations
@@ -23,10 +26,12 @@ from qiita_common.parquet import parquet_source, validate_parquet_path
 
 from .miint import (
     PARQUET_OPTS_AT_REST,
+    PARQUET_OPTS_INTERMEDIATE,
     apply_duckdb_settings,
     detected_ram_gb,
     duckdb_headroom_gb,
     open_conn,
+    open_miint_conn,
     parquet_bytes_per_row,
     slurm_alloc_gb,
 )
@@ -41,6 +46,26 @@ from .publish import published
 # the payload fits half the memory limit, were no faster, and the larger sorts spilled
 # up to 0.8 GB where 1 GiB parts spilled nothing.
 READ_PART_TARGET_BYTES = 1024**3
+
+# Memory (GB) a caller holds back from DuckDB's limit while `stage_fastq_intermediate`
+# reads an `interleaved` file. Reads wait for their mate in memory outside DuckDB's
+# memory_limit (miint's reading docs, linked at that function), so the read's peak
+# depends on how far apart mates sit. Peak RSS by /usr/bin/time on an M1 Max (DuckDB
+# 2.0.0, miint built from duckdb-miint#602's code, threads 8, memory_limit 7 GB; GB =
+# 10^9 bytes): a 3.39 GB gzip FASTQ of 67.7M reads, 5.3M of them without a mate,
+# peaked at 3.54 GB in its own order, and at 0.57 GB read without
+# `interleaved_shuffled`, a gap of 2.97 GB; this value is that gap rounded up to 3 GB,
+# plus 1 GB that no measurement sets. Its first 5M reads (2.30M pairs) peaked at
+# 0.99 GB in their own order and at 1.98 GB with every /1 read first: 0.99 GB more
+# for 2.30M waiting /1 reads, about 430 bytes each, so the whole file with every /1
+# read first would peak near 17 GB.
+# A read that outgrows its allocation is killed rather than raising: under a 1 GB
+# container memory cap (Linux arm64, DuckDB 2.0.0, miint 6eadd0f2d3, memory_limit
+# 256 MB, 2 threads), 3M pairs with every /1 read first were killed by the kernel,
+# and the same file read without pairing finished. Under an address-space limit
+# instead (`ulimit -v` 4 to 5 GB), miint's failed allocation aborted the process
+# (duckdb-miint#605).
+INTERLEAVED_MATES_RESERVE_GB = 4
 
 
 def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) -> tuple[int, int]:
@@ -69,11 +94,115 @@ def per_slot_caps(concurrency: int, *, threads: int, fallback_memory_gb: int) ->
 class Mates(StrEnum):
     """Which mates `write_read_parts` keeps. `KEEP`: every row as staged.
     `PAIRS_ONLY`: only rows with a `sequence2`, renumbered densely in
-    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL."""
+    `sequence_index` order. `DROP`: every row, with `sequence2`/`qual2` NULL.
+
+    A source that gives pairs and unpaired reads together is stored as one kind,
+    because the rest of the system assumes a prep_sample is all single-end or all
+    paired (a sharded alignment refuses a mixed batch)."""
 
     KEEP = "keep"
     PAIRS_ONLY = "pairs_only"
     DROP = "drop"
+
+
+# A staged row that holds a pair. `Mates.PAIRS_ONLY` keeps these rows, and a caller that
+# counts its staged pairs counts them.
+PAIRED_ROWS = "sequence2 IS NOT NULL"
+
+
+def stage_fastq_intermediate(
+    fastq_path: Path,
+    reverse_fastq_path: Path | None,
+    intermediate_path: Path,
+    duckdb_tmp: Path,
+    memory_gb: int,
+    threads: int,
+    *,
+    interleaved: bool = False,
+) -> int:
+    """Parse a prep_sample's FASTQ (or FASTA) once into the intermediate Parquet
+    that `write_read_parts` reads, and return its row count: the COPY's own return value,
+    not a second parse. The rows carry miint's 1-based per-file `sequence_index`, which
+    `write_read_parts` turns into `sequence_idx`, and miint's own column names
+    (`read_id, sequence1, qual1, sequence2, qual2`).
+
+    One file is single-end: `sequence2`/`qual2` come back NULL.
+
+    `reverse_fastq_path` is the R2 file, read in lockstep with `fastq_path`
+    (`read_fastx(?, sequence2 := ?)`), one row per pair. miint requires each pair's
+    read ids to match ("Read paired FASTQ or several files" at
+    https://the-miint.github.io/duckdb-miint/reading/#read-paired-fastq-or-several-files),
+    and a mismatch raises `duckdb.Error`.
+
+    `interleaved` says `fastq_path` holds R1 and R2, read ids ending in `/1` and `/2`,
+    in any order. miint pairs them by read id (`read_fastx(?, interleaved_shuffled :=
+    true)`; what it refuses and what it lets through are at
+    https://the-miint.github.io/duckdb-miint/reading/#read-one-file-that-holds-both-mates).
+    A read whose mate is not in the file is a row with `sequence2` NULL, counted like a
+    pair; the caller chooses what to keep (`Mates`, `count_kept_rows`). `interleaved`
+    with a `reverse_fastq_path` raises ValueError."""
+    intermediate = validate_parquet_path(intermediate_path)
+    if reverse_fastq_path is not None:
+        if interleaved:
+            raise ValueError(
+                "interleaved names one file holding both mates; got a reverse FASTQ"
+                f" too: {reverse_fastq_path}"
+            )
+        read_fastx_clause = "read_fastx(?, sequence2:=?)"
+        read_fastx_args = [str(fastq_path), str(reverse_fastq_path)]
+    elif interleaved:
+        # The memory this read takes beyond DuckDB's limit is measured at
+        # `INTERLEAVED_MATES_RESERVE_GB`.
+        read_fastx_clause = "read_fastx(?, interleaved_shuffled:=true)"
+        read_fastx_args = [str(fastq_path)]
+    else:
+        read_fastx_clause = "read_fastx(?)"
+        read_fastx_args = [str(fastq_path)]
+    with open_miint_conn() as conn:
+        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
+        (count,) = conn.execute(
+            "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
+            f"FROM {read_fastx_clause}) TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
+            read_fastx_args,
+        ).fetchone()
+    return int(count)
+
+
+def _kept_rows_filter(mates: Mates, prep_sample_idx: int | None) -> tuple[list[str], list[object]]:
+    """The conditions, and their parameters, that pick the staged rows that a write
+    keeps."""
+    conditions: list[str] = []
+    params: list[object] = []
+    if prep_sample_idx is not None:
+        conditions.append("prep_sample_idx = ?")
+        params.append(prep_sample_idx)
+    match mates:
+        case Mates.KEEP | Mates.DROP:
+            pass
+        case Mates.PAIRS_ONLY:
+            conditions.append(PAIRED_ROWS)
+        case _:
+            raise ValueError(f"unknown mates {mates!r}")
+    return conditions, params
+
+
+def count_kept_rows(
+    conn: duckdb.DuckDBPyConnection,
+    intermediate_path: Path,
+    mates: Mates = Mates.KEEP,
+    *,
+    prep_sample_idx: int | None = None,
+) -> int:
+    """The number of the staged intermediate's rows that `write_read_parts` keeps under
+    `mates`, the number of `sequence_idx` that its caller mints. `prep_sample_idx`
+    keeps only that prep_sample's rows, for an intermediate numbered across
+    prep_samples (`write_read_parts`' `numbered_across_prep_samples`)."""
+    conditions, params = _kept_rows_filter(Mates(mates), prep_sample_idx)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    (count,) = conn.execute(
+        f"SELECT count(*) FROM read_parquet(?){where}", [str(intermediate_path), *params]
+    ).fetchone()
+    return int(count)
 
 
 def write_read_parts(
@@ -85,6 +214,7 @@ def write_read_parts(
     memory_gb: int,
     threads: int,
     *,
+    minted_count: int,
     numbered_across_prep_samples: bool = False,
     mates: Mates = Mates.KEEP,
 ) -> int:
@@ -100,9 +230,15 @@ def write_read_parts(
     several prep_samples (golay_demux's per-prep_sample files keep the lane's
     numbering), and the writer then keeps only the rows whose `prep_sample_idx` column
     is this one; `mates` (`Mates`) can drop the unpaired rows. The rows kept are
-    counted and renumbered with `ROW_NUMBER() OVER (ORDER BY sequence_index)`. The
-    window is computed again for each part, over `sequence_index` alone, and joined
-    back to the rows, so it never carries the reads' payload.
+    counted (`count_kept_rows`) and renumbered with `ROW_NUMBER() OVER (ORDER BY
+    sequence_index)`. The window is computed again for each part, over
+    `sequence_index` alone, and joined back to the rows, so it never carries the
+    reads' payload.
+
+    `minted_count` is the size of the range that the caller minted from
+    `sequence_idx_start`. The writer refuses (ValueError) to write when it keeps a
+    different number of rows: fewer would leave part of the range unused, and more
+    would number rows past its end, into another prep_sample's range.
 
     Why parts rather than one sorted COPY: `COPY (... ORDER BY sequence_idx)` over the
     whole read set is a blocking sort of the full sequence+quality payload, tens of GB
@@ -123,43 +259,44 @@ def write_read_parts(
     is also the caller's retry sentinel (a prep_sample whose durable copy exists is
     skipped), so it must only ever appear whole."""
     source = str(intermediate_path)
-    conditions: list[str] = []
-    filter_params: list[object] = []
-    if numbered_across_prep_samples:
-        conditions.append("prep_sample_idx = ?")
-        filter_params.append(prep_sample_idx)
-    mate_columns = "sequence2, qual2"
+    mates = Mates(mates)
+    kept_prep_sample = prep_sample_idx if numbered_across_prep_samples else None
+    conditions, filter_params = _kept_rows_filter(mates, kept_prep_sample)
     match mates:
-        case Mates.KEEP:
-            pass
-        case Mates.PAIRS_ONLY:
-            conditions.append("sequence2 IS NOT NULL")
+        case Mates.KEEP | Mates.PAIRS_ONLY:
+            mate_columns = "sequence2, qual2"
         case Mates.DROP:
             mate_columns = "NULL::VARCHAR AS sequence2, NULL::UTINYINT[] AS qual2"
         case _:
             raise ValueError(f"unknown mates {mates!r}")
     if conditions:
         where = " AND ".join(conditions)
-        counted = f"(SELECT * FROM read_parquet(?) WHERE {where})"
-        counted_params = [source, *filter_params]
+        kept = f"(SELECT * FROM read_parquet(?) WHERE {where})"
+        kept_params = [source, *filter_params]
         # Both sides of the join carry the same conditions, so the window numbers exactly
         # the rows that the part writes, whichever prep_samples the intermediate holds.
         relation = (
-            f"(SELECT r.*, k.local_index FROM {counted} r JOIN (SELECT sequence_index, "
+            f"(SELECT r.*, k.local_index FROM {kept} r JOIN (SELECT sequence_index, "
             "ROW_NUMBER() OVER (ORDER BY sequence_index) AS local_index "
-            f"FROM {counted}) k USING (sequence_index))"
+            f"FROM {kept}) k USING (sequence_index))"
         )
-        relation_params = [*counted_params, *counted_params]
+        relation_params = [*kept_params, *kept_params]
     else:
-        counted, counted_params = "read_parquet(?)", [source]
         relation = "(SELECT *, sequence_index AS local_index FROM read_parquet(?))"
         relation_params = [source]
     with published(out_dir) as (partial_dir,):
         with open_conn() as conn:
             apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-            (count,) = conn.execute(f"SELECT count(*) FROM {counted}", counted_params).fetchone()
+            count = count_kept_rows(
+                conn, intermediate_path, mates, prep_sample_idx=kept_prep_sample
+            )
             if count == 0:
                 raise ValueError(f"no reads to write for prep_sample {prep_sample_idx}: {source}")
+            if count != minted_count:
+                raise ValueError(
+                    f"prep_sample {prep_sample_idx} keeps {count} reads of {source}, but"
+                    f" {minted_count} sequence_idx were minted for them"
+                )
             rows_per_part = max(1, READ_PART_TARGET_BYTES // parquet_bytes_per_row(conn, source))
             partial_dir.mkdir(parents=True)
             parts = 0

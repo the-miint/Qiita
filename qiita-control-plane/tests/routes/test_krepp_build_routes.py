@@ -3,6 +3,7 @@
 build is retired run (repositories.reference_index)."""
 
 import secrets
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -115,7 +116,7 @@ async def failed_ticket_on_build(postgres_pool, human_admin_session, monkeypatch
 
     dispatched: list[int] = []
     monkeypatch.setattr(f"{_WT}._fetch_action", _definition)
-    monkeypatch.setattr(f"{_WT}.check_step_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(f"{_WT}.check_ticket_step_progress", AsyncMock(return_value=None))
     monkeypatch.setattr(f"{_WT}.schedule_dispatch", lambda _app, idx: dispatched.append(idx))
 
     async def set_state(state: str) -> None:

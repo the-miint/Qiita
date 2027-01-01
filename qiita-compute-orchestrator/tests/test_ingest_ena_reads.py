@@ -2374,6 +2374,21 @@ def test_a_paired_run_stores_only_its_pairs(fake_mint, monkeypatch, tmp_path, ca
     assert logged[source] in capsys.readouterr().err
 
 
+def test_intermediate_counts_pairs_are_the_rows_pairs_only_keeps(tmp_path):
+    """When a paired run drops its unpaired spots, its mint is sized by the pair count,
+    which must equal the number of rows that `write_read_parts` keeps under
+    `Mates.PAIRS_ONLY`. The fetch fakes above return their own counts for SRA, so
+    this runs the real count on SRA's shape."""
+    from qiita_compute_orchestrator.read_staging import Mates, count_kept_rows
+
+    intermediate = tmp_path / "SRR001.parquet"
+    _write_intermediate(intermediate, _SRA_SPOTS)
+
+    assert ingest_module._intermediate_counts(intermediate) == (3, 2, 18)
+    with duckdb.connect(":memory:") as conn:
+        assert count_kept_rows(conn, intermediate, Mates.PAIRS_ONLY) == 2
+
+
 @pytest.mark.parametrize(
     ("source", "read_count"), [("ena", 2), ("ena", 4), ("ena", 0), ("ena", 1), ("sra", 0)]
 )
