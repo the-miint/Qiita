@@ -2,6 +2,7 @@
 terms' Markdown, against stubbed in-process API answers."""
 
 import logging
+import re
 
 import pytest
 from qiita_common.api_paths import (
@@ -255,6 +256,34 @@ async def test_about_renders_the_bibliography_and_the_statement(main_app):
     assert 'class="cli"' not in main
     assert "data-requires-js" not in response.text
     assert_no_inline_style_or_script(response.text)
+
+
+@pytest.mark.parametrize("language", ["en-US", "es-MX"])
+async def test_about_lists_its_sections_each_linked_to_its_heading(main_app, language):
+    """ "On this page" names every h2 and h3 of the statement and the design section,
+    two levels deep, each link's text that of the heading it jumps to."""
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_ABOUT, headers={"accept-language": language})
+    main = _main(response.text)
+    nav = re.search(r'<nav class="toc" aria-labelledby="h-on-this-page">(.*?)</nav>', main, re.S)
+    assert nav is not None
+    links = re.findall(r'<a href="#([^"]+)">([^<]+)</a>', nav.group(1))
+    after = main.split("</nav>", 1)[1]
+    headings = re.findall(r'<h([23]) id="([^"]+)">([^<]+)</h\1>', after)
+    assert links == [(anchor, text) for _, anchor, text in headings]
+    assert [anchor for _, anchor, _ in headings] == [
+        "h-accessibility",
+        "h-pages-covered",
+        "h-technologies",
+        "h-not-covered",
+        "h-time-limits",
+        "h-report",
+        "h-design",
+    ]
+    nested = nav.group(1).split("<ul>")[2].split("</ul>")[0]
+    assert re.findall(r'href="#([^"]+)"', nested) == [
+        anchor for level, anchor, _ in headings if level == "3"
+    ]
 
 
 async def test_about_takes_its_limits_from_the_values_that_set_them(main_app, monkeypatch):

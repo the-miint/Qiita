@@ -34,7 +34,9 @@ W3C ARIA Authoring Practices Guide, USWDS, GOV.UK, OWASP, NIST) are cited in
   path constants"): top-level, singular, outside `/api/v1`.
 - **Who may open it.** Each page router names a `PageAccess` (`pages/access.py`);
   the default asks for a signed-in user who has accepted the terms of use. Landing,
-  About, References, Terms, Settings and the public studies are open to anyone.
+  About, References, Terms, Settings and the public studies are open to anyone. The
+  header's menu links only to the pages whose route serves the viewer
+  (`access.page_access_at`).
 - **Sessions and forms.** A browser signs in through AuthRocket's hosted page and
   then holds a session cookie ([`auth.md`](auth.md), "Browser session"). Every
   form carries a CSRF value (`pages/csrf.py`); a form body is read with size and
@@ -96,8 +98,8 @@ number is the one idx in a page path, as in the CLI and the ticket digest.
   tokens. Color schemes: Match my device (the default), Light, Dark, High contrast
   and Classic; densities: Comfortable and Compact.
 - **WCAG 2.2 AA.** Widgets that need more than HTML (the idle warning's dialog, the
-  ticket refresh's pause toggle) are written from the ARIA Authoring Practices
-  Guide's descriptions, with no copied example code. The browser tier checks every
+  ticket refresh's pause toggle, the header's language menu) are written from the
+  ARIA Authoring Practices Guide's descriptions, with no copied example code. The browser tier checks every
   page with axe in each of its views, and the keyboard, the Tab order and the
   accessibility tree against stored snapshots, small screens, text spacing and zoom
   in each page's first view and in the anonymous view of every page that the

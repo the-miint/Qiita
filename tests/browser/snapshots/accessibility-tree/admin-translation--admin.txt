@@ -1,10 +1,9 @@
 - link "Skip to main content":
   - /url: "#main"
 - banner:
-  - link "Qiita miint":
+  - link "Qiita":
     - /url: /
     - img "Qiita"
-    - text: miint
   - navigation "Main":
     - list:
       - listitem:
@@ -29,8 +28,7 @@
         - link "About":
           - /url: /about
   - form "Language":
-    - button "English (United States)" [pressed]
-    - button "Español (México)"
+    - button "Language English (United States)"
   - button "Sign out"
 - main:
   - heading "Missing translations" [level=1]

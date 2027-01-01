@@ -1,10 +1,9 @@
 - link "Skip to main content":
   - /url: "#main"
 - banner:
-  - link "Qiita miint":
+  - link "Qiita":
     - /url: /
     - img "Qiita"
-    - text: miint
   - navigation "Main":
     - list:
       - listitem:
@@ -29,8 +28,7 @@
         - link "About":
           - /url: /about
   - form "Language":
-    - button "English (United States)" [pressed]
-    - button "Español (México)"
+    - button "Language English (United States)"
   - button "Sign out"
 - main:
   - heading "Studies" [level=1]
@@ -45,6 +43,7 @@
       - option "Admin"
     - button "Search"
   - paragraph: Finds whole English words, so soil also finds soils, in each study's title, alias and accessions, and in its abstract, description, funding and notes where you can read them.
+  - status
   - region "Your own and shared studies":
     - heading "Your own and shared studies" [level=2]
     - table "3 studies":

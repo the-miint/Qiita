@@ -1,10 +1,9 @@
 - link "Skip to main content":
   - /url: "#main"
 - banner:
-  - link "Qiita miint":
+  - link "Qiita":
     - /url: /
     - img "Qiita"
-    - text: miint
   - navigation "Main":
     - list:
       - listitem:
@@ -29,12 +28,12 @@
         - link "About":
           - /url: /about
   - form "Language":
-    - button "English (United States)" [pressed]
-    - button "Español (México)"
+    - button "Language English (United States)"
   - button "Sign out"
 - main:
   - heading "Settings" [level=1]
   - paragraph: Saved in your profile. Colors and density are separate choices.
+  - paragraph: Color scheme and density show on this page as you pick them. The other settings take effect, and all of them are kept, when you choose Save.
   - group "Language":
     - text: Language
     - radio "Match my browser" [checked]
@@ -68,6 +67,7 @@
     - checkbox "Show the matching qiita command on each page"
     - text: Show the matching qiita command on each page
   - button "Save"
+  - button "Undo"
   - region "Profile":
     - heading "Profile" [level=2]
     - term: Name

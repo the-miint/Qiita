@@ -39,7 +39,8 @@ from qiita_control_plane.auth import study_access_policy as policy
 from qiita_control_plane.pages import i18n
 from qiita_control_plane.pages.api_client import ApiAnswer
 from qiita_control_plane.pages.locations import terms_prompt_location
-from qiita_control_plane.pages.names import CSRF_FORM_FIELD
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
+from qiita_control_plane.pages.rendering import asset_url
 from qiita_control_plane.pages.study import (
     FIELD_ACTION,
     FIELD_ANSWER,
@@ -350,6 +351,53 @@ async def test_the_filter_and_search_set_the_scan_and_the_command(
     assert command in response.text
     # The filter keeps both sections.
     assert 'id="h-own"' in response.text and 'id="h-public"' in response.text
+
+
+async def test_the_signed_in_list_carries_the_results_the_search_puts_in_place(
+    main_app, as_viewer, api_stub
+):
+    """The search form, a status region outside the results, and the results region
+    with the count it announces (both sections), for `study_search.js`, which the
+    page loads with the name of the forms' return field."""
+    _signed_in(as_viewer, cli=True)
+    rows = [summary_row("QS3", "owner", study_idx=30), public_row("QS2"), public_row("QS1")]
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = _ok(
+        {"studies": rows, "next_after_study_idx": None}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST, params={QUERY_SEARCH: "soil"})
+    main = _main(response.text)
+    assert '<form id="study-search" class="toolbar" method="get"' in main
+    status = '<div id="study-results-status" class="sr-only" role="status" aria-live="polite">'
+    assert main.index(status) < main.index('<div id="study-results" data-announce="3 studies">')
+    results = main.split('<div id="study-results"', 1)[1]
+    assert 'id="h-own"' in results and 'id="h-public"' in results
+    assert "qiita study list --query soil" in results
+    script = asset_url(main_app.state.settings, "pages/study_search.js")
+    tag = f'<script src="{script}" data-return-field="{FIELD_RETURN_TO}"></script>'
+    assert tag in response.text
+
+
+async def test_a_failed_scan_puts_the_reason_in_the_results_without_a_count(
+    main_app, as_viewer, api_stub
+):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = ApiAnswer(
+        status_code=503, body={"detail": "down"}
+    )
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    results = _main(response.text).split('<div id="study-results"', 1)[1]
+    assert results.startswith(">")
+    assert "The studies could not be read." in results and "down" in results
+
+
+async def test_the_anonymous_list_has_no_search_to_put_in_place(main_app, api_stub):
+    api_stub.answers[("GET", URL_STUDY_PUBLIC)] = _ok({"studies": [], "next_after": None})
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_STUDY_LIST)
+    assert 'id="study-results' not in response.text
+    assert "study_search.js" not in response.text
 
 
 async def test_the_search_takes_the_longest_q_the_api_accepts(main_app, as_viewer, api_stub):

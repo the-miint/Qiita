@@ -20,7 +20,9 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from qiita_common.auth_constants import API_PREFIX
-from starlette.routing import Match, Mount
+from starlette.responses import PlainTextResponse
+from starlette.routing import Match, Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from qiita_control_plane import routes as api_routes
 from qiita_control_plane.main import app
@@ -197,3 +199,32 @@ async def test_the_router_puts_the_walked_original_route_in_the_scope():
         assert (await client.get("/outer/inner/thing/1")).status_code == 200
     assert seen["route"] is walked.original_route
     assert seen["path"] == walked.path == "/outer/inner/thing/{n}"
+
+
+def test_a_plain_route_and_a_mount_in_an_included_router_walk_with_their_prefixes(tmp_path):
+    """What the control plane's fastapi minimum rests on (its `pyproject.toml`): a
+    plain starlette route and a mount inside a router included under two prefixes
+    walk with the included path, prefixes and all, and the route with its methods
+    and endpoint."""
+
+    def plain(request: Request) -> PlainTextResponse:
+        return PlainTextResponse("plain")
+
+    plain_route = Route("/plain", plain, methods=["GET"])
+    files = Mount("/files", app=StaticFiles(directory=tmp_path))
+    inner = APIRouter()
+    inner.routes.extend([plain_route, files])
+    outer = APIRouter()
+    outer.include_router(inner, prefix="/inner")
+    probe = FastAPI()
+    probe.include_router(outer, prefix="/outer")
+    walked = list(walk_routes(probe))
+    (route,) = [route for route in walked if route.original_route is plain_route]
+    assert (route.path, route.methods, route.endpoint) == (
+        "/outer/inner/plain",
+        {"GET", "HEAD"},
+        plain,
+    )
+    (mount,) = [route for route in walked if route.original_route is files]
+    assert (mount.path, mount.methods, mount.endpoint) == ("/outer/inner/files", None, None)
+    assert mount.matches(_scope("GET", "/outer/inner/files/x"))[0] is Match.FULL

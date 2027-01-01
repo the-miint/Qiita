@@ -269,6 +269,11 @@ msgstr ""
 msgid "Color scheme"
 msgstr ""
 
+msgid ""
+"Color scheme and density show on this page as you pick them. The other settings take "
+"effect, and all of them are kept, when you choose Save."
+msgstr ""
+
 msgid "Comfortable"
 msgstr ""
 
@@ -559,7 +564,7 @@ msgstr ""
 msgid "Not answered yet"
 msgstr ""
 
-msgid "Not covered yet: pages you see when signed in"
+msgid "Not covered: the pages you see after signing in, and why"
 msgstr ""
 
 msgid "Not done"
@@ -593,6 +598,9 @@ msgstr ""
 
 #, python-format
 msgid "On %(date)s we claim that the pages listed below conform to the %(wcag)s at level AA."
+msgstr ""
+
+msgid "On this page"
 msgstr ""
 
 msgid "Only failed, canceled and pending tickets can be rerun."
@@ -680,8 +688,9 @@ msgstr ""
 
 #, python-format
 msgid ""
-"Qiita manages microbiome studies and their processing. Everything these pages do can "
-"also be done with the %(qiita)s command-line tool."
+"Qiita manages microbiome studies and their processing. The %(qiita)s command-line "
+"tool is the main way to work with it; these pages are a web interface that makes it "
+"easier to use, and everything they do can also be done with the tool."
 msgstr ""
 
 msgid "Queued"
@@ -1122,6 +1131,9 @@ msgstr ""
 
 #, python-format
 msgid "Traditional knowledge%(english_term)s"
+msgstr ""
+
+msgid "Undo"
 msgstr ""
 
 msgid "Version"

@@ -311,6 +311,13 @@ msgstr "Cerrar"
 msgid "Color scheme"
 msgstr "Esquema de colores"
 
+msgid ""
+"Color scheme and density show on this page as you pick them. The other settings take "
+"effect, and all of them are kept, when you choose Save."
+msgstr ""
+"El esquema de colores y la densidad se ven en esta página en cuanto los eliges. Los "
+"demás ajustes se aplican, y todos se guardan, cuando eliges Guardar."
+
 msgid "Comfortable"
 msgstr "Cómoda"
 
@@ -623,8 +630,8 @@ msgstr "No hay tickets de este estudio."
 msgid "Not answered yet"
 msgstr "Aún sin respuesta"
 
-msgid "Not covered yet: pages you see when signed in"
-msgstr "Aún no incluidas: las páginas que ves con la sesión iniciada"
+msgid "Not covered: the pages you see after signing in, and why"
+msgstr "No incluidas: las páginas que ves después de iniciar sesión, y por qué"
 
 msgid "Not done"
 msgstr "No se hizo"
@@ -662,6 +669,9 @@ msgid "On %(date)s we claim that the pages listed below conform to the %(wcag)s 
 msgstr ""
 "El %(date)s declaramos que las páginas de la lista siguiente cumplen las %(wcag)s en "
 "el nivel AA."
+
+msgid "On this page"
+msgstr "En esta página"
 
 msgid "Only failed, canceled and pending tickets can be rerun."
 msgstr "Solo se pueden volver a ejecutar los tickets fallidos, cancelados y pendientes."
@@ -752,11 +762,14 @@ msgstr ""
 
 #, python-format
 msgid ""
-"Qiita manages microbiome studies and their processing. Everything these pages do can "
-"also be done with the %(qiita)s command-line tool."
+"Qiita manages microbiome studies and their processing. The %(qiita)s command-line "
+"tool is the main way to work with it; these pages are a web interface that makes it "
+"easier to use, and everything they do can also be done with the tool."
 msgstr ""
-"Qiita gestiona estudios de microbioma y su procesamiento. Todo lo que hacen estas "
-"páginas también se puede hacer con la herramienta de línea de comandos de %(qiita)s."
+"Qiita gestiona estudios de microbioma y su procesamiento. La herramienta de línea de "
+"comandos %(qiita)s es la forma principal de trabajar con Qiita; estas páginas son una"
+" interfaz web que facilita su uso, y todo lo que hacen también se puede hacer con la "
+"herramienta."
 
 msgid "Queued"
 msgstr "En cola"
@@ -1248,6 +1261,9 @@ msgstr "Se usaron conocimientos tradicionales%(english_term)s"
 #, python-format
 msgid "Traditional knowledge%(english_term)s"
 msgstr "Conocimientos tradicionales%(english_term)s"
+
+msgid "Undo"
+msgstr "Deshacer"
 
 msgid "Version"
 msgstr "Versión"

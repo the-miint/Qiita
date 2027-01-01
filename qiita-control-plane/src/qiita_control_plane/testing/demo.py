@@ -17,8 +17,10 @@ plane's scratch, and the demo removes it when it stops (Ctrl-C or SIGTERM).
 
 `DemoApp` is the demo's own: the deployed app never includes it. It adds a switcher
 above each page that picks who the page is viewed as (anonymous, or a seeded user,
-wet_lab_admin or admin) and its language, and it puts that user's browser session
-into each request, so no sign-in page is involved. The session is a real browser
+wet_lab_admin or admin), and it puts that user's browser session into each request,
+so no sign-in page is involved. The language is the app's own: the browser's
+`Accept-Language` reaches the app as sent, and the page's language menu works as in
+the deployed app. The session is a real browser
 token minted for the seeded user; a token that has ended (signed out, idle) is
 replaced by a new one on the next request.
 
@@ -51,7 +53,6 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from qiita_common.api_paths import LOOPBACK_HOST, LOOPBACK_HOST_NAMES, URL_AUTH_LOGIN
 from qiita_common.auth_constants import TokenOrigin
-from qiita_common.models.user import UiLanguage
 from qiita_common.page_paths import PAGE_LOGOUT
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -102,7 +103,8 @@ _DEMO_COOKIE_ATTRIBUTES = "Path=/; SameSite=Lax; HttpOnly; Secure"
 
 ANONYMOUS = "anonymous"
 VIEWS = (ANONYMOUS, "user", "wet_lab_admin", "admin")
-LANGUAGES = (UiLanguage.EN_US.value, UiLanguage.ES_MX.value)
+# The view of a visitor whose demo cookie names none.
+DEFAULT_VIEW = "user"
 
 _SWITCHER_CSS = b"""
 .demo-switch { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center;
@@ -285,34 +287,32 @@ def request_host(scope: Scope) -> str | None:
     return parts.hostname or None
 
 
-def _read_view(cookie_header: str) -> tuple[str, str]:
+def _read_view(cookie_header: str) -> str:
+    """The view the demo cookie names, or `DEFAULT_VIEW`."""
     cookie = SimpleCookie()
     try:
         cookie.load(cookie_header)
     except Exception:
-        return "user", LANGUAGES[0]
+        return DEFAULT_VIEW
     morsel = cookie.get(DEMO_COOKIE)
-    view, _, language = (morsel.value if morsel else "").partition(".")
-    return (view if view in VIEWS else "user"), (
-        language if language in LANGUAGES else LANGUAGES[0]
-    )
+    view = morsel.value if morsel else ""
+    return view if view in VIEWS else DEFAULT_VIEW
 
 
-def switcher_html(view: str, language: str, path: str) -> str:
-    """The switcher's markup: one link per view and per language, each back to
-    `path`. English only: it is not part of the app."""
+def switcher_html(view: str, path: str) -> str:
+    """The switcher's markup: one link per view, each back to `path`. English only:
+    it is not part of the app."""
 
-    def link(label: str, to_view: str, to_language: str, current: bool) -> str:
-        href = f"{DEMO_VIEW_PATH}?as={to_view}&lang={to_language}&next={quote(path, safe='')}"
-        mark = ' aria-current="true"' if current else ""
-        return f'<li><a href="{html.escape(href)}"{mark}>{html.escape(label)}</a></li>'
+    def link(name: str) -> str:
+        href = f"{DEMO_VIEW_PATH}?as={name}&next={quote(path, safe='')}"
+        mark = ' aria-current="true"' if name == view else ""
+        label = html.escape(name.replace("_", " "))
+        return f'<li><a href="{html.escape(href)}"{mark}>{label}</a></li>'
 
-    views = "".join(link(name.replace("_", " "), name, language, name == view) for name in VIEWS)
-    languages = "".join(link(code, view, code, code == language) for code in LANGUAGES)
+    views = "".join(link(name) for name in VIEWS)
     return (
         '<nav class="demo-switch" lang="en" aria-label="Demo switcher">'
-        "<strong>Demo</strong><span>View as:</span><ul>"
-        f"{views}</ul><span>Language:</span><ul>{languages}</ul></nav>"
+        f"<strong>Demo</strong><span>View as:</span><ul>{views}</ul></nav>"
     )
 
 
@@ -377,11 +377,10 @@ class DemoApp:
         if path == DEMO_VIEW_PATH:
             query = parse_qs(scope.get("query_string", b"").decode())
             view = query.get("as", [""])[0]
-            language = query.get("lang", [""])[0]
-            if view not in VIEWS or language not in LANGUAGES:
+            if view not in VIEWS:
                 await _respond(send, 400, [(b"content-type", b"text/plain")], b"unknown view")
                 return
-            cookie = f"{DEMO_COOKIE}={view}.{language}; {_DEMO_COOKIE_ATTRIBUTES}"
+            cookie = f"{DEMO_COOKIE}={view}; {_DEMO_COOKIE_ATTRIBUTES}"
             location = _safe_next(query.get("next", [None])[0])
             await _respond(
                 send,
@@ -397,9 +396,8 @@ class DemoApp:
             # The demo has no sign-in: a page that sends a visitor to sign in gets
             # the seeded user's view instead.
             query = parse_qs(scope.get("query_string", b"").decode())
-            _, language = _read_view(MutableHeaders(scope=scope).get("cookie", ""))
             next_path = quote(_safe_next(query.get(LOGIN_RETURN_TO_KEY, [None])[0]), safe="")
-            location = f"{DEMO_VIEW_PATH}?as=user&lang={language}&next={next_path}"
+            location = f"{DEMO_VIEW_PATH}?as=user&next={next_path}"
             await _respond(send, 303, [(b"location", location.encode())], b"")
             return
         await self._forward(scope, receive, send)
@@ -408,7 +406,7 @@ class DemoApp:
         from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
 
         headers = MutableHeaders(scope=scope)
-        view, language = _read_view(headers.get("cookie", ""))
+        view = _read_view(headers.get("cookie", ""))
         # The browser's own session cookie never counts; the view decides.
         kept = [
             part.strip()
@@ -421,7 +419,6 @@ class DemoApp:
             headers["cookie"] = "; ".join(kept)
         elif "cookie" in headers:
             del headers["cookie"]
-        headers["accept-language"] = language
         signing_out = scope["path"] == PAGE_LOGOUT and scope["method"] == "POST"
         page_path = scope["path"] + (
             "?" + scope["query_string"].decode() if scope.get("query_string") else ""
@@ -437,7 +434,7 @@ class DemoApp:
                 if signing_out:
                     response_headers.append(
                         "set-cookie",
-                        f"{DEMO_COOKIE}={ANONYMOUS}.{language}; {_DEMO_COOKIE_ATTRIBUTES}",
+                        f"{DEMO_COOKIE}={ANONYMOUS}; {_DEMO_COOKIE_ATTRIBUTES}",
                     )
                 if response_headers.get("content-type", "").startswith("text/html"):
                     start = message
@@ -451,7 +448,7 @@ class DemoApp:
             if message.get("more_body", False):
                 return
             body = b"".join(chunks).decode("utf-8")
-            body = _inject(body, switcher_html(view, language, page_path))
+            body = _inject(body, switcher_html(view, page_path))
             encoded = body.encode("utf-8")
             response_headers = MutableHeaders(scope=start)
             response_headers["content-length"] = str(len(encoded))

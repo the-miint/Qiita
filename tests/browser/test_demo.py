@@ -158,9 +158,7 @@ def test_an_anonymous_settings_save_is_kept(demo_server, engines, engine):
     context = engines(engine).new_context(ignore_https_errors=True, locale="en-US")
     try:
         page = context.new_page()
-        page.goto(
-            f"{demo_server.base_url}{DEMO_VIEW_PATH}?as={ANONYMOUS}&lang=en-US&next={PAGE_SETTINGS}"
-        )
+        page.goto(f"{demo_server.base_url}{DEMO_VIEW_PATH}?as={ANONYMOUS}&next={PAGE_SETTINGS}")
         html = page.locator("html")
         assert html.get_attribute("data-scheme") != UiColorScheme.DARK.value
         page.locator(

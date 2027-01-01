@@ -80,10 +80,12 @@ from .preferences import (
 )
 from .refusal import Refusal, server_text
 from .rendering import (
+    density_attribute,
     language_flag,
     language_name,
     page_preferences,
     render_page,
+    scheme_look,
     set_form_page,
 )
 from .return_path import safe_return_path
@@ -426,9 +428,16 @@ async def _render(
                 ),
             ],
             "selected_language": shown.language,
-            "color_schemes": [(option, color_scheme_label(option)) for option in UiColorScheme],
+            # Each choice with what the page takes from it, which the page shows as it
+            # is picked (`static/pages/settings_preview.js`).
+            "color_schemes": [
+                (option, color_scheme_label(option), scheme_look(option))
+                for option in UiColorScheme
+            ],
             "selected_color_scheme": shown.color_scheme,
-            "densities": [(option, density_label(option)) for option in UiDensity],
+            "densities": [
+                (option, density_label(option), density_attribute(option)) for option in UiDensity
+            ],
             "selected_density": shown.density,
             "show_cli_commands": bool(
                 viewer.profile is not None and viewer.profile.get("ui_show_cli_commands")

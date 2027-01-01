@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
@@ -34,6 +34,7 @@ from ..deps import get_settings
 from ..languages import INTERFACE_LANGUAGES, catalog_dir_name
 from ..root_paths import STATIC_PATH
 from ..template_loading import build_template_environment, load_templates
+from .access import page_access_at, serves
 from .api_client import ApiAnswer
 from .i18n import current_translations, install_page_gettext, page_language, resolve_page_language
 from .locations import sign_in_location, terms_prompt_location
@@ -173,17 +174,41 @@ def color_scheme_meta(color_scheme: UiColorScheme) -> str:
     assert_never(color_scheme)
 
 
-def logo_sources(color_scheme: UiColorScheme) -> tuple[str, str | None]:
-    """The header logo, and the one a device in dark mode swaps in when the visitor
-    chose no scheme (None otherwise). Classic's header is dark."""
+def logo_sources(color_scheme: UiColorScheme) -> tuple[str, str]:
+    """The header logo, and the one a device in dark mode swaps in: the logo for a
+    dark background when the visitor chose no scheme, else the same logo, so that
+    every page's logo is one `<picture>` whose sources the Settings preview sets
+    (`static/pages/settings_preview.js`). Classic's header is dark."""
     match color_scheme:
         case UiColorScheme.UNSET:
             return LOGO, LOGO_ON_DARK
         case UiColorScheme.DARK | UiColorScheme.CLASSIC:
-            return LOGO_ON_DARK, None
+            return LOGO_ON_DARK, LOGO_ON_DARK
         case UiColorScheme.LIGHT | UiColorScheme.HIGH_CONTRAST:
-            return LOGO, None
+            return LOGO, LOGO
     assert_never(color_scheme)
+
+
+@dataclass(frozen=True)
+class SchemeLook:
+    """What a page takes from its color scheme: `<html data-scheme>`, `<meta
+    name="color-scheme">`, and the header logo and the one a device in dark mode
+    swaps in (`logo_sources`), as static asset names."""
+
+    scheme: str
+    color_scheme_meta: str
+    logo: str
+    logo_dark_device: str
+
+
+def scheme_look(color_scheme: UiColorScheme) -> SchemeLook:
+    logo, logo_dark_device = logo_sources(color_scheme)
+    return SchemeLook(
+        scheme=scheme_attribute(color_scheme),
+        color_scheme_meta=color_scheme_meta(color_scheme),
+        logo=logo,
+        logo_dark_device=logo_dark_device,
+    )
 
 
 def density_attribute(density: UiDensity) -> str:
@@ -282,17 +307,19 @@ def _base_context(
     request: Request, settings: Settings, preferences: Preferences, viewer: PageViewer
 ) -> dict[str, object]:
     language = current_translations().language
-    logo, logo_dark_device = logo_sources(preferences.color_scheme)
+    look = scheme_look(preferences.color_scheme)
     return_to = page_return_path(request)
     return {
         **_session_context(viewer, return_to),
         "page_lang": language.value,
         "page_language": language,
-        "scheme": scheme_attribute(preferences.color_scheme),
-        "color_scheme_meta": color_scheme_meta(preferences.color_scheme),
-        "logo": logo,
-        "logo_dark_device": logo_dark_device,
+        "scheme": look.scheme,
+        "color_scheme_meta": look.color_scheme_meta,
+        "logo": look.logo,
+        "logo_dark_device": look.logo_dark_device,
         "density": density_attribute(preferences.density),
+        # The header links only to the pages the viewer may open.
+        "viewer_can_open": lambda path: serves(page_access_at(request.app, path), viewer),
         "paths": page_paths,
         "asset_url": lambda name: asset_url(settings, name),
         "contact_email": settings.require_contact_email(),

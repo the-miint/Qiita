@@ -32,7 +32,7 @@ def shown_settings(html: str) -> dict[str, str]:
     return {
         field: value
         for field in (FIELD_LANGUAGE, FIELD_COLOR_SCHEME, FIELD_DENSITY)
-        for value in re.findall(rf'name="{field}" value="([^"]*)" checked', html)
+        for value in re.findall(rf'name="{field}" value="([^"]*)"[^>]* checked', html)
     }
 
 

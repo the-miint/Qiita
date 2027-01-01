@@ -29,8 +29,11 @@
 {%- endmacro %}
 {% block content %}
 <h1>{{ _("Studies") }}</h1>
+{% macro read_error_callout() -%}
+<div class="callout bad" role="alert"><p>{{ _("The studies could not be read.") }} {{ read_error }}</p></div>
+{%- endmacro %}
 {% if signed_in_list %}
-<form class="toolbar" method="get" action="{{ paths.PAGE_STUDY_LIST }}" role="search">
+<form id="study-search" class="toolbar" method="get" action="{{ paths.PAGE_STUDY_LIST }}" role="search">
   <label class="field">{{ _("Search studies") }}
     <input type="search" name="{{ query_search }}" value="{{ search }}" maxlength="{{ max_search_length }}" aria-describedby="search-help"></label>
   <label class="field">{{ _("Your access") }}
@@ -42,10 +45,13 @@
   <button type="submit" class="btn btn-primary">{{ _("Search") }}</button>
 </form>
 <p id="search-help" class="muted">{{ _("Finds whole English words, so soil also finds soils, in each study's title, alias and accessions, and in its abstract, description, funding and notes where you can read them.") }}</p>
-{% endif %}
+<div id="study-results-status" class="sr-only" role="status" aria-live="polite"></div>
+{# What the search puts in place as the user types (`study_search.js`), and what it
+   announces once it has. #}
+<div id="study-results"{% if not read_error %} data-announce="{{ ngettext('%(num)s study', '%(num)s studies', (own_rows | length) + (public_rows | length)) | striptags }}"{% endif %}>
 {% if read_error %}
-<div class="callout bad" role="alert"><p>{{ _("The studies could not be read.") }} {{ read_error }}</p></div>
-{% elif signed_in_list %}
+{{ read_error_callout() }}
+{% else %}
 <section aria-labelledby="h-own">
   <h2 id="h-own">{{ _("Your own and shared studies") }}</h2>
   {% if own_rows %}
@@ -62,6 +68,13 @@
   <p class="empty">{{ _("No study matches.") }}</p>
   {% endif %}
 </section>
+{% endif %}
+{{ cli_panel(commands) }}
+</div>
+{% else %}
+{% if read_error %}
+{{ read_error_callout() }}
+{% if first_page_href %}<p><a href="{{ first_page_href }}">{{ _("First page") }}</a></p>{% endif %}
 {% else %}
 <section aria-labelledby="h-public">
   <h2 id="h-public">{{ _("Public studies") }}</h2>
@@ -76,9 +89,6 @@
   </p>
 </section>
 {% endif %}
-{% if read_error and not signed_in_list and first_page_href %}
-<p><a href="{{ first_page_href }}">{{ _("First page") }}</a></p>
 {% endif %}
-{{ cli_panel(commands) }}
 {% endblock %}
-{% block scripts %}{{ cli_script() }}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% if signed_in_list %}<script src="{{ asset_url('pages/study_search.js') }}" data-return-field="{{ field_return_to }}"></script>{% endif %}{% endblock %}

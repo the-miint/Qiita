@@ -1,10 +1,9 @@
 - link "Skip to main content":
   - /url: "#main"
 - banner:
-  - link "Qiita miint":
+  - link "Qiita":
     - /url: /
     - img "Qiita"
-    - text: miint
   - navigation "Main":
     - list:
       - listitem:
@@ -13,12 +12,6 @@
       - listitem:
         - link "Studies":
           - /url: /study
-      - listitem:
-        - link "Work tickets":
-          - /url: /ticket
-      - listitem:
-        - link "What can I run":
-          - /url: /workflow
       - listitem:
         - link "References":
           - /url: /reference
@@ -29,8 +22,7 @@
         - link "About":
           - /url: /about
   - form "Language":
-    - button "English (United States)" [pressed]
-    - button "Español (México)"
+    - button "Language English (United States)"
   - link "Sign in":
     - /url: /api/v1/auth/login?next=/study/QS4
 - main:

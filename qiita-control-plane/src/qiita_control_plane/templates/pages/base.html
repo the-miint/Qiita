@@ -14,15 +14,10 @@
 <a class="skip" href="#main">{{ _("Skip to main content") }}</a>
 <header class="topbar">
   <a class="brand" href="{{ paths.PAGE_HOME }}">
-    {% if logo_dark_device %}
     <picture>
       <source srcset="{{ asset_url(logo_dark_device) }}" media="(prefers-color-scheme: dark)">
       <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
     </picture>
-    {% else %}
-    <img src="{{ asset_url(logo) }}" alt="Qiita" width="163" height="66">
-    {% endif %}
-    <span translate="no">miint</span>
   </a>
   <nav aria-label="{{ _attr('Main') }}">
     <ul class="nav">
@@ -34,7 +29,7 @@
         (paths.PAGE_REFERENCE, _("References")),
         (paths.PAGE_SETTINGS, _("Settings")),
         (paths.PAGE_ABOUT, _("About")),
-      ] %}
+      ] if viewer_can_open(path) %}
       <li><a href="{{ path }}"{% if path == nav_current %} aria-current="page"{% endif %}>{{ label }}</a></li>
       {% endfor %}
     </ul>
@@ -43,9 +38,14 @@
   <form class="language-switch" method="post" action="{{ paths.PAGE_SETTINGS }}" aria-label="{{ _attr('Language') }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
     <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">
-    {% for option, name, flag in language_switch %}
-    <button type="submit" name="{{ field_language }}" value="{{ option.value }}" lang="{{ option.value }}"{% if option == page_language %} aria-pressed="true"{% endif %}><span aria-hidden="true">{{ flag }}</span> {{ name }}</button>
+    {% for option, name, flag in language_switch if option == page_language %}
+    <button type="button" class="language-toggle" aria-expanded="false" aria-controls="language-options"><span class="sr-only">{{ _("Language") }}</span> <span aria-hidden="true">{{ flag }}</span> {{ name }}</button>
     {% endfor %}
+    <div id="language-options" class="language-options">
+      {% for option, name, flag in language_switch %}
+      <button type="submit" name="{{ field_language }}" value="{{ option.value }}" lang="{{ option.value }}"{% if option == page_language %} aria-pressed="true"{% endif %}><span aria-hidden="true">{{ flag }}</span> {{ name }}</button>
+      {% endfor %}
+    </div>
   </form>
   {% endif %}
   {% if show_session_controls %}
@@ -95,6 +95,9 @@
 </footer>
 {% if session_active %}
 <script src="{{ asset_url('pages/session.js') }}" data-idle-limit-seconds="{{ idle_limit_seconds }}" data-idle-slack-seconds="{{ idle_slack_seconds }}" data-idle-warning-lead-seconds="{{ idle_warning_lead_seconds }}" data-csrf-header="{{ csrf_header }}" data-refresh-header="{{ refresh_header }}" data-whoami-url="{{ whoami_url }}"></script>
+{% endif %}
+{% if csrf_value %}
+<script src="{{ asset_url('pages/language_menu.js') }}"></script>
 {% endif %}
 {% block scripts %}{% endblock %}
 </body>

@@ -69,6 +69,9 @@ def test_without_javascript_an_anonymous_page_shows_its_content(stack, new_conte
     page.goto(stack.url(PAGE_HOME))
     # The landing page's service pills, which only its script fills, are hidden.
     assert not page.locator(".service-status").first.is_visible()
+    # The header's language menu, which only its script opens, shows its options.
+    assert not page.locator(".language-toggle").is_visible()
+    assert page.locator(".language-options button[value='es-MX']").is_visible()
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -110,6 +113,7 @@ def test_a_form_posted_after_its_session_ended_reaches_sign_in(stack, new_contex
     stack.stand_in.subject = "browser-ended-form"
     stack.stand_in.hold = True
     try:
+        page.locator("form.language-switch .language-toggle").click()
         page.locator("form.language-switch button[value='es-MX']").click()
         page.wait_for_url(lambda url: url.startswith(f"{stack.stand_in.url}/login?"))
     finally:
@@ -148,6 +152,7 @@ def test_the_same_form_answered_by_a_303_to_sign_in_stops_in_chromium_and_webkit
     stack.stand_in.hold = True
     arrived = stopped = False
     try:
+        switch.locator(".language-toggle").click()
         switch.locator("button[value='es-MX']").click()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

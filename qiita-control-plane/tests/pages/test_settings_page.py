@@ -16,6 +16,7 @@ from qiita_control_plane.pages.preferences import (
     parse_preferences_cookie,
     preferences_cookie_value,
 )
+from qiita_control_plane.pages.rendering import asset_url, scheme_look
 
 from .conftest import client_for, return_fields
 
@@ -212,7 +213,7 @@ def test_the_cookie_value_round_trips():
 
 
 def _checked(html: str, field: str) -> list[str]:
-    return re.findall(rf'name="{field}" value="([^"]*)" checked', html)
+    return re.findall(rf'name="{field}" value="([^"]*)"[^>]* checked', html)
 
 
 async def test_with_nothing_stored_the_unset_choices_are_preselected(main_app):
@@ -259,6 +260,35 @@ async def test_a_stored_language_can_be_set_back_to_unset(main_app):
         page = await client.get(PAGE_SETTINGS, headers={"accept-language": "en"})
     assert '<html lang="en-US"' in page.text
     assert _checked(page.text, "language") == [""]
+
+
+async def test_each_choice_carries_what_the_page_takes_from_it(main_app):
+    """For `settings_preview.js`: each color scheme's `data-scheme`, color-scheme
+    meta and logos, as a page with that scheme renders them, and each density's
+    `data-density`; the reset button, and the line the script shows."""
+    async with client_for(main_app) as client:
+        response = await client.get(PAGE_SETTINGS)
+    body = response.text
+    settings = main_app.state.settings
+    for option in UiColorScheme:
+        look = scheme_look(option)
+        radio = re.search(rf'<input type="radio" name="color_scheme" value="{option}"[^>]*>', body)
+        assert radio is not None, option
+        assert (
+            f'data-scheme="{look.scheme}" data-color-scheme-meta="{look.color_scheme_meta}"'
+            f' data-logo="{asset_url(settings, look.logo)}"'
+            f' data-logo-dark-device="{asset_url(settings, look.logo_dark_device)}"'
+        ) in radio.group(0)
+    densities = re.findall(r'name="density" value="([^"]*)" data-density="([^"]*)"', body)
+    assert densities == [
+        ("", "comfortable"),
+        ("comfortable", "comfortable"),
+        ("compact", "compact"),
+    ]
+    form = body.split('<form id="interface-settings"', 1)[1].split("</form>", 1)[0]
+    assert '<button type="reset" class="btn">Undo</button>' in form
+    assert '<p id="settings-preview-help" class="muted" hidden>' in body
+    assert f'<script src="{asset_url(settings, "pages/settings_preview.js")}"></script>' in body
 
 
 async def test_every_page_carries_the_language_switch(main_app):

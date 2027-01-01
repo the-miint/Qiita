@@ -3,14 +3,30 @@
 {% block content %}
 <h1>{{ _("About this site") }}</h1>
 {% set qiita_command %}<code translate="no">qiita</code>{% endset %}
-<p>{{ _("Qiita manages microbiome studies and their processing. Everything these pages do can also be done with the %(qiita)s command-line tool.", qiita=qiita_command) }}</p>
+<p>{{ _("Qiita manages microbiome studies and their processing. The %(qiita)s command-line tool is the main way to work with it; these pages are a web interface that makes it easier to use, and everything they do can also be done with the tool.", qiita=qiita_command) }}</p>
+
+<nav class="toc" aria-labelledby="h-on-this-page">
+  <h2 id="h-on-this-page">{{ _("On this page") }}</h2>
+  <ul>
+    <li><a href="#h-accessibility">{{ _("Accessibility") }}</a>
+      <ul>
+        <li><a href="#h-pages-covered">{{ _("Pages covered") }}</a></li>
+        <li><a href="#h-technologies">{{ _("Technologies relied upon") }}</a></li>
+        <li><a href="#h-not-covered">{{ _("Not covered: the pages you see after signing in, and why") }}</a></li>
+        <li><a href="#h-time-limits">{{ _("Time limits once signed in") }}</a></li>
+        <li><a href="#h-report">{{ _("Report a problem") }}</a></li>
+      </ul>
+    </li>
+    <li><a href="#h-design">{{ _("How this interface was designed") }}</a></li>
+  </ul>
+</nav>
 
 <section aria-labelledby="h-accessibility">
   <h2 id="h-accessibility">{{ _("Accessibility") }}</h2>
   {% set wcag %}<a href="{{ wcag_url }}" lang="en">Web Content Accessibility Guidelines 2.2</a>{% endset %}
   {% set claim_time %}<time datetime="{{ claim_date_iso }}">{{ claim_date }}</time>{% endset %}
   <p>{{ _("On %(date)s we claim that the pages listed below conform to the %(wcag)s at level AA.", date=claim_time, wcag=wcag) }}</p>
-  <h3>{{ _("Pages covered") }}</h3>
+  <h3 id="h-pages-covered">{{ _("Pages covered") }}</h3>
   <ul>
     <li>{{ _("The home page, for a visitor who is not signed in") }}</li>
     <li>{{ _("Studies: the list of public studies and each public study's page") }}</li>
@@ -19,9 +35,9 @@
     <li>{{ _("About") }}</li>
     <li>{{ _("Terms of use") }}</li>
   </ul>
-  <h3>{{ _("Technologies relied upon") }}</h3>
+  <h3 id="h-technologies">{{ _("Technologies relied upon") }}</h3>
   <p>{{ _("HTML, CSS and JavaScript. A browser with JavaScript turned off is outside the claim, though the pages listed above still work without it.") }}</p>
-  <h3>{{ _("Not covered yet: pages you see when signed in") }}</h3>
+  <h3 id="h-not-covered">{{ _("Not covered: the pages you see after signing in, and why") }}</h3>
   <p>{{ _("Signing in goes through a page that our sign-in provider, AuthRocket, hosts. That page does not meet the guidelines yet:") }}</p>
   <ul>
     <li>{{ _("it does not say which language it is in;") }}</li>
@@ -30,13 +46,13 @@
     <li>{{ _("its logo has no text alternative.") }}</li>
   </ul>
   <p>{{ _("Every page you see once signed in depends on that sign-in, so the claim leaves them out until these are fixed.") }}</p>
-  <h3>{{ _("Time limits once signed in") }}</h3>
+  <h3 id="h-time-limits">{{ _("Time limits once signed in") }}</h3>
   <ul>
     <li>{{ ngettext("A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be extended (an essential exception under the guidelines).", "A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be extended (an essential exception under the guidelines).", session_lifetime_hours) }}</li>
     <li>{{ ngettext("Signing in must finish within %(num)s second of starting it, for the same reason.", "Signing in must finish within %(num)s seconds of starting it, for the same reason.", sign_in_window_seconds) }}</li>
     <li>{{ ngettext("After %(num)s minute without activity you are signed out.", "After %(num)s minutes without activity you are signed out.", idle_limit_minutes) }} {{ ngettext("About %(num)s minute before that, the page asks whether you are still there and offers to keep you signed in.", "About %(num)s minutes before that, the page asks whether you are still there and offers to keep you signed in.", idle_warning_lead_minutes) }}</li>
   </ul>
-  <h3>{{ _("Report a problem") }}</h3>
+  <h3 id="h-report">{{ _("Report a problem") }}</h3>
   {% set contact_link %}<a href="mailto:{{ contact_email }}?subject=Qiita%20accessibility" translate="no">{{ contact_email }}</a>{% endset %}
   <p>{{ _("If something on these pages is hard to use, write to %(contact)s.", contact=contact_link) }}</p>
 </section>

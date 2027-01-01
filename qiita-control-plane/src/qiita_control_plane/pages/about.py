@@ -1,7 +1,7 @@
-"""`GET /about`: what the site is, the design references and the logo's provenance
-(`docs/web-ui-bibliography.md`, rendered at startup, `pages.bibliography`),
-and the accessibility statement. Anyone may open it, and it works without JavaScript.
-It shows no command panel.
+"""`GET /about`: what the site is, a list of its sections, the design references and
+the logo's provenance (`docs/web-ui-bibliography.md`, rendered at startup,
+`pages.bibliography`), and the accessibility statement. Anyone may open it, and it
+works without JavaScript. It shows no command panel.
 
 The statement carries what WCAG 2.2 §5.3.1 asks of a conformance claim (its date, the
 guidelines and their address, the level, the pages covered, the technologies relied

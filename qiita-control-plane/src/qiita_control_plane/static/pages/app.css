@@ -115,8 +115,8 @@ p { margin: 0 0 var(--space-3); }
 /* ---------- layout ---------- */
 .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--border); background: var(--topbar-bg); color: var(--topbar-text); }
-.brand { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 700; font-size: 1.1rem;
-  color: var(--topbar-text); text-decoration: none; margin-right: var(--space-3); min-height: var(--control-h); }
+.brand { display: inline-flex; align-items: center; color: var(--topbar-text); text-decoration: none;
+  margin-right: var(--space-3); min-height: var(--control-h); }
 .topbar :focus-visible { outline-color: var(--topbar-focus); }
 .brand img { height: var(--logo-h); width: auto; display: block; }
 .nav { display: flex; flex-wrap: wrap; gap: var(--space-1); list-style: none; margin: 0; padding: 0; }
@@ -124,11 +124,21 @@ p { margin: 0 0 var(--space-3); }
   border-radius: var(--radius); color: var(--topbar-text); text-decoration: none; }
 .nav a:hover { text-decoration: underline; }
 .nav a[aria-current="page"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
-.language-switch { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+/* The header's language menu (language_menu.js): the toggle shows the options, in a
+   box under it, while it is expanded. Without JavaScript the toggle is hidden and the
+   options show in line (noscript.css). */
+.language-switch { position: relative; display: flex; flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+.language-options { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .language-switch button { display: inline-flex; align-items: center; gap: .3em; min-height: var(--control-h); padding: 0 var(--space-2);
   border: 0; border-radius: var(--radius); background: none; color: var(--topbar-text); font: inherit; cursor: pointer; }
 .language-switch button:hover { text-decoration: underline; }
 .language-switch button[aria-pressed="true"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+.language-toggle::after { content: ""; border: .3em solid transparent; border-top-color: currentColor; border-bottom: 0; }
+.language-toggle[aria-expanded="true"] { background: var(--topbar-current); }
+.language-toggle[aria-expanded="false"] + .language-options { display: none; }
+.language-toggle + .language-options { position: absolute; top: 100%; right: 0; z-index: 3; flex-direction: column;
+  min-width: max-content; padding: var(--space-1); background: var(--topbar-bg); border: 1px solid var(--border);
+  border-radius: var(--radius); }
 main { flex: 1; width: 100%; max-width: 1280px; margin: 0 auto; padding: var(--space-4); }
 main:focus { outline: none; }
 footer { border-top: 1px solid var(--border); padding: var(--space-3) var(--space-4); color: var(--text-muted); font-size: .9rem;
@@ -173,6 +183,13 @@ legend { font-weight: 700; padding: 0 var(--space-2); }
 .status-bad { color: var(--bad); background: var(--bad-bg); }
 .link-list { list-style: none; padding: var(--space-3) 0 0; margin: var(--space-4) 0 0; border-top: 1px solid var(--border);
   display: flex; flex-direction: column; gap: var(--space-1); }
+/* About: the list of the page's sections, each link at least 24 px high (WCAG 2.2 SC
+   2.5.8) in either density. */
+.toc { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3); margin: 0 0 var(--space-3); }
+.toc h2 { margin-top: 0; }
+.toc ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.toc ul ul { padding: var(--space-1) 0 0 var(--space-4); }
+.toc a { display: inline-flex; align-items: center; min-height: 24px; }
 
 /* Browser session: the header's sign-in or sign-out, and the idle warning set by session.js. */
 .session-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

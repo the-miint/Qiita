@@ -4,8 +4,8 @@ Before the handler runs it reads who the page is for (`session.load_page_viewer`
 on a GET of a full page has the API fill a signed-in user's empty profile settings
 from the preferences cookie if that has not run yet (`session.merge_preferences_once`,
 `sends_profile_fill`), applies the route's access
-(`access.access_redirect`: sign-in or the terms prompt for a viewer the route does
-not serve), and sets the page language for the request (`i18n.page_language` says
+(`access_redirect`: sign-in or the terms prompt for a viewer the route does not
+serve), and sets the page language for the request (`i18n.page_language` says
 what else sets it). It turns an exception the handler does
 not handle into the 500 page, except `api_client.UnreadableAnswer`, a success
 whose body the page cannot read, which gets the 502 page. An exception raised inside
@@ -21,14 +21,16 @@ from fastapi import APIRouter
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
 from ..route_class import DeclaredMethodsRoute
-from .access import PageAccess, access_redirect
+from .access import PageAccess, serves
 from .api_client import ApiAnswer, UnreadableAnswer
 from .errors import render_api_error_page, render_error_page
 from .i18n import page_language, resolve_page_language
-from .session import load_page_viewer, merge_preferences_once
+from .locations import sign_in_location, terms_prompt_location
+from .rendering import page_return_path
+from .session import PageViewer, load_page_viewer, merge_preferences_once
 
 _log = logging.getLogger(__name__)
 
@@ -55,6 +57,23 @@ def sends_profile_fill(request: Request, *, fragment: bool) -> bool:
     since before they accepted the terms). A POST page route that writes the
     profile sends the fill itself before its write, as `settings._save` does."""
     return request.method == "GET" and not fragment
+
+
+def access_redirect(
+    request: Request, access: PageAccess, viewer: PageViewer
+) -> RedirectResponse | None:
+    """Where the route sends this viewer instead of serving it (`access.serves`), or
+    None to serve it: a visitor without a session to sign in, one who has not
+    accepted the terms to the terms prompt.
+
+    The page to come back to is `rendering.page_return_path`'s: the handler has not
+    run, so a form post has none and goes on to the home page afterwards."""
+    if serves(access, viewer):
+        return None
+    return_path = page_return_path(request)
+    if viewer.session is None:
+        return RedirectResponse(sign_in_location(return_path), status_code=303)
+    return RedirectResponse(terms_prompt_location(return_path), status_code=303)
 
 
 class PageRoute(DeclaredMethodsRoute):

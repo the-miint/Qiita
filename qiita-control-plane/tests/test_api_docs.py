@@ -200,7 +200,9 @@ def test_the_third_party_notice_names_every_vendored_file_and_its_license_files(
     bibliography = _BIBLIOGRAPHY.read_text()
     assert "\n## Logo\n" in bibliography
     logo_section = bibliography.split("\n## Logo\n", 1)[1].split("\n## ", 1)[0]
-    assert re.findall(r"\b[0-9a-f]{40}\b", logo_section) == [commit.group(1)], logo_section
+    # The full commit is in the section's links; every one names the notice's.
+    named = re.findall(r"\b[0-9a-f]{40}\b", logo_section)
+    assert named and set(named) == {commit.group(1)}, logo_section
 
     # How each license's text, as its project ships it, names the license: the Apache
     # and MIT texts open with their name; the BSD text opens with its copyright line,

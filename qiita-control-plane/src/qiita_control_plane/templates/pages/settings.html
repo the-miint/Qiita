@@ -9,7 +9,9 @@
 {% else %}
 <p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
 {% endif %}
-<form method="post" action="{{ paths.PAGE_SETTINGS }}">
+{# Shown by `settings_preview.js`: without it nothing shows before Save. #}
+<p id="settings-preview-help" class="muted" hidden>{{ _("Color scheme and density show on this page as you pick them. The other settings take effect, and all of them are kept, when you choose Save.") }}</p>
+<form id="interface-settings" method="post" action="{{ paths.PAGE_SETTINGS }}">
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
   <fieldset>
     <legend>{{ _("Language") }}</legend>
@@ -22,16 +24,16 @@
   <fieldset>
     <legend>{{ _("Color scheme") }}</legend>
     <div class="radio-row">
-      {% for option, label in color_schemes %}
-      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
+      {% for option, label, look in color_schemes %}
+      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}" data-scheme="{{ look.scheme }}" data-color-scheme-meta="{{ look.color_scheme_meta }}" data-logo="{{ asset_url(look.logo) }}" data-logo-dark-device="{{ asset_url(look.logo_dark_device) }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
       {% endfor %}
     </div>
   </fieldset>
   <fieldset>
     <legend>{{ _("Density") }}</legend>
     <div class="radio-row">
-      {% for option, label in densities %}
-      <label><input type="radio" name="{{ field_density }}" value="{{ option.value }}"{% if option == selected_density %} checked{% endif %}> {{ label }}</label>
+      {% for option, label, density_value in densities %}
+      <label><input type="radio" name="{{ field_density }}" value="{{ option.value }}" data-density="{{ density_value }}"{% if option == selected_density %} checked{% endif %}> {{ label }}</label>
       {% endfor %}
     </div>
   </fieldset>
@@ -42,7 +44,11 @@
     <label><input type="checkbox" name="{{ field_show_cli_commands }}" value="true"{% if show_cli_commands %} checked{% endif %}> {{ _("Show the matching qiita command on each page") }}</label>
   </fieldset>
   {% endif %}
-  <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
+  <div class="row-forms">
+    <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
+    {# Puts back the saved choices, which are the form's defaults. #}
+    <button type="reset" class="btn">{{ _("Undo") }}</button>
+  </div>
 </form>
 {% endif %}
 {% if profile_form %}
@@ -84,3 +90,4 @@
 <p><a href="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">{{ _("Sign out of all browsers") }}</a></p>
 {% endif %}
 {% endblock %}
+{% block scripts %}{% if not profile_unread %}<script src="{{ asset_url('pages/settings_preview.js') }}"></script>{% endif %}{% endblock %}

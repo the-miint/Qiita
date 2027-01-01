@@ -9,6 +9,7 @@ listens at its data plane address (`local_stack.reserve_closed_port`)."""
 
 import datetime
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -30,6 +31,7 @@ from qiita_control_plane.testing.demo import (
     DEMO_PREFIX,
     DEMO_VIEW_PATH,
     PRODUCTION_VARIABLES,
+    VIEWS,
     DemoApp,
     allowed_hosts,
     allowed_hosts_argument,
@@ -132,13 +134,43 @@ def _client(host: str = "localhost:8765", extra_hosts: str = "") -> AsyncClient:
 
 async def test_the_switcher_is_put_at_the_top_of_each_page():
     async with _client() as client:
-        client.cookies.set(DEMO_COOKIE, "anonymous.es-MX")
+        client.cookies.set(DEMO_COOKIE, "anonymous")
         response = await client.get("/about")
     body = response.text
     assert body.index('<link rel="stylesheet" href="/_demo/demo.css">') < body.index("</head>")
-    assert body.index('<nav class="demo-switch" lang="en"') < body.index("<p>x</p>")
-    assert 'href="/_demo/view?as=admin&amp;lang=es-MX&amp;next=%2Fabout"' in body
+    switcher = body.split('<nav class="demo-switch" lang="en"', 1)[1].split("</nav>", 1)[0]
+    assert body.index('<nav class="demo-switch"') < body.index("<p>x</p>")
+    assert re.findall(r'href="([^"]*)"', switcher) == [
+        f"/_demo/view?as={view}&amp;next=%2Fabout" for view in VIEWS
+    ]
+    assert re.findall(r"<a [^>]*aria-current", switcher) == [
+        '<a href="/_demo/view?as=anonymous&amp;next=%2Fabout" aria-current'
+    ]
+    assert "Language" not in switcher
     assert response.headers["content-length"] == str(len(response.content))
+
+
+async def _echo_accept_language(request):
+    return HTMLResponse(
+        "<!DOCTYPE html><html><head><title>t</title></head><body>"
+        f"<p>{request.headers.get('accept-language')}</p></body></html>"
+    )
+
+
+@pytest.mark.parametrize("accept_language", ["es-MX,es;q=0.9", None])
+async def test_the_browsers_accept_language_reaches_the_app_as_sent(accept_language):
+    """The demo leaves the language to the app: the request's `Accept-Language`
+    reaches it unchanged, and none is added where the browser sent none."""
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    inner = Starlette(routes=[Route("/echo", _echo_accept_language)])
+    app = DemoApp(inner, principals={}, hosts=allowed_hosts(""))
+    headers = {"accept-language": accept_language} if accept_language is not None else {}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as c:
+        c.cookies.set(DEMO_COOKIE, "anonymous")
+        response = await c.get("/echo", headers=headers)
+    assert f"<p>{accept_language}</p>" in response.text
 
 
 @pytest.mark.parametrize(
@@ -156,11 +188,9 @@ async def test_the_switcher_is_put_at_the_top_of_each_page():
 )
 async def test_a_view_link_sets_the_view_and_stays_on_this_host(next_path, location):
     async with _client() as client:
-        response = await client.get(
-            DEMO_VIEW_PATH, params={"as": "admin", "lang": "es-MX", "next": next_path}
-        )
+        response = await client.get(DEMO_VIEW_PATH, params={"as": "admin", "next": next_path})
     assert (response.status_code, response.headers["location"]) == (303, location)
-    assert response.headers["set-cookie"].startswith(f"{DEMO_COOKIE}=admin.es-MX;")
+    assert response.headers["set-cookie"].startswith(f"{DEMO_COOKIE}=admin;")
 
 
 def _demo_cookie(set_cookie: str) -> dict[str, str | bool]:
@@ -179,36 +209,33 @@ async def test_the_view_cookie_is_secure_when_set_and_when_signing_out():
     """Both places that set the demo's cookie, a view link and a sign-out, set it
     `Secure`, `HttpOnly` and `SameSite=Lax` for the whole site."""
     async with _client() as client:
-        chosen = await client.get(DEMO_VIEW_PATH, params={"as": "anonymous", "lang": "es-MX"})
+        chosen = await client.get(DEMO_VIEW_PATH, params={"as": "anonymous"})
     async with _client() as client:
-        client.cookies.set(DEMO_COOKIE, "anonymous.es-MX")
+        client.cookies.set(DEMO_COOKIE, "anonymous")
         signed_out = await client.post(PAGE_LOGOUT)
     attributes = {"path": "/", "samesite": "Lax", "httponly": True, "secure": True}
-    assert _demo_cookie(chosen.headers["set-cookie"]) == {"value": "anonymous.es-MX", **attributes}
-    assert _demo_cookie(signed_out.headers["set-cookie"]) == {
-        "value": "anonymous.es-MX",
-        **attributes,
-    }
+    assert _demo_cookie(chosen.headers["set-cookie"]) == {"value": "anonymous", **attributes}
+    assert _demo_cookie(signed_out.headers["set-cookie"]) == {"value": "anonymous", **attributes}
 
 
 async def test_an_unknown_view_is_refused():
     async with _client() as client:
-        response = await client.get(DEMO_VIEW_PATH, params={"as": "root", "lang": "en-US"})
+        response = await client.get(DEMO_VIEW_PATH, params={"as": "root"})
     assert response.status_code == 400
 
 
 async def test_a_sign_in_link_switches_to_the_seeded_users_view():
     async with _client() as client:
-        client.cookies.set(DEMO_COOKIE, "anonymous.es-MX")
+        client.cookies.set(DEMO_COOKIE, "anonymous")
         response = await client.get(URL_AUTH_LOGIN, params={"next": "/ticket/3"})
     assert response.status_code == 303
-    assert response.headers["location"] == f"{DEMO_VIEW_PATH}?as=user&lang=es-MX&next=%2Fticket%2F3"
+    assert response.headers["location"] == f"{DEMO_VIEW_PATH}?as=user&next=%2Fticket%2F3"
 
 
 async def test_a_sign_in_link_to_another_host_switches_to_the_home_page():
     async with _client() as client:
         response = await client.get(URL_AUTH_LOGIN, params={"next": "/\t/evil.example"})
-    assert response.headers["location"] == f"{DEMO_VIEW_PATH}?as=user&lang=en-US&next=%2F"
+    assert response.headers["location"] == f"{DEMO_VIEW_PATH}?as=user&next=%2F"
 
 
 @pytest.mark.parametrize(
@@ -217,7 +244,7 @@ async def test_a_sign_in_link_to_another_host_switches_to_the_home_page():
 )
 async def test_the_local_host_names_are_answered(host):
     async with _client() as client:
-        client.cookies.set(DEMO_COOKIE, "anonymous.en-US")
+        client.cookies.set(DEMO_COOKIE, "anonymous")
         response = await client.get("/about", headers={"host": host})
     assert response.status_code == 200
 
@@ -239,9 +266,7 @@ async def test_the_local_host_names_are_answered(host):
 async def test_another_host_name_is_refused(host):
     async with _client() as client:
         response = await client.get("/about", headers={"host": host})
-        view = await client.get(
-            DEMO_VIEW_PATH, params={"as": "admin", "lang": "en-US"}, headers={"host": host}
-        )
+        view = await client.get(DEMO_VIEW_PATH, params={"as": "admin"}, headers={"host": host})
     assert (response.status_code, response.text) == (400, "Invalid host header")
     assert view.status_code == 400
     assert "set-cookie" not in view.headers
@@ -250,7 +275,7 @@ async def test_another_host_name_is_refused(host):
 @pytest.mark.parametrize("host", ["demo-box.lan:8765", "Demo-Box.LAN", "[fd00::20]:8765"])
 async def test_a_host_name_given_to_the_demo_is_answered(host):
     async with _client(extra_hosts="Demo-Box.lan, 192.168.1.20, [FD00::20]") as c:
-        c.cookies.set(DEMO_COOKIE, "anonymous.en-US")
+        c.cookies.set(DEMO_COOKIE, "anonymous")
         response = await c.get("/about", headers={"host": host})
     assert response.status_code == 200
 

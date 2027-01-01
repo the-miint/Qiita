@@ -68,7 +68,7 @@
 - **`make demo` (#TBD):** the web pages with fake data, already signed in, in Docker
   with a Postgres of its own (`qiita-control-plane/tests/_demo/`), at
   `https://localhost:8765/` with a self-signed certificate that is new at each
-  start, and a switcher above each page for who it is viewed as and its language.
+  start, and a switcher above each page for who it is viewed as.
   It is published on `127.0.0.1` by default; `QIITA_DEMO_PUBLISH_ADDRESS` and
   `QIITA_DEMO_ALLOWED_HOSTS` make it reachable from a local network. It runs only in
   its container: `python -m qiita_control_plane.testing.demo` exits 2 anywhere else,
