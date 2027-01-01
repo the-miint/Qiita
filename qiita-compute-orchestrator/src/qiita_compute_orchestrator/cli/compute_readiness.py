@@ -225,11 +225,10 @@ async def check_cp_healthz(cp_url: str, co_to_cp_token: str) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
-def _registration_probe(var: str, row: str, functions: list[str]) -> str:
-    """Bash for a probe row that passes when every name in `functions` is registered
-    in the staged miint's `duckdb_functions()`, and otherwise reports the missing
-    ones. Existence only: for functions that cannot be invoked cheaply at deploy."""
-    names = ", ".join(f"'{f}'" for f in functions)
+def _miint_probe(var: str, row: str, check: str) -> str:
+    """Bash for a probe row that loads the staged miint into `conn` and runs `check`:
+    Python lines indented four spaces, inside the `try`, that report a failure by
+    printing it and exiting 1. An exception fails the row with its message."""
     return f"""{var}="$(mktemp)"
 cat > "${var}" <<'PYEOF'
 import sys
@@ -238,16 +237,7 @@ try:
     from qiita_common.duckdb_miint import miint_connect_config, miint_load_sql
     conn = duckdb.connect(":memory:", config=miint_connect_config())
     conn.execute(miint_load_sql())
-    want = [{names}]
-    rows = conn.execute(
-        "SELECT DISTINCT function_name FROM duckdb_functions() "
-        "WHERE function_name IN ({names})"
-    ).fetchall()
-    have = [r[0] for r in rows]
-    missing = [f for f in want if f not in have]
-    if missing:
-        print("missing miint functions: " + ", ".join(missing))
-        sys.exit(1)
+{check}
 except Exception as exc:
     msg = (type(exc).__name__ + ": " + str(exc)).replace(chr(10), " ").replace(chr(13), " ")
     print(msg[:{MAX_DETAIL}])
@@ -260,6 +250,51 @@ else
 fi
 rm -f "${var}"
 """
+
+
+def _registration_probe(var: str, row: str, functions: list[str]) -> str:
+    """Bash for a probe row that passes when every name in `functions` is registered
+    in the staged miint's `duckdb_functions()`, and otherwise reports the missing
+    ones. Existence only: for functions that cannot be invoked cheaply at deploy."""
+    names = ", ".join(f"'{f}'" for f in functions)
+    return _miint_probe(
+        var,
+        row,
+        f"""    want = [{names}]
+    rows = conn.execute(
+        "SELECT DISTINCT function_name FROM duckdb_functions() "
+        "WHERE function_name IN ({names})"
+    ).fetchall()
+    have = [r[0] for r in rows]
+    missing = [f for f in want if f not in have]
+    if missing:
+        print("missing miint functions: " + ", ".join(missing))
+        sys.exit(1)""",
+    )
+
+
+def _parameter_probe(var: str, row: str, function: str, parameters: list[str]) -> str:
+    """Bash for a probe row that passes when the staged miint's `function` takes every
+    named parameter in `parameters`, as its `duckdb_functions()` row lists them, and
+    otherwise reports the missing ones. For a capability that came in as a new
+    parameter of a function that was already registered."""
+    names = ", ".join(f"'{p}'" for p in parameters)
+    return _miint_probe(
+        var,
+        row,
+        f"""    want = [{names}]
+    rows = conn.execute(
+        "SELECT parameters FROM duckdb_functions() WHERE function_name = '{function}'"
+    ).fetchall()
+    if not rows:
+        print("missing miint function: {function}")
+        sys.exit(1)
+    have = {{p for r in rows for p in r[0]}}
+    missing = [p for p in want if p not in have]
+    if missing:
+        print("missing {function} parameters: " + ", ".join(missing))
+        sys.exit(1)""",
+    )
 
 
 def build_probe_script(*, path_scratch: str) -> str:
@@ -322,6 +357,12 @@ fi
     )
     sylph_profile_probe = _registration_probe(
         "MIINT_SYLPH_PROFILE_PROBE", "miint-sylph-profile-fn", ["sylph_profile"]
+    )
+    interleaved_probe = _parameter_probe(
+        "MIINT_READ_FASTX_INTERLEAVED_PROBE",
+        "miint-read-fastx-interleaved",
+        "read_fastx",
+        ["interleaved_shuffled"],
     )
     return f"""#!/bin/bash
 # Stay forgiving: a missing env var should produce a `*=fail` line,
@@ -578,6 +619,11 @@ rm -f "$MIINT_BOUNDARY_PROBE"
 # `sylph-profile` profiles a prep_sample's reads with `sylph_profile`. Registration only:
 # invoking it needs a database.
 {sylph_profile_probe}
+
+# fastq-to-parquet's `interleaved` reads one file holding both mates with
+# `read_fastx(interleaved_shuffled := true)`, which duckdb-miint#602 added. On a staged
+# build without that parameter, such a ticket fails at its `fastq` step.
+{interleaved_probe}
 
 # The per-ticket workspace that SLURM jobs run in (qiita_common.workspace).
 SF="${{PATH_SCRATCH:-{sf_default}}}/{WORK_TICKET_SUBDIR}"

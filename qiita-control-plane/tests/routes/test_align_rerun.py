@@ -12,6 +12,7 @@ import json
 import secrets
 import time
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -83,7 +84,7 @@ def dispatched(monkeypatch):
         return types.SimpleNamespace(steps=_step_stubs())
 
     monkeypatch.setattr(f"{_ROUTES}._fetch_action", _definition)
-    monkeypatch.setattr(f"{_ACTION}.check_step_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(f"{_ACTION}.check_ticket_step_progress", AsyncMock(return_value=None))
     monkeypatch.setattr(f"{_ROUTES}.schedule_dispatch", lambda _app, idx: calls.append(idx))
     return calls
 
@@ -770,7 +771,9 @@ def runnable(monkeypatch):
         return types.SimpleNamespace(steps=_step_stubs())
 
     monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}._fetch_action", _definition)
-    monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}.check_step_progress", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        f"{_WORK_TICKET_ROUTES}.check_ticket_step_progress", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(f"{_WORK_TICKET_ROUTES}.schedule_dispatch", lambda *_a, **_k: None)
 
 

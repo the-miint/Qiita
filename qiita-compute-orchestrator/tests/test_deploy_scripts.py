@@ -4002,3 +4002,17 @@ def test_preflight_refuses_a_catalog_connstr_that_names_the_session(
     row = _preflight_row(tmp_path, f"DUCKLAKE_CATALOG_CONNSTR='{connstr}'\n", "connstr/ducklake")
     assert not _passed(row), row
     assert "sets application_name" in row
+
+
+def test_redeploy_stages_miint_from_the_co_env_repo() -> None:
+    """The miint stage and its --check probe both get the CO env's
+    MIINT_EXTENSION_REPO, read blind to the caller's environment, so a restage
+    installs the build the override names and the check compares against the same
+    repo."""
+    src = _REDEPLOY.read_text()
+    assert 'mrepo=$(read_env_file_var "$CO_ENV" MIINT_EXTENSION_REPO)' in src
+    check = src.index("-m qiita_compute_orchestrator.cli.stage_miint --check")
+    stage = src.index('bash "$QIITA_CLONE/scripts/stage-miint-extension.sh"')
+    for end in (check, stage):
+        start = src.rindex('sudo -u "$QIITA_ORCH_USER" env', 0, end)
+        assert 'MIINT_EXTENSION_REPO="$mrepo"' in src[start:end]

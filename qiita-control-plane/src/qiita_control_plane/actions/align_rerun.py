@@ -70,7 +70,7 @@ from ..repositories.block import (
     rearm_block,
 )
 from ..repositories.mask_definition import MaskDefinitionNotFound, lock_mask
-from ..step_progress import StepProgressMismatch, check_step_progress, load_step_progress
+from ..step_progress import StepProgressMismatch, check_ticket_step_progress, load_step_progress
 from ..ticket_redrive import ReapPending, drop_dead_step_rows, reset_ticket_to_pending
 from ..workspace import step_attempt_dir, ticket_workspace
 from .library import (
@@ -482,7 +482,8 @@ async def _rearm(
             conn, work_ticket_idx=work_ticket_idx, action_id=ALIGN_ACTION_ID, after_cancel=False
         )
         try:
-            check_step_progress(
+            await check_ticket_step_progress(
+                conn,
                 work_ticket_idx,
                 ALIGN_ACTION_ID,
                 await load_step_progress(conn, work_ticket_idx),

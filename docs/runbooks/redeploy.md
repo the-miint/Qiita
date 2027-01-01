@@ -269,7 +269,9 @@ step above — run `make migrate` and re-run this command.
 > staged build's fingerprint marker against what the mirror serves now (DuckDB
 > version + platform locally; a `HEAD` on the extension URL for a same-version
 > mirror bump) and **skips staging when they match, stages automatically when they
-> don't** — no prompt either way. Any uncertainty (no marker, network failure, a
+> don't** — no prompt either way. When `compute-orchestrator.env` sets
+> `MIINT_EXTENSION_REPO`, the check compares against that repo instead, and the
+> stage installs from it. Any uncertainty (no marker, network failure, a
 > mirror that returns no `ETag`/`Last-Modified`) re-stages, never skips on doubt.
 > `FORCE_STAGE_MIINT=1` stages unconditionally — use it after a mirror bump the
 > `HEAD` can't see, or to recover a partial stage; `SKIP_STAGE_MIINT=1` skips

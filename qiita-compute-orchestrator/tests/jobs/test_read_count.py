@@ -95,12 +95,29 @@ def test_empty_reads_is_zero(tmp_path):
 
 
 def test_sidecar_is_valid_json_with_exact_keys(tmp_path, write_reads):
-    """The sidecar is plain JSON with exactly the three contract keys (a
-    consumer reads it without DuckDB)."""
+    """The sidecar is plain JSON with exactly the four contract keys (a
+    consumer reads it without DuckDB); a caller that drops no reads records 0."""
     reads = write_reads(tmp_path / "reads.parquet", [(1, "a", "AAA", "TTT")])
     workspace = tmp_path / "ws"
     workspace.mkdir()
     with duckdb.connect(":memory:") as conn:
         out = write_read_count(conn, reads, workspace)
     payload = json.loads(out.read_text())
-    assert payload == {"read_count_r1r2": 2, "read_pairs": 1, "layout": "paired"}
+    assert payload == {
+        "read_count_r1r2": 2,
+        "read_pairs": 1,
+        "layout": "paired",
+        "unpaired_reads_dropped": 0,
+    }
+
+
+def test_sidecar_records_the_callers_dropped_reads(tmp_path, write_reads):
+    """`unpaired_reads_dropped` is the caller's count, written as given and kept out
+    of `read_count_r1r2`, which counts the stored rows' reads."""
+    reads = write_reads(tmp_path / "reads.parquet", [(1, "a", "AAA", "TTT")])
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    with duckdb.connect(":memory:") as conn:
+        out = write_read_count(conn, reads, workspace, unpaired_reads_dropped=3)
+    rc = ReadCount.model_validate_json(out.read_text())
+    assert (rc.read_count_r1r2, rc.unpaired_reads_dropped) == (2, 3)

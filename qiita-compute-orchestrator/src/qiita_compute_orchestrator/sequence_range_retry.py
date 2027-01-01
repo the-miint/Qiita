@@ -275,8 +275,8 @@ async def mint_or_reuse_sequence_range(
     durable read.parquet). Ownership separates tickets; it cannot separate a
     completed attempt from a crashed one inside the same ticket.
 
-    Maps the typed mint exceptions to BackendFailures (the framework dispatcher
-    only wraps bare NotImplementedError / FileNotFoundError / ValueError). Both
+    Maps the typed mint exceptions to BackendFailures, which `run_native_job`
+    (jobs/__init__.py) would not map. Both
     CP calls go through `cp_call_with_retry`, so a transient blip on one of a
     pool's many per-sample callbacks self-heals instead of failing the step.
     """

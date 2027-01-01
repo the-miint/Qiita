@@ -298,8 +298,8 @@ async def run_workflow(
         # fast-forwards. Loaded once — this run's own writes don't feed back in.
         progress = await step_progress.load_step_progress(pool, work_ticket_idx)
         try:
-            step_progress.check_step_progress(
-                work_ticket_idx, action.action_id, progress, action.steps
+            await step_progress.check_ticket_step_progress(
+                pool, work_ticket_idx, action.action_id, progress, action.steps
             )
         except step_progress.StepProgressMismatch as exc:
             raise BackendFailure(

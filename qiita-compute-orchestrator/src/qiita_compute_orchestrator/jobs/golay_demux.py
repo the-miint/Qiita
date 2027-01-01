@@ -20,9 +20,11 @@ renumbered (see `write_read_parts`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import math
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -43,6 +45,7 @@ from ..key_split import split_by_key
 from ..miint import (
     apply_duckdb_settings,
     duckdb_tmp_dir,
+    fastq_refusal_is_bad_input,
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
@@ -355,48 +358,62 @@ def _run_demux(
         if bad:
             named = ", ".join(f"{r[0]}:{r[1]}" for r in bad)
             raise ValueError(f"barcodes decode to no Golay codeword: {named}")
-        # per-record barcode-length index read, RC'd unless the run's I1 reads are
-        # the codeword itself, keyed by record order. The prefix is correct at any
-        # length (a shorter I1 just won't match a codeword).
-        index_read = f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])"
-        if inputs.index_reads_are_rc:
-            index_read = f"sequence_dna_reverse_complement({index_read})"
-        conn.execute(
-            f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
-            f"AS index_read FROM read_fastx('{i1}')"
+        # The ticket names these FASTQs only without convert_dir; bcl_convert's
+        # Undetermined output in convert_dir is not the submitter's input.
+        submitted = [
+            path
+            for path in (reads.index_reads_path, reads.forward_reads_path, reads.reverse_reads_path)
+            if path is not None
+        ]
+        refusal = (
+            fastq_refusal_is_bad_input(submitted)
+            if inputs.convert_dir is None
+            else contextlib.nullcontext()
         )
-        _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
-        # per-record R1(+R2), keyed by record order (matches I1's order).
-        conn.execute(
-            "CREATE OR REPLACE VIEW fr_reads AS "
-            "SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
-            f"FROM {fr_clause}"
-        )
-        # I1 and R1 pair positionally; a record-count mismatch means one was filtered
-        # independently, which would mis-assign every read past the divergence.
-        n_i1, n_fr = conn.execute(
-            f"SELECT (SELECT count(*) FROM read_fastx('{i1}')), (SELECT count(*) FROM {fr_clause})"
-        ).fetchone()
-        if n_i1 != n_fr:
-            raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
-        [(n_prep_samples,)] = conn.execute("SELECT count(*) FROM prep_bc").fetchall()
-        # assign prep_sample_idx by the Golay match; non-matching reads drop. Each
-        # prep_sample's reads go to its own file, so its write reads only them.
-        demuxed_dir.mkdir()
-        with conn.sql(
-            "SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
-            "       fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
-            "FROM idx_reads ir JOIN golay_codes gc ON gc.raw = ir.index_read "
-            "JOIN fr_reads fr USING (sequence_index)"
-        ).to_arrow_reader(_SPLIT_BATCH_ROWS) as reader:
-            split = split_by_key(
-                reader,
-                "prep_sample_idx",
-                lambda idx: _prep_sample_file(demuxed_dir, idx),
-                max_keys=n_prep_samples,
-                buffer_bytes=_SPLIT_BUFFER_BYTES,
-                keep_key=True,
+        with refusal:
+            # per-record barcode-length index read, RC'd unless the run's I1 reads are
+            # the codeword itself, keyed by record order. The prefix is correct at any
+            # length (a shorter I1 just won't match a codeword).
+            index_read = f"upper(sequence1[:{GOLAY_BARCODE_LENGTH}])"
+            if inputs.index_reads_are_rc:
+                index_read = f"sequence_dna_reverse_complement({index_read})"
+            conn.execute(
+                f"CREATE OR REPLACE VIEW idx_reads AS SELECT sequence_index, {index_read} "
+                f"AS index_read FROM read_fastx('{i1}')"
             )
+            _check_index_orientation(conn, index_reads_are_rc=inputs.index_reads_are_rc)
+            # per-record R1(+R2), keyed by record order (matches I1's order).
+            conn.execute(
+                "CREATE OR REPLACE VIEW fr_reads AS "
+                "SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
+                f"FROM {fr_clause}"
+            )
+            # I1 and R1 pair positionally; a record-count mismatch means one was filtered
+            # independently, which would mis-assign every read past the divergence.
+            n_i1, n_fr = conn.execute(
+                f"SELECT (SELECT count(*) FROM read_fastx('{i1}')),"
+                f" (SELECT count(*) FROM {fr_clause})"
+            ).fetchone()
+            if n_i1 != n_fr:
+                raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
+            [(n_prep_samples,)] = conn.execute("SELECT count(*) FROM prep_bc").fetchall()
+            # assign prep_sample_idx by the Golay match; non-matching reads drop. Each
+            # prep_sample's reads go to its own file, so its write reads only them.
+            demuxed_dir.mkdir()
+            with conn.sql(
+                "SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
+                "       fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
+                "FROM idx_reads ir JOIN golay_codes gc ON gc.raw = ir.index_read "
+                "JOIN fr_reads fr USING (sequence_index)"
+            ).to_arrow_reader(_SPLIT_BATCH_ROWS) as reader:
+                split = split_by_key(
+                    reader,
+                    "prep_sample_idx",
+                    lambda idx: _prep_sample_file(demuxed_dir, idx),
+                    max_keys=n_prep_samples,
+                    buffer_bytes=_SPLIT_BUFFER_BYTES,
+                    keep_key=True,
+                )
     return sorted((idx, rows) for idx, (_, rows) in split.items())
 
 
@@ -492,6 +509,11 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             p.stat()
         except FileNotFoundError:
             raise FileNotFoundError(f"golay_demux input not found: {p}") from None
+        # miint raises the same plain `duckdb.Error` when it cannot open a file as when
+        # it refuses the input (duckdb-miint#604), so `fastq_refusal_is_bad_input` would
+        # report an unreadable file as bad input; it is a permission problem.
+        if not os.access(p, os.R_OK):
+            raise PermissionError(f"golay_demux input not readable: {p}")
 
     workspace.mkdir(parents=True, exist_ok=True)
     register_dir = workspace / "read"
@@ -552,6 +574,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                             duckdb_tmp=duckdb_tmp,
                             memory_gb=memory_gb,
                             threads=_DUCKDB_THREADS,
+                            minted_count=count,
                             numbered_across_prep_samples=True,
                         )
                     link_read_parts(durable, register_dir, prep_sample_idx)

@@ -184,7 +184,7 @@ def test_load_actions_loads_on_disk_reference_add_yaml():
 @pytest.mark.parametrize("version", ["1.0.0", "1.0.1", "1.0.2"])
 def test_load_actions_loads_on_disk_long_read_assembly_yaml(version):
     """Each on-disk `workflows/long-read-assembly/<version>.yaml` loads as a valid
-    ActionDefinition with the per-sample assembly→MAG shape:
+    ActionDefinition with the per-prep_sample assembly→MAG shape:
 
       * target_kind prep_sample; context_schema REQUIRES mask_idx (the selector
         for the masked read_masked pass-set to assemble);
@@ -1052,7 +1052,7 @@ _READ_INGEST_ROUTE_CASES = [
     ),
     # A CROSSED pair: the mates arrive by different routes. Both spellings
     # resolve to the same step inputs, so this would run — it is refused
-    # because one sample's R1 and R2 having two provenances is a submit slip,
+    # because one prep_sample's R1 and R2 having two provenances is a submit slip,
     # and a mis-paired mate is silent in the output.
     (
         "fastq-to-parquet",
@@ -1066,6 +1066,41 @@ _READ_INGEST_ROUTE_CASES = [
         {"fastq_path": "/seq/a_R1.fastq", "reverse_fastq_upload_idx": 5},
         False,
     ),
+    # `interleaved`: the forward file holds both mates, so a reverse file is
+    # refused by either route; off, a reverse file is ordinary paired-end. The
+    # `"interleaved": "yes"` case is refused by the key's boolean type, and the
+    # misspelled `interleave` because the schema does not declare it; neither by a
+    # route rule.
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": True}, True),
+    ("fastq-to-parquet", "1.3.0", {"fastq_upload_idx": 4, "interleaved": True}, True),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": True,
+        },
+        False,
+    ),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {"fastq_upload_idx": 4, "reverse_fastq_upload_idx": 5, "interleaved": True},
+        False,
+    ),
+    (
+        "fastq-to-parquet",
+        "1.3.0",
+        {
+            "fastq_path": "/seq/a_R1.fastq",
+            "reverse_fastq_path": "/seq/a_R2.fastq",
+            "interleaved": False,
+        },
+        True,
+    ),
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleaved": "yes"}, False),
+    ("fastq-to-parquet", "1.3.0", {"fastq_path": "/seq/a.fastq", "interleave": True}, False),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam"}, True),
     ("bam-to-parquet", "1.0.0", {"bam_upload_idx": 2}, True),
     ("bam-to-parquet", "1.0.0", {"bam_path": "/seq/a.bam", "bam_upload_idx": 2}, False),
@@ -1075,9 +1110,10 @@ _READ_INGEST_ROUTE_CASES = [
 
 @pytest.mark.parametrize(("action_id", "version", "context", "accepted"), _READ_INGEST_ROUTE_CASES)
 def test_read_ingest_accepts_exactly_one_route(action_id, version, context, accepted):
-    """A sample's reads reach the ingest workflows by a host path or by an
+    """A prep_sample's reads reach the ingest workflows by a host path or by an
     upload handle, never both and never neither — and for paired-end, both
-    mates take the same route.
+    mates take the same route, and with fastq-to-parquet's `interleaved` there
+    is no reverse file at all.
 
     Both spellings resolve to the same step input — the runner rewrites
     `{prefix}_upload_idx` into the `{prefix}_path` binding — so a context
@@ -1096,6 +1132,24 @@ def test_read_ingest_accepts_exactly_one_route(action_id, version, context, acce
     schema = actions[(action_id, version)].context_schema
     errors = validate_context(schema, context)
     assert (not errors) is accepted, errors
+
+
+def test_fastq_to_parquet_v130_binds_interleaved_into_the_fastq_step():
+    """`interleaved` reaches the job only through the `fastq` step's `params:`;
+    without it a ticket that sets the key would pass submit and read the file
+    single-end."""
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    fastq = next(s for s in ftp_130.steps if s.name == "fastq")
+    assert fastq.params == {"interleaved": "interleaved"}
 
 
 def test_every_shipped_host_path_property_is_pinned_absolute():
@@ -1284,7 +1338,7 @@ def test_load_actions_loads_on_disk_fastq_to_parquet_yamls():
         "persist-read-metrics",
         "persist-qc-report",
     ]
-    # Writing the sample's sequenced_sample row requires prep_sample:write.
+    # Writing the prep_sample's sequenced_sample row requires prep_sample:write.
     assert v12.scopes == ["prep_sample:write"]
 
     persist = next(s for s in v12.steps if s.name == "persist-read-metrics")
@@ -1389,7 +1443,7 @@ def test_load_actions_loads_on_disk_bcl_convert_yaml():
 
     step_names = [s.name for s in bcl.steps]
     # Demux (prep + bcl_convert) then store the pool's reads once
-    # (ingest_reads → register the per-sample read parts into `read`).
+    # (ingest_reads → register the per-prep_sample read parts into `read`).
     assert step_names == ["bcl_convert_prep", "bcl_convert", "ingest_reads", "register-files"]
 
     prep = next(s for s in bcl.steps if s.name == "bcl_convert_prep")
@@ -1601,7 +1655,7 @@ def test_load_actions_loads_on_disk_read_mask_block_yaml():
         reconcile-block — delete-block-mask clears this block's read_mask
         footprint before register-files re-writes it (idempotent block replace),
         and reconcile runs AFTER register-files (it reads the PERSISTED DuckLake
-        aggregate across all a sample's blocks, unlike read-mask's
+        aggregate across all of a prep_sample's blocks, unlike read-mask's
         persist-read-metrics which reads the local parquet BEFORE register-files);
       * host_filter threads mask_idx via params (signals the runner to bind the
         ticket's plan-time mask_idx); delete-block-mask and reconcile-block have
@@ -1686,7 +1740,7 @@ def test_load_actions_loads_on_disk_estimate_feature_table_yaml():
       * `reference_idx` is NOT in `params` — it is the framework-injected scope
         scalar, and binding it via params would collide at flatten_native_inputs;
       * no success_status / failure_status (compute-on-demand mints no identity and
-        flips no reference/sample state), so no register/status step;
+        flips no reference/prep_sample state), so no register/status step;
       * admin-only audience + `reference:read` (read-only reference/alignment
         compute — both audience roles already hold it);
       * context_schema requires the three action_context scalars the mint route +
@@ -1776,7 +1830,7 @@ def test_load_actions_handles_two_versions_of_same_action(tmp_path):
 def test_load_actions_read_mask_audience_is_admin_only():
     """The on-disk `workflows/read-mask/1.0.0.yaml` audience excludes plain
     `user`: submitting a read mask (host filter / QC reprocessing) now triggers
-    the data plane to re-materialize the sample's RAW reads (human-containing)
+    the data plane to re-materialize the prep_sample's RAW reads (human-containing)
     via the `export_read` DoAction, so it is an admin operation. Locks the
     audience so a revert that re-admits `user` surfaces here."""
     from pathlib import Path
@@ -1798,7 +1852,7 @@ def test_load_actions_read_mask_audience_is_admin_only():
 
 
 def test_load_actions_read_mask_finalizes_gate_after_register_files():
-    """`finalize-mask-sample` (the per-sample mask_sample completion writer) must run
+    """`finalize-mask-sample` (the per-prep_sample mask_sample completion writer) must run
     strictly AFTER `register-files`: the gate must not read 'completed' until the
     masked reads are durable in DuckLake. Pins that ordering so a reorder that flips
     the gate before register-files surfaces here."""
@@ -1839,8 +1893,7 @@ def test_load_actions_read_mask_persists_syndna_counts_after_the_gate():
 
 def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     """1.3.0 owes read-mask's completion gate (`finalize-mask-sample` right after the
-    read_mask `register-files`), then persists the raw QC report alone. Earlier entries
-    keep their index and name so resume matches in-flight tickets."""
+    read_mask `register-files`), then persists the raw QC report alone."""
     from pathlib import Path
 
     from qiita_control_plane.actions import load_actions
@@ -1854,10 +1907,10 @@ def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     names = [s.name for s in ftp_130.steps]
     assert names == [
         "fastq",
-        "register-files",
         "qc_report_raw",
         "qc",
         "host_filter",
+        "register-files",
         "persist-read-metrics",
         "register-files",
         "finalize-mask-sample",
@@ -1866,6 +1919,43 @@ def test_load_actions_fastq_to_parquet_v130_persists_raw_qc_report_last():
     persist = ftp_130.steps[-1]
     assert persist.inputs == ["raw_qc_report"]
     assert persist.outputs == []
+
+
+def test_load_actions_fastq_to_parquet_v130_registers_reads_after_their_readers():
+    """Each entry that reads `reads` runs before the register-files that loads
+    `read_staging_dir`, and finalize-mask-sample runs after it. The comment on that
+    register-files entry in the workflow YAML says why."""
+    from pathlib import Path
+
+    from qiita_common.actions import WorkflowStep
+
+    from qiita_control_plane.actions import load_actions
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    steps = ftp_130.steps
+    fastq = next(s for s in steps if s.name == "fastq")
+    assert {"reads", "read_staging_dir"} <= set(fastq.outputs)
+
+    (register_reads,) = (
+        i
+        for i, s in enumerate(steps)
+        if s.name == "register-files" and s.inputs == ["read_staging_dir"]
+    )
+    # Only a `step:` entry has optional_inputs; an `action:` entry has inputs alone.
+    readers = [
+        i
+        for i, s in enumerate(steps)
+        if "reads" in [*s.inputs, *(s.optional_inputs if isinstance(s, WorkflowStep) else [])]
+    ]
+    assert [steps[i].name for i in readers] == ["qc_report_raw", "qc", "host_filter"]
+    assert max(readers) < register_reads
+    names = [s.name for s in steps]
+    assert register_reads < names.index("finalize-mask-sample")
 
 
 def test_load_actions_long_read_assembly_finalizes_gate_after_register_files():
@@ -1958,7 +2048,7 @@ def test_load_actions_loads_amplicon_1_1_0_with_the_identifier_and_gate_tail():
     """amplicon 1.1.0 ends with `finalize-amplicon-sample` then
     `mint-amplicon-identifiers` after register-files, both reading denoise's
     asv_counts (register-files has moved the staged membership into the lake by
-    then). Finalize precedes the mint so a handle is never minted for a sample the
+    then). Finalize precedes the mint so a handle is never minted for a prep_sample the
     gate still holds 'pending'. Its context is pinned by
     test_amplicon_1_1_0_drops_the_primer_knobs."""
     from pathlib import Path

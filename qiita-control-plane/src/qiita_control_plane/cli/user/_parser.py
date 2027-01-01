@@ -2554,7 +2554,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "Action context as a JSON object (validated server-side against"
             " the action's context_schema). For fastq-to-parquet, paired-end:"
             ' \'{"fastq_path": "/abs/filename_prefix_R1.fastq",'
-            ' "reverse_fastq_path": "/abs/filename_prefix_R2.fastq"}\' — each'
+            ' "reverse_fastq_path": "/abs/filename_prefix_R2.fastq"}\', or one'
+            ' file holding both mates: \'{"fastq_path": "/abs/filename_prefix.fastq",'
+            ' "interleaved": true}\' (every read id must end in /1 or /2, and reads'
+            " without a mate in the file are dropped) — each"
             " fastq basename must start with the sequenced-sample's"
             " --pool-item-id. Name a reference as"
             ' \'{"sylph_reference": {"name": N, "version": V}}\', the form'

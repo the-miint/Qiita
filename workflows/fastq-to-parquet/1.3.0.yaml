@@ -15,8 +15,10 @@ description: >
   whichever one you are reading. Nothing already stored changes.
 
   The `fastq` step parses, counts, mints a contiguous sequence_idx range, and
-  writes the reads as a directory of parts (with prep_sample_idx) — then a register-files step loads
-  those full reads into the DuckLake `read` table. The reads are stored ONCE per
+  writes the reads as a directory of parts (with prep_sample_idx), which a
+  register-files step after host_filter loads into the DuckLake `read` table. With `interleaved` (one file
+  holding both mates) it stores the pairs, and a read whose mate is not in the
+  file is not stored. The reads are stored ONCE per
   prep_sample, independent of any mask; a new host reference is a new mask over the
   same `read` rows, never a re-run of fastq.
 
@@ -53,12 +55,12 @@ description: >
   (or omitted) host_filter's index inputs stay unbound and it masks no read as
   host.
 
-  Per-sample scope (target_kind: prep_sample); the route's submit-time check
+  Per-prep_sample scope (target_kind: prep_sample); the route's submit-time check
   rejects tickets pointing at non-sequenced preps. The orchestrator authenticates
   sequence-range mint with the compute service-account PAT, so the submitter does
   not need sequence_range:mint on their own token.
 
-# persist-read-metrics writes the per-stage read counts onto the sample's
+# persist-read-metrics writes the per-stage read counts onto the prep_sample's
 # sequenced_sample (prep_sample subtype) row, so submitters must hold
 # prep_sample:write (in the USER ceiling, so the audience below is unaffected).
 scopes:
@@ -70,6 +72,8 @@ audience:
 
 context_schema:
   type: object
+  # a context naming an undeclared key is refused, not silently ignored.
+  additionalProperties: false
   properties:
     # The reads arrive by one of two routes, and the `fastq` step reads both
     # through the same `fastq_path` binding.
@@ -94,7 +98,13 @@ context_schema:
       pattern: "^/"
     fastq_upload_idx: {type: integer, minimum: 1}
     reverse_fastq_upload_idx: {type: integer, minimum: 1}
-    # Sequencing instrument model (e.g. "NextSeq 550"), forwarded per sample from
+    # The forward file holds both mates, /1 and /2 read ids in any order. The
+    # `fastq` step stores the pairs and drops each read whose mate is not in the
+    # file (jobs/fastq_to_parquet.py says why). Passed via the step's `params:`.
+    interleaved:
+      type: boolean
+      default: false
+    # Sequencing instrument model (e.g. "NextSeq 550"), forwarded per prep_sample from
     # qiita.sequencing_run. The qc step gates polyG trimming on a 2-color model
     # (NextSeq/NovaSeq/MiniSeq); absent/unknown → polyG OFF. Passed to the qc job
     # via the step's `params:` (instrument_model -> qc.Inputs.instrument_model),
@@ -122,7 +132,7 @@ context_schema:
   # `reverse_fastq_path`, or the mirror) all leave zero branches matching and
   # `oneOf` fails. A crossed pair would otherwise run: the runner rewrites the
   # handle and leaves the path alone, and both halves are gated. It is refused
-  # because R1 and R2 of one sample coming from two provenances is a submit
+  # because R1 and R2 of one prep_sample coming from two provenances is a submit
   # slip, and a mis-paired mate is silent in the output.
   oneOf:
     - required: [fastq_path]
@@ -135,6 +145,16 @@ context_schema:
         anyOf:
           - required: [fastq_path]
           - required: [reverse_fastq_path]
+  # With `interleaved: true` the forward file holds both mates, so a reverse file
+  # is refused.
+  if:
+    properties: {interleaved: {const: true}}
+    required: [interleaved]
+  then:
+    not:
+      anyOf:
+        - required: [reverse_fastq_path]
+        - required: [reverse_fastq_upload_idx]
 
 steps:
   - step: fastq
@@ -143,25 +163,19 @@ steps:
     inputs: [fastq_path]
     # `reverse_fastq_path` flows through only when the action_context carries it.
     optional_inputs: [reverse_fastq_path]
-    # `reads` is the directory of read parts qc/host_filter consume; `read_staging_dir`
-    # is the workspace the register-read step loads into the DuckLake `read`
-    # table. `raw_read_count` is retained for back-compat (counts now come from
-    # the mask via persist-read-metrics).
+    params: {interleaved: interleaved}
+    # `reads` is the `read/` directory of read parts inside `read_staging_dir`;
+    # `read_staging_dir` is the workspace that the reads' register-files step loads
+    # into the DuckLake `read` table. `raw_read_count` (read_count.json) is read by no
+    # later step; it records the stored reads and the unpaired reads an `interleaved`
+    # input dropped.
     outputs: [reads, read_staging_dir, raw_read_count]
     baseline_resources:
       cpu: 8
       mem_gb: 13
       walltime: PT30M
 
-  # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
-  # the read parts, which register-files maps to the `read` table.
-  - action: register-files
-    inputs: [read_staging_dir]
-    outputs: []
-
-  # fastqc-equivalent QC summary on the RAW reads (fastq's output). Reports on the
-  # `reads` binding; the qc step below does NOT re-emit `reads`, so order is not
-  # load-bearing here, but keep it before qc for symmetry with prior versions.
+  # fastqc-equivalent QC summary on the RAW reads (fastq's `reads` output).
   # This is the ONLY QC report: nothing is physically filtered (qc/host_filter
   # emit masks, not new read files), so there is no filtered-reads file to report
   # on. The absence of a post-filter QC report is intentional, not a regression.
@@ -212,14 +226,24 @@ steps:
       mem_gb: 32
       walltime: PT4H
 
+  # Load the FULL reads into the DuckLake `read` table. read_staging_dir holds
+  # the read parts, which register-files maps to the `read` table. register-files
+  # moves the staged files into the lake, and `reads` is the `read/` directory inside
+  # read_staging_dir, so this runs after every step that reads `reads` (qc_report_raw,
+  # qc, host_filter) and before finalize-mask-sample.
+  - action: register-files
+    inputs: [read_staging_dir]
+    outputs: []
+
   # Persist the three per-stage read counts onto this prep_sample's 1:1
   # sequenced_sample row, DERIVED from the read_mask (raw / biological /
   # quality-filtered, both-mates r1r2). In-process control-plane action (direct
   # DB write, no backend hop) — it reads the read_mask Parquet and counts by
   # reason. Writing a prep_sample subtype row is why the workflow declares
-  # prep_sample:write in `scopes` above. MUST run before register-files:
-  # register-files MOVES read_mask.parquet out of the staging dir into permanent
-  # DuckLake storage, so this read of the staging path must happen first.
+  # prep_sample:write in `scopes` above. MUST run before the read_mask
+  # register-files below: register-files MOVES read_mask.parquet out of the staging
+  # dir into permanent DuckLake storage, so this read of the staging path must
+  # happen first.
   - action: persist-read-metrics
     inputs: [read_mask]
     outputs: []
@@ -233,7 +257,7 @@ steps:
     inputs: [read_mask_staging_dir]
     outputs: []
 
-  # Terminal: record this sample's masking as completed in the qiita.mask_sample
+  # Terminal: record this prep_sample's masking as completed in the qiita.mask_sample
   # gate (state='completed' for this ticket's mask_idx + prep_sample). Identical to
   # read-mask/1.0.0's terminal step — this mask-model ingest path mints a mask_idx
   # and writes read_mask exactly like read-mask, so it owes the same first-class
@@ -246,8 +270,7 @@ steps:
     outputs: []
 
   # Store the qc_report_raw sidecar on this prep_sample's sequenced_sample. Binds the
-  # raw report only: the pool QC report route reads it from there. Last so steps
-  # already recorded keep their indexes on resume.
+  # raw report only: the pool QC report route reads it from there.
   - action: persist-qc-report
     inputs: [raw_qc_report]
     outputs: []

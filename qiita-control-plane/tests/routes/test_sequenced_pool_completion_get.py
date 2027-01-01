@@ -23,6 +23,7 @@ from qiita_common.api_paths import URL_SEQUENCED_POOL_COMPLETION
 from qiita_control_plane.main import app
 from qiita_control_plane.testing.db_seeds import (
     seed_biosample_with_sequenced_prep_sample,
+    seed_sequence_range,
     seed_sequenced_sample_subtype,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
@@ -184,16 +185,7 @@ async def _pool_prep_samples(db, pool_idx):
 
 
 async def _store_reads(db, prep_sample_idx, owner):
-    start = 10**12 + secrets.randbelow(10**9) * 1000
-    await db.execute(
-        "INSERT INTO qiita.sequence_range"
-        " (prep_sample_idx, sequence_idx_start, sequence_idx_stop, created_by_idx)"
-        " VALUES ($1, $2, $3, $4)",
-        prep_sample_idx,
-        start,
-        start + 9,
-        owner,
-    )
+    await seed_sequence_range(db, prep_sample_idx=prep_sample_idx, created_by_idx=owner)
 
 
 @pytest_asyncio.fixture

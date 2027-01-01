@@ -71,16 +71,16 @@ from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import BackendFailure, FailureKind, StepNoData
 from qiita_common.duckdb_miint import is_empty_sequence_file
 from qiita_common.models import WorkTicketFailureStage
-from qiita_common.parquet import validate_parquet_path
 
 from ..cp_client import make_cp_client
-from ..miint import (
-    PARQUET_OPTS_INTERMEDIATE,
-    apply_duckdb_settings,
-    duckdb_tmp_dir,
-    open_miint_conn,
+from ..miint import duckdb_tmp_dir
+from ..read_staging import (
+    link_read_parts,
+    per_slot_caps,
+    read_roster_parquet,
+    stage_fastq_intermediate,
+    write_read_parts,
 )
-from ..read_staging import link_read_parts, per_slot_caps, read_roster_parquet, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 # YAML step name this module implements. Hard-coded because execute()
@@ -151,42 +151,6 @@ def _match_fastq(convert_dir: Path, pool_item_id: str, read_tag: str) -> Path | 
     )
 
 
-def _stage_intermediate_reads(
-    fastq_path: Path,
-    reverse_fastq_path: Path | None,
-    intermediate_path: Path,
-    duckdb_tmp: Path,
-    memory_gb: int,
-    threads: int,
-) -> int:
-    """Parse one prep_sample's FASTQ(s) ONCE into a transient intermediate Parquet at
-    `intermediate_path`, keyed by miint's 1-based per-file `sequence_index`, and
-    return the read count.
-
-    This is the *single* FASTQ parse of the per-prep_sample pipeline. The count is the
-    COPY's row-count return value, NOT a second streaming `read_fastx` pass —
-    FASTQ parsing is slow and inherently serial, so the mint that sits between
-    this and `write_read_parts` (../read_staging.py) rides on the parse we have
-    to do anyway. Paired
-    input is staged in lockstep, one row per pair, so the count is the pair
-    count."""
-    intermediate = validate_parquet_path(intermediate_path)
-    if reverse_fastq_path is not None:
-        read_fastx_clause = "read_fastx(?, sequence2:=?)"
-        read_fastx_args: list[str] = [str(fastq_path), str(reverse_fastq_path)]
-    else:
-        read_fastx_clause = "read_fastx(?)"
-        read_fastx_args = [str(fastq_path)]
-    with open_miint_conn() as conn:
-        apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=threads)
-        (count,) = conn.execute(
-            "COPY ( SELECT sequence_index, read_id, sequence1, qual1, sequence2, qual2 "
-            f"FROM {read_fastx_clause}) TO '{intermediate}' ({PARQUET_OPTS_INTERMEDIATE})",
-            read_fastx_args,
-        ).fetchone()
-    return int(count)
-
-
 async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     """Ingest every pool prep_sample's reads, up to `_CONCURRENCY` at once. See the
     module docstring for the per-prep_sample pipeline and idempotency model."""
@@ -243,15 +207,14 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
             sample_tmp = duckdb_tmp / str(prep_sample_idx)
             sample_tmp.mkdir(parents=True, exist_ok=True)
             try:
-                # One FASTQ parse: stage the intermediate and take the read count
-                # from its COPY row-count return (no second parse), then mint the
-                # range and write the sorted durable from the staged intermediate.
-                # The intermediate is mint-independent (keyed by the per-file
-                # sequence_index), so staging it before the mint is safe and lets
-                # the count come for free. DuckDB work runs off the event loop so
-                # sibling prep_samples progress while this one parses/sorts.
+                # Stage the intermediate (`stage_fastq_intermediate` returns the read
+                # count), then mint the range and write the sorted durable from the
+                # intermediate. The intermediate is keyed by the per-file
+                # sequence_index, not by the mint, so it can be staged first. DuckDB
+                # work runs off the event loop so sibling prep_samples progress while
+                # this one parses/sorts.
                 count = await asyncio.to_thread(
-                    _stage_intermediate_reads, r1, r2, intermediate, sample_tmp, memory_gb, threads
+                    stage_fastq_intermediate, r1, r2, intermediate, sample_tmp, memory_gb, threads
                 )
                 sequence_idx_start = await mint_or_reuse_sequence_range(
                     http,
@@ -269,6 +232,7 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                     sample_tmp,
                     memory_gb,
                     threads,
+                    minted_count=count,
                 )
             finally:
                 intermediate.unlink(missing_ok=True)

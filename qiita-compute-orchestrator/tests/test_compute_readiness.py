@@ -400,6 +400,16 @@ def test_probe_script_checks_the_sylph_profile_function():
     assert "miint-sylph-profile-fn=fail" in script
 
 
+def test_probe_script_checks_the_read_fastx_interleaved_parameter():
+    """The probe asserts that the staged `read_fastx` takes `interleaved_shuffled`,
+    which fastq-to-parquet's `interleaved` reads with."""
+    script = cr.build_probe_script(path_scratch="/scratch/qiita")
+    assert "'interleaved_shuffled'" in script
+    assert "function_name = 'read_fastx'" in script
+    assert "miint-read-fastx-interleaved=ok" in script
+    assert "miint-read-fastx-interleaved=fail" in script
+
+
 def test_probe_script_checks_gpl_boundary():
     """The probe INVOKES `save_bowtie2_index`, which shells to the GPL-boundary
     host — the one miint surface no other probe exercised, and the exact thing
@@ -433,16 +443,17 @@ def _extract_probe_bodies(script: str) -> dict[str, str]:
     return bodies
 
 
-def _write_duckdb_miint_stubs(tmp_path: Path) -> None:
-    """Stub duckdb and qiita_common for PYTHONPATH (not `sys.path[0]`, which `-P`
-    — the flag production invokes every probe with — deliberately drops). Their
-    empty results violate every probe's contract."""
+def _write_duckdb_miint_stubs(tmp_path: Path, fetchall: str = "[]") -> None:
+    """Stub duckdb and qiita_common for PYTHONPATH, not `sys.path[0]`, which `-P`
+    drops; `-P` is the flag that production invokes every probe with.
+    `fetchall` is the Python literal that every query's `fetchall()` returns; the default,
+    no rows, violates every probe's contract."""
     (tmp_path / "duckdb.py").write_text(
         "class _Conn:\n"
         "    def execute(self, *args, **kwargs):\n"
         "        return self\n"
         "    def fetchall(self):\n"
-        "        return []\n"
+        f"        return {fetchall}\n"
         "    def fetchone(self):\n"
         "        return None\n"
         "\n"
@@ -470,34 +481,39 @@ _EXPECTED_STUB_FAILURE = {
     "MIINT_ENA_MD5_PROBE": "missing miint functions: insdc_accession_kind",
     "MIINT_SYLPH_PROBE": "missing miint functions: sylph_index_create",
     "MIINT_SYLPH_PROFILE_PROBE": "missing miint functions: sylph_profile",
+    "MIINT_READ_FASTX_INTERLEAVED_PROBE": "missing miint function: read_fastx",
     "MIINT_INFERTRIM_PROBE": "RuntimeError: infer_trim contract drift: []",
     "MIINT_BOUNDARY_PROBE": "RuntimeError: save_bowtie2_index did not report success",
 }
+
+
+def _run_stubbed_probe(tmp_path: Path, var: str, *flags: str, fetchall: str = "[]"):
+    """Run probe body `var` with `-P` and the stubs on PYTHONPATH, the shape that
+    production runs a probe in."""
+    import os
+    import subprocess
+    import sys
+
+    body = _extract_probe_bodies(cr.build_probe_script(path_scratch="/scratch"))[var]
+    _write_duckdb_miint_stubs(tmp_path, fetchall)
+    probe = tmp_path / "probe.py"
+    probe.write_text(body)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
+    env["PYTHONPATH"] = str(tmp_path)
+    return subprocess.run(
+        [sys.executable, "-P", *flags, str(probe)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
 
 
 @pytest.mark.parametrize("var", sorted(_EXPECTED_STUB_FAILURE))
 @pytest.mark.parametrize("flags", [[], ["-O"]], ids=["plain", "dash-O"])
 def test_probe_body_signals_failure_without_assert(tmp_path, var, flags):
     """A probe must report drift through its exit code and message even under
-    `python -O`, which strips `assert`. Invoked with `-P` and the stubs on
-    PYTHONPATH, the shape production runs a probe in."""
-    import os
-    import subprocess
-    import sys
-
-    script = cr.build_probe_script(path_scratch="/scratch")
-    body = _extract_probe_bodies(script)[var]
-    _write_duckdb_miint_stubs(tmp_path)
-    probe = tmp_path / "probe.py"
-    probe.write_text(body)
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONOPTIMIZE", "PYTHONSAFEPATH")}
-    env["PYTHONPATH"] = str(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, "-P", *flags, str(probe)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    `python -O`, which strips `assert`."""
+    proc = _run_stubbed_probe(tmp_path, var, *flags)
     assert proc.returncode == 1, (var, flags, proc.stdout, proc.stderr)
     assert proc.stdout.splitlines() == [_EXPECTED_STUB_FAILURE[var]], (var, flags, proc.stdout)
 
@@ -520,6 +536,19 @@ def test_probe_body_passes_against_real_miint(tmp_path, var):
         text=True,
     )
     assert proc.returncode == 0, (var, proc.stdout, proc.stderr)
+
+
+def test_interleaved_probe_names_the_missing_read_fastx_parameter(tmp_path):
+    """A staged `read_fastx` without `interleaved_shuffled` (a build older than
+    duckdb-miint#602) fails the row and names the parameter. The default stub has no
+    functions at all, so it reaches only the no-function branch."""
+    proc = _run_stubbed_probe(
+        tmp_path,
+        "MIINT_READ_FASTX_INTERLEAVED_PROBE",
+        fetchall="[(['filename', 'sequence2'],)]",
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout.splitlines() == ["missing read_fastx parameters: interleaved_shuffled"]
 
 
 def test_no_probe_body_relies_on_assert():

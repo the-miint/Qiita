@@ -11,18 +11,27 @@ The third pins that one multi-path scan closes each file once it has read it,
 which `stage_local_fasta` relies on when it hands its whole manifest to one call.
 The reading page does not state it (duckdb-miint#378).
 
+The last four pin the exception class of the input miint refuses, and of a file it cannot
+open: a plain `duckdb.Error`, not one of its subclasses (out of memory, I/O). The reading
+page does not state the class (duckdb-miint#604). `miint.fastq_refusal_is_bad_input`
+turns exactly that class into BAD_INPUT and lets the subclasses propagate.
+
 Runs against the team-mirror miint build staged by the session-autouse fixture in
 tests/conftest.py (`open_miint_conn` is LOAD-only).
 """
 
 from __future__ import annotations
 
+import gzip
 import json
+import os
 import subprocess
 import sys
 import textwrap
 
-from helpers import write_fasta
+import duckdb
+import pytest
+from helpers import INTERLEAVED_IDS_MIINT_REFUSES, fastq_text, write_fasta
 
 from qiita_compute_orchestrator.miint import open_miint_conn
 
@@ -118,3 +127,78 @@ def test_a_scan_of_many_paths_closes_each_file_once_read(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [_MANY_PATHS, _DESCRIPTOR_LIMIT]
+
+
+@pytest.mark.parametrize(
+    ("ids", "message"),
+    [case[1:] for case in INTERLEAVED_IDS_MIINT_REFUSES],
+    ids=[case[0] for case in INTERLEAVED_IDS_MIINT_REFUSES],
+)
+def test_an_interleaved_read_miint_refuses_raises_a_plain_duckdb_error(tmp_path, ids, message):
+    """An id `interleaved_shuffled` cannot pair raises `duckdb.Error` itself."""
+    path = tmp_path / "both.fastq"
+    path.write_text(fastq_text(ids))
+
+    with open_miint_conn() as conn, pytest.raises(duckdb.Error, match=message) as caught:
+        conn.execute(
+            "SELECT * FROM read_fastx(?, interleaved_shuffled:=true)", [str(path)]
+        ).fetchall()
+    assert type(caught.value) is duckdb.Error
+
+
+def test_mismatched_mates_raise_a_plain_duckdb_error(tmp_path):
+    """R1 and R2 files whose ids differ at the same record raise `duckdb.Error` itself."""
+    r1 = tmp_path / "r1.fastq"
+    r2 = tmp_path / "r2.fastq"
+    r1.write_text(fastq_text(["x/1"]))
+    r2.write_text(fastq_text(["y/2"]))
+
+    with open_miint_conn() as conn, pytest.raises(duckdb.Error) as caught:
+        conn.execute("SELECT * FROM read_fastx(?, sequence2:=?)", [str(r1), str(r2)]).fetchall()
+    assert type(caught.value) is duckdb.Error
+
+
+def _truncated_gzip(path):
+    data = gzip.compress(fastq_text([f"r{n}" for n in range(2000)]).encode())
+    path.write_bytes(data[: len(data) // 2])
+
+
+@pytest.mark.parametrize(
+    ("write", "message"),
+    [
+        pytest.param("@r1\nACGT\nIIII\n@r2\nGGGG\n+\nIIII\n", "no '\\+' line", id="no-plus-line"),
+        pytest.param("@r1\nACGT\n+\nII\n", "does not match quality length", id="short-quality"),
+        pytest.param(
+            "@r1\nACGT\n+\nIIII\n@r2\nGG", "the input ends before", id="ends-inside-a-record"
+        ),
+        pytest.param(_truncated_gzip, "unexpected end of file", id="truncated-gzip"),
+    ],
+)
+def test_a_malformed_fastq_raises_a_plain_duckdb_error(tmp_path, write, message):
+    """Each of these FASTQ shapes, which miint cannot parse, raises `duckdb.Error` itself."""
+    path = tmp_path / ("reads.fastq.gz" if callable(write) else "reads.fastq")
+    if callable(write):
+        write(path)
+    else:
+        path.write_text(write)
+
+    with open_miint_conn() as conn, pytest.raises(duckdb.Error, match=message) as caught:
+        conn.execute("SELECT * FROM read_fastx(?)", [str(path)]).fetchall()
+    assert type(caught.value) is duckdb.Error
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
+def test_an_unreadable_fastq_raises_a_plain_duckdb_error(tmp_path):
+    """A FASTQ that miint cannot open raises `duckdb.Error` itself, as a malformed one does."""
+    path = tmp_path / "reads.fastq"
+    path.write_text(fastq_text(["r1"]))
+    path.chmod(0)
+    try:
+        with (
+            open_miint_conn() as conn,
+            pytest.raises(duckdb.Error, match="Permission denied") as caught,
+        ):
+            conn.execute("SELECT * FROM read_fastx(?)", [str(path)]).fetchall()
+    finally:
+        path.chmod(0o600)
+    assert type(caught.value) is duckdb.Error

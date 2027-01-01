@@ -92,8 +92,12 @@ def _staged_extension_path(ext_dir: Path, name: str, duckdb_version: str, platfo
 def _head_validators(url: str) -> dict[str, str]:
     """``HEAD`` *url*; return the ``ETag`` / ``Last-Modified`` validators (empty
     string when a header is absent). Raises ``urllib.error.URLError`` / ``OSError``
-    on any network failure — callers treat that as 'cannot prove current'."""
-    req = urllib.request.Request(url, method="HEAD")  # noqa: S310 — fixed mirror scheme
+    on any network failure — callers treat that as 'cannot prove current' — and
+    ``ValueError`` when the repo is not a URL (a local path in
+    ``MIINT_EXTENSION_REPO``)."""
+    # noqa reason: the URL is built from MIINT_MIRROR_URL, or from MIINT_EXTENSION_REPO
+    # in the root-owned compute-orchestrator.env.
+    req = urllib.request.Request(url, method="HEAD")  # noqa: S310
     with urllib.request.urlopen(req, timeout=_HEAD_TIMEOUT) as resp:
         return {
             "etag": resp.headers.get("ETag", ""),
@@ -130,7 +134,7 @@ def write_staging_marker() -> None:
         return
     try:
         marker.write_text(json.dumps(staging_fingerprint(), indent=2, sort_keys=True))
-    except (OSError, urllib.error.URLError) as exc:
+    except (OSError, urllib.error.URLError, ValueError) as exc:
         log.warning("miint staged, but staging marker not written (%s): %s", marker, exc)
 
 
@@ -181,6 +185,8 @@ def staging_is_current() -> bool:
         log.info("miint stage matches the mirror but httpfs is not staged; will re-stage")
         return False
 
+    # No ValueError arm: a repo that is not a URL never gets a marker
+    # (`write_staging_marker`), so the checks above return before this HEAD.
     try:
         current = _head_validators(_extension_url(repo, duckdb.__version__, platform))
     except (urllib.error.URLError, OSError) as exc:

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from qiita_common.actions import BLOCK_MASK_ACTION_ID, WorkflowAction, WorkflowStep
 from qiita_common.models import ComputeTarget, StepProgressState
+from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
 from qiita_control_plane import step_progress
 
@@ -47,7 +48,11 @@ _ROWS = [_row(0, "hash", ComputeTarget.LOCAL), _row(1, "load", ComputeTarget.CON
 
 def test_rows_at_their_entries_pass():
     step_progress.check_step_progress(
-        7, "some-action", _ROWS, [_step_entry("hash"), _action_entry("load"), _step_entry("end")]
+        7,
+        "some-action",
+        _ROWS,
+        [_step_entry("hash"), _action_entry("load"), _step_entry("end")],
+        holds_read_numbering=False,
     )
 
 
@@ -65,7 +70,9 @@ def test_rows_at_their_entries_pass():
 )
 def test_a_row_the_entry_at_its_position_does_not_match_is_refused(entries):
     with pytest.raises(step_progress.StepProgressMismatch) as raised:
-        step_progress.check_step_progress(7, "some-action", _ROWS, entries)
+        step_progress.check_step_progress(
+            7, "some-action", _ROWS, entries, holds_read_numbering=False
+        )
     message = str(raised.value)
     assert "'load' at step 1" in message
     assert "'hash'" not in message
@@ -75,7 +82,11 @@ def test_a_row_the_entry_at_its_position_does_not_match_is_refused(entries):
 def test_a_step_row_at_an_action_entry_is_refused():
     with pytest.raises(step_progress.StepProgressMismatch) as raised:
         step_progress.check_step_progress(
-            7, "some-action", _ROWS, [_action_entry("hash"), _action_entry("load")]
+            7,
+            "some-action",
+            _ROWS,
+            [_action_entry("hash"), _action_entry("load")],
+            holds_read_numbering=False,
         )
     assert "'hash' at step 0" in str(raised.value)
     assert "'load'" not in str(raised.value)
@@ -85,5 +96,48 @@ def test_a_refused_block_mask_ticket_is_told_to_re_mask():
     """A fresh block plan is refused for a sample whose mask gate is pending, so a
     block-mask ticket is not told to submit a new ticket."""
     with pytest.raises(step_progress.StepProgressMismatch) as raised:
-        step_progress.check_step_progress(7, BLOCK_MASK_ACTION_ID, _ROWS, [_step_entry("hash")])
+        step_progress.check_step_progress(
+            7, BLOCK_MASK_ACTION_ID, _ROWS, [_step_entry("hash")], holds_read_numbering=False
+        )
     assert str(raised.value).endswith("re-mask its prep_samples under a new mask version instead.")
+
+
+def test_a_refused_ticket_that_holds_read_numbering_is_told_to_remove_its_pool():
+    """A new ticket for its prep_samples would stop at the numbering it reserved, so
+    it is not told to submit one."""
+    with pytest.raises(step_progress.StepProgressMismatch) as raised:
+        step_progress.check_step_progress(
+            7, "some-action", _ROWS, [_step_entry("hash")], holds_read_numbering=True
+        )
+    message = str(raised.value)
+    assert POOL_REMOVAL_RECOVERY in message
+    assert "submit a new ticket instead" not in message
+
+
+def test_a_fastq_to_parquet_1_3_0_ticket_stopped_before_the_reorder_is_refused():
+    """A 1.3.0 ticket that ran under the old order holds completed rows for `fastq` and
+    the reads' `register-files` at steps 0 and 1. Step 1 of the current 1.3.0 is
+    qc_report_raw, so the check refuses the `register-files` row, and with it the
+    ticket: `/run` and the runner both run this check before resuming. Its `fastq` step
+    minted the prep_sample's read numbering, so it is told to remove the pool."""
+    from pathlib import Path
+
+    from qiita_control_plane.actions import load_actions
+
+    repo_root = Path(__file__).resolve().parents[2]
+    ftp_130 = next(
+        a
+        for a in load_actions(repo_root / "workflows")
+        if a.action_id == "fastq-to-parquet" and a.version == "1.3.0"
+    )
+    rows = [
+        _row(0, "fastq", ComputeTarget.SLURM),
+        _row(1, "register-files", ComputeTarget.CONTROL_PLANE),
+    ]
+    with pytest.raises(step_progress.StepProgressMismatch) as raised:
+        step_progress.check_step_progress(
+            7, "fastq-to-parquet", rows, ftp_130.steps, holds_read_numbering=True
+        )
+    assert "'register-files' at step 1" in str(raised.value)
+    assert "'fastq'" not in str(raised.value)
+    assert POOL_REMOVAL_RECOVERY in str(raised.value)
