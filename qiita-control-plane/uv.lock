@@ -879,7 +879,7 @@ requires-dist = [
     { name = "babel", specifier = "==2.19.0" },
     { name = "cryptography", specifier = ">=44" },
     { name = "duckdb", specifier = "==2.0.0" },
-    { name = "fastapi", specifier = ">=0.137.2" },
+    { name = "fastapi", specifier = ">=0.143.1" },
     { name = "grpcio", specifier = ">=1.66" },
     { name = "grpcio-health-checking", specifier = ">=1.66" },
     { name = "httpx", specifier = ">=0.28" },

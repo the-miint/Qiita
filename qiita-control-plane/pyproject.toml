@@ -3,9 +3,13 @@ name = "qiita-control-plane"
 version = "2026.3.0"
 requires-python = ">=3.14"
 dependencies = [
-    # 0.137.2 is the first release with `fastapi.routing.iter_route_contexts`, which
-    # `route_walk.walk_routes` calls.
-    "fastapi>=0.137.2",
+    # `route_walk.walk_routes` yields each route with the path, methods and endpoint it
+    # has as included. `fastapi.routing.iter_route_contexts`, which it calls, first
+    # ships in 0.137.2, but up to 0.143.0 it gives a plain starlette route or mount
+    # inside an included router an empty path and no methods or endpoint; 0.143.1 gives
+    # it those of the included route, prefix and all
+    # (https://github.com/fastapi/fastapi/releases/tag/0.143.1).
+    "fastapi>=0.143.1",
     "uvicorn[standard]>=0.32",
     "qiita-common",
     "asyncpg>=0.31",

@@ -143,10 +143,11 @@
 - **`qiita token revoke-all --origin` and `qiita-admin token revoke-all --origin`
   help (#TBD):** `browser` is the web sign-in's sessions; the web sign-in no longer
   mints a `cli` token.
-- **The control plane needs `fastapi` 0.137.2 or later, was 0.115 (#TBD).** The
+- **The control plane needs `fastapi` 0.143.1 or later, was 0.115 (#TBD).** The
   OpenAPI spec's error declarations, the pages' CSRF check, the terms-of-use gate's
   exceptions and the route-coverage tests read the routes with
-  `fastapi.routing.iter_route_contexts`, new in 0.137.2. The locks move to fastapi
+  `fastapi.routing.iter_route_contexts`; the comment on the requirement in
+  `qiita-control-plane/pyproject.toml` says why 0.143.1. The locks move to fastapi
   0.170.3 and starlette 1.11.2, and add `opentelemetry-api`, which fastapi 0.170.3
   requires; the compute orchestrator's lock moves with them, so its deployed fastapi
   moves from 0.135.2 to 0.170.3. fastapi 0.170.0 runs a `GET` route for a `HEAD`;

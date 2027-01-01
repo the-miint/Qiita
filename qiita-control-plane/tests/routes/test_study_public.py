@@ -34,6 +34,7 @@ from qiita_common.models import (
     LEGACY_IDX_RESERVED_CEILING,
     STUDY_EXPORT_PREFIX,
     STUDY_HANDLE_MAX_LENGTH,
+    STUDY_LIST_MAX_LIMIT,
     StudyRecordView,
     Tier,
 )
@@ -211,7 +212,13 @@ async def test_public_list_is_the_same_for_a_signed_in_caller(env):
 
 @pytest.mark.parametrize(
     "params",
-    [{"after": "17"}, {"after": "QS"}, {"after": "XS1"}, {"limit": 0}, {"limit": 501}],
+    [
+        {"after": "17"},
+        {"after": "QS"},
+        {"after": "XS1"},
+        {"limit": 0},
+        {"limit": STUDY_LIST_MAX_LIMIT + 1},
+    ],
 )
 async def test_public_list_rejects_bad_parameters(env, params):
     resp = await env["anon"].get(URL_STUDY_PUBLIC, params=params)
