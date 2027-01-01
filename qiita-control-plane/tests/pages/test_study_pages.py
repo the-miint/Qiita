@@ -383,6 +383,15 @@ async def test_the_signed_in_list_carries_the_results_the_search_puts_in_place(
     assert return_fields(response.text) == {here}
     assert f'<a href="{sign_in_location(here)}" data-page-address="href">' in response.text
     assert "data-page-address" not in results
+    # No other element carries the address: with the marked elements and the results
+    # taken out, neither the return path nor its quoted form, as the sign-in link
+    # carries it, is left.
+    rest = re.sub(r"<(?:input|a) [^>]*data-page-address=[^>]*>", "", response.text)
+    rest = rest.split('<div id="study-results"', 1)[0] + rest.split("</main>", 1)[1]
+    quoted = sign_in_location(here).split("=", 1)[1]
+    assert quoted != here
+    for carried in (here, quoted):
+        assert carried not in rest, carried
 
 
 async def test_a_failed_scan_puts_the_reason_in_the_results_without_a_count(

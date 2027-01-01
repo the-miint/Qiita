@@ -261,7 +261,7 @@ async def test_about_renders_the_bibliography_and_the_statement(main_app):
 @pytest.mark.parametrize("language", ["en-US", "es-MX"])
 async def test_about_lists_its_sections_each_linked_to_its_heading(main_app, language):
     """ "On this page" names every h2 and h3 of the page after it, outside the
-    rendered bibliography (whose own headings are the design references' file): the
+    rendered bibliography (whose own headings come from the references file): the
     accessibility statement's h2 and h3 and the design section's h2, two levels
     deep, each link's text that of the heading it jumps to. A heading without an id
     has no link to match, and fails."""

@@ -18,11 +18,10 @@ import time
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-import httpx
 import pytest
 from checks import run_axe
 from conftest import ENGINES
-from qiita_common.api_paths import URL_AUTH_LOGIN, URL_AUTH_TOKEN_REVOKE_CURRENT
+from qiita_common.api_paths import URL_AUTH_LOGIN
 from qiita_common.auth_constants import LAST_USED_AT_COALESCE_INTERVAL
 from qiita_common.page_paths import (
     PAGE_ABOUT,
@@ -93,12 +92,7 @@ def _page_of_an_ended_session(stack, new_context, engine: str):
     page = context.new_page()
     page.goto(stack.url(PAGE_TICKET_LIST))
     page.wait_for_load_state("load")
-    revoked = httpx.post(
-        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
-        headers={"Authorization": f"Bearer {session.token}"},
-        verify=False,
-    )
-    assert revoked.status_code == 204, revoked.text
+    stack.end_session(session)
     return context, page
 
 
@@ -198,12 +192,7 @@ def test_a_form_on_a_page_answered_to_a_post_does_not_return_to_the_posts_path(s
     page.get_by_role("button", name="Save profile").click()
     page.wait_for_url(stack.url(PAGE_SETTINGS_PROFILE))
     page.wait_for_load_state("load")
-    revoked = httpx.post(
-        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
-        headers={"Authorization": f"Bearer {session.token}"},
-        verify=False,
-    )
-    assert revoked.status_code == 204, revoked.text
+    stack.end_session(session)
     # The stand-in holds the browser at sign-in, as in the tests above.
     stack.stand_in.subject = "browser-ended-form-post-page"
     stack.stand_in.hold = True

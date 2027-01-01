@@ -42,6 +42,7 @@ import asyncpg
 import httpx
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Playwright
+from qiita_common.api_paths import URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.auth_constants import SystemRole
 from qiita_common.models import ReferenceStatus, ScopeTargetKind, WorkTicketState
 from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
@@ -161,6 +162,16 @@ class Stack:
 
     def url(self, path: str) -> str:
         return self.base_url + path
+
+    def end_session(self, session: BrowserSessionFixture) -> None:
+        """End `session` from elsewhere, as signing out in another tab does: its token
+        is revoked, and the browser keeps the cookie (`pages.session.session_ended`)."""
+        revoked = httpx.post(
+            self.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
+            headers={"Authorization": f"Bearer {session.token}"},
+            verify=False,
+        )
+        assert revoked.status_code == 204, revoked.text
 
     def owner_session(self) -> BrowserSessionFixture:
         """A new browser session for `ticket_owner`'s user."""

@@ -2,10 +2,11 @@
 Chromium: one read after a pause in typing, the results put in place with the
 address bar, the forms' return fields and the "Sign in again" link following, the
 count announced and the focus left where it was; a read that a newer one supersedes
-is aborted and its answer dropped; the access filter and Enter read at once,
-without a page load; and the page opening the address instead when the answer has
-no results (the session ended, an error), when the read fails, and when the
-answer's address values do not match the page's.
+is aborted and its answer dropped, also when that answer is handed over after the
+abort; the access filter and Enter read at once, without a page load; and the page
+opening the address instead when the answer has no results (the session ended, an
+error), and, after logging the error, when the read fails or the answer's address
+values do not match the page's.
 
 Each test moves the page's clock (`page.clock`) past the pause after typing, and
 waits for a positive signal: the read's answer, a retrying `expect`, or a request
@@ -17,10 +18,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-import httpx
 from checks import run_axe
 from playwright.sync_api import expect
-from qiita_common.api_paths import URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.page_paths import PAGE_HOME, PAGE_STUDY, PAGE_STUDY_LIST
 from qiita_control_plane.pages.locations import sign_in_location
 from qiita_control_plane.pages.names import FIELD_RETURN_TO
@@ -208,12 +207,7 @@ def test_after_the_session_ended_a_search_opens_the_anonymous_list(stack, new_co
     page.clock.install()
     page.goto(stack.url(_address("coastal")))
     page.wait_for_load_state("load")
-    revoked = httpx.post(
-        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
-        headers={"Authorization": f"Bearer {session.token}"},
-        verify=False,
-    )
-    assert revoked.status_code == 204, revoked.text
+    stack.end_session(session)
     _search_opens_the_address(page, stack, "salton")
     expect(page.get_by_role("heading", level=2, name="Public studies")).to_be_visible()
     expect(page.locator("#study-search")).to_have_count(0)
@@ -232,18 +226,31 @@ def test_an_error_answer_without_the_results_opens_the_address(stack, new_contex
     expect(page.locator(f'#study-results a[href="{public}"]')).to_be_visible()
 
 
-def test_a_failed_read_opens_the_address(stack, new_context, sessions):
+def _console_errors(page) -> list[str]:
+    """The console errors the page logs from now on, kept across its navigations."""
+    errors: list[str] = []
+    page.on(
+        "console", lambda message: errors.append(message.text) if message.type == "error" else None
+    )
+    return errors
+
+
+def test_a_failed_read_is_logged_and_opens_the_address(stack, new_context, sessions):
     page, _ = _open(stack, new_context, sessions, _address("coastal"))
+    errors = _console_errors(page)
     _answer_the_read(page, stack, "salton", lambda route: route.abort("failed"))
     _search_opens_the_address(page, stack, "salton")
+    assert any(text.startswith("TypeError") for text in errors), errors
 
 
 def test_an_answer_whose_address_values_do_not_match_the_pages_opens_the_address(
     stack, new_context, sessions
 ):
     """An answer with the results region but more values from its address than the
-    page carries: the page does not copy them by position, and loads the address."""
+    page carries: the page does not copy them by position, says so on the console,
+    and loads the address."""
     page, _ = _open(stack, new_context, sessions, _address("coastal"))
+    errors = _console_errors(page)
     count = page.locator("[data-page-address]").count()
     extra = '<input type="hidden" value="/elsewhere" data-page-address="value">' * (count + 1)
     body = f'<div id="study-results" data-announce="0 studies"><p>x</p></div>{extra}'
@@ -254,3 +261,59 @@ def test_an_answer_whose_address_values_do_not_match_the_pages_opens_the_address
         lambda route: route.fulfill(status=200, content_type="text/html", body=body),
     )
     _search_opens_the_address(page, stack, "salton")
+    assert any(f"the page {count}" in text for text in errors), errors
+
+
+# Keeps the answer of the read of `window.heldAddress` from the page's script until
+# the test calls `window.releaseHeld()`, once its body has been read
+# (`window.heldBodyRead`): a stand-in for a browser that hands over a body that
+# arrived before the read was aborted. `releaseHeld` resolves in a task after the
+# script's handlers of that answer have run.
+_HOLD_AN_ANSWER = """
+(() => {
+  const text = Response.prototype.text;
+  Response.prototype.text = function () {
+    const body = text.call(this);
+    if (!window.heldAddress || !this.url.endsWith(window.heldAddress)) return body;
+    window.heldAddress = null;
+    body.then(() => { window.heldBodyRead = true; });
+    return new Promise((resolve, reject) => {
+      window.releaseHeld = () => {
+        body.then(resolve, reject);
+        return new Promise((done) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => done();
+          body.then(() => channel.port2.postMessage(null));
+        });
+      };
+    });
+  };
+})();
+"""
+
+
+def test_a_superseded_reads_answer_handed_over_late_is_dropped(stack, new_context, sessions):
+    """A read aborted by a newer one after its body arrived, whose answer still
+    reaches the script: neither its results nor its address reach the page."""
+    context = new_context(session=sessions("user"))
+    context.add_init_script(_HOLD_AN_ANSWER)
+    page = context.new_page()
+    page.clock.install()
+    page.goto(stack.url(_address("coastal")))
+    page.wait_for_load_state("load")
+    page.evaluate("() => { window.sameDocument = true; }")
+    stale = _address("salton")
+    page.evaluate("address => { window.heldAddress = address; }", stale)
+    search = page.get_by_role("searchbox", name="Search studies")
+    search.fill("salton")
+    page.clock.run_for(PAST_THE_PAUSE_MS)
+    page.wait_for_function("() => window.heldBodyRead === true")
+    search.fill("coastal")
+    with page.expect_response(lambda response: response.url == stack.url(_address("coastal"))):
+        page.clock.run_for(PAST_THE_PAUSE_MS)
+    expect(page.locator("#study-results-status")).to_have_text(re.compile(r"\d+ stud"))
+    page.evaluate("() => window.releaseHeld()")
+    expect(page).to_have_url(stack.url(_address("coastal")))
+    salton = PAGE_STUDY.format(handle=stack.seed.public_study.handle)
+    assert page.locator(f'#study-results a[href="{salton}"]').count() == 0
+    assert page.evaluate("() => window.sameDocument") is True

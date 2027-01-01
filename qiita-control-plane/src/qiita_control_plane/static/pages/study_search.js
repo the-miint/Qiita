@@ -13,10 +13,14 @@
   // on a link in the region, it goes to the same link in the new one, or to the
   // region itself when that link is gone.
   //
-  // A newer read aborts the one in flight; its answer, or the rest of its body, is
-  // not read. An answer without the region (the anonymous list of a session that
-  // ended, an error page), or no answer at all, opens the address instead, so the
-  // page shows what a plain submit would.
+  // A newer read aborts the one in flight, and an aborted read's answer is dropped.
+  // The abort usually rejects the read; a body that had already arrived can still
+  // be handed over after it (Playwright 1.66.1's WebKit did so in 12 of 800 aborts
+  // timed to that window), so the answer's handler checks the abort first. An
+  // answer without the region (the anonymous list of a session that ended, an error
+  // page), or no answer at all, opens the address instead, so the page shows what a
+  // plain submit would; a failure other than the abort is logged to the console
+  // first.
   var form = document.getElementById("study-search");
   var results = document.getElementById("study-results");
   var status = document.getElementById("study-results-status");
@@ -107,6 +111,7 @@
         return response.text();
       })
       .then(function (html) {
+        if (controller.signal.aborted) return;
         var holder = document.createElement("template");
         holder.innerHTML = html;
         if (!holder.content.getElementById("study-results")) {
@@ -115,9 +120,10 @@
         }
         apply(holder.content, url, sent);
       })
-      .catch(function () {
-        // An aborted read rejects here too; only the newer one is followed.
-        if (!controller.signal.aborted) window.location.assign(url);
+      .catch(function (error) {
+        if (controller.signal.aborted) return;
+        console.error(error);
+        window.location.assign(url);
       })
       .then(function () {
         if (reading === controller) reading = null;
