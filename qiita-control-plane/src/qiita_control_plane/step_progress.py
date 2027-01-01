@@ -33,7 +33,7 @@ from qiita_common.actions import BLOCK_MASK_ACTION_ID, WorkflowAction, WorkflowS
 from qiita_common.models import ComputeTarget, StepProgressState
 from qiita_common.work_ticket_constants import POOL_REMOVAL_RECOVERY
 
-from .repositories.sequence_range import work_ticket_minted_a_sequence_range
+from .repositories.sequence_range import work_ticket_holds_a_sequence_range
 
 # The runner cuts each failure reason it stores, on a step's progress row or on the
 # ticket, to this many characters; the full text goes to the step's receipt.
@@ -397,8 +397,8 @@ def check_step_progress(
 ) -> None:
     """Raise `StepProgressMismatch` when any of `rows` names an entry `entries` does
     not have at the row's `step_index` (`_unmatched_rows`), naming those rows and what
-    to do instead. `holds_read_numbering` says whether the ticket minted a sequence
-    range."""
+    to do instead. `holds_read_numbering` says whether a sequence range the ticket
+    minted still exists."""
     unmatched = _unmatched_rows(rows, entries)
     if not unmatched:
         return
@@ -424,7 +424,7 @@ async def check_ticket_step_progress(
     entries: Sequence[WorkflowStep | WorkflowAction],
 ) -> None:
     """`check_step_progress` for a stored ticket, so a ticket that cannot resume is
-    refused rather than failed again. Whether the ticket minted a sequence range is
+    refused rather than failed again. Whether the ticket holds a sequence range is
     read only when a row does not match, since only the refusal's advice uses it."""
     if _unmatched_rows(rows, entries):
         check_step_progress(
@@ -432,7 +432,7 @@ async def check_ticket_step_progress(
             action_id,
             rows,
             entries,
-            holds_read_numbering=await work_ticket_minted_a_sequence_range(
+            holds_read_numbering=await work_ticket_holds_a_sequence_range(
                 executor, work_ticket_idx
             ),
         )

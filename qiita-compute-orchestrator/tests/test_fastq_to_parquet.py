@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 
 import duckdb
 import pytest
@@ -256,9 +257,8 @@ def test_execute_raises_on_missing_reverse_fastq(fake_mint, tmp_path):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
 @pytest.mark.parametrize("unreadable", ["forward", "reverse", "interleaved"])
 def test_execute_reports_an_unreadable_fastq_as_a_permission_error(fake_mint, tmp_path, unreadable):
-    """miint raises a file it cannot open as the class `fastq_refusal_is_bad_input`
-    marks bad input; the empty-input check opens each file first, so an unreadable one
-    is a PermissionError naming it, and the mint is not reached."""
+    """An unreadable FASTQ is a PermissionError naming it, raised by the empty-input
+    check, which opens each file before any read; the mint is not reached."""
     r1 = tmp_path / "r1.fastq"
     r2 = tmp_path / "r2.fastq"
     r1.write_text(fastq_text(["a/1", "a/2"] if unreadable == "interleaved" else ["a"]))
@@ -266,7 +266,7 @@ def test_execute_reports_an_unreadable_fastq_as_a_permission_error(fake_mint, tm
     locked = r2 if unreadable == "reverse" else r1
     locked.chmod(0)
     try:
-        with pytest.raises(PermissionError, match=str(locked)):
+        with pytest.raises(PermissionError, match=re.escape(str(locked))):
             _run(
                 Inputs(
                     fastq_path=r1,

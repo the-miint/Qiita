@@ -3292,8 +3292,8 @@ async def test_run_tells_a_refused_ticket_that_holds_read_numbering_to_remove_it
 ):
     """A ticket that minted a prep_sample's read numbering, refused for rows its steps
     no longer match, is told to remove the pool: a new ticket would stop at that
-    numbering. A ticket refused while another holds the numbering is told to submit a
-    new ticket."""
+    numbering. When another ticket minted the numbering, the refused ticket is told to
+    submit a new ticket: the advice reads only the ranges the refused ticket minted."""
     token, admin_idx = admin_token
     action_id, version = reference_action
     biosample_idx, prep_sample_idx = await seed_biosample_with_sequenced_prep_sample(
