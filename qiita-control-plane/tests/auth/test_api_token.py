@@ -88,7 +88,7 @@ def test_verified_token_dataclass_is_frozen():
 
 
 def test_module_exports():
-    """Public surface must be importable from auth.tokens."""
+    """Public surface must be importable from auth.token."""
     from qiita_control_plane.auth.token import (
         VerifiedToken,
         mint_api_token,

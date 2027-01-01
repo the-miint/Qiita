@@ -250,7 +250,7 @@ qk_<43 url-safe base64 chars without padding>
 - Total length 46 chars.
 - The DB stores `SHA-256(plaintext)` in `qiita.api_token.token_hash` (`BYTEA UNIQUE`). Plaintext is shown exactly once at mint time and never logged.
 
-### Mint (`auth.tokens.mint_api_token`)
+### Mint (`auth.token.mint_api_token`)
 
 ```python
 plaintext, token_idx = await mint_api_token(
@@ -265,7 +265,7 @@ plaintext, token_idx = await mint_api_token(
 
 Validates every requested scope against `auth.scopes.VALID_SCOPES` and `origin` against `TokenOrigin` (raises `ValueError` on either unknown), and raises `ValueError` for `origin=browser`. `mint_browser_token(pool, principal_idx=..., label=..., scopes=...)` mints a session's token, with `expires_at` `BROWSER_SESSION_LIFETIME` (8 hours) from now, and returns its plaintext, `token_idx`, CSRF value and expiry. Surfaces a token-hash collision as `RuntimeError` rather than silently shadowing — collision is astronomically unlikely with 256 bits of entropy, but the principle is "fail loudly."
 
-### Verify (`auth.tokens.verify_api_token`)
+### Verify (`auth.token.verify_api_token`)
 
 ```python
 verified = await verify_api_token(pool, plaintext, origin=None, record_use=True)
@@ -274,7 +274,7 @@ verified = await verify_api_token(pool, plaintext, origin=None, record_use=True)
 
 Returns `None` for any rejection condition: malformed prefix or length, no matching active row (`revoked_at IS NULL`), token expired, owning principal `disabled`/`retired`, a `browser` token whose last use (`COALESCE(last_used_at, created_at)`) is older than `BROWSER_SESSION_IDLE_LIMIT` (30 minutes), or, when `origin` is given, a token of another origin (the session cookie passes `browser`). Every condition sits in the one query's WHERE clause, so the idle check reads the `last_used_at` written before this request, and it applies to a session cookie and to a page's in-process bearer call with the same token alike. Side effect on success: unless `record_use` is False, schedules a fire-and-forget `record_token_use` via `asyncio.create_task` to advance `last_used_at`. A request that carries the `X-Qiita-Refresh` header (a page's background refresh) records no use, so a page left refreshing reaches the idle limit. Verify never blocks on the `last_used_at` write — the helper catches `asyncpg.PostgresError` and logs a warning.
 
-### Last-used coalescing (`auth.tokens.record_token_use`)
+### Last-used coalescing (`auth.token.record_token_use`)
 
 ```sql
 UPDATE qiita.api_token SET last_used_at = now()
