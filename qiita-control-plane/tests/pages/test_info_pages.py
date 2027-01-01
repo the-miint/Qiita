@@ -260,16 +260,29 @@ async def test_about_renders_the_bibliography_and_the_statement(main_app):
 
 @pytest.mark.parametrize("language", ["en-US", "es-MX"])
 async def test_about_lists_its_sections_each_linked_to_its_heading(main_app, language):
-    """ "On this page" names every h2 and h3 of the statement and the design section,
-    two levels deep, each link's text that of the heading it jumps to."""
+    """ "On this page" names every h2 and h3 of the page after it, outside the
+    rendered bibliography (whose own headings are the design references' file): the
+    accessibility statement's h2 and h3 and the design section's h2, two levels
+    deep, each link's text that of the heading it jumps to. A heading without an id
+    has no link to match, and fails."""
     async with client_for(main_app) as client:
         response = await client.get(PAGE_ABOUT, headers={"accept-language": language})
     main = _main(response.text)
     nav = re.search(r'<nav class="toc" aria-labelledby="h-on-this-page">(.*?)</nav>', main, re.S)
     assert nav is not None
-    links = re.findall(r'<a href="#([^"]+)">([^<]+)</a>', nav.group(1))
-    after = main.split("</nav>", 1)[1]
-    headings = re.findall(r'<h([23]) id="([^"]+)">([^<]+)</h\1>', after)
+    links = re.findall(r'<a href="#([^"]+)">(.*?)</a>', nav.group(1), re.S)
+    after, bibliographies = re.subn(
+        r'<div class="markdown" lang="en" data-bibliography="rendered">(?:(?!<div).)*?</div>',
+        "",
+        main.split("</nav>", 1)[1],
+        flags=re.S,
+    )
+    assert bibliographies == 1
+    headings = [
+        (level, anchor.group(1) if anchor else None, text)
+        for level, attributes, text in re.findall(r"<h([23])([^>]*)>(.*?)</h\1>", after, re.S)
+        for anchor in [re.search(r' id="([^"]+)"', attributes)]
+    ]
     assert links == [(anchor, text) for _, anchor, text in headings]
     assert [anchor for _, anchor, _ in headings] == [
         "h-accessibility",

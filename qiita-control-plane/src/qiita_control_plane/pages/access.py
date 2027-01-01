@@ -49,18 +49,10 @@ _STATE_ATTRIBUTE = "page_access_by_path"
 def page_access_at(app: FastAPI, path: str) -> PageAccess:
     """The access of the page route that answers GET at `path` in `app`: the first
     one the walk yields (`route_walk.walk_routes`), which is the one the router runs.
-    Raises LookupError when no page route answers it."""
-    found = _access_by_path(app, rewalk=False).get(path)
-    if found is None:
-        # A router included since the app's routes were walked.
-        found = _access_by_path(app, rewalk=True).get(path)
-    if found is None:
-        raise LookupError(f"no page route answers GET {path}")
-    return found
-
-
-def _access_by_path(app: FastAPI, *, rewalk: bool) -> dict[str, PageAccess]:
-    by_path = None if rewalk else getattr(app.state, _STATE_ATTRIBUTE, None)
+    Raises LookupError when no page route answers GET there. The walk is taken at the
+    first call and kept: an app includes every page router when it is built
+    (`install.install_pages`), before it serves a page."""
+    by_path = getattr(app.state, _STATE_ATTRIBUTE, None)
     if by_path is None:
         by_path = {}
         for route in walk_routes(app):
@@ -69,4 +61,7 @@ def _access_by_path(app: FastAPI, *, rewalk: bool) -> dict[str, PageAccess]:
             if isinstance(access, PageAccess) and "GET" in (route.methods or ()):
                 by_path.setdefault(route.path, access)
         setattr(app.state, _STATE_ATTRIBUTE, by_path)
-    return by_path
+    found = by_path.get(path)
+    if found is None:
+        raise LookupError(f"no page route answers GET {path}")
+    return found

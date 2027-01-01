@@ -247,7 +247,12 @@ def page_return_path(request: Request) -> str | None:
     Every value a page carries from its own URL (the sign-in and terms links, the
     forms' return field) comes from here: a page rendered under the API (the
     sign-in handoff's) has a query, the sign-in's token included, that must not be
-    copied into the page."""
+    copied into the page. On a page a script moves to another address without a
+    load (the study list's search, `static/pages/study_search.js`), each element
+    carrying one is marked `data-page-address`, naming the attribute it is in, and
+    the script copies them from the page at the new address: the return fields of
+    the header's language form and of the idle warning, and the idle notice's "Sign
+    in again" link (`templates/pages/base.html`)."""
     if request.method in ("GET", "HEAD"):
         return return_path_to(request.url.path, request.url.query)
     return safe_return_path(getattr(request.state, _STATE_FORM_PAGE, None))

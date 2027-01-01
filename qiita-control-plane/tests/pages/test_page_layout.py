@@ -7,14 +7,17 @@ import pytest
 from qiita_common.page_paths import (
     PAGE_ABOUT,
     PAGE_HOME,
+    PAGE_LOGOUT,
     PAGE_REFERENCE,
     PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
     PAGE_STUDY_LIST,
     PAGE_TERMS,
     PAGE_TERMS_ACCEPT,
     PAGE_TICKET_LIST,
     PAGE_WORKFLOW,
 )
+from starlette.responses import HTMLResponse
 
 from qiita_control_plane.pages import rendering
 from qiita_control_plane.pages.access import PageAccess, page_access_at, serves
@@ -135,8 +138,25 @@ def test_the_menu_takes_each_pages_access_from_its_route(main_app):
         _OPEN_TO_ANYONE, PageAccess.PUBLIC
     )
     assert page_access_at(main_app, PAGE_TERMS_ACCEPT) is PageAccess.SESSION
-    with pytest.raises(LookupError):
-        page_access_at(main_app, "/no-such-page")
+    # A path no page route answers, and paths only a POST page route answers.
+    for path in ("/no-such-page", PAGE_SETTINGS_PROFILE, PAGE_LOGOUT):
+        with pytest.raises(LookupError):
+            page_access_at(main_app, path)
+
+
+async def test_a_path_two_page_routes_answer_takes_the_access_of_the_one_that_runs(page_app):
+    """A page route included before the pages' own at Work tickets' path, open to
+    anyone: the router runs it, and the menu takes its access."""
+
+    @page_app.pages.get(PAGE_TICKET_LIST)
+    async def open_tickets() -> HTMLResponse:
+        return HTMLResponse("open")
+
+    app = page_app.build()
+    assert page_access_at(app, PAGE_TICKET_LIST) is PageAccess.PUBLIC
+    async with client_for(app) as client:
+        response = await client.get(PAGE_TICKET_LIST)
+    assert (response.status_code, response.text) == (200, "open")
 
 
 @pytest.mark.parametrize(

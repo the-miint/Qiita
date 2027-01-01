@@ -38,9 +38,10 @@ from qiita_common.page_paths import (
 from qiita_control_plane.auth import study_access_policy as policy
 from qiita_control_plane.pages import i18n
 from qiita_control_plane.pages.api_client import ApiAnswer
-from qiita_control_plane.pages.locations import terms_prompt_location
-from qiita_control_plane.pages.names import CSRF_FORM_FIELD, FIELD_RETURN_TO
+from qiita_control_plane.pages.locations import sign_in_location, terms_prompt_location
+from qiita_control_plane.pages.names import CSRF_FORM_FIELD
 from qiita_control_plane.pages.rendering import asset_url
+from qiita_control_plane.pages.return_path import return_path_to
 from qiita_control_plane.pages.study import (
     FIELD_ACTION,
     FIELD_ANSWER,
@@ -356,9 +357,10 @@ async def test_the_filter_and_search_set_the_scan_and_the_command(
 async def test_the_signed_in_list_carries_the_results_the_search_puts_in_place(
     main_app, as_viewer, api_stub
 ):
-    """The search form, a status region outside the results, and the results region
-    with the count it announces (both sections), for `study_search.js`, which the
-    page loads with the name of the forms' return field."""
+    """The search form, a status region outside the results, the results region
+    with the count it announces (both sections), and, outside the results, each
+    value the page carries from its address marked with the attribute it is in
+    (`rendering.page_return_path`), for `study_search.js`."""
     _signed_in(as_viewer, cli=True)
     rows = [summary_row("QS3", "owner", study_idx=30), public_row("QS2"), public_row("QS1")]
     api_stub.answers[("GET", URL_STUDY_PREFIX)] = _ok(
@@ -374,8 +376,13 @@ async def test_the_signed_in_list_carries_the_results_the_search_puts_in_place(
     assert 'id="h-own"' in results and 'id="h-public"' in results
     assert "qiita study list --query soil" in results
     script = asset_url(main_app.state.settings, "pages/study_search.js")
-    tag = f'<script src="{script}" data-return-field="{FIELD_RETURN_TO}"></script>'
-    assert tag in response.text
+    assert f'<script src="{script}"></script>' in response.text
+    here = return_path_to(PAGE_STUDY_LIST, f"{QUERY_SEARCH}=soil")
+    marked = re.findall(r"<(input|a) [^>]*data-page-address=\"([a-z]+)\"[^>]*>", response.text)
+    assert marked == [("input", "value"), ("input", "value"), ("a", "href")]
+    assert return_fields(response.text) == {here}
+    assert f'<a href="{sign_in_location(here)}" data-page-address="href">' in response.text
+    assert "data-page-address" not in results
 
 
 async def test_a_failed_scan_puts_the_reason_in_the_results_without_a_count(

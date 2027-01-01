@@ -1,8 +1,11 @@
 """The signed-in study list's search as you type (`static/pages/study_search.js`), in
 Chromium: one read after a pause in typing, the results put in place with the
-address bar and the forms' return fields following, the count announced and the
-focus left where it was; a read that a newer one supersedes is aborted and its
-answer dropped; the access filter and Enter read at once, without a page load.
+address bar, the forms' return fields and the "Sign in again" link following, the
+count announced and the focus left where it was; a read that a newer one supersedes
+is aborted and its answer dropped; the access filter and Enter read at once,
+without a page load; and the page opening the address instead when the answer has
+no results (the session ended, an error), when the read fails, and when the
+answer's address values do not match the page's.
 
 Each test moves the page's clock (`page.clock`) past the pause after typing, and
 waits for a positive signal: the read's answer, a retrying `expect`, or a request
@@ -14,9 +17,12 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+import httpx
 from checks import run_axe
 from playwright.sync_api import expect
+from qiita_common.api_paths import URL_AUTH_TOKEN_REVOKE_CURRENT
 from qiita_common.page_paths import PAGE_HOME, PAGE_STUDY, PAGE_STUDY_LIST
+from qiita_control_plane.pages.locations import sign_in_location
 from qiita_control_plane.pages.names import FIELD_RETURN_TO
 from qiita_control_plane.pages.study import QUERY_MIN_TIER, QUERY_SEARCH
 from qiita_control_plane.root_paths import HEALTHZ_PATH
@@ -80,6 +86,7 @@ def test_typing_reads_once_after_a_pause_and_puts_the_results_in_place(
     assert page.evaluate("() => document.activeElement.name") == QUERY_SEARCH
     returns = page.locator(f'input[name="{FIELD_RETURN_TO}"]')
     assert {returns.nth(i).input_value() for i in range(returns.count())} == {expected}
+    expect(page.locator("#idle-expired a")).to_have_attribute("href", sign_in_location(expected))
     assert not run_axe(page)
     # The address bar holds the search: a reload shows the same results, and Back
     # leaves the list.
@@ -164,3 +171,86 @@ def test_the_focus_on_a_result_link_stays_on_it_or_goes_to_the_results(
     expect(page).to_have_url(stack.url(_address("salton")))
     expect(page.locator(f'#study-results a[href="{own}"]')).to_have_count(0)
     assert page.evaluate("() => document.activeElement.id") == "study-results"
+
+
+def _search_opens_the_address(page, stack, query: str) -> None:
+    """Type `query` into a page marked as the same document, move the clock past
+    the pause, and check that the page then loads the address the search read, as a
+    new document showing that address's real page."""
+    page.evaluate("() => { window.sameDocument = true; }")
+    target = stack.url(_address(query))
+    page.get_by_role("searchbox", name="Search studies").fill(query)
+    with page.expect_navigation(url=target):
+        page.clock.run_for(PAST_THE_PAUSE_MS)
+    page.wait_for_load_state("load")
+    assert page.evaluate("() => window.sameDocument") is None
+
+
+def _answer_the_read(page, stack, query: str, answer) -> None:
+    """Answer the search's read of `query` with `answer(route)`; the page's own load
+    of that address goes to the server."""
+    target = stack.url(_address(query))
+
+    def handle(route) -> None:
+        if route.request.resource_type == "fetch":
+            answer(route)
+        else:
+            route.continue_()
+
+    page.route(lambda url: url == target, handle)
+
+
+def test_after_the_session_ended_a_search_opens_the_anonymous_list(stack, new_context):
+    """The read of a session that ended gets the anonymous list, which has no
+    results region: the page loads the address the search read."""
+    session = stack.session("user")
+    page = new_context(session=session).new_page()
+    page.clock.install()
+    page.goto(stack.url(_address("coastal")))
+    page.wait_for_load_state("load")
+    revoked = httpx.post(
+        stack.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
+        headers={"Authorization": f"Bearer {session.token}"},
+        verify=False,
+    )
+    assert revoked.status_code == 204, revoked.text
+    _search_opens_the_address(page, stack, "salton")
+    expect(page.get_by_role("heading", level=2, name="Public studies")).to_be_visible()
+    expect(page.locator("#study-search")).to_have_count(0)
+
+
+def test_an_error_answer_without_the_results_opens_the_address(stack, new_context, sessions):
+    page, _ = _open(stack, new_context, sessions, _address("coastal"))
+    _answer_the_read(
+        page,
+        stack,
+        "salton",
+        lambda route: route.fulfill(status=502, content_type="text/html", body="<p>502</p>"),
+    )
+    _search_opens_the_address(page, stack, "salton")
+    public = PAGE_STUDY.format(handle=stack.seed.public_study.handle)
+    expect(page.locator(f'#study-results a[href="{public}"]')).to_be_visible()
+
+
+def test_a_failed_read_opens_the_address(stack, new_context, sessions):
+    page, _ = _open(stack, new_context, sessions, _address("coastal"))
+    _answer_the_read(page, stack, "salton", lambda route: route.abort("failed"))
+    _search_opens_the_address(page, stack, "salton")
+
+
+def test_an_answer_whose_address_values_do_not_match_the_pages_opens_the_address(
+    stack, new_context, sessions
+):
+    """An answer with the results region but more values from its address than the
+    page carries: the page does not copy them by position, and loads the address."""
+    page, _ = _open(stack, new_context, sessions, _address("coastal"))
+    count = page.locator("[data-page-address]").count()
+    extra = '<input type="hidden" value="/elsewhere" data-page-address="value">' * (count + 1)
+    body = f'<div id="study-results" data-announce="0 studies"><p>x</p></div>{extra}'
+    _answer_the_read(
+        page,
+        stack,
+        "salton",
+        lambda route: route.fulfill(status=200, content_type="text/html", body=body),
+    )
+    _search_opens_the_address(page, stack, "salton")

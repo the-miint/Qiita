@@ -5,20 +5,18 @@
   // server's checks and limits apply as to a plain submit) and puts the new
   // results region (`#study-results`) in place of the old one. The address bar
   // follows (`history.replaceState`, so a reload shows the same results and Back
-  // leaves the list), and so do the forms' return fields, which send a post back
-  // to the results shown. The region's count is announced in a polite live region.
-  // An answer put in place tells the idle warning that the session was used
-  // (`session.js` says when and why).
-  // The focus stays where it is; if it was on a link in the region, it goes to the
-  // same link in the new one, or to the region itself when that link is gone.
+  // leaves the list), and so does every value the page carries from its address
+  // outside the region, copied from the answer (`rendering.page_return_path` says
+  // which and how they are marked). The region's count is announced in a polite
+  // live region. An answer put in place tells the idle warning that the session was
+  // used (`session.js` says when and why). The focus stays where it is; if it was
+  // on a link in the region, it goes to the same link in the new one, or to the
+  // region itself when that link is gone.
   //
-  // A newer read aborts the one in flight; its answer, or the rest of its body,
-  // is not read. An answer
-  // without the region (a redirect, the anonymous list of a session that ended, an
-  // error page) or no answer at all opens the address instead, so the page shows
-  // what a plain submit would.
-  var script = document.currentScript;
-  var returnField = script.getAttribute("data-return-field");
+  // A newer read aborts the one in flight; its answer, or the rest of its body, is
+  // not read. An answer without the region (the anonymous list of a session that
+  // ended, an error page), or no answer at all, opens the address instead, so the
+  // page shows what a plain submit would.
   var form = document.getElementById("study-search");
   var results = document.getElementById("study-results");
   var status = document.getElementById("study-results-status");
@@ -63,8 +61,24 @@
     results.focus();
   }
 
+  // Copies each value the page carries from its address (`data-page-address`
+  // names the attribute it is in) from `page`, the same template rendered for the
+  // new address, whose marked elements are the same ones in the same order.
+  function followAddress(page) {
+    var fresh = page.querySelectorAll("[data-page-address]");
+    var current = document.querySelectorAll("[data-page-address]");
+    if (fresh.length !== current.length) {
+      throw new Error("the answer carries " + fresh.length + " address values, the page " + current.length);
+    }
+    for (var i = 0; i < current.length; i++) {
+      var name = current[i].getAttribute("data-page-address");
+      current[i].setAttribute(name, fresh[i].getAttribute(name));
+    }
+  }
+
   function apply(page, url, sent) {
     var fresh = page.getElementById("study-results");
+    followAddress(page);
     var active = document.activeElement;
     var wasInside = active !== null && active !== results && results.contains(active);
     var href = wasInside ? active.getAttribute("href") : null;
@@ -75,11 +89,6 @@
       else focusRegion();
     }
     window.history.replaceState(window.history.state, "", url);
-    var returnTo = page.querySelector('input[name="' + returnField + '"]');
-    if (returnTo) {
-      var fields = document.querySelectorAll('input[name="' + returnField + '"]');
-      for (var i = 0; i < fields.length; i++) fields[i].value = returnTo.value;
-    }
     status.textContent = fresh.getAttribute("data-announce") || "";
     document.dispatchEvent(new CustomEvent("qiita-session-used", { detail: { sent: sent } }));
   }
@@ -93,24 +102,21 @@
     var controller = new AbortController();
     reading = controller;
     var sent = Date.now();
-    fetch(url, { credentials: "same-origin", redirect: "manual", signal: controller.signal })
+    fetch(url, { credentials: "same-origin", signal: controller.signal })
       .then(function (response) {
-        if (controller.signal.aborted) return;
-        if (response.type === "opaqueredirect") {
+        return response.text();
+      })
+      .then(function (html) {
+        var holder = document.createElement("template");
+        holder.innerHTML = html;
+        if (!holder.content.getElementById("study-results")) {
           window.location.assign(url);
           return;
         }
-        return response.text().then(function (html) {
-          var holder = document.createElement("template");
-          holder.innerHTML = html;
-          if (!holder.content.getElementById("study-results")) {
-            window.location.assign(url);
-            return;
-          }
-          apply(holder.content, url, sent);
-        });
+        apply(holder.content, url, sent);
       })
       .catch(function () {
+        // An aborted read rejects here too; only the newer one is followed.
         if (!controller.signal.aborted) window.location.assign(url);
       })
       .then(function () {

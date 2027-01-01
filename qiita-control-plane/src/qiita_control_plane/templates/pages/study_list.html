@@ -91,4 +91,4 @@
 {% endif %}
 {% endif %}
 {% endblock %}
-{% block scripts %}{{ cli_script() }}{% if signed_in_list %}<script src="{{ asset_url('pages/study_search.js') }}" data-return-field="{{ field_return_to }}"></script>{% endif %}{% endblock %}
+{% block scripts %}{{ cli_script() }}{% if signed_in_list %}<script src="{{ asset_url('pages/study_search.js') }}"></script>{% endif %}{% endblock %}

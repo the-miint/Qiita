@@ -41,7 +41,7 @@
   {% if csrf_value %}
   <form class="language-switch" method="post" action="{{ paths.PAGE_SETTINGS }}" aria-label="{{ _attr('Language') }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
-    <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">
+    <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}" data-page-address="value">
     {% for option, name, flag in language_switch if option == page_language %}
     <button type="button" class="language-toggle" aria-expanded="false" aria-controls="language-options"><span class="sr-only">{{ _("Language") }}</span> <span aria-hidden="true">{{ flag }}</span> {{ name }}</button>
     {% endfor %}
@@ -74,13 +74,13 @@
   <p id="idle-warning-text">{{ ngettext("After %(num)s minute without activity you are signed out. To keep working, choose Stay signed in.", "After %(num)s minutes without activity you are signed out. To keep working, choose Stay signed in.", idle_limit_minutes) }}</p>
   <form id="idle-warning-form" method="post" action="{{ paths.PAGE_STAY_SIGNED_IN }}">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
-    <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}">
+    <input type="hidden" name="{{ field_return_to }}" value="{{ return_to }}" data-page-address="value">
     <button type="submit" class="btn btn-primary">{{ _("Stay signed in") }}</button>
     <button type="button" class="btn" id="idle-warning-close">{{ _("Close") }}</button>
   </form>
 </div>
 <div id="idle-expired" class="idle-warning" role="alert" hidden>
-  <p>{{ _("You were signed out.") }} <a href="{{ sign_in_href }}">{{ _("Sign in again") }}</a></p>
+  <p>{{ _("You were signed out.") }} <a href="{{ sign_in_href }}" data-page-address="href">{{ _("Sign in again") }}</a></p>
 </div>
 {% endif %}
 <main id="main" tabindex="-1">
