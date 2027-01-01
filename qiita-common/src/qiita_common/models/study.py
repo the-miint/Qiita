@@ -272,6 +272,8 @@ class StudyPublicSummary(BaseModel):
 # The largest `limit` GET /api/v1/study and GET /api/v1/study/public accept. A page
 # costs what `fetch_study_list_candidates` says (control plane, `repositories.study`).
 STUDY_LIST_MAX_LIMIT = 500
+# The longest `q` (search) GET /api/v1/study accepts.
+STUDY_LIST_MAX_QUERY_LENGTH = 200
 
 
 class StudySummaryListResponse(BaseModel):

@@ -21,8 +21,10 @@ def safe_return_path(value: object) -> str | None:
     Refused: anything not starting with one `/` (an absolute URL, `//host`), a
     backslash or control character anywhere (the WHATWG URL parser reads `\\` as
     `/` in an http(s) URL, so `/\\host` is `//host`), a `.` or `..` path segment
-    (RFC 3986 dot-segment removal resolves `/x/../api` to `/api`), and the same
-    forms percent-encoded (`/%2F%2Fhost`, `/%5Chost`, `/%2e%2e/api`)."""
+    (RFC 3986 dot-segment removal resolves `/x/../api` to `/api`), a path no page
+    answers (`paths.is_page_path`), and the same forms percent-encoded
+    (`/%2F%2Fhost`, `/%5Chost`, `/%2e%2e/api`, `/%61pi/v1`): the server decodes a
+    request's path before it routes it."""
     if not isinstance(value, str) or len(value) > _MAX_RETURN_PATH_LENGTH:
         return None
     decoded = value
@@ -33,12 +35,10 @@ def safe_return_path(value: object) -> str | None:
             or "\\" in decoded
             or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
             or _DOT_SEGMENTS.intersection(urlsplit(decoded).path.split("/"))
+            or not is_page_path(urlsplit(decoded).path)
         ):
             return None
         decoded = unquote(decoded)
-    parts = urlsplit(value)
-    if parts.scheme or parts.netloc or not is_page_path(parts.path):
-        return None
     return value
 
 

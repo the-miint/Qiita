@@ -37,6 +37,7 @@ from qiita_common.models import (
     STUDY_EXPORT_PREFIX,
     STUDY_HANDLE_MAX_LENGTH,
     STUDY_LIST_MAX_LIMIT,
+    STUDY_LIST_MAX_QUERY_LENGTH,
     NaturalKeyLookupResponse,
     StudyCreate,
     StudyDeleteResponse,
@@ -144,7 +145,6 @@ _MSG_ACCESSION_HELD = (
 # GET /study page size. Bounded (`STUDY_LIST_MAX_LIMIT`) so a wet_lab_admin (who may
 # read every study) cannot ask for the whole table in one response.
 _DEFAULT_LIST_LIMIT = 100
-_MAX_LIST_QUERY_LENGTH = 200
 # Candidate batches one GET /study may read while filling a page whose rows the
 # access check keeps dropping. Bounds the work per request; a page that runs
 # out returns short with a cursor, which the client follows like any other.
@@ -302,7 +302,7 @@ async def list_studies(
         str | None,
         Query(
             min_length=1,
-            max_length=_MAX_LIST_QUERY_LENGTH,
+            max_length=STUDY_LIST_MAX_QUERY_LENGTH,
             # Postgres text cannot hold NUL; refuse it here, not as a DB error.
             pattern=r"^[^\x00]*$",
             description="Full-text search, web-search syntax. Words are stemmed English and"

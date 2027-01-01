@@ -5,10 +5,8 @@ Catalogs are gettext `.po` files (`languages.catalog_file`), compiled to `.mo` b
 string with no translation, and a string the es-MX catalog lacks renders in
 en-US, marked `lang="en"`.
 
-The translations a render uses come from a `ContextVar` that only page routes and
-page error handlers set (`set_page_language`). An in-process `/api/v1` call runs
-the inner app in the caller's task, so a value set on the API path would replace
-the page's; nothing on that path sets it.
+The translations a render uses come from a `ContextVar` that `page_language` sets
+for the length of a block; its docstring says which code enters it.
 """
 
 import gettext as stdlib_gettext
@@ -132,7 +130,14 @@ def resolve_page_language(request: Request, viewer: PageViewer | None = None) ->
 
 @contextmanager
 def page_language(language: UiLanguage) -> Iterator[PageTranslations]:
-    """Make `language` the one this task's page renders in, until the block ends."""
+    """Make `language` the one this task's page renders in, until the block ends.
+
+    Entered by `routing.PageRoute` around a page route's handler (a handler may enter
+    it again, as `settings._save` does); by `rendering.render_without_page_handler`,
+    which renders the error pages (`errors.render_error_page`), the handoff's sign-in
+    pages on `/api/v1/auth/handoff` (`sign_in`) and the session-ended page
+    (`csrf._sign_in_again`); and by `settings.render_form_again`, the Settings form
+    that the CSRF check answers with."""
     translations = load_translations(language)
     token = _page_translations.set(translations)
     try:
@@ -145,8 +150,7 @@ def current_translations() -> PageTranslations:
     translations = _page_translations.get()
     if translations is None:
         raise RuntimeError(
-            "no page language is set: page text is translated only inside a page route"
-            " or a page error handler"
+            "no page language is set: page text is translated only inside a `page_language` block"
         )
     return translations
 

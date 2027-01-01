@@ -52,6 +52,7 @@ from qiita_common.auth_constants import Scope
 from qiita_common.models import (
     STORABLE_ACCESS_TIERS,
     STUDY_LIST_MAX_LIMIT,
+    STUDY_LIST_MAX_QUERY_LENGTH,
     StudyAccessResponse,
     StudyAccessVia,
     StudyPublicListResponse,
@@ -126,8 +127,6 @@ PUBLIC_LIST_PAGE_SIZE = 100
 QUERY_SEARCH = "q"
 QUERY_MIN_TIER = "min_tier"
 QUERY_AFTER = "after"
-# `GET /study`'s longest `q`.
-_MAX_SEARCH_LENGTH = 200
 
 # The access form's fields beside the CSRF value.
 FIELD_ACTION = "action"
@@ -273,7 +272,7 @@ async def _signed_in_list(request: Request, min_tier: Tier, query: str | None) -
         "search": query or "",
         "min_tier": min_tier,
         "tiers": [(tier, min_tier_option(tier)) for tier in Tier],
-        "max_search_length": _MAX_SEARCH_LENGTH,
+        "max_search_length": STUDY_LIST_MAX_QUERY_LENGTH,
         "commands": [study_list_command(min_tier, query)],
     }
     scanned = await _scan_studies(request, min_tier=min_tier, query=query)
@@ -336,7 +335,7 @@ async def _public_list(request: Request, after: str | None) -> HTMLResponse:
 @router.get(PAGE_STUDY_LIST, response_class=HTMLResponse)
 async def study_list(
     request: Request,
-    search: str | None = Query(None, alias=QUERY_SEARCH, max_length=_MAX_SEARCH_LENGTH),
+    search: str | None = Query(None, alias=QUERY_SEARCH, max_length=STUDY_LIST_MAX_QUERY_LENGTH),
     min_tier: Tier = Query(Tier.PUBLIC, alias=QUERY_MIN_TIER),
     after: str | None = Query(None, alias=QUERY_AFTER),
 ) -> Response:

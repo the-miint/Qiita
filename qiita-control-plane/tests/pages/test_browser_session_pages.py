@@ -137,6 +137,11 @@ def _set_cookies(response) -> dict[str, str]:
         "https://evil.example/",
         "evil.example",
         f"{API_PREFIX}/auth/whoami",
+        # Paths outside the pages, percent-encoded.
+        "/%61pi/v1/auth/whoami",
+        "/%2561pi/v1/auth/whoami",
+        "/%64ocs",
+        "/%73tatic/pages/app.css",
         "",
         None,
     ],
@@ -147,6 +152,11 @@ def test_a_return_path_that_leaves_the_pages_is_refused(value):
 
 def test_a_page_path_with_a_query_is_a_return_path():
     assert safe_return_path("/study?after=QS12") == "/study?after=QS12"
+
+
+@pytest.mark.parametrize("value", ["/%73tudy", "/study/QS%31", "/study?q=%61pi%2Fv1"])
+def test_a_percent_encoded_page_path_is_a_return_path(value):
+    assert safe_return_path(value) == value
 
 
 @pytest.mark.parametrize(

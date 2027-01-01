@@ -5,8 +5,8 @@ on a GET of a full page has the API fill a signed-in user's empty profile settin
 from the preferences cookie if that has not run yet (`session.merge_preferences_once`,
 `sends_profile_fill`), applies the route's access
 (`access.access_redirect`: sign-in or the terms prompt for a viewer the route does
-not serve), and sets the page language for the request (page routes are the only
-place it is set, with the error handlers). It turns an exception the handler does
+not serve), and sets the page language for the request (`i18n.page_language` says
+what else sets it). It turns an exception the handler does
 not handle into the 500 page, except `api_client.UnreadableAnswer`, a success
 whose body the page cannot read, which gets the 502 page. An exception raised inside
 an in-process `/api/v1` call reaches the handler (`api_client`) and ends here too.

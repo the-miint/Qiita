@@ -104,8 +104,8 @@
   browser branch sets the session cookie and ends on a page that moves on to the
   page the sign-in returns to (or the terms prompt first), sending no referrer. A
   user who needs a token for `qiita` installs it and runs `qiita login`. A browser
-  sign-in that took too long, or whose login cookie is forged or missing its `n`,
-  ends on an HTML page (401) in place of the JSON error.
+  sign-in that the login-cookie checks refuse ends on an HTML page (401) in place
+  of the JSON error (`docs/auth.md`, "Refusals").
 - **`PATCH /api/v1/user/me` takes `fill_empty: true`, and `GET /api/v1/user/me`
   answers `ui_preferences_settled_at` (#TBD).** With `fill_empty: true`, the UI
   settings given are written only where the profile's is `''`, once per user: the

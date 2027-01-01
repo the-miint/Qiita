@@ -12,7 +12,8 @@ sees each page's anonymous view and calls the API without its token
 terms prompt (`pages.access`).
 
 The session cookie is set by the sign-in handoff (`routes.auth`) and cleared by
-sign-out (`pages.sign_out`), each with `SESSION_COOKIE_TRANSPORT`.
+sign-out (`pages.sign_out`) and by the session-ended page
+(`pages.csrf._sign_in_again`), each with `SESSION_COOKIE_TRANSPORT`.
 """
 
 import logging

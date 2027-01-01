@@ -21,6 +21,7 @@ from qiita_common.api_paths import (
 from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.models import (
     STUDY_LIST_MAX_LIMIT,
+    STUDY_LIST_MAX_QUERY_LENGTH,
     StudyAccessVia,
     StudyRecordView,
     Tier,
@@ -45,6 +46,7 @@ from qiita_control_plane.pages.study import (
     FIELD_EMAIL,
     FIELD_TIER,
     PUBLIC_LIST_PAGE_SIZE,
+    QUERY_SEARCH,
 )
 from qiita_control_plane.pages.study_view import (
     TIER_WORDS,
@@ -348,6 +350,20 @@ async def test_the_filter_and_search_set_the_scan_and_the_command(
     assert command in response.text
     # The filter keeps both sections.
     assert 'id="h-own"' in response.text and 'id="h-public"' in response.text
+
+
+async def test_the_search_takes_the_longest_q_the_api_accepts(main_app, as_viewer, api_stub):
+    _signed_in(as_viewer)
+    api_stub.answers[("GET", URL_STUDY_PREFIX)] = _ok({"studies": [], "next_after_study_idx": None})
+    longest = "x" * STUDY_LIST_MAX_QUERY_LENGTH
+    async with client_for(main_app) as client:
+        accepted = await client.get(PAGE_STUDY_LIST, params={QUERY_SEARCH: longest})
+        refused = await client.get(PAGE_STUDY_LIST, params={QUERY_SEARCH: f"{longest}x"})
+    assert accepted.status_code == 200, accepted.text
+    assert f'maxlength="{STUDY_LIST_MAX_QUERY_LENGTH}"' in accepted.text
+    assert refused.status_code == 422
+    calls = api_stub.calls_to("GET", URL_STUDY_PREFIX)
+    assert [call["params"].get("q") for call in calls] == [longest]
 
 
 async def test_a_failed_scan_shows_the_servers_reason(main_app, as_viewer, api_stub):
