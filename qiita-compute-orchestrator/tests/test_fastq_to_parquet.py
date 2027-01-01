@@ -257,8 +257,8 @@ def test_execute_raises_on_missing_reverse_fastq(fake_mint, tmp_path):
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
 @pytest.mark.parametrize("unreadable", ["forward", "reverse", "interleaved"])
 def test_execute_reports_an_unreadable_fastq_as_a_permission_error(fake_mint, tmp_path, unreadable):
-    """An unreadable FASTQ is a PermissionError naming it, raised by the empty-input
-    check, which opens each file before any read; the mint is not reached."""
+    """An unreadable FASTQ is a PermissionError naming it, raised before miint reads
+    it; the mint is not reached."""
     r1 = tmp_path / "r1.fastq"
     r2 = tmp_path / "r2.fastq"
     r1.write_text(fastq_text(["a/1", "a/2"] if unreadable == "interleaved" else ["a"]))

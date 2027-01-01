@@ -189,7 +189,7 @@ def test_a_malformed_fastq_raises_a_plain_duckdb_error(tmp_path, write, message)
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through mode 000")
 def test_an_unreadable_fastq_raises_a_plain_duckdb_error(tmp_path):
-    """A FASTQ miint cannot open raises `duckdb.Error` itself, as a malformed one does."""
+    """A FASTQ that miint cannot open raises `duckdb.Error` itself, as a malformed one does."""
     path = tmp_path / "reads.fastq"
     path.write_text(fastq_text(["r1"]))
     path.chmod(0)

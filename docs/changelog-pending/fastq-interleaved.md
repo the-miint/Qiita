@@ -40,7 +40,7 @@
   (#1140).** A ticket refused because its workflow was edited after its steps ran (the
   409 from `qiita ticket run`, or the failure reason when the runner resumes it) was told
   to submit a new ticket, whose mint then sent the user back to `qiita ticket run`. When
-  the refused ticket still holds read numbering it minted, the refusal now says that a
+  the refused ticket minted read numbering still in place, the refusal now says that a
   new ticket would stop at it and that loading the reads again means removing the pool.
 - **`make redeploy` stages miint from the repo that `compute-orchestrator.env` names
   (#1140).** The miint stage and its `--check` now get that env's `MIINT_EXTENSION_REPO`,

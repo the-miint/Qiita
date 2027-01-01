@@ -397,8 +397,8 @@ def check_step_progress(
 ) -> None:
     """Raise `StepProgressMismatch` when any of `rows` names an entry `entries` does
     not have at the row's `step_index` (`_unmatched_rows`), naming those rows and what
-    to do instead. `holds_read_numbering` says whether a sequence range the ticket
-    minted still exists."""
+    to do instead. `holds_read_numbering` says whether a sequence range that the
+    ticket minted still exists."""
     unmatched = _unmatched_rows(rows, entries)
     if not unmatched:
         return

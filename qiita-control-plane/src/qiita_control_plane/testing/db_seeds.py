@@ -810,10 +810,10 @@ async def seed_sequence_range(
     created_by_idx: int,
     minted_by_work_ticket_idx: int | None = None,
 ) -> None:
-    """Give `prep_sample_idx` the qiita.sequence_range row a load of its reads leaves,
-    spanning ten sequence_idx values, minted by `minted_by_work_ticket_idx` when given.
-    Ranges must not overlap, so the start is drawn far from anything else a worker
-    seeds. The teardown sweep deletes the range with its prep_sample."""
+    """Give `prep_sample_idx` the qiita.sequence_range row that a load of its reads
+    leaves, spanning ten sequence_idx values, minted by `minted_by_work_ticket_idx`
+    when given. Ranges must not overlap, so the start is drawn far from anything else
+    a worker seeds. The teardown sweep deletes the range with its prep_sample."""
     start = 10**12 + secrets.randbelow(10**9) * 1000
     await db.execute(
         "INSERT INTO qiita.sequence_range"
