@@ -14,16 +14,16 @@
   // region itself when that link is gone.
   //
   // A newer read aborts the one in flight, and an aborted read's answer is dropped.
-  // The abort usually rejects the read, but a body that had already arrived can
-  // still be handed over after it, so the answer's handler checks the abort first.
-  // Measured in Playwright 1.66.1's WebKit: of 800 reads of a 400 KB answer from a
-  // local server, each aborted by a timer 0-7 ms after it started, 580 resolved
-  // before the abort, 208 were rejected and 12 were handed over after it; with a
-  // 40 KB answer, none of 800; in Chromium and Firefox, none. An answer without the
-  // region (the anonymous list of a session that ended, an error page), or no
-  // answer at all, opens the address instead, so the page shows what a plain submit
-  // would. A read that fails, or an answer that cannot be put in place, is logged
-  // to the console first; an aborted read is not.
+  // The abort usually rejects the read, but in WebKit a body that had already
+  // arrived can still be handed over after it (seen on macOS arm64 with Playwright
+  // 1.66.1's WebKit, for answers of 400 KB and 40 KB and for aborts from a timer and
+  // from a message task; not seen in its Chromium or Firefox), so the answer's
+  // handler checks the abort first. An answer without the region (the anonymous
+  // list of a session that ended, an error page), or no answer at all, opens the
+  // address instead, so the page shows what a plain submit would. A read that
+  // fails, or an answer whose address values do not match the page's
+  // (`followAddress`), is logged to the console first; an answer without the region
+  // and an aborted read are not.
   var form = document.getElementById("study-search");
   var results = document.getElementById("study-results");
   var status = document.getElementById("study-results-status");
