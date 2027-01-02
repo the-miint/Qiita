@@ -98,6 +98,7 @@ def test_typing_reads_once_after_a_pause_and_puts_the_results_in_place(
 
 def test_a_newer_read_aborts_the_one_in_flight_and_drops_its_answer(stack, new_context, sessions):
     page, reads = _open(stack, new_context, sessions, _address("salton"))
+    errors = _console_errors(page)
     held: list = []
     first = _address("coastal")
     page.route(lambda url: url == stack.url(first), lambda route: held.append(route))
@@ -124,6 +125,8 @@ def test_a_newer_read_aborts_the_one_in_flight_and_drops_its_answer(stack, new_c
     _reads_so_far(page, reads)
     assert page.locator("#stale").count() == 0
     expect(page).to_have_url(stack.url(second))
+    # The abort is not a failure: nothing is logged for it.
+    assert not [text for text in errors if "AbortError" in text], errors
 
 
 def test_the_access_filter_and_enter_read_at_once_without_a_page_load(stack, new_context, sessions):

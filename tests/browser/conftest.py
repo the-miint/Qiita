@@ -164,8 +164,9 @@ class Stack:
         return self.base_url + path
 
     def end_session(self, session: BrowserSessionFixture) -> None:
-        """End `session` from elsewhere, as signing out in another tab does: its token
-        is revoked, and the browser keeps the cookie (`pages.session.session_ended`)."""
+        """End `session` from elsewhere, as a revoke by an admin or "Sign out of all
+        browsers" in another browser does: its token is revoked, and the browser keeps
+        the cookie (`pages.session.session_ended`)."""
         revoked = httpx.post(
             self.url(URL_AUTH_TOKEN_REVOKE_CURRENT),
             headers={"Authorization": f"Bearer {session.token}"},
