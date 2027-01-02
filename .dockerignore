@@ -1,0 +1,19 @@
+# The demo image (qiita-control-plane/tests/_demo/Dockerfile) is built with the repo
+# root as its context, and needs only these. Everything else stays out of the
+# context, `localdocs/` and `target/` among it; the patterns below also drop what a
+# kept directory may hold: `.venv`s, caches, `.env*` files, `node_modules`.
+*
+!qiita-common
+!qiita-control-plane/pyproject.toml
+!qiita-control-plane/uv.lock
+!qiita-control-plane/src
+!qiita-control-plane/db
+!docs/web-ui-bibliography.md
+**/.venv
+**/__pycache__
+**/*.mo
+**/.pytest_cache
+**/.ruff_cache
+**/.env*
+**/target
+**/node_modules

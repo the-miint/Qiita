@@ -82,6 +82,7 @@ from ..repositories.processing import (
     set_assembly_sample_states,
     transition_processing_status,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     PLACEMENT_HAS_NO_GATE,
@@ -101,7 +102,9 @@ _MSG_PROCESSING_NOT_FOUND = "Processing run not found"
 # two shapes.
 _PROCESSING_LIST_HARD_CAP = 1_000
 
-processing_router = APIRouter(prefix=PATH_PROCESSING_PREFIX, tags=["processing"])
+processing_router = APIRouter(
+    prefix=PATH_PROCESSING_PREFIX, tags=["processing"], route_class=DeclaredMethodsRoute
+)
 
 
 async def _refuse_placement(pool: asyncpg.Pool, processing_idx: int) -> None:

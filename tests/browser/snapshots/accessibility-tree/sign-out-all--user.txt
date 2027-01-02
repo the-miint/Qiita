@@ -1,0 +1,45 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - heading "Sign out of all browsers" [level=1]
+  - paragraph: This ends your Qiita session in every browser where you are signed in, this one included. Your command-line tokens keep working.
+  - button "Sign out of all browsers"
+  - link "Cancel":
+    - /url: /settings
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

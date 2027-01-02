@@ -70,6 +70,7 @@ from ..repositories.prep_sample import (
     set_prep_sample_retired,
 )
 from ..repositories.prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_STUDIES_HARD_CAP,
@@ -85,9 +86,17 @@ from ._helpers import (
     read_global_field_terms,
 )
 
-router = APIRouter(prefix=PATH_PREP_SAMPLE_PREFIX, tags=["prep-sample"])
-study_scoped_router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["prep-sample"])
-global_field_router = APIRouter(prefix=PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX, tags=["prep-sample"])
+router = APIRouter(
+    prefix=PATH_PREP_SAMPLE_PREFIX, tags=["prep-sample"], route_class=DeclaredMethodsRoute
+)
+study_scoped_router = APIRouter(
+    prefix=PATH_STUDY_PREFIX, tags=["prep-sample"], route_class=DeclaredMethodsRoute
+)
+global_field_router = APIRouter(
+    prefix=PATH_PREP_SAMPLE_GLOBAL_FIELD_PREFIX,
+    tags=["prep-sample"],
+    route_class=DeclaredMethodsRoute,
+)
 
 
 @router.get(PATH_PREP_SAMPLE_STUDY_LIST, responses=error_responses(404))

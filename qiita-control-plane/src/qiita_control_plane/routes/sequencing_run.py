@@ -196,6 +196,7 @@ from ..repositories.sequencing_run import (
     list_sequenced_pools,
     update_sequenced_pool_preflight_blob,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GENERIC_FK_VIOLATION,
     alignment_exact_read,
@@ -207,7 +208,9 @@ from ._helpers import (
     resolve_natural_keys,
 )
 
-router = APIRouter(prefix=PATH_SEQUENCING_RUN_PREFIX, tags=["sequencing-run"])
+router = APIRouter(
+    prefix=PATH_SEQUENCING_RUN_PREFIX, tags=["sequencing-run"], route_class=DeclaredMethodsRoute
+)
 
 # Hard cap on the pool listing. Bounded by how many pools one run carries — a
 # lane count in practice — so the cap is a backstop rather than a page size;

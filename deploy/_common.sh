@@ -23,8 +23,12 @@
 #                 rsync target; excluded so a `--delete` rsync never
 #                 wipes it. activate.sh (re)writes it every deploy, so
 #                 the write no longer has to be ordered after the rsync.
+#   *.mo        — the pages' compiled gettext catalogs. A clone that ran
+#                 `make build` or `make test` has them; activate.sh compiles
+#                 the deployed ones itself, so a clone's are never carried,
+#                 and the deployed tree's are not deleted by the rsync.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts (activate.sh, local-deploy.sh)
-RSYNC_EXCLUDES=(--exclude='.venv/' --exclude='target/' --exclude='__pycache__/' --exclude='build.env')
+RSYNC_EXCLUDES=(--exclude='.venv/' --exclude='target/' --exclude='__pycache__/' --exclude='build.env' --exclude='*.mo')
 
 # /etc/qiita service env-file paths. Overridable for tests / alternate layouts;
 # every script that reads them gets the same definitions instead of redeclaring.
@@ -1128,6 +1132,145 @@ print(value)
         pass "terms" "GET /api/v1/terms → 200, version ${value}"
     else
         fail "terms" "GET /api/v1/terms → ${status}: ${value}"
+    fi
+}
+
+# The page verify.sh's page rows fetch: the About page, which anyone may open and
+# which shows nothing session-specific.
+VERIFY_PAGE=/about
+
+# verify.sh's `about` row. $1 = curl's body plus `-w '\n%{http_code}'`. The About
+# page marks its references section with ABOUT_BIBLIOGRAPHY_RENDERED when the control
+# plane rendered the file at startup (templates/pages/about.html).
+ABOUT_BIBLIOGRAPHY_RENDERED='data-bibliography="rendered"'
+qiita_verify_about_row() {
+    local resp="$1" status body
+    status=${resp##*$'\n'}
+    body=${resp%$'\n'*}
+    if [ "$status" != 200 ]; then
+        fail "about" "GET ${VERIFY_PAGE} → ${status}"
+    elif [[ "$body" == *"$ABOUT_BIBLIOGRAPHY_RENDERED"* ]]; then
+        pass "about" "GET ${VERIFY_PAGE} → 200, design references rendered"
+    else
+        fail "about" "GET ${VERIFY_PAGE} → 200 without the design references: the control plane could not read /opt/qiita/docs/web-ui-bibliography.md at startup (its log names the cause); fix the file and restart qiita-control-plane"
+    fi
+}
+
+# verify.sh's `es-mx` row. $1 = curl's body plus `-w '\n%{http_code}'` for VERIFY_PAGE
+# asking for es-MX (`Accept-Language`). A page renders in a language only from its
+# compiled catalog (activate.sh compiles them), and a language whose catalog is
+# missing answers 500; the page names its language on `<html lang>`.
+ES_MX_PAGE_MARKER='<html lang="es-MX"'
+qiita_verify_es_mx_row() {
+    local resp="$1" status body
+    status=${resp##*$'\n'}
+    body=${resp%$'\n'*}
+    if [ "$status" != 200 ]; then
+        fail "es-mx" "GET ${VERIFY_PAGE} in es-MX → ${status}: a 500 means the control plane could not read the es-MX catalog (its log names the path); re-run the deploy, which compiles the catalogs, and restart qiita-control-plane"
+    elif [[ "$body" == *"$ES_MX_PAGE_MARKER"* ]]; then
+        pass "es-mx" "GET ${VERIFY_PAGE} in es-MX → 200, rendered in es-MX"
+    else
+        fail "es-mx" "GET ${VERIFY_PAGE} in es-MX → 200, but the page is not in es-MX (no ${ES_MX_PAGE_MARKER})"
+    fi
+}
+
+# The nginx rows of verify.sh read a response's status line and headers, as
+# `curl -sS -o /dev/null -D -` prints them (CRLF line ends, HTTP/2 names in lower
+# case). The static file they fetch is one the web pages load.
+VERIFY_STATIC_FILE=/static/pages/app.css
+
+# The status of a header block. $1 = the block.
+qiita_response_status() {
+    local first=${1%%$'\n'*}
+    first=${first%$'\r'}
+    first=${first#* }
+    printf '%s' "${first%% *}"
+}
+
+# Every value of header $2 (any letter case) in header block $1, one per line.
+qiita_header_values() {
+    printf '%s\n' "$1" | tr -d '\r' | awk -v name="$2" '
+        index(tolower($0), tolower(name) ":") == 1 {
+            value = substr($0, length(name) + 2)
+            sub(/^[ \t]+/, "", value)
+            print value
+        }'
+}
+
+# How many times header $2 appears in header block $1.
+qiita_header_count() {
+    qiita_header_values "$1" "$2" | grep -c '' || true
+}
+
+# verify.sh's `nginx-static` row: the static file through nginx. nginx serves it from
+# disk with X-Content-Type-Options, which the control plane sends only on HTML, so
+# the header tells nginx's static location from a request passed to the control plane.
+qiita_verify_static_row() {
+    local headers="$1" status type
+    status=$(qiita_response_status "$headers")
+    type=$(qiita_header_values "$headers" Content-Type | head -n 1)
+    if [ "$status" != 200 ]; then
+        fail "nginx-static" "GET ${VERIFY_STATIC_FILE} → ${status:-no answer}: a 403 or 404 from nginx means it cannot read /opt/qiita/control-plane/src/qiita_control_plane/static/ (nginx's error log names the path)"
+    elif [ "$(qiita_header_values "$headers" X-Content-Type-Options)" != nosniff ]; then
+        fail "nginx-static" "GET ${VERIFY_STATIC_FILE} → 200 without X-Content-Type-Options: nosniff, so nginx's static location did not serve it; check that ${QIITA_NGINX_CONF} is the file this deploy rendered and that nginx was reloaded"
+    elif [[ "$type" != text/css* ]]; then
+        fail "nginx-static" "GET ${VERIFY_STATIC_FILE} → 200 as '${type}', not text/css: nginx's mime types are not loaded for ${QIITA_NGINX_CONF}"
+    else
+        pass "nginx-static" "GET ${VERIFY_STATIC_FILE} → 200 ${type}, nosniff, served by nginx from disk"
+    fi
+}
+
+# verify.sh's `page-headers` row: a page through nginx carries the control plane's
+# security headers (pages/security.py) once each.
+qiita_verify_page_headers_row() {
+    local headers="$1" status name n missing="" repeated=""
+    status=$(qiita_response_status "$headers")
+    if [ "$status" != 200 ]; then
+        fail "page-headers" "GET ${VERIFY_PAGE} → ${status:-no answer}"
+        return
+    fi
+    for name in Content-Security-Policy X-Content-Type-Options Referrer-Policy; do
+        n=$(qiita_header_count "$headers" "$name")
+        if [ "$n" -eq 0 ]; then
+            missing+=" $name"
+        elif [ "$n" -gt 1 ]; then
+            repeated+=" $name"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        fail "page-headers" "GET ${VERIFY_PAGE} → 200 without:${missing}"
+    elif [ -n "$repeated" ]; then
+        fail "page-headers" "GET ${VERIFY_PAGE} → 200 with more than one of:${repeated} (an add_header in ${QIITA_NGINX_CONF} repeats the control plane's)"
+    else
+        pass "page-headers" "GET ${VERIFY_PAGE} → 200 with Content-Security-Policy, X-Content-Type-Options and Referrer-Policy once each"
+    fi
+}
+
+# verify.sh's `hsts` row: one Strict-Transport-Security with a max-age above 0 on a
+# page ($1) and on the static file ($2), both through nginx, and the same on both. A
+# location with an add_header of its own drops the server's, so deploy/nginx/qiita.conf
+# writes the header twice.
+qiita_verify_hsts_row() {
+    local which headers values problems="" seen=""
+    for which in page static; do
+        if [ "$which" = page ]; then headers="$1"; else headers="$2"; fi
+        values=$(qiita_header_values "$headers" Strict-Transport-Security)
+        if [ -z "$values" ]; then
+            problems+="; none on the ${which} answer"
+        elif [ "$(printf '%s\n' "$values" | grep -c '')" -gt 1 ]; then
+            problems+="; more than one on the ${which} answer"
+        elif ! [[ "$values" =~ (^|;)[[:space:]]*max-age=0*[1-9][0-9]*[[:space:]]*(;|$) ]]; then
+            problems+="; '${values}' on the ${which} answer has no max-age above 0"
+        elif [ -n "$seen" ] && [ "$values" != "$seen" ]; then
+            problems+="; '${seen}' on the page answer but '${values}' on the static one"
+        else
+            seen="$values"
+        fi
+    done
+    if [ -n "$problems" ]; then
+        fail "hsts" "Strict-Transport-Security (GET ${VERIFY_PAGE}, GET ${VERIFY_STATIC_FILE}):${problems#;}"
+    else
+        pass "hsts" "Strict-Transport-Security: ${seen} on GET ${VERIFY_PAGE} and GET ${VERIFY_STATIC_FILE}"
     fi
 }
 

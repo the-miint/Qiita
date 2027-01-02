@@ -4,9 +4,17 @@ import asyncpg
 
 # The smallest max_size main.py's lifespan builds `app.state.pool` with;
 # `dispatch.production_pool_max_size` grows it with the dispatch cap. Named so a
-# caller sizing a bound against the pool (e.g. ena_import's `_STUDY_CONCURRENCY`)
-# reads this constant instead of a default argument that happens to match today.
+# caller sizing a bound against the pool reads this constant instead of a default
+# argument that happens to match today.
 PRODUCTION_POOL_FLOOR = 25
+
+# The request pool's other process-wide bounds, each the most connections its holders
+# take at once; `dispatch.dispatch_cap_fits_pool` leaves room for them. What each
+# permit covers is said where its semaphore is built.
+# Concurrent ENA resolve+register (`ena_import.batch.build_ena_import_study_semaphore`).
+ENA_IMPORT_STUDY_CONCURRENCY = 4
+# Page reference lookups (`pages.reference_name.build_reference_lookup_semaphore`).
+REFERENCE_LOOKUP_CONCURRENCY = 4
 
 # How long a request waits for each lock under `bound_lock_waits`, and for all of the
 # studies it holds (`routes._helpers.hold_studies_or_503`), where it is the timeout of

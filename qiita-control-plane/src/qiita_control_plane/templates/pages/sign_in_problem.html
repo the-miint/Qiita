@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ heading|striptags }}{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+<p>{{ explanation }}</p>
+<p><a class="btn btn-primary" href="{{ sign_in_again_href }}">{{ _("Sign in again") }}</a></p>
+{% endblock %}

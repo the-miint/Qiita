@@ -55,7 +55,7 @@ Three-level identity model, taxonomy, phylogeny, exclusion, aligner indices, hos
 
 DoGet/DoPut/DoAction, compression, column projection, which mints are REST rather than Flight, and which form a control-plane lookup takes.
 
-- [Client Interfaces (Unresolved)](architecture/flight.md#client-interfaces-unresolved)
+- [Client Interfaces](architecture/flight.md#client-interfaces)
 - [Arrow Flight Operations (no custom .proto needed)](architecture/flight.md#arrow-flight-operations-no-custom-proto-needed)
 
 ### [Processing and Work Tickets](architecture/processing.md)

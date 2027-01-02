@@ -1,0 +1,68 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - link "Sign in":
+    - /url: /api/v1/auth/login?next=/settings
+- main:
+  - heading "Settings" [level=1]
+  - paragraph: Saved in this browser. Colors and density are separate choices.
+  - paragraph: Color scheme and density show on this page as you pick them. The other settings take effect, and all of them are kept, when you choose Save.
+  - group "Language":
+    - text: Language
+    - radio "Match my browser" [checked]
+    - text: Match my browser
+    - radio "English (United States)"
+    - text: English (United States)
+    - radio "Español (México)"
+    - text: Español (México)
+  - group "Color scheme":
+    - text: Color scheme
+    - radio "Match my device" [checked]
+    - text: Match my device
+    - radio "Light"
+    - text: Light
+    - radio "Dark"
+    - text: Dark
+    - radio "High contrast"
+    - text: High contrast
+    - radio "Classic"
+    - text: Classic
+  - group "Density":
+    - text: Density
+    - radio "Default" [checked]
+    - text: Default
+    - radio "Comfortable"
+    - text: Comfortable
+    - radio "Compact"
+    - text: Compact
+  - button "Save"
+  - button "Undo"
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

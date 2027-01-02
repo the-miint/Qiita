@@ -753,6 +753,59 @@ def test_activate_tests_the_nginx_config_before_restarting_services() -> None:
     assert tested < first_restart
 
 
+def test_activate_compiles_the_page_catalogs_after_sync_and_before_restarting() -> None:
+    """The pages' `.mo` catalogs are not committed; they are compiled with the control
+    plane's own environment once its sync has installed Babel, and before the
+    restart, so a failed compile (under `set -e`) aborts before any restart."""
+    src = (_DEPLOY / "activate.sh").read_text()
+    sync = _first_command(src, r'\( cd /opt/qiita/control-plane\s+&& "\$UV" sync ')
+    compiled = _first_command(
+        src,
+        r"\( cd /opt/qiita/control-plane"
+        r" && \.venv/bin/python -m qiita_control_plane\.pages\.compile_catalogs \)",
+    )
+    first_restart = _first_command(src, r"restart_if_env_present qiita-control-plane")
+    assert sync < compiled < first_restart
+
+
+def test_the_deploy_rsyncs_carry_no_compiled_catalog_and_keep_the_deployed_ones(
+    tmp_path: Path,
+) -> None:
+    """A clone that ran `make build` has `.mo` files; the rsyncs with
+    RSYNC_EXCLUDES neither copy them nor, under `--delete`, remove the ones already
+    in the target, which `compile_catalogs` replaces (activate.sh's comment)."""
+    source = tmp_path / "clone" / "LC_MESSAGES"
+    target = tmp_path / "deployed" / "LC_MESSAGES"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "messages.po").write_text("new po")
+    (source / "messages.mo").write_text("clone mo")
+    (target / "messages.mo").write_text("deployed mo")
+    (target / "stale.po").write_text("removed by --delete")
+    result = _run_common(
+        'rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$1/" "$2/"',
+        str(tmp_path / "clone"),
+        str(tmp_path / "deployed"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (target / "messages.po").read_text() == "new po"
+    assert (target / "messages.mo").read_text() == "deployed mo"
+    assert not (target / "stale.po").exists()
+
+
+def test_activate_and_make_compile_the_catalogs_through_compile_catalogs() -> None:
+    """Bare `pybabel compile` exits 0 for a catalog it skips (a header marked
+    fuzzy) and 1 for a placeholder mismatch it still compiles; `compile_catalogs`
+    fails on the first and reports the second. Neither the deploy nor the build
+    calls `pybabel compile` directly."""
+    activate = (_DEPLOY / "activate.sh").read_text()
+    makefile = (_REPO_ROOT / "Makefile").read_text()
+    for text in (activate, makefile):
+        commands = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        assert not any("pybabel compile" in line for line in commands)
+        assert any("-m qiita_control_plane.pages.compile_catalogs" in line for line in commands)
+
+
 def test_activate_waits_on_and_restarts_every_local_instance_together() -> None:
     """The idle wait and the restart take the same unit list, and the restart is one
     `systemctl restart` for all of them, so they stop accepting new requests together
@@ -1651,6 +1704,9 @@ _VERIFY_HATCHES = (
     "SKIP_CATALOG_CONNECTIONS",
     "SKIP_ENA_REACHABILITY",
     "SKIP_TERMS",
+    "SKIP_ABOUT",
+    "SKIP_ES_MX",
+    "SKIP_NGINX_HEADERS",
 )
 
 
@@ -1770,6 +1826,220 @@ def test_verify_terms_row_names_a_missing_interpreter(tmp_path: Path) -> None:
     row = _verify_terms_row("200", '{"version": "2027-01-01"}', str(python))
     assert row.lstrip().startswith("\u2717"), row
     assert f"{python} cannot run to read the body (exit 127)" in row
+
+
+def _verify_about_row(status: str, body: str) -> str:
+    """verify.sh's `about` row for an answer of `status` with `body`, in the form
+    verify.sh hands over (curl's `-w '\\n%{http_code}'` output)."""
+    result = _run_common('qiita_verify_about_row "$1"', f"{body}\n{status}")
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_about_row_passes_a_page_with_the_references_rendered() -> None:
+    body = '<html>\n<div class="markdown" lang="en" data-bibliography="rendered">x</div>\n</html>'
+    row = _verify_about_row("200", body)
+    assert row.lstrip().startswith("\u2713"), row
+
+
+def test_verify_about_row_fails_a_page_without_the_references() -> None:
+    row = _verify_about_row("200", '<p data-bibliography="unavailable">gone</p>')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "/opt/qiita/docs/web-ui-bibliography.md" in row
+
+
+def test_verify_about_row_fails_a_status_other_than_200() -> None:
+    row = _verify_about_row("500", 'data-bibliography="rendered"')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "GET /about → 500" in row
+
+
+def _verify_es_mx_row(status: str, body: str) -> str:
+    result = _run_common('qiita_verify_es_mx_row "$1"', f"{body}\n{status}")
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_es_mx_row_passes_a_page_rendered_in_es_mx() -> None:
+    row = _verify_es_mx_row("200", '<!DOCTYPE html>\n<html lang="es-MX" data-scheme="">\n</html>')
+    assert row.lstrip().startswith("\u2713"), row
+
+
+def test_verify_es_mx_row_fails_a_page_in_another_language() -> None:
+    row = _verify_es_mx_row("200", '<!DOCTYPE html>\n<html lang="en-US" data-scheme="">\n</html>')
+    assert row.lstrip().startswith("\u2717"), row
+    assert "not in es-MX" in row
+
+
+def test_verify_es_mx_row_fails_a_500_naming_the_catalog() -> None:
+    row = _verify_es_mx_row("500", "Internal Server Error")
+    assert row.lstrip().startswith("\u2717"), row
+    assert "es-MX catalog" in row
+
+
+def _headers(status: int, *lines: str) -> str:
+    """A header block as `curl -sS -o /dev/null -D -` prints one over HTTP/2."""
+    return "".join(f"{line}\r\n" for line in (f"HTTP/2 {status} ", *lines)) + "\r\n"
+
+
+_PAGE_HEADERS = (
+    "content-type: text/html; charset=utf-8",
+    "content-security-policy: default-src 'self'",
+    "x-content-type-options: nosniff",
+    "referrer-policy: same-origin",
+    "strict-transport-security: max-age=86400",
+)
+_STATIC_HEADERS = (
+    "content-type: text/css",
+    "x-content-type-options: nosniff",
+    "strict-transport-security: max-age=86400",
+)
+
+
+def _verify_nginx_row(function: str, *blocks: str) -> str:
+    result = _run_common(f'{function} "$@"', *blocks)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_verify_static_row_passes_a_stylesheet_nginx_served() -> None:
+    row = _verify_nginx_row("qiita_verify_static_row", _headers(200, *_STATIC_HEADERS))
+    assert row.lstrip().startswith("\u2713"), row
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (_headers(404, "content-type: text/html", "x-content-type-options: nosniff"), "→ 404"),
+        # The control plane's own static mount answers without nosniff.
+        (_headers(200, "content-type: text/css; charset=utf-8"), "did not serve it"),
+        (
+            _headers(
+                200, "content-type: application/octet-stream", "x-content-type-options: nosniff"
+            ),
+            "not text/css",
+        ),
+    ],
+    ids=["missing", "passed-to-the-control-plane", "no-mime-types"],
+)
+def test_verify_static_row_fails(block: str, expected: str) -> None:
+    row = _verify_nginx_row("qiita_verify_static_row", block)
+    assert row.lstrip().startswith("\u2717"), row
+    assert expected in row
+
+
+def test_verify_page_headers_row_passes_each_header_once_in_any_case() -> None:
+    upper = tuple(line.title() for line in _PAGE_HEADERS)
+    for block in (_headers(200, *_PAGE_HEADERS), _headers(200, *upper)):
+        row = _verify_nginx_row("qiita_verify_page_headers_row", block)
+        assert row.lstrip().startswith("\u2713"), row
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        (_headers(200, *_PAGE_HEADERS[:1], *_PAGE_HEADERS[2:]), "without: Content-Security-Policy"),
+        (
+            _headers(200, *_PAGE_HEADERS, "x-content-type-options: nosniff"),
+            "more than one of: X-Content-Type-Options",
+        ),
+        (_headers(502, *_PAGE_HEADERS), "→ 502"),
+    ],
+    ids=["missing", "repeated", "status"],
+)
+def test_verify_page_headers_row_fails(block: str, expected: str) -> None:
+    row = _verify_nginx_row("qiita_verify_page_headers_row", block)
+    assert row.lstrip().startswith("\u2717"), row
+    assert expected in row
+
+
+def test_verify_hsts_row_passes_the_same_max_age_on_both_answers() -> None:
+    row = _verify_nginx_row(
+        "qiita_verify_hsts_row", _headers(200, *_PAGE_HEADERS), _headers(200, *_STATIC_HEADERS)
+    )
+    assert row.lstrip().startswith("\u2713"), row
+    assert "max-age=86400" in row
+
+
+_NO_HSTS = tuple(
+    line for line in _STATIC_HEADERS if not line.startswith("strict-transport-security")
+)
+
+
+@pytest.mark.parametrize(
+    ("static", "expected"),
+    [
+        (_NO_HSTS, "none on the static answer"),
+        (_NO_HSTS + ("strict-transport-security: max-age=0",), "no max-age above 0"),
+        (_NO_HSTS + ("strict-transport-security: includeSubDomains",), "no max-age above 0"),
+        (
+            _STATIC_HEADERS + ("strict-transport-security: max-age=86400",),
+            "more than one on the static answer",
+        ),
+        (_NO_HSTS + ("strict-transport-security: max-age=63072000",), "on the page answer but"),
+    ],
+    ids=["missing", "zero", "no-max-age", "repeated", "differs"],
+)
+def test_verify_hsts_row_fails(static: tuple[str, ...], expected: str) -> None:
+    row = _verify_nginx_row(
+        "qiita_verify_hsts_row", _headers(200, *_PAGE_HEADERS), _headers(200, *static)
+    )
+    assert row.lstrip().startswith("\u2717"), row
+    assert expected in row
+
+
+def test_verify_hsts_row_checks_the_page_answer_too() -> None:
+    page = tuple(line for line in _PAGE_HEADERS if not line.startswith("strict-transport-security"))
+    row = _verify_nginx_row(
+        "qiita_verify_hsts_row", _headers(200, *page), _headers(200, *_STATIC_HEADERS)
+    )
+    assert row.lstrip().startswith("\u2717"), row
+    assert "none on the page answer" in row
+
+
+def _edge_server(conf: str) -> str:
+    """The 443 server block of deploy/nginx/qiita.conf."""
+    match = re.search(r"(?ms)^server \{\n    listen 443 ssl;\n(.*?)^\}", conf)
+    assert match, "no 443 server block"
+    return match.group(1)
+
+
+def test_nginx_every_edge_location_with_its_own_headers_repeats_hsts() -> None:
+    """A location with an add_header of its own does not inherit the server's, so
+    every such location in the 443 server repeats the server's
+    Strict-Transport-Security line, and the loopback listener sends none."""
+    conf = (_DEPLOY / "nginx" / "qiita.conf").read_text()
+    edge = _edge_server(conf)
+    server_level = re.sub(r"(?ms)^    location .*?^    \}\n", "", edge)
+    (hsts,) = re.findall(
+        r"(?m)^    (add_header Strict-Transport-Security .* always;)$", server_level
+    )
+    locations = re.findall(r"(?ms)^    location (.*?) \{\n(.*?)^    \}", edge)
+    with_headers = [(name, body) for name, body in locations if "add_header" in body]
+    assert with_headers, "no edge location sets an add_header"
+    for name, body in with_headers:
+        assert f"        {hsts}\n" in body, name
+    loopback = conf.split(edge, 1)[1]
+    assert "Strict-Transport-Security" not in loopback
+
+
+def test_the_deploy_copies_the_bibliography_to_opt_qiita_before_restarting() -> None:
+    """local-deploy.sh stages docs/web-ui-bibliography.md into INCOMING, and
+    activate.sh copies it to /opt/qiita/docs/ before any restart, so the control
+    plane that starts reads the file the deploy shipped."""
+    local = (_DEPLOY / "local-deploy.sh").read_text()
+    assert _first_command(
+        local,
+        r'rsync -a --chown=root:root --chmod=F0644 "\$QIITA_CLONE/docs/web-ui-bibliography\.md"'
+        r' "\$INCOMING/docs/web-ui-bibliography\.md"',
+    ) < _first_command(local, r'exec "\$QIITA_CLONE/deploy/activate\.sh"')
+    src = (_DEPLOY / "activate.sh").read_text()
+    copied = _first_command(
+        src,
+        r'rsync -a --chmod=F0644 "\$INCOMING/docs/web-ui-bibliography\.md"'
+        r" /opt/qiita/docs/web-ui-bibliography\.md",
+    )
+    assert copied < _first_command(src, r"restart_if_env_present qiita-control-plane")
 
 
 def _write_dropins(unitdir: Path, ports: str, value: str) -> subprocess.CompletedProcess[str]:

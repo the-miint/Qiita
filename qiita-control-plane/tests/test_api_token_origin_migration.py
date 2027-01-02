@@ -122,13 +122,15 @@ async def test_up_refuses_a_token_of_a_principal_that_is_neither_kind(postgres_p
 
 
 async def _insert_token(conn: asyncpg.Connection, principal_idx: int, origin: str | None) -> str:
-    """Insert a token naming `origin` (None leaves it NULL); return the stored origin."""
+    """Insert a token naming `origin` (None leaves it NULL), with the CSRF value a
+    browser token must carry; return the stored origin."""
     return await conn.fetchval(
-        "INSERT INTO qiita.api_token (principal_idx, token_hash, label, origin)"
-        " VALUES ($1, $2, 'fill', $3) RETURNING origin",
+        "INSERT INTO qiita.api_token (principal_idx, token_hash, label, origin, csrf_value)"
+        " VALUES ($1, $2, 'fill', $3, $4) RETURNING origin",
         principal_idx,
         secrets.token_bytes(32),
         origin,
+        secrets.token_urlsafe(32) if origin == TokenOrigin.BROWSER else None,
     )
 
 

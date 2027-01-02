@@ -12,6 +12,7 @@ argparse wiring on the admin entry point.
 
 import argparse
 import json
+import os
 
 import asyncpg
 import httpx
@@ -85,6 +86,54 @@ def test_read_token_raises_with_actionable_message(monkeypatch, tmp_path):
     nonexistent = tmp_path / "nope"
     with pytest.raises(RuntimeError, match=QIITA_TOKEN_ENV):
         read_token(token_file=nonexistent)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any permission bits")
+@pytest.mark.parametrize("locked", ["directory", "file"])
+def test_read_token_reports_a_token_file_it_cannot_read(monkeypatch, tmp_path, locked):
+    """Only a missing token file means no token: an untraversable directory or an
+    unreadable file is reported with its path, not as "no PAT found"."""
+    from qiita_control_plane.cli._common import read_token
+
+    monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
+    parent = tmp_path / "qiita"
+    parent.mkdir()
+    path = parent / "token"
+    path.write_text("qk_unreadable\n")
+    target = parent if locked == "directory" else path
+    target.chmod(0)
+    try:
+        with pytest.raises(RuntimeError, match=r"cannot read the token file .*Permission denied"):
+            read_token(token_file=path)
+    finally:
+        target.chmod(0o700)
+
+
+@pytest.mark.parametrize("env_value", [None, "", "   "])
+@pytest.mark.parametrize("file_text", [None, "", " \n"])
+def test_read_token_treats_an_empty_token_as_unset(monkeypatch, tmp_path, env_value, file_text):
+    """An empty or whitespace-only ${QIITA_TOKEN} or token file is no token: the
+    call is refused here rather than sent as `Authorization: Bearer `."""
+    from qiita_control_plane.cli._common import read_token
+
+    if env_value is None:
+        monkeypatch.delenv(QIITA_TOKEN_ENV, raising=False)
+    else:
+        monkeypatch.setenv(QIITA_TOKEN_ENV, env_value)
+    path = tmp_path / "token"
+    if file_text is not None:
+        path.write_text(file_text)
+    with pytest.raises(RuntimeError, match=QIITA_TOKEN_ENV):
+        read_token(token_file=path)
+
+
+def test_read_token_falls_through_an_empty_env_to_the_file(monkeypatch, tmp_path):
+    from qiita_control_plane.cli._common import read_token
+
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "  ")
+    path = tmp_path / "token"
+    path.write_text("qk_from_file\n")
+    assert read_token(token_file=path) == "qk_from_file"
 
 
 def test_whoami_calls_correct_url(monkeypatch):

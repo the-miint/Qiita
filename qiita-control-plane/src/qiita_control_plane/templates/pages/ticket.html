@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_script with context %}
+{% import "_refusal.html" as rf with context %}
+{% block title %}{{ _attr("Ticket %(n)s", n=ticket.work_ticket_idx) }}{% endblock %}
+{% block content %}
+<p><a href="{{ paths.PAGE_TICKET_LIST }}">← {{ _("Your work tickets") }}</a></p>
+<h1>{{ _("Ticket %(n)s", n=ticket.work_ticket_idx) }}</h1>
+{% if not terminal %}
+<div class="refresh-controls">
+  <button type="button" class="btn btn-small" id="refresh-pause" aria-pressed="false">{{ _("Pause updates") }}</button>
+  <span id="refresh-problem" class="muted" data-text-failed="{{ _attr('The latest update failed. Trying again.') }}"></span>
+  <span id="refresh-stopped" class="muted" hidden>{% set ticket_link %}<a href="{{ page_url }}">{{ _("Open the ticket page") }}</a>{% endset %}{{ _("This ticket can no longer be read, so the updates stopped. %(link)s to try again.", link=ticket_link) }}</span>
+</div>
+{% endif %}
+{% if refusal %}{{ rf.refusal_callout(refusal, titled=True) }}{% endif %}
+{% include "_ticket_status_block.html" %}
+{% endblock %}
+{% block scripts %}
+{{ cli_script() }}
+{% if not terminal %}<script src="{{ asset_url('pages/ticket_refresh.js') }}" data-refresh-header="{{ refresh_header }}"></script>{% endif %}
+{% endblock %}

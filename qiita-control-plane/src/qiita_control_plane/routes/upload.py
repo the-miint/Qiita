@@ -37,8 +37,9 @@ from ..auth.principal import Principal
 from ..auth.tickets import sign_doput
 from ..deps import get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses
+from ..route_class import DeclaredMethodsRoute
 
-router = APIRouter(prefix=PATH_UPLOAD_PREFIX, tags=["upload"])
+router = APIRouter(prefix=PATH_UPLOAD_PREFIX, tags=["upload"], route_class=DeclaredMethodsRoute)
 
 
 # Single projection used by every read path so a future column add doesn't

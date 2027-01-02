@@ -49,9 +49,10 @@ from ..repositories.study_access import (
     lock_caller_study_access_row,
     update_study_access_tier,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import hold_studies_or_503
 
-router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"])
+router = APIRouter(prefix=PATH_STUDY_PREFIX, tags=["study"], route_class=DeclaredMethodsRoute)
 
 _MSG_NO_ACCOUNT = (
     "no Qiita account uses that email; the person must log in to Qiita once"

@@ -54,8 +54,9 @@ from ..deps import get_db_pool, get_flight_signing_key
 from ..error_responses import error_responses
 from ..repositories.block import fetch_block_members
 from ..repositories.sequenced_sample import fetch_pool_members
+from ..route_class import DeclaredMethodsRoute
 
-read_router = APIRouter(prefix=PATH_READ_PREFIX, tags=["read"])
+read_router = APIRouter(prefix=PATH_READ_PREFIX, tags=["read"], route_class=DeclaredMethodsRoute)
 
 
 @read_router.post(PATH_READ_DOGET, status_code=201, responses=error_responses(404, 422))

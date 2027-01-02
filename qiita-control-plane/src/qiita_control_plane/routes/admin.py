@@ -80,9 +80,10 @@ from ..error_responses import error_responses, unprocessable_or
 from ..repositories._sample_helpers import SampleEntityKind
 from ..repositories.biosample import fetch_biosample
 from ..repositories.study_access import fetch_grantee_by_email
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import LOCK_WAIT_ERRORS, raise_transient_retry
 
-router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"])
+router = APIRouter(prefix=PATH_ADMIN_PREFIX, tags=["admin"], route_class=DeclaredMethodsRoute)
 
 
 # ---------------------------------------------------------------------------

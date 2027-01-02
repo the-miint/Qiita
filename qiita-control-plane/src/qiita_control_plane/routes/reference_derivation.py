@@ -51,9 +51,12 @@ from ..repositories.reference_derivation import (
     list_derivation_snapshot,
 )
 from ..repositories.reference_handle import reference_label
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import REFERENCE_NOT_FOUND_DETAIL, lock_active_host_reference, share_reference_row
 
-router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
+router = APIRouter(
+    prefix=PATH_REFERENCE_PREFIX, tags=["reference"], route_class=DeclaredMethodsRoute
+)
 
 
 async def _derivation(conn: asyncpg.Connection, reference_idx: int):

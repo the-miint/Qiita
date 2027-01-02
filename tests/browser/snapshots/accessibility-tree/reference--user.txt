@@ -1,0 +1,96 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - heading "Reference databases" [level=1]
+  - table "4 references":
+    - caption: 4 references
+    - rowgroup:
+      - row "Name Version Kind Status Host reference Added":
+        - columnheader "Name"
+        - columnheader "Version"
+        - columnheader "Kind"
+        - columnheader "Status"
+        - columnheader "Host reference"
+        - columnheader "Added"
+    - rowgroup:
+      - row "GTDB r220 sequence_reference Active No <date>, <time> UTC":
+        - cell "GTDB":
+          - code: GTDB
+        - cell "r220":
+          - code: r220
+        - cell "sequence_reference":
+          - code: sequence_reference
+        - cell "Active"
+        - cell "No"
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - row "WoL 3 sequence_reference Active No <date>, <time> UTC":
+        - cell "WoL":
+          - code: WoL
+        - cell "3":
+          - code: "3"
+        - cell "sequence_reference":
+          - code: sequence_reference
+        - cell "Active"
+        - cell "No"
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - row "human-host GRCh38 sequence_reference Loading No <date>, <time> UTC":
+        - cell "human-host":
+          - code: human-host
+        - cell "GRCh38":
+          - code: GRCh38
+        - cell "sequence_reference":
+          - code: sequence_reference
+        - cell "Loading"
+        - cell "No"
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - row "NCBI taxonomy 2026-12 taxonomy_authority Active No <date>, <time> UTC":
+        - cell "NCBI taxonomy":
+          - code: NCBI taxonomy
+        - cell "2026-12":
+          - code: 2026-12
+        - cell "taxonomy_authority":
+          - code: taxonomy_authority
+        - cell "Active"
+        - cell "No"
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

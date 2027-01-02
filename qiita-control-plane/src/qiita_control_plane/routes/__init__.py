@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 from qiita_common.auth_constants import API_PREFIX
 
+from ..route_class import DeclaredMethodsRoute
 from .action import router as action_router
 from .admin import router as admin_router
 from .alignment import alignment_definition_router, alignment_router
@@ -46,11 +47,12 @@ from .sequencing_run import router as sequencing_router
 from .study import router as study_router
 from .study_access import router as study_access_router
 from .terms import router as terms_router
+from .translation import router as translation_router
 from .upload import router as upload_router
 from .user import router as user_router
 from .work_ticket import router as work_ticket_router
 
-api_router = APIRouter(prefix=API_PREFIX)
+api_router = APIRouter(prefix=API_PREFIX, route_class=DeclaredMethodsRoute)
 api_router.include_router(reference_router)
 api_router.include_router(host_contig_flag_router)
 api_router.include_router(reference_derivation_router)
@@ -90,6 +92,7 @@ api_router.include_router(auth_router)
 api_router.include_router(terms_router)
 api_router.include_router(admin_router)
 api_router.include_router(output_equivalence_router)
+api_router.include_router(translation_router)
 api_router.include_router(definition_group_router)
 api_router.include_router(definition_settings_router)
 api_router.include_router(work_ticket_router)

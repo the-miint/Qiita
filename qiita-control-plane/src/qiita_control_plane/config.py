@@ -7,10 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from qiita_common.config import require_env
-from qiita_common.models import DEFAULT_DISPATCH_MAX_INFLIGHT, DISPATCH_MAX_INFLIGHT_CHOICES
+from qiita_common.models import (
+    DEFAULT_DISPATCH_MAX_INFLIGHT,
+    DISPATCH_MAX_INFLIGHT_CHOICES,
+    UiLanguage,
+)
 from qiita_common.models.ena_import import MAX_ENA_DOWNLOAD_RUN_CONCURRENCY
 
 from .fanout_dispatch import DEFAULT_FANOUT_MAX_INFLIGHT
+from .languages import INTERFACE_LANGUAGES
 from .workspace import WORK_TICKET_SUBDIR
 
 # Local@domain.tld shape check for CONTACT_EMAIL. Deliberately loose —
@@ -23,7 +28,7 @@ _CONTACT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DEFAULT_JWT_LEEWAY_SECONDS = 30
 _DEFAULT_PAT_MAX_AUTH_AGE_SECONDS = 300
 _DEFAULT_TOKEN_TTL_DAYS = 90
-# Cookie holding {state, timestamp_ms, cli, port} is set on /auth/login and
+# The login cookie (its payload: `auth/handoff.py`) is set on /auth/login and
 # read on /auth/handoff. The window bounds how long a user may take to
 # complete the AuthRocket round-trip; longer windows expand replay risk.
 _DEFAULT_AUTH_HANDOFF_FRESHNESS_SECONDS = 60
@@ -194,6 +199,17 @@ def _parse_dispatch_max_inflight_ceiling(dispatch_max_inflight: int) -> int | No
     return value
 
 
+def _parse_content_language() -> UiLanguage:
+    """CONTENT_LANGUAGE, one of the interface languages; en-US when unset or empty."""
+    raw = os.environ.get("CONTENT_LANGUAGE") or UiLanguage.EN_US.value
+    if raw not in INTERFACE_LANGUAGES:
+        raise RuntimeError(
+            f"CONTENT_LANGUAGE must be one of {[str(lang) for lang in INTERFACE_LANGUAGES]},"
+            f" got {raw!r}"
+        )
+    return UiLanguage(raw)
+
+
 def _parse_ena_download_run_concurrency() -> int | None:
     value = _parse_optional_positive_int_env("ENA_DOWNLOAD_RUN_CONCURRENCY")
     if value is not None and value > MAX_ENA_DOWNLOAD_RUN_CONCURRENCY:
@@ -299,6 +315,10 @@ class Settings:
     # test that does not need it leaves it unset. `require_contact_email()` is the
     # accessor: it raises when unset rather than render "None".
     contact_email: str | None = None
+    # The language of user-entered text: study titles, abstracts and descriptions
+    # (CONTENT_LANGUAGE). The web interface marks that text with it; one value for
+    # the whole deploy, no per-study override. en-US when unset.
+    content_language: UiLanguage = UiLanguage.EN_US
     # Short git SHA of the deployed commit, rendered in the landing-page
     # footer next to the package version. Optional everywhere: it is set
     # only by the deploy scripts (which write BUILD_SHA into the
@@ -495,6 +515,7 @@ class Settings:
             path_scratch_staging=upload_root,
             path_ingest_roots=ingest_roots,
             contact_email=contact_email,
+            content_language=_parse_content_language(),
             build_sha=os.environ.get("BUILD_SHA") or None,
             build_version=os.environ.get("BUILD_VERSION") or None,
             default_adapter_reference_idx=_parse_optional_positive_int_env(

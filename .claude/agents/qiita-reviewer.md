@@ -180,6 +180,8 @@ Only rules whose trigger appears in the diff can fire.
 | Code that relabels, parses or enriches an error or an error body; a CLI converting a server value before using it | R4 |
 | A new or changed request field, response field or query parameter | R4 (changed request or response shape says what the other version does with it) |
 | `DEPLOY_CHECKLIST.md` | R2 |
+| A web page's handler or template: `qiita_control_plane/pages/**`, `templates/pages/**` | R7, R1, R11 |
+| The pages' stylesheets and scripts, `static/pages/**`; `page_paths.py` | R1 |
 | A changelog entry, `DEPLOY_CHECKLIST.md` line or comment stating what a route, refusal or redrive answers | R4 (behavior that the changelog, the deploy checklist or a code comment states is pinned by a test) |
 | The PR's own `docs/changelog-pending/` entry; a number in a comment, doc or changelog entry | R2 |
 | An external tool's behavior that correctness depends on | Outside the rule set |
@@ -211,6 +213,7 @@ Flag in new code:
 - A module-private string naming a closed set that is already a Postgres enum: promote to a `StrEnum` in `qiita_common.models` once the set has more than one value.
 - **An enum label typed inside inline SQL.** Bind the `StrEnum` member (a cast bind parameter, or a module constant built from the enum). A SQL string is still code.
 - **Hardcoded filesystem paths** in workflow scripts and container defs. Derive them from configuration.
+- **Web-page text, paths and colors come from their sources** (`docs/web-ui.md`). Text a page template or handler shows goes through the catalogs (`_()`, `_attr()`, `page_text`), a page path is a `PAGE_*` constant in `page_paths.py`, and `static/pages/app.css` writes a color value only where it defines its `:root` tokens; every other rule uses a token. A literal of any of the three elsewhere is the finding.
 
 **Postgres enum ↔ Python `StrEnum`.** Two declarations are the convention (`CLAUDE.md`, "Enum parity"); do not flag that both exist. Flag a third hand-written copy of a label at any use site: a Python literal, a label in inline SQL, a test asserting `== "failed"`.
 
@@ -337,6 +340,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **A native `module:` step imports only declared dependencies** (`CLAUDE.md`, "Workflow runtimes"). A trust-boundary dependency is pinned directly, not inherited transitively.
 - **A component owns its schema.** Inline SQL against another component's tables means the owner is missing an accessor.
 - **An `_idx` does not leave the system** (`CLAUDE.md`, opaque identifiers). Ask whether `qiita.exported_identifier` (or, for a study or biosample, `qiita.exported_entity`; for a prep_sample on its own, `qiita.exported_prep_sample`) applies. An error's text leaves too: asyncpg's `str()` of a Postgres error appends its `DETAIL`, and a failure reason or error detail that stores or returns that text hands a caller every idx a trigger's `RAISE` put in either. Name the row by an accession or a public handle, or not at all.
+- **A web page reads and writes through the REST API** (`docs/web-ui.md`, "How a page is built"). A page handler under `pages/` calls `/api/v1` in process as the visitor (`pages/api_client.py`); one that queries the database or a repository (other than the session cookie's token check in `pages/session.py`, the one carve-out `docs/web-ui.md` names), or a page that offers an action no route and no `qiita` command offers, is the finding. A page URL or link names a study by its handle and a person by email; an `_idx` other than a ticket number in one is the `_idx` finding above.
 - **The user CLI names a reference by name and version** (`CLAUDE.md`, "A reference is named by its name and version", which says who may see a `reference_idx`). A `qiita` flag taking a `reference_idx`, or a `qiita` answer, message or file name that shows one, is the finding: the flag is added with `add_reference_argument` (`cli/_reference_handle.py`), and an answer printed outside `run_http_subcommand` passes through `_common.rewrite_output`. So is a `reference_idx` in a server message an ordinary user can read (`CLAUDE.md` says which); `repositories/reference_handle.py` labels the reference.
 - When `CLAUDE.md` or `docs/architecture/` declares a component contract, flag a violation even if it works.
 
@@ -407,6 +411,7 @@ When two similar code paths solve the same problem differently, factor out the s
 - **A verb that collides with a programming term in the same sentence.** When a domain noun is also a programming word (a `*_field_exception` row, a work ticket), do not pair it with that word's programming verb: an exception that "raises" a tier reads as error handling, so say it "increases" the tier.
 - **A boolean is named for the condition it records.** A name stating an outcome that holds only in some cases (a name saying something was done to the data, when the value only records that two forms of it differ) is the finding; name the condition, and say in one line what it is true under.
 - **Insider nouns in user-facing prose** are replaced with what the reader would call the thing.
+- **A web-page label uses the CLI's word** for the same thing, in American spelling: the state `cancelled` is labeled "Canceled", and a command shown on the page keeps the wire value. `docs/web-ui.md` ("Text and languages") lists the labels that differ by decision; a new difference is the finding.
 - **A provenance string in an exported artifact** (`generated_by`) names the product `qiita-miint`. [soft]
 
 ## Tone

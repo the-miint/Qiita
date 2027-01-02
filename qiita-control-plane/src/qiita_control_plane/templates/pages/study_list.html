@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% import "_display.html" as display with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
+{% block title %}{{ _attr("Studies") }}{% endblock %}
+{% macro study_table(rows, caption) -%}
+<div class="table-wrap">
+<table>
+<caption>{{ caption }}</caption>
+<thead><tr>
+  <th scope="col">{{ _("Study") }}</th>
+  <th scope="col">{{ _("Title") }}</th>
+  {% if signed_in_list %}<th scope="col">{{ _("Your access") }}</th>{% endif %}
+  <th scope="col">{{ _("Accession") }}</th>
+  {% if signed_in_list %}<th scope="col">{{ _("Last change") }}</th>{% endif %}
+</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+  <td data-label="{{ _attr('Study') }}"><div><a href="{{ row.href }}"><code translate="no">{{ row.handle }}</code></a></div></td>
+  <td data-label="{{ _attr('Title') }}"><div lang="{{ content_lang }}">{{ row.title }}{% if row.alias %} <span class="muted">({{ row.alias }})</span>{% endif %}</div></td>
+  {% if signed_in_list %}<td data-label="{{ _attr('Your access') }}"><div>{{ row.tier }}</div></td>{% endif %}
+  <td data-label="{{ _attr('Accession') }}"><div>{% if row.accession %}<code translate="no">{{ row.accession }}</code>{% else %}—{% endif %}</div></td>
+  {% if signed_in_list %}<td data-label="{{ _attr('Last change') }}"><div>{% if row.updated_at %}{{ display.time(row.updated_at) }}{% else %}—{% endif %}</div></td>{% endif %}
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{%- endmacro %}
+{% block content %}
+<h1>{{ _("Studies") }}</h1>
+{% macro read_error_callout() -%}
+<div class="callout bad" role="alert"><p>{{ _("The studies could not be read.") }} {{ read_error }}</p></div>
+{%- endmacro %}
+{% if signed_in_list %}
+<form id="study-search" class="toolbar" method="get" action="{{ paths.PAGE_STUDY_LIST }}" role="search">
+  <label class="field">{{ _("Search studies") }}
+    <input type="search" name="{{ query_search }}" value="{{ search }}" maxlength="{{ max_search_length }}" aria-describedby="search-help"></label>
+  <label class="field">{{ _("Your access") }}
+    <select name="{{ query_min_tier }}">
+      {% for tier, label in tiers %}
+      <option value="{{ tier.value }}"{% if tier == min_tier %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select></label>
+  <button type="submit" class="btn btn-primary">{{ _("Search") }}</button>
+</form>
+<p id="search-help" class="muted">{{ _("Finds whole English words, so soil also finds soils, in each study's title, alias and accessions, and in its abstract, description, funding and notes where you can read them.") }}</p>
+<div id="study-results-status" class="sr-only" role="status" aria-live="polite"></div>
+{# What the search puts in place as the user types (`study_search.js`), and what it
+   announces once it has. #}
+<div id="study-results"{% if not read_error %} data-announce="{{ ngettext('%(num)s study', '%(num)s studies', (own_rows | length) + (public_rows | length)) | striptags }}"{% endif %}>
+{% if read_error %}
+{{ read_error_callout() }}
+{% else %}
+<section aria-labelledby="h-own">
+  <h2 id="h-own">{{ _("Your own and shared studies") }}</h2>
+  {% if own_rows %}
+  {{ study_table(own_rows, ngettext("%(num)s study", "%(num)s studies", own_rows | length)) }}
+  {% else %}
+  <p class="empty">{{ _("No study matches.") }}</p>
+  {% endif %}
+</section>
+<section aria-labelledby="h-public">
+  <h2 id="h-public">{% if public_includes_role %}{{ _("Public and other studies") }}{% else %}{{ _("Public studies") }}{% endif %}</h2>
+  {% if public_rows %}
+  {{ study_table(public_rows, ngettext("%(num)s study", "%(num)s studies", public_rows | length)) }}
+  {% else %}
+  <p class="empty">{{ _("No study matches.") }}</p>
+  {% endif %}
+</section>
+{% endif %}
+{{ cli_panel(commands) }}
+</div>
+{% else %}
+{% if read_error %}
+{{ read_error_callout() }}
+{% if first_page_href %}<p><a href="{{ first_page_href }}">{{ _("First page") }}</a></p>{% endif %}
+{% else %}
+<section aria-labelledby="h-public">
+  <h2 id="h-public">{{ _("Public studies") }}</h2>
+  {% if public_rows %}
+  {{ study_table(public_rows, ngettext("%(num)s study on this page", "%(num)s studies on this page", public_rows | length)) }}
+  {% else %}
+  <p class="empty">{{ _("There are no more public studies.") }}</p>
+  {% endif %}
+  <p class="row-forms">
+    {% if first_page_href %}<a href="{{ first_page_href }}">{{ _("First page") }}</a>{% endif %}
+    {% if next_href %}<a href="{{ next_href }}">{{ _("Next page") }}</a>{% endif %}
+  </p>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}{{ cli_script() }}{% if signed_in_list %}<script src="{{ asset_url('pages/study_search.js') }}"></script>{% endif %}{% endblock %}

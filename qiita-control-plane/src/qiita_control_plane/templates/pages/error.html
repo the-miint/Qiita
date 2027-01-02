@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "_refusal.html" as rf with context %}
+{% block title %}{{ heading|striptags }}{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+{% if refusal is defined and refusal %}{{ rf.refusal_callout(refusal, titled=True) }}{% endif %}
+<p>{{ explanation }}</p>
+{% if detail is defined and detail %}<p>{{ detail }}</p>{% endif %}
+{% if offer_sign_in is defined and offer_sign_in %}<p><a class="btn btn-primary" href="{{ sign_in_href }}">{{ _("Sign in") }}</a></p>{% endif %}
+<p><a href="{{ paths.PAGE_HOME }}">{{ _("Go to the home page") }}</a></p>
+{% endblock %}

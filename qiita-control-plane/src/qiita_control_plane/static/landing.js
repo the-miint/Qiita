@@ -20,25 +20,35 @@
     return document.getElementById("status-badge-" + key);
   }
 
-  function setBadge(badge, klass, text) {
-    badge.classList.remove("status-unknown", "status-ok", "status-bad");
-    badge.classList.add(klass);
-    badge.textContent = text;
+  // The pill's words come from the page, in its language: one
+  // <template id="status-text-<status>"> per HealthStatus value and one
+  // for "unknown" (qiita_control_plane.pages.landing).
+  function statusText(status) {
+    var template =
+      document.getElementById("status-text-" + status) ||
+      document.getElementById("status-text-unknown");
+    return template.content.cloneNode(true);
   }
 
-  // Map a per-service status string to a pill class + text. The
+  function setBadge(badge, klass, status) {
+    badge.classList.remove("status-unknown", "status-ok", "status-bad");
+    badge.classList.add(klass);
+    badge.replaceChildren(statusText(status));
+  }
+
+  // Map a per-service status string to a pill class + status word. The
   // alphabet (ok / degraded / unreachable / unconfigured) is pinned
   // on the wire by the HealthResponse / HealthStatus enum on the
   // CP side; adding a new value there requires a matching case
-  // here. Unknown values fall through to the "bad" class so a
-  // contract drift surfaces as visible failure rather than silent
-  // success.
+  // here. Unknown values fall through to the "bad" class and the
+  // "unknown" word so a contract drift surfaces as visible failure
+  // rather than silent success.
   function pillFor(status) {
     if (status === "ok") return ["status-ok", "ok"];
-    if (status === "unconfigured") return ["status-unknown", "not configured"];
+    if (status === "unconfigured") return ["status-unknown", "unconfigured"];
     if (status === "degraded") return ["status-bad", "degraded"];
     if (status === "unreachable") return ["status-bad", "unreachable"];
-    return ["status-bad", status || "unknown"];
+    return ["status-bad", "unknown"];
   }
 
   function applyServices(services) {

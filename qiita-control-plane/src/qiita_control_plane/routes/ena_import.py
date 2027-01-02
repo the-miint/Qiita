@@ -45,10 +45,13 @@ from ..ena_import.batch import (
 )
 from ..error_responses import error_responses
 from ..repositories.ena_import_batch import fetch_ena_import_batches
+from ..route_class import DeclaredMethodsRoute
 from ..work_ticket_submit import require_compute_backend_client_dependency
 from ._helpers import cap_rows
 
-router = APIRouter(prefix=PATH_ENA_IMPORT_BATCH_PREFIX, tags=["ena-import-batch"])
+router = APIRouter(
+    prefix=PATH_ENA_IMPORT_BATCH_PREFIX, tags=["ena-import-batch"], route_class=DeclaredMethodsRoute
+)
 
 
 @router.post(

@@ -43,6 +43,7 @@ from ..error_responses import error_responses, raises
 from ..miint import run_on_connection
 from ..repositories import IncompleteMintError
 from ..repositories.reference_membership import fetch_genome_members
+from ..route_class import DeclaredMethodsRoute
 from ..stored_feature_table import (
     Cohort,
     CohortError,
@@ -61,7 +62,9 @@ from ..stored_feature_table import (
 )
 from ._helpers import authorize_prep_sample_cohort, require_servable_reference
 
-router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
+router = APIRouter(
+    prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"], route_class=DeclaredMethodsRoute
+)
 _log = logging.getLogger(__name__)
 
 

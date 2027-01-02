@@ -1,14 +1,12 @@
 # Arrow Flight Surface
 
-## Client Interfaces (Unresolved)
+## Client Interfaces
 
 Client interfaces are the user-facing layer through which researchers and systems interact with Qiita. All interfaces authenticate via AuthRocket (OAuth2/JWT) and connect through the nginx gateway.
 
-**Candidate interfaces** (to be discussed):
-- **CLI** — command-line tool for scripted/automated workflows. Would speak both REST (control plane) and Arrow Flight (data plane) for data upload/download.
-- **Web application** — browser-based UI for study management, search, and monitoring. REST-only (control plane). Bulk data transfer would be delegated to CLI or SDK.
-- **Python/R SDK** — programmatic library for use in analysis scripts and pipelines. Would wrap both REST and Arrow Flight APIs, providing native DataFrame integration (pandas, polars, R data.frame).
-- **Notebook integration** — Jupyter/RStudio integration, likely built on top of the SDK.
+- **CLI** — `qiita` (users) and `qiita-admin` (admins and operators). Speaks REST to the control plane and Arrow Flight to the data plane for uploads and downloads.
+- **Web pages** — served by the control plane ([`docs/web-ui.md`](../web-ui.md)): studies, work tickets, references, settings, the terms of use. They read the REST API in process and move no table data. A signed-in user can have each view show the matching `qiita` command (Settings).
+- **Python/R SDK** and **notebook integration** — not built. An SDK would wrap both REST and Arrow Flight, with native DataFrame integration (pandas, polars, R data.frame); notebook integration would build on it.
 
 ## Arrow Flight Operations (no custom .proto needed)
 

@@ -11,8 +11,10 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
+
+from .route_walk import walk_routes
 
 # The attribute `raises` sets on a function.
 RAISES_ATTR = "qiita_raises"
@@ -136,7 +138,7 @@ def _dependency_calls(dependant: Dependant) -> Iterator[Callable[..., Any]]:
         yield from _dependency_calls(dep)
 
 
-def dependency_statuses(route: APIRoute) -> frozenset[int]:
+def dependency_statuses(route: RouteContext) -> frozenset[int]:
     """The statuses the dependencies of `route` declare with `raises`."""
     found: set[int] = set()
     for call in _dependency_calls(route.dependant):
@@ -148,10 +150,11 @@ def declare_dependency_errors(app: FastAPI) -> None:
     """Add to each route's responses the statuses its dependencies answer.
 
     A status the route already declares keeps the route's entry. Runs once,
-    after every router is included and before the spec is first built.
+    after every route is added and every router included, and before the spec
+    is first built.
     """
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    for route in walk_routes(app):
+        if not isinstance(route.original_route, APIRoute):
             continue
         for status in sorted(dependency_statuses(route)):
             if status not in route.responses and str(status) not in route.responses:

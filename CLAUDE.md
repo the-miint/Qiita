@@ -17,6 +17,7 @@ make dev-setup
 
 # Build all components (release data-plane binary uses bundled DuckDB)
 make build
+make update-catalogs               # after changing page text: refresh the pages' gettext catalogs (.po); a developer step, the deploy does not run it
 
 # Test
 make test                          # pure-unit tests (all components, no infrastructure required)
@@ -24,6 +25,9 @@ make test-control-plane-with-db    # full control-plane suite incl. DB-bound (-m
 make test-integration              # cross-component tests; requires Docker (or QIITA_USE_HOST_POSTGRES=1 with libpq env vars to use a host postgres); runs Python + Rust integration suites against postgres on :5433; excludes -m system
 make test-system                   # real GG2 backbone data; slow (~10 min); needs localdocs/scratch/
 make test-workflows                # requires apptainer (Linux-only — macOS skips gracefully); CI runs this on ubuntu only
+make test-browser                  # the web pages in Chromium, Firefox and WebKit (Playwright); Postgres as the DB tier; browsers via `make dev-setup`
+make browser-screenshots           # on demand: one HTML page of screenshots of every page, written to tests/browser/artifacts/
+make demo                          # the web pages with fake data, in Docker (docs/testing.md, "Preview")
 
 # Lint
 make lint
@@ -178,6 +182,8 @@ Two flavors per route:
 
 When you add or rename a route, define both flavors and register the triple in the parity test in `qiita-common/tests/test_api_paths.py`. A missing triple fails the test; a `URL_*` constant left out of the registration list also fails. Routers sharing a prefix (`/study` is reused by biosample and sequenced-sample; `/sequencing-run` by sequenced-sample) declare `prefix=PATH_STUDY_PREFIX` etc. so a prefix rename moves every router at once.
 
+The web pages' paths, outside `API_PREFIX`, live in `qiita-common/src/qiita_common/page_paths.py`: one whole `PAGE_*` constant per page path, used by the page route and every link to it, and listed in `PAGE_PATHS`. Their check is `qiita-common/tests/test_page_paths.py` (every constant listed, top-level and outside the API, and starting with a name in `RESERVED_PORTAL_FOLDER_NAMES`).
+
 ## Database migrations
 
 The qiita-miint deploy is live; every migration currently in `qiita-control-plane/db/migrations/` (`YYYYMMDDHHMMSS_<name>.sql`, starting with `20260501000000_schema.sql`) has been applied to its Postgres. **Never edit an already-applied migration** — `dbmate` tracks applied versions in `schema_migrations` and won't re-run an edited file, so the live DB silently drifts from the source.
@@ -307,7 +313,8 @@ every file; grep it, then read the one file it names.
 | system diagram, components, ports, identifier hierarchy, Flight ops, orchestrator, runner | [`docs/architecture.md`](docs/architecture.md) — index over `docs/architecture/` |
 | how a `container:` filename resolves to a SIF, the generic builder, spec forms, idempotency | [`docs/container-images.md`](docs/container-images.md) |
 | deploy invariants and the operator helper scripts | [`docs/deployments.md`](docs/deployments.md) |
-| the three test tiers and what infrastructure each needs | [`docs/testing.md`](docs/testing.md) |
+| the four test tiers and what infrastructure each needs | [`docs/testing.md`](docs/testing.md) |
+| the web pages: how a page is built, its text, languages, headers and identifiers | [`docs/web-ui.md`](docs/web-ui.md) |
 | how reference databases are ingested | [`docs/reference-data-staging.md`](docs/reference-data-staging.md) |
 | the auth surface — principals, OIDC, scopes, admin endpoints | [`docs/auth.md`](docs/auth.md) |
 | the duckdb-miint SQL extension | [`docs/duckdb-miint.md`](docs/duckdb-miint.md) |
@@ -336,7 +343,8 @@ The checked-in `.claude/settings.json` sets `PYTEST_ADDOPTS`, `CARGO_TERM_QUIET`
 
 ### Test layout and tiers
 
-Three tiers by the infrastructure each needs: `make test` (pure-unit, no infrastructure),
+Four tiers by the infrastructure each needs: `make test` (pure-unit, no infrastructure),
 `make test-control-plane-with-db` (adds the `db`-marked tests), `make test-integration`
-(cross-component, Docker). Details, markers, the Postgres harness, and the DuckLake catalog
+(cross-component, Docker), `make test-browser` (the web pages in real browsers, Docker plus
+Playwright's browsers). Details, markers, the Postgres harness, and the DuckLake catalog
 reset are in [`docs/testing.md`](docs/testing.md).

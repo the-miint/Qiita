@@ -11,12 +11,21 @@ Each human fixture records an acceptance of the current terms of use, so the
 API's terms gate lets its requests through; a test of the gate itself uses a
 user without one.
 
+`mint_browser_session` mints a browser session's token (origin `browser`, a CSRF
+value, the 8-hour expiry) for a new user, with an accepted terms record unless
+asked not to: what the sign-in handoff's browser branch mints, without AuthRocket.
+A test sets `BrowserSessionFixture.token` as the session cookie and sends
+`csrf_value` with its forms.
+
 The principal rows persist across pytest sessions because qiita.auth_event
 references them via FK and is append-only by design. Each fixture looks up
 its principal by display_name / service-account name and only creates the
 row when absent.
 """
 
+from dataclasses import dataclass
+
+import asyncpg
 import pytest_asyncio
 from qiita_common.auth_constants import SYSTEM_PRINCIPAL_IDX, Scope, SystemRole, TokenOrigin
 
@@ -47,6 +56,81 @@ COMPUTE_WORKER_FIXTURE_SCOPES: frozenset[Scope] = frozenset(
         Scope.READ_DOGET,
     }
 )
+
+
+async def mint_token_of_origin(
+    pool: asyncpg.Pool,
+    *,
+    principal_idx: int,
+    label: str,
+    scopes: list[str],
+    origin: TokenOrigin,
+) -> tuple[str, int]:
+    """(plaintext, token_idx) of a new token of `origin`, through the mint that
+    production uses for it: `mint_browser_token` for `browser`, `mint_api_token`
+    for the others. For a test that mints one token of each origin."""
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
+
+    if origin is TokenOrigin.BROWSER:
+        minted = await mint_browser_token(
+            pool, principal_idx=principal_idx, label=label, scopes=scopes
+        )
+        return minted.plaintext, minted.token_idx
+    return await mint_api_token(
+        pool, principal_idx=principal_idx, label=label, scopes=scopes, origin=origin
+    )
+
+
+@dataclass(frozen=True)
+class BrowserSessionFixture:
+    principal_idx: int
+    token: str
+    token_idx: int
+    csrf_value: str
+
+
+async def mint_browser_session(
+    pool: asyncpg.Pool,
+    *,
+    prefix: str = "browser-session",
+    system_role: SystemRole = SystemRole.USER,
+    accept_terms: bool = True,
+    principal_idx: int | None = None,
+) -> BrowserSessionFixture:
+    """A browser session token for `principal_idx`, or for a new user with a complete
+    profile (and, with `accept_terms`, an acceptance of the current terms). The
+    caller tears a new user down (`db_teardown.teardown_principals`)."""
+    from qiita_control_plane.auth.scopes import role_ceiling
+    from qiita_control_plane.auth.token import mint_browser_token
+    from qiita_control_plane.testing.db_seeds import seed_user_principal
+
+    if principal_idx is None:
+        principal_idx = await seed_user_principal(
+            pool,
+            prefix=prefix,
+            suffix="user",
+            system_role=system_role,
+            accept_terms=accept_terms,
+        )
+        # `GET /user/me`, which every signed-in page reads, answers an email
+        # address its model accepts; the seed's `test.local` is a reserved name.
+        await pool.execute(
+            "UPDATE qiita.user SET email = $2 WHERE principal_idx = $1",
+            principal_idx,
+            f"{prefix}-{principal_idx}@example.com",
+        )
+    minted = await mint_browser_token(
+        pool,
+        principal_idx=principal_idx,
+        label="browser login",
+        scopes=sorted(role_ceiling(system_role)),
+    )
+    return BrowserSessionFixture(
+        principal_idx=principal_idx,
+        token=minted.plaintext,
+        token_idx=minted.token_idx,
+        csrf_value=minted.csrf_value,
+    )
 
 
 @pytest_asyncio.fixture(scope="session")

@@ -5,11 +5,14 @@ require require_human + self:profile. Tests use the session admin PAT
 for admin-flow calls and the regular-user PAT for self-management calls.
 """
 
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.api_paths import URL_USER_ME, URL_USER_PREFIX
 from qiita_common.auth_constants import SystemRole, TokenOrigin
 from qiita_common.models import UiColorScheme, UiDensity, UiLanguage, UserUpdate
+from qiita_common.models.user import UI_FILL_FIELDS
 
 from qiita_control_plane.testing.db_teardown import teardown_principals
 
@@ -307,6 +310,7 @@ _UNSET_PREFERENCES = {
     "ui_color_scheme": UiColorScheme.UNSET,
     "ui_density": UiDensity.UNSET,
     "ui_show_cli_commands": False,
+    "ui_preferences_settled_at": None,
 }
 
 
@@ -370,7 +374,9 @@ _NOT_NULL_FIELD_VALUES = {
     "ui_density": UiDensity.COMPACT,
     "ui_show_cli_commands": True,
 }
-_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
+# The column-backed fields; the `fill_empty` flag is not stored, and its null is
+# tested with the flag's own tests.
+_NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid", "fill_empty"})
 
 
 def test_not_null_field_values_cover_the_not_null_fields():
@@ -445,3 +451,213 @@ async def test_patch_me_refuses_columns_outside_the_allowlist(fresh_user_app, mo
         await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
     after = await fresh_user_app.get(URL_USER_ME)
     assert after.json()["ui_density"] == UiDensity.UNSET
+
+
+# ---------------------------------------------------------------------------
+# PATCH /user/me with fill_empty: the once-only copy of the Settings chosen
+# before sign-in.
+# ---------------------------------------------------------------------------
+
+
+async def test_fill_empty_fills_only_empty_settings_and_stamps(fresh_user_app, postgres_pool):
+    # Set in SQL: a PATCH writing it would stamp the profile, and the fill would 409.
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_density = $2 WHERE principal_idx = $1",
+        fresh_user_app.create_response["principal_idx"],
+        UiDensity.COMPACT.value,
+    )
+    resp = await fresh_user_app.patch(
+        URL_USER_ME,
+        json={
+            "fill_empty": True,
+            "ui_language": UiLanguage.ES_MX,
+            "ui_density": UiDensity.COMFORTABLE,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["ui_language"], body["ui_density"], body["ui_color_scheme"]) == (
+        UiLanguage.ES_MX,
+        UiDensity.COMPACT,
+        UiColorScheme.UNSET,
+    )
+    assert body["ui_preferences_settled_at"] is not None
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == body
+
+
+async def test_fill_empty_without_fields_only_stamps(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": True})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ui_preferences_settled_at"] is not None
+    for key in UI_FILL_FIELDS:
+        assert body[key] == "", key
+
+
+async def test_a_second_fill_empty_changes_nothing_and_answers_409(fresh_user_app):
+    first = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": True})
+    assert first.status_code == 200, first.text
+    # "Match my browser" after the stamp: '' is a choice a later fill must keep.
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_language": ""})
+    assert resp.status_code == 200, resp.text
+    before = (await fresh_user_app.get(URL_USER_ME)).json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX}
+    )
+    assert resp.status_code == 409, resp.text
+    assert "applies once" in resp.json()["detail"]
+    assert "UI settings were settled at" in resp.json()["detail"]
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"affiliation": "UCSD"}, {"ui_show_cli_commands": True}, {"orcid": None}],
+)
+async def test_fill_empty_with_another_field_is_a_422(fresh_user_app, extra):
+    before = (await fresh_user_app.get(URL_USER_ME)).json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX, **extra}
+    )
+    assert resp.status_code == 422, resp.text
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+async def test_fill_empty_null_is_a_422(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"fill_empty": None})
+    error = _assert_one_error_at(resp, "fill_empty")
+    assert "must not be null" in error["msg"], error
+
+
+async def test_fill_empty_false_is_an_ordinary_patch(fresh_user_app):
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_density": UiDensity.COMPACT})
+    assert resp.status_code == 200, resp.text
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": False, "ui_density": UiDensity.COMFORTABLE}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_density"] == UiDensity.COMFORTABLE
+
+
+# ---------------------------------------------------------------------------
+# PATCH /user/me without fill_empty: a write of a UI setting stamps the profile.
+# ---------------------------------------------------------------------------
+
+
+async def _stamp(pool, principal_idx: int):
+    return await pool.fetchval(
+        "SELECT ui_preferences_settled_at FROM qiita.user WHERE principal_idx = $1",
+        principal_idx,
+    )
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"ui_language": UiLanguage.UNSET},
+        {"ui_color_scheme": UiColorScheme.DARK},
+        {"ui_density": UiDensity.COMPACT, "affiliation": "UCSD"},
+    ],
+)
+async def test_a_ui_setting_write_stamps_an_unstamped_profile(fresh_user_app, update):
+    """A write of any UI setting, '' included, sets the stamp, so a later fill
+    answers 409 and changes nothing."""
+    resp = await fresh_user_app.patch(URL_USER_ME, json=update)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_preferences_settled_at"] is not None
+    before = resp.json()
+    resp = await fresh_user_app.patch(
+        URL_USER_ME, json={"fill_empty": True, "ui_language": UiLanguage.ES_MX}
+    )
+    assert resp.status_code == 409, resp.text
+    assert (await fresh_user_app.get(URL_USER_ME)).json() == before
+
+
+async def test_a_ui_setting_write_keeps_an_existing_stamp(fresh_user_app, postgres_pool):
+    principal_idx = fresh_user_app.create_response["principal_idx"]
+    await postgres_pool.execute(
+        "UPDATE qiita.user SET ui_preferences_settled_at = now() - interval '1 day'"
+        " WHERE principal_idx = $1",
+        principal_idx,
+    )
+    stamp = await _stamp(postgres_pool, principal_idx)
+    resp = await fresh_user_app.patch(URL_USER_ME, json={"ui_language": UiLanguage.ES_MX})
+    assert resp.status_code == 200, resp.text
+    assert await _stamp(postgres_pool, principal_idx) == stamp
+
+
+@pytest.mark.parametrize(
+    "update",
+    [{"affiliation": "UCSD"}, {"ui_show_cli_commands": True}, {"orcid": None}],
+)
+async def test_a_write_of_no_ui_setting_leaves_the_stamp_unset(fresh_user_app, update):
+    resp = await fresh_user_app.patch(URL_USER_ME, json=update)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_preferences_settled_at"] is None
+
+
+async def test_qiita_profile_set_language_stamps_the_profile(fresh_user_app, monkeypatch):
+    """The body `qiita profile set --language ''` sends, sent to the route, sets the
+    stamp."""
+    import httpx
+
+    from qiita_control_plane.cli import _common
+    from qiita_control_plane.cli._common import QIITA_TOKEN_ENV
+    from qiita_control_plane.cli.user import main
+
+    sent: list[dict] = []
+
+    def capture(method, url, headers=None, json=None, params=None, timeout=None):
+        sent.append(json)
+        return httpx.Response(200, json={}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(_common.httpx, "request", capture)
+    monkeypatch.setenv(QIITA_TOKEN_ENV, "qk_test")
+    rc = main(["--base-url", "https://test", "profile", "set", "--language", ""])
+    assert (rc, sent) == (0, [{"ui_language": ""}])
+    resp = await fresh_user_app.patch(URL_USER_ME, json=sent[0])
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ui_preferences_settled_at"] is not None
+
+
+async def _lock_waiters(pool) -> int:
+    return await pool.fetchval(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE qiita.user SET%'"
+    )
+
+
+async def test_two_concurrent_fill_empty_calls_fill_once(fresh_user_app, postgres_pool):
+    """Both calls wait on a lock held on the user's row, so both UPDATEs are queued
+    when it is released: one fills and stamps, the other finds the stamp and
+    answers 409, and the stored language is the one the first sent."""
+    principal_idx = fresh_user_app.create_response["principal_idx"]
+    async with postgres_pool.acquire() as holder:
+        tr = holder.transaction()
+        await tr.start()
+        try:
+            await holder.execute(
+                "SELECT 1 FROM qiita.user WHERE principal_idx = $1 FOR UPDATE", principal_idx
+            )
+            calls = [
+                asyncio.create_task(
+                    fresh_user_app.patch(
+                        URL_USER_ME, json={"fill_empty": True, "ui_language": language}
+                    )
+                )
+                for language in (UiLanguage.ES_MX, UiLanguage.EN_US)
+            ]
+            for _ in range(200):
+                if await _lock_waiters(postgres_pool) == 2:
+                    break
+                await asyncio.sleep(0.025)
+            else:
+                raise AssertionError("the two calls did not both wait on the row lock")
+        finally:
+            await tr.rollback()
+        answers = await asyncio.gather(*calls)
+    statuses = sorted(a.status_code for a in answers)
+    assert statuses == [200, 409], [a.text for a in answers]
+    (filled,) = [a for a in answers if a.status_code == 200]
+    stored = (await fresh_user_app.get(URL_USER_ME)).json()
+    assert stored["ui_language"] == filled.json()["ui_language"]

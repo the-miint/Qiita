@@ -26,12 +26,12 @@
 
 | Component | Language | Port | Role |
 |---|---|---|---|
-| `qiita-control-plane` | Python / FastAPI | 8080 | REST API, all identifier minting |
+| `qiita-control-plane` | Python / FastAPI | 8080 | REST API, the web pages, all identifier minting |
 | `qiita-data-plane` | Rust / Arrow Flight (tonic) | 50051 | Bulk data I/O over gRPC |
 | `qiita-compute-orchestrator` | Python / FastAPI | 8081 | SLURM job lifecycle |
 | `qiita-common` | Python (path dep) | — | Shared Pydantic models, config, REST client |
 
-nginx terminates TLS and routes: `REST → :8080`, `gRPC →` the `qiita_data_plane` upstream (one member per data-plane instance, `:50051` on a single-instance host; rendered from `deploy/nginx/qiita.conf`). It also serves that upstream, unencrypted, on a loopback listener at `127.0.0.1:50050` for on-host clients.
+nginx terminates TLS, sends HSTS, and routes: `REST and the web pages → :8080`, `/static/ →` the control plane's static files, read from disk (`/opt/qiita/control-plane/src/qiita_control_plane/static/`), `gRPC →` the `qiita_data_plane` upstream (one member per data-plane instance, `:50051` on a single-instance host; rendered from `deploy/nginx/qiita.conf`). It also serves that upstream, unencrypted, on a loopback listener at `127.0.0.1:50050` for on-host clients.
 
 ### Identifier ownership
 

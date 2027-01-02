@@ -1,0 +1,15 @@
+/* Loaded only when scripting is off (a <link> inside <noscript> in <head>). A
+   page that needs JavaScript marks its body with data-requires-js; on it, only
+   the no-JavaScript message and the header stay. Pages without the mark work
+   without JavaScript; the rules after these hide the parts of them that only a
+   script fills or opens, and show what a script would open. */
+body[data-requires-js] main > :not(.noscript-message) { display: none; }
+body[data-requires-js] .noscript-message { display: block; }
+/* The landing page's service pills are filled by landing.js from /health;
+   without it they would read "checking…" for good. */
+.service-status { display: none; }
+/* The header's language menu opens only by language_menu.js: its toggle is hidden
+   and its options show in line, wrapping on a narrow screen (app.css makes the
+   options' box at least as wide as all of them side by side). */
+.language-switch .language-toggle { display: none; }
+.language-switch .language-toggle + .language-options { display: flex; position: static; flex-direction: row; min-width: 0; padding: 0; border: 0; }

@@ -1,0 +1,1305 @@
+# Page text for qiita-miint, en-US.
+# en-US is the source language: each entry has no translation, and the
+# page shows the message id.
+msgid ""
+msgstr ""
+"Project-Id-Version: qiita-control-plane VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-26 21:00-0700\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en_US\n"
+"Language-Team: en_US <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#, python-format
+msgid "%(num)s message"
+msgid_plural "%(num)s messages"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s person"
+msgid_plural "%(num)s people"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s reference"
+msgid_plural "%(num)s references"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s study"
+msgid_plural "%(num)s studies"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s study on this page"
+msgid_plural "%(num)s studies on this page"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s ticket"
+msgid_plural "%(num)s tickets"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(num)s workflow"
+msgid_plural "%(num)s workflows"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid "%(qiita)s command-line tool"
+msgstr ""
+
+#, python-format
+msgid "%(used)s of %(allowed)s used"
+msgstr ""
+
+msgid "(could not look up the reference's name)"
+msgstr ""
+
+msgid "(no such reference)"
+msgstr ""
+
+msgid "<strong>Status:</strong> alpha · open sign-up"
+msgstr ""
+
+#, python-format
+msgid "A browser session ends after %(num)s minute without activity."
+msgid_plural "A browser session ends after %(num)s minutes without activity."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid ""
+"A sign-in lasts at most %(num)s hour. This limit protects your account and cannot be "
+"extended (an essential exception under the guidelines)."
+msgid_plural ""
+"A sign-in lasts at most %(num)s hours. This limit protects your account and cannot be"
+" extended (an essential exception under the guidelines)."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid ""
+"A step ran out of memory or time. Rerunning as is will repeat this failure. An "
+"operator can raise the limit, or the work can be submitted again with a smaller "
+"input."
+msgstr ""
+
+msgid ""
+"A transient error stopped this ticket, and it was not retried automatically after "
+"this failure. It is held for a rerun, which may clear it."
+msgstr ""
+
+msgid "API reference"
+msgstr ""
+
+msgid "About"
+msgstr ""
+
+#, python-format
+msgid ""
+"About %(num)s minute before that, the page asks whether you are still there and "
+"offers to keep you signed in."
+msgid_plural ""
+"About %(num)s minutes before that, the page asks whether you are still there and "
+"offers to keep you signed in."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "About the project"
+msgstr ""
+
+msgid "About this site"
+msgstr ""
+
+msgid "About this study"
+msgstr ""
+
+msgid "Abstract"
+msgstr ""
+
+msgid "Accept"
+msgstr ""
+
+msgid "Accept the terms of use"
+msgstr ""
+
+msgid "Access"
+msgstr ""
+
+msgid "Access and benefit-sharing statement"
+msgstr ""
+
+msgid "Access was changed."
+msgstr ""
+
+msgid "Access was given."
+msgstr ""
+
+msgid "Access was removed."
+msgstr ""
+
+msgid "Accessibility"
+msgstr ""
+
+msgid "Accession"
+msgstr ""
+
+msgid "Active"
+msgstr ""
+
+msgid "Added"
+msgstr ""
+
+msgid "Address"
+msgstr ""
+
+msgid "Admin"
+msgstr ""
+
+msgid "Affiliation"
+msgstr ""
+
+msgid ""
+"Affiliation, address and phone are required to submit work. Leaving one blank stops "
+"submissions until it is filled in."
+msgstr ""
+
+#, python-format
+msgid "After %(num)s minute without activity you are signed out."
+msgid_plural "After %(num)s minutes without activity you are signed out."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-format
+msgid ""
+"After %(num)s minute without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgid_plural ""
+"After %(num)s minutes without activity you are signed out. To keep working, choose "
+"Stay signed in."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Alias"
+msgstr ""
+
+msgid "All"
+msgstr ""
+
+msgid "All studies"
+msgstr ""
+
+msgid "An account without an email"
+msgstr ""
+
+msgid ""
+"An operator canceled this ticket. Rerunning it undoes that step and starts the ticket"
+" again."
+msgstr ""
+
+msgid "Another access change on this study ran at the same time. Try again."
+msgstr ""
+
+msgid "Any access"
+msgstr ""
+
+#, python-format
+msgid ""
+"Anyone can create an account: choose %(sign_in)s, create an account on the page it "
+"opens, and verify your email. Then fill in your profile."
+msgstr ""
+
+msgid "Are you still there?"
+msgstr ""
+
+#, python-format
+msgid "Attempt %(n)s"
+msgstr ""
+
+#, python-format
+msgid "Attempt %(n)s, as the step wrote it (not translated)."
+msgstr ""
+
+msgid "Automatic retries"
+msgstr ""
+
+msgid ""
+"Before you use Qiita, read and accept its terms of use, and confirm the access and "
+"benefit-sharing statement in them."
+msgstr ""
+
+msgid "BioProject accession"
+msgstr ""
+
+msgid "Browser sessions"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Canceled"
+msgstr ""
+
+msgid "Change"
+msgstr ""
+
+#, python-format
+msgid "Choose whether traditional knowledge%(english_term)s was used."
+msgstr ""
+
+msgid "Classic"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Color scheme"
+msgstr ""
+
+msgid ""
+"Color scheme and density show on this page as you pick them. The other settings take "
+"effect, and all of them are kept, when you choose Save."
+msgstr ""
+
+msgid "Comfortable"
+msgstr ""
+
+msgid "Command line"
+msgstr ""
+
+msgid "Command-line equivalents"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "Completed"
+msgstr ""
+
+msgid "Confirm the access and benefit-sharing statement to accept."
+msgstr ""
+
+msgid "Confirmation"
+msgstr ""
+
+msgid "Continue"
+msgstr ""
+
+msgid "Control plane"
+msgstr ""
+
+msgid "Copied"
+msgstr ""
+
+msgid "Copy"
+msgstr ""
+
+msgid "Created"
+msgstr ""
+
+msgid "Current step"
+msgstr ""
+
+msgid "Dark"
+msgstr ""
+
+msgid "Data plane"
+msgstr ""
+
+msgid "Default"
+msgstr ""
+
+msgid "Default access"
+msgstr ""
+
+msgid "Density"
+msgstr ""
+
+msgid "Description"
+msgstr ""
+
+msgid "Dismiss"
+msgstr ""
+
+msgid ""
+"Dismissing takes this ticket off \"Needs your attention\". This page still shows its "
+"error."
+msgstr ""
+
+msgid "Documentation"
+msgstr ""
+
+msgid "ENA accession"
+msgstr ""
+
+msgid "Email"
+msgstr ""
+
+msgid "Email me when my work tickets finish"
+msgstr ""
+
+msgid "Email on their Qiita account"
+msgstr ""
+
+msgid "Empty."
+msgstr ""
+
+msgid "Every message is translated."
+msgstr ""
+
+msgid ""
+"Every page you see once signed in depends on that sign-in, so the claim leaves them "
+"out until these are fixed."
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Failure type"
+msgstr ""
+
+msgid "Filter by state"
+msgstr ""
+
+msgid ""
+"Finds whole English words, so soil also finds soils, in each study's title, alias and"
+" accessions, and in its abstract, description, funding and notes where you can read "
+"them."
+msgstr ""
+
+msgid "First page"
+msgstr ""
+
+msgid "Follow-on ticket"
+msgstr ""
+
+msgid "Follow-on to submit on success:"
+msgstr ""
+
+#, python-format
+msgid ""
+"For your security, a sign-in must finish within %(seconds)s seconds of starting. Sign"
+" in again to continue."
+msgstr ""
+
+msgid ""
+"Four groups of four characters joined by hyphens, digits except that the last may be "
+"an X, such as 0000-0002-1825-0097. Leave it empty to remove it."
+msgstr ""
+
+msgid "Funding"
+msgstr ""
+
+msgid "Get started (CLI)"
+msgstr ""
+
+msgid "Give access"
+msgstr ""
+
+msgid "Given"
+msgstr ""
+
+msgid "Go to the home page"
+msgstr ""
+
+msgid ""
+"HTML, CSS and JavaScript. A browser with JavaScript turned off is outside the claim, "
+"though the pages listed above still work without it."
+msgstr ""
+
+msgid "Hashing"
+msgstr ""
+
+msgid "Held for a rerun after a transient error."
+msgstr ""
+
+msgid "High contrast"
+msgstr ""
+
+msgid "Home"
+msgstr ""
+
+msgid "Host reference"
+msgstr ""
+
+msgid "How it works"
+msgstr ""
+
+msgid "How this interface was designed"
+msgstr ""
+
+msgid "I have read the terms of use and confirm the access and benefit-sharing statement."
+msgstr ""
+
+#, python-format
+msgid "If something on these pages is hard to use, write to %(contact)s."
+msgstr ""
+
+#, python-format
+msgid "If you cannot fix the cause yourself, write to %(contact)s and give the ticket number."
+msgstr ""
+
+msgid "In the source text"
+msgstr ""
+
+msgid "In the translation"
+msgstr ""
+
+msgid "Indexing"
+msgstr ""
+
+#, python-format
+msgid ""
+"Interface text with no translation shows in %(language)s, marked as such for screen "
+"readers."
+msgstr ""
+
+#, python-format
+msgid "It lasts at most %(num)s hour."
+msgid_plural "It lasts at most %(num)s hours."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Kind"
+msgstr ""
+
+msgid "Language"
+msgstr ""
+
+msgid "Last change"
+msgstr ""
+
+msgid "Light"
+msgstr ""
+
+msgid "Loading"
+msgstr ""
+
+#, python-format
+msgid "Log of step %(n)s"
+msgstr ""
+
+msgid "Main"
+msgstr ""
+
+msgid "Match my browser"
+msgstr ""
+
+msgid "Match my device"
+msgstr ""
+
+msgid "Member"
+msgstr ""
+
+msgid "Member or higher"
+msgstr ""
+
+msgid "Message"
+msgstr ""
+
+msgid "Message from the server (not translated):"
+msgstr ""
+
+msgid "Minting"
+msgstr ""
+
+msgid "Missing translations"
+msgstr ""
+
+msgid "Name"
+msgstr ""
+
+msgid "Need help?"
+msgstr ""
+
+msgid "Needs your attention"
+msgstr ""
+
+#, python-format
+msgid "New access for %(email)s"
+msgstr ""
+
+msgid "Next page"
+msgstr ""
+
+msgid "No"
+msgstr ""
+
+msgid ""
+"No active Qiita account uses that email, or the email is not valid. The person must "
+"sign in to Qiita once before they can be given access."
+msgstr ""
+
+msgid "No data"
+msgstr ""
+
+msgid "No placeholder differs."
+msgstr ""
+
+msgid "No step has started yet."
+msgstr ""
+
+msgid "No study matches."
+msgstr ""
+
+msgid "No tickets match this filter."
+msgstr ""
+
+msgid "No tickets on this study."
+msgstr ""
+
+msgid "Not answered yet"
+msgstr ""
+
+msgid "Not covered: the pages you see after signing in, and why"
+msgstr ""
+
+msgid "Not done"
+msgstr ""
+
+msgid "Not translated"
+msgstr ""
+
+msgid "Notes"
+msgstr ""
+
+msgid "Nothing in your profile changed, so nothing was saved."
+msgstr ""
+
+msgid "Nothing is running."
+msgstr ""
+
+msgid "Nothing needs your attention."
+msgstr ""
+
+msgid ""
+"Nothing was saved, because the form was out of date. Choose your settings again and "
+"save."
+msgstr ""
+
+msgid "Notice for data users"
+msgstr ""
+
+msgid "ORCID iD"
+msgstr ""
+
+#, python-format
+msgid "On %(date)s we claim that the pages listed below conform to the %(wcag)s at level AA."
+msgstr ""
+
+msgid "On this page"
+msgstr ""
+
+msgid "Only failed, canceled and pending tickets can be rerun."
+msgstr ""
+
+msgid "Only the last lines are shown."
+msgstr ""
+
+#, python-format
+msgid ""
+"Only the newest %(shown)s of these %(total)s tickets are listed. The %(command)s "
+"command narrows them with its filters, such as %(filters)s."
+msgstr ""
+
+msgid "Only the person who submitted this ticket can dismiss it."
+msgstr ""
+
+msgid "Only the study's owner can answer this question."
+msgstr ""
+
+msgid "Open the ticket page"
+msgstr ""
+
+msgid "Orchestrator"
+msgstr ""
+
+msgid "Owner"
+msgstr ""
+
+msgid "Page not found"
+msgstr ""
+
+msgid "Pages covered"
+msgstr ""
+
+msgid "Part of the address or of the form is not in the form this page expects."
+msgstr ""
+
+msgid "Pause updates"
+msgstr ""
+
+msgid "Pending"
+msgstr ""
+
+msgid "Permanent"
+msgstr ""
+
+msgid "Person"
+msgstr ""
+
+msgid "Phone"
+msgstr ""
+
+msgid "Placeholders that differ"
+msgstr ""
+
+msgid "Principal investigator"
+msgstr ""
+
+msgid "Problem"
+msgstr ""
+
+msgid "Processing"
+msgstr ""
+
+msgid "Profile"
+msgstr ""
+
+msgid "Profile saved."
+msgstr ""
+
+msgid "Public"
+msgstr ""
+
+msgid "Public and other studies"
+msgstr ""
+
+msgid "Public studies"
+msgstr ""
+
+msgid ""
+"Qiita cannot show its terms of use right now, so it cannot record that you accept "
+"them."
+msgstr ""
+
+#, python-format
+msgid ""
+"Qiita manages microbiome studies and their processing. The %(qiita)s command-line "
+"tool is the main way to work with it; these pages are a web interface that makes it "
+"easier to use, and everything they do can also be done with the tool."
+msgstr ""
+
+msgid "Queued"
+msgstr ""
+
+#, python-format
+msgid "Read at %(time)s."
+msgstr ""
+
+msgid "Reference databases"
+msgstr ""
+
+msgid "References"
+msgstr ""
+
+msgid "Remove access"
+msgstr ""
+
+msgid "Report a problem"
+msgstr ""
+
+msgid "Rerun"
+msgstr ""
+
+msgid "Rerun this ticket…"
+msgstr ""
+
+#, python-format
+msgid "Rerun ticket %(n)s"
+msgstr ""
+
+msgid ""
+"Rerunning as is will repeat this failure. Fixing the cause may need a change to the "
+"input or an operator."
+msgstr ""
+
+msgid "Rerunning is not available right now. Try again later."
+msgstr ""
+
+msgid ""
+"Rerunning starts this ticket again. Every step runs again, including the steps that "
+"already completed."
+msgstr ""
+
+msgid "Rerunning starts this ticket again. Steps that already completed are not run again."
+msgstr ""
+
+msgid "Retriable"
+msgstr ""
+
+msgid "Running"
+msgstr ""
+
+msgid "Running now"
+msgstr ""
+
+msgid "Runs on"
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Save profile"
+msgstr ""
+
+msgid "Save the answer"
+msgstr ""
+
+msgid "Saved in this browser. Colors and density are separate choices."
+msgstr ""
+
+msgid "Saved in your profile. Colors and density are separate choices."
+msgstr ""
+
+msgid "Search"
+msgstr ""
+
+msgid "Search studies"
+msgstr ""
+
+msgid "Service status"
+msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Settings saved."
+msgstr ""
+
+msgid "Settings, for a visitor who is not signed in"
+msgstr ""
+
+msgid "Show the matching qiita command on each page"
+msgstr ""
+
+msgid "Sign in"
+msgstr ""
+
+msgid "Sign in again"
+msgstr ""
+
+msgid "Sign in to see this page"
+msgstr ""
+
+msgid "Sign out"
+msgstr ""
+
+msgid "Sign out of all browsers"
+msgstr ""
+
+msgid ""
+"Signing in goes through a page that our sign-in provider, AuthRocket, hosts. That "
+"page does not meet the guidelines yet:"
+msgstr ""
+
+#, python-format
+msgid "Signing in must finish within %(num)s second of starting it, for the same reason."
+msgid_plural "Signing in must finish within %(num)s seconds of starting it, for the same reason."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Skip to main content"
+msgstr ""
+
+msgid "Something went wrong"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Started running"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "State:"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Stay signed in"
+msgstr ""
+
+#, python-format
+msgid "Step %(n)s:"
+msgstr ""
+
+msgid "Steps"
+msgstr ""
+
+msgid "Studies"
+msgstr ""
+
+msgid "Studies: the list of public studies and each public study's page"
+msgstr ""
+
+msgid "Study"
+msgstr ""
+
+msgid "Submitted"
+msgstr ""
+
+msgid "Submitted context"
+msgstr ""
+
+msgid "Submitting"
+msgstr ""
+
+msgid "Target"
+msgstr ""
+
+msgid "Technologies relied upon"
+msgstr ""
+
+msgid "Terms of use"
+msgstr ""
+
+msgid ""
+"That person already has access to this study. Change their access in the list "
+"instead, or try again if another change was being made at the same time."
+msgstr ""
+
+msgid "That person has no access to this study, or the study is gone."
+msgstr ""
+
+msgid "The access list could not be read, so the access was not changed."
+msgstr ""
+
+msgid "The access list could not be read."
+msgstr ""
+
+msgid "The design references cannot be shown right now."
+msgstr ""
+
+msgid ""
+"The failure reason and the logs of every failed attempt will no longer be shown, "
+"including failed attempts of steps that later completed."
+msgstr ""
+
+msgid "The follow-on ticket was not created"
+msgstr ""
+
+msgid "The form expired or was sent from another site. Open the page again and resubmit it."
+msgstr ""
+
+msgid "The form sent more than this page accepts. Open the page again and resubmit it."
+msgstr ""
+
+msgid "The form's values are not ones the server accepts."
+msgstr ""
+
+msgid "The home page, for a visitor who is not signed in"
+msgstr ""
+
+msgid "The latest update failed. Trying again."
+msgstr ""
+
+msgid "The log could not be read."
+msgstr ""
+
+msgid "The logs of the canceled attempt will no longer be shown."
+msgstr ""
+
+msgid "The notice for data users cannot be shown right now."
+msgstr ""
+
+msgid "The page exists, but it does not accept this kind of request."
+msgstr ""
+
+msgid "The person must have signed in to Qiita once."
+msgstr ""
+
+msgid "The references could not be read."
+msgstr ""
+
+msgid "The rerun was started."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not change the access."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not dismiss this ticket."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not record the answer."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not rerun this ticket."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and did not save your profile."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s and no explanation."
+msgstr ""
+
+#, python-format
+msgid "The server answered with status %(status)s."
+msgstr ""
+
+msgid "The server answered, but not in a form this page can read."
+msgstr ""
+
+#, python-format
+msgid ""
+"The server could not show this page. Try again later. If it keeps happening, write to"
+" %(contact)s."
+msgstr ""
+
+msgid ""
+"The server did not accept one of the values. An ORCID iD is four groups of four "
+"characters joined by hyphens, digits except that the last may be an X, such as "
+"0000-0002-1825-0097."
+msgstr ""
+
+msgid "The server refused to rerun this ticket."
+msgstr ""
+
+msgid "The sign-in could not be completed"
+msgstr ""
+
+msgid "The sign-in took too long"
+msgstr ""
+
+msgid "The steps could not be read."
+msgstr ""
+
+msgid "The studies could not be read."
+msgstr ""
+
+msgid "The terms of use are unavailable"
+msgstr ""
+
+msgid "The ticket was dismissed from \"Needs your attention\"."
+msgstr ""
+
+msgid ""
+"The ticket's stored request no longer passes the checks a new submission must pass, "
+"so it cannot be rerun as it is."
+msgstr ""
+
+msgid "The tickets could not be read."
+msgstr ""
+
+msgid "The workflows could not be read."
+msgstr ""
+
+#, python-format
+msgid ""
+"The workflows your account can start, and what each one runs on. Start them with the "
+"%(qiita)s command-line tool."
+msgstr ""
+
+msgid "There are no more public studies."
+msgstr ""
+
+msgid "There are no reference databases yet."
+msgstr ""
+
+msgid ""
+"There is no page at this address. Check the address, or start again from the home "
+"page."
+msgstr ""
+
+#, python-format
+msgid "These pages need JavaScript. The %(qiita)s command-line tool does everything they do."
+msgstr ""
+
+msgid "This address is not valid"
+msgstr ""
+
+msgid ""
+"This ends your Qiita session in every browser where you are signed in, this one "
+"included. Your command-line tokens keep working."
+msgstr ""
+
+msgid "This form cannot be accepted"
+msgstr ""
+
+msgid "This form cannot be read"
+msgstr ""
+
+msgid "This is not a failure."
+msgstr ""
+
+msgid "This page cannot be shown"
+msgstr ""
+
+msgid "This page cannot be used this way"
+msgstr ""
+
+msgid "This page is shown only to someone who is signed in."
+msgstr ""
+
+msgid ""
+"This sign-in did not start from this browser, or its details were changed on the way."
+" Sign in again from the start."
+msgstr ""
+
+msgid "This study does not exist, or you cannot see it."
+msgstr ""
+
+#, python-format
+msgid "This ticket can no longer be read, so the updates stopped. %(link)s to try again."
+msgstr ""
+
+msgid "This ticket cannot be dismissed in its current state. Its page shows that state."
+msgstr ""
+
+msgid "This ticket cannot be rerun from here: its workflow version is not available to you."
+msgstr ""
+
+msgid "This ticket cannot be rerun in its current state. Its page shows that state."
+msgstr ""
+
+msgid "This ticket cannot be rerun until an operator finishes canceling it."
+msgstr ""
+
+msgid "This ticket does not exist, or you cannot see it."
+msgstr ""
+
+msgid ""
+"This ticket failed on transient errors until its automatic retries ran out. Rerun it "
+"once the cause is fixed."
+msgstr ""
+
+msgid ""
+"This ticket is waiting to start. Rerunning it lets it start without waiting for its "
+"turn among the tickets submitted with it. It may still wait until the server has room"
+" to run it."
+msgstr ""
+
+msgid "This ticket was dismissed from \"Needs your attention\"."
+msgstr ""
+
+msgid "This workflow version is no longer available."
+msgstr ""
+
+msgid "Ticket"
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s"
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s: %(state)s."
+msgstr ""
+
+#, python-format
+msgid "Ticket %(n)s: %(state)s. Step %(step)s: %(step_state)s."
+msgstr ""
+
+msgid "Tickets on this study"
+msgstr ""
+
+msgid "Time limits once signed in"
+msgstr ""
+
+msgid "Title"
+msgstr ""
+
+#, python-format
+msgid "Traditional knowledge was not used%(english_term)s"
+msgstr ""
+
+#, python-format
+msgid "Traditional knowledge was used%(english_term)s"
+msgstr ""
+
+#, python-format
+msgid "Traditional knowledge%(english_term)s"
+msgstr ""
+
+msgid "Undo"
+msgstr ""
+
+msgid "Version"
+msgstr ""
+
+#, python-format
+msgid "Version %(version)s"
+msgstr ""
+
+msgid "Viewer"
+msgstr ""
+
+msgid "Viewer or higher"
+msgstr ""
+
+msgid "Waiting"
+msgstr ""
+
+#, python-format
+msgid "Waiting since %(since)s. This is not a failure."
+msgstr ""
+
+#, python-format
+msgid ""
+"Was traditional knowledge%(english_term)s associated with this study's genetic "
+"resources used?"
+msgstr ""
+
+msgid "What can I run"
+msgstr ""
+
+msgid "What it does"
+msgstr ""
+
+msgid "Where it failed"
+msgstr ""
+
+msgid "Who has access"
+msgstr ""
+
+msgid "Why it failed"
+msgstr ""
+
+msgid "Work tickets"
+msgstr ""
+
+msgid "Workflow"
+msgstr ""
+
+msgid "Yes"
+msgstr ""
+
+msgid "You are not allowed to rerun this ticket."
+msgstr ""
+
+#, python-format
+msgid "You are signed in. Before you can use Qiita, %(accept)s."
+msgstr ""
+
+#, python-format
+msgid ""
+"You can work in these web pages or with the %(cli)s, which does everything the pages "
+"do. To sign in from the command line, install it and run %(login)s."
+msgstr ""
+
+msgid "You cannot see this page"
+msgstr ""
+
+msgid "You have no work tickets yet."
+msgstr ""
+
+msgid "You were signed out"
+msgstr ""
+
+msgid "You were signed out."
+msgstr ""
+
+msgid "Your access"
+msgstr ""
+
+msgid "Your access on this study does not allow this change."
+msgstr ""
+
+msgid "Your access shows this study's summary only. Its owner can give you more access."
+msgstr ""
+
+msgid "Your account cannot start any workflow."
+msgstr ""
+
+msgid "Your account does not have access to what this page shows."
+msgstr ""
+
+msgid "Your account sees your own studies, public studies, and studies others share with you."
+msgstr ""
+
+msgid "Your answer was recorded."
+msgstr ""
+
+msgid "Your own and shared studies"
+msgstr ""
+
+msgid "Your profile changed while this form was open. Try again."
+msgstr ""
+
+msgid "Your profile could not be found."
+msgstr ""
+
+msgid ""
+"Your profile could not be read, so your settings cannot be shown or saved right now. "
+"Try again in a moment."
+msgstr ""
+
+msgid "Your session ended before this form was sent, so nothing was changed."
+msgstr ""
+
+msgid "Your settings cannot be shown right now. Try again in a moment."
+msgstr ""
+
+msgid "Your sign-in does not carry every permission this workflow needs."
+msgstr ""
+
+msgid "Your tickets by state"
+msgstr ""
+
+msgid "Your tickets could not be read."
+msgstr ""
+
+msgid "Your work at a glance"
+msgstr ""
+
+msgid "Your work tickets"
+msgstr ""
+
+msgid "a link in its language menu has no name a screen reader can announce;"
+msgstr ""
+
+msgid "accept the terms of use"
+msgstr ""
+
+msgid "checking…"
+msgstr ""
+
+msgid "degraded"
+msgstr ""
+
+msgid "it does not say which language it is in;"
+msgstr ""
+
+msgid "its logo has no text alternative."
+msgstr ""
+
+msgid "not configured"
+msgstr ""
+
+msgid "ok"
+msgstr ""
+
+msgid "the email and password fields do not show when they have the keyboard focus;"
+msgstr ""
+
+#, python-format
+msgid "ticket %(n)s"
+msgstr ""
+
+msgid "unknown"
+msgstr ""
+
+msgid "unreachable"
+msgstr ""

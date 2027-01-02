@@ -1988,10 +1988,12 @@ class TicketEnv:
 
 @pytest_asyncio.fixture
 async def ticket_env(postgres_pool, monkeypatch):
-    """A `TicketEnv`, with the app set up for the ticket routes: `/run` finds a
-    compute backend client and its dispatch does nothing."""
+    """A `TicketEnv`, with the app set up for the ticket routes and pages: `/run`
+    finds a compute backend client and its dispatch does nothing, and the pages find
+    their reference-lookup bound."""
     from qiita_control_plane.dispatch import build_dispatch_semaphore
     from qiita_control_plane.main import app
+    from qiita_control_plane.pages.reference_name import build_reference_lookup_semaphore
     from qiita_control_plane.testing.dispatch import opened_data_plane_gate
 
     async def _no_run(_app, _idx, **_kwargs):
@@ -2003,6 +2005,7 @@ async def ticket_env(postgres_pool, monkeypatch):
     app.state.compute_backend_client = object()
     app.state.running_dispatches = set()
     app.state.dispatch_semaphore = build_dispatch_semaphore()
+    app.state.reference_lookup_semaphore = build_reference_lookup_semaphore()
     app.state.data_plane_gate = opened_data_plane_gate()
     env = TicketEnv(postgres_pool)
     try:

@@ -50,3 +50,6 @@ localdocs/
 .claude/skills/*
 !.claude/skills/qiita-review/
 test-data/
+
+# Compiled gettext catalogs (`pybabel compile`; see qiita-control-plane/babel.cfg)
+*.mo

@@ -1,0 +1,289 @@
+/* qiita-miint pages. Every color and size is a token below; components use only
+   tokens. Color scheme and density are two independent settings, rendered by the
+   server on <html data-scheme="system|light|dark|high_contrast|classic"
+   data-density="comfortable|compact">. A scheme is one token block. */
+
+:root {
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 6px;
+  --focus-width: 3px;
+  --logo-h: 40px;
+}
+
+/* ---------- color schemes ---------- */
+:root, :root[data-scheme="light"] {
+  --bg: #ffffff; --bg-alt: #f5f6f8; --surface: #ffffff; --border: #c9ced6;
+  --control-border: #6e7781; --text: #1b1f24; --text-muted: #4a525d; --link: #094ab3; --accent: #094ab3; --accent-text: #ffffff;
+  --focus: #b3261e;
+  --topbar-bg: #ffffff; --topbar-text: #1b1f24; --topbar-current: #f5f6f8; --topbar-focus: #b3261e;
+  --ok: #115c27;  --ok-bg: #e3f4e6;
+  --run: #0846a8; --run-bg: #e3ecfb;
+  --wait: #674b00; --wait-bg: #fbf0cf;
+  --bad: #951409; --bad-bg: #fbe3e0;
+  --none: #474f5a; --none-bg: #eceef1;
+  --code-bg: #f0f2f5;
+  --scrim: #000000; --scrim-opacity: .5;
+}
+:root[data-scheme="dark"] {
+  --bg: #15181c; --bg-alt: #1d2126; --surface: #1d2126; --border: #3a414b; --control-border: #8a939e;
+  --text: #e6e8eb; --text-muted: #b0b8c2; --link: #91b8f8; --accent: #8ab4f8; --accent-text: #0b1d3a;
+  --focus: #ffb4ab;
+  --topbar-bg: #1d2126; --topbar-text: #e6e8eb; --topbar-current: #15181c; --topbar-focus: #ffb4ab;
+  --ok: #8fd19e;  --ok-bg: #173322;
+  --run: #a8c7fa; --run-bg: #1b2b46;
+  --wait: #f2cc61; --wait-bg: #3a300f;
+  --bad: #ffb4ab; --bad-bg: #4a1d18;
+  --none: #c2c8d0; --none-bg: #2a2f36;
+  --code-bg: #262b31;
+  --scrim: #000000; --scrim-opacity: .6;
+}
+/* Match my device: the dark tokens when the device asks for dark
+   (Media Queries 5 prefers-color-scheme), else the light ones above. */
+@media (prefers-color-scheme: dark) {
+  :root[data-scheme="system"] {
+    --bg: #15181c; --bg-alt: #1d2126; --surface: #1d2126; --border: #3a414b; --control-border: #8a939e;
+    --text: #e6e8eb; --text-muted: #b0b8c2; --link: #91b8f8; --accent: #8ab4f8; --accent-text: #0b1d3a;
+    --focus: #ffb4ab;
+    --topbar-bg: #1d2126; --topbar-text: #e6e8eb; --topbar-current: #15181c; --topbar-focus: #ffb4ab;
+    --ok: #8fd19e; --ok-bg: #173322; --run: #a8c7fa; --run-bg: #1b2b46;
+    --wait: #f2cc61; --wait-bg: #3a300f; --bad: #ffb4ab; --bad-bg: #4a1d18;
+    --none: #c2c8d0; --none-bg: #2a2f36; --code-bg: #262b31;
+    --scrim: #000000; --scrim-opacity: .6;
+  }
+}
+/* High contrast: black on white; every state also carries an icon and a word. */
+:root[data-scheme="high_contrast"] {
+  --bg: #ffffff; --bg-alt: #ffffff; --surface: #ffffff; --border: #000000; --control-border: #000000;
+  --text: #000000; --text-muted: #000000; --link: #0000c8; --accent: #000000; --accent-text: #ffffff;
+  --focus: #c80000;
+  --topbar-bg: #ffffff; --topbar-text: #000000; --topbar-current: #ffffff; --topbar-focus: #c80000;
+  --ok: #000000; --ok-bg: #ffffff; --run: #000000; --run-bg: #ffffff;
+  --wait: #000000; --wait-bg: #ffffff; --bad: #000000; --bad-bg: #ffffff;
+  --none: #000000; --none-bg: #ffffff; --code-bg: #ffffff;
+  --scrim: #000000; --scrim-opacity: .5;
+}
+:root[data-scheme="high_contrast"] .badge { border-width: 2px; font-weight: 700; }
+:root[data-scheme="high_contrast"] a { text-decoration-thickness: 2px; }
+/* Classic: classic Qiita's look (a light page under a dark top bar with the
+   orange logo, its blue links and buttons), in this file's tokens. */
+:root[data-scheme="classic"] {
+  --bg: #ffffff; --bg-alt: #f5f5f5; --surface: #ffffff; --border: #dddddd;
+  --control-border: #767676; --text: #333333; --text-muted: #555555; --link: #23527c; --accent: #286090; --accent-text: #ffffff;
+  --focus: #b3261e;
+  --topbar-bg: #222222; --topbar-text: #eeeeee; --topbar-current: #080808; --topbar-focus: #f0ad4e;
+  --ok: #2b542c;  --ok-bg: #dff0d8;
+  --run: #245269; --run-bg: #d9edf7;
+  --wait: #66512c; --wait-bg: #fcf8e3;
+  --bad: #843534; --bad-bg: #f2dede;
+  --none: #555555; --none-bg: #eeeeee;
+  --code-bg: #f5f5f5;
+  --scrim: #000000; --scrim-opacity: .5;
+}
+
+/* ---------- density ---------- */
+:root, :root[data-density="comfortable"] {
+  --space-1: 4px; --space-2: 8px; --space-3: 16px; --space-4: 24px; --space-5: 40px;
+  --row-pad: 12px; --font-size: 16px; --line: 1.5; --control-h: 44px;
+}
+/* Compact still keeps controls >= 24x24 CSS px (WCAG 2.2 SC 2.5.8). */
+:root[data-density="compact"] {
+  --space-1: 2px; --space-2: 4px; --space-3: 10px; --space-4: 16px; --space-5: 24px;
+  --row-pad: 5px; --font-size: 14px; --line: 1.4; --control-h: 30px;
+}
+
+/* ---------- base ---------- */
+* { box-sizing: border-box; }
+html { font-size: var(--font-size); }
+body { margin: 0; font-family: var(--font); line-height: var(--line); background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; min-height: 100vh; }
+a { color: var(--link); }
+:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: 2px; }
+code, .mono { font-family: var(--mono); font-size: .92em; }
+code { background: var(--code-bg); padding: 0 .3em; border-radius: 3px; }
+h1 { font-size: 1.6rem; margin: 0 0 var(--space-3); }
+h2 { font-size: 1.2rem; margin: var(--space-4) 0 var(--space-2); }
+h3 { font-size: 1rem; margin: var(--space-3) 0 var(--space-2); }
+p { margin: 0 0 var(--space-3); }
+.muted { color: var(--text-muted); }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: var(--space-2); top: var(--space-2); background: var(--surface); color: var(--link); padding: var(--space-2); z-index: 10; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+
+/* ---------- layout ---------- */
+.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border); background: var(--topbar-bg); color: var(--topbar-text); }
+.brand { display: inline-flex; align-items: center; color: var(--topbar-text); text-decoration: none;
+  margin-right: var(--space-3); min-height: var(--control-h); }
+.topbar :focus-visible { outline-color: var(--topbar-focus); }
+.brand img { height: var(--logo-h); width: auto; display: block; }
+.nav { display: flex; flex-wrap: wrap; gap: var(--space-1); list-style: none; margin: 0; padding: 0; }
+.nav a { display: inline-flex; align-items: center; min-height: var(--control-h); padding: 0 var(--space-3);
+  border-radius: var(--radius); color: var(--topbar-text); text-decoration: none; }
+.nav a:hover { text-decoration: underline; }
+.nav a[aria-current="page"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+/* The header's language menu (language_menu.js): the toggle shows the options, in a
+   box under it, while it is expanded. Without JavaScript the toggle is hidden and the
+   options show in line (noscript.css). */
+.language-switch { position: relative; display: flex; flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+.language-options { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.language-switch button { display: inline-flex; align-items: center; gap: .3em; min-height: var(--control-h); padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius); background: none; color: var(--topbar-text); font: inherit; cursor: pointer; }
+.language-switch button:hover { text-decoration: underline; }
+.language-switch button[aria-pressed="true"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+.language-toggle::after { content: ""; border: .3em solid transparent; border-top-color: currentColor; border-bottom: 0; }
+.language-toggle[aria-expanded="true"] { background: var(--topbar-current); }
+.language-toggle[aria-expanded="false"] + .language-options { display: none; }
+.language-toggle + .language-options { position: absolute; top: 100%; right: 0; z-index: 3; flex-direction: column;
+  min-width: max-content; padding: var(--space-1); background: var(--topbar-bg); border: 1px solid var(--border);
+  border-radius: var(--radius); }
+main { flex: 1; width: 100%; max-width: 1280px; margin: 0 auto; padding: var(--space-4); }
+main:focus { outline: none; }
+footer { border-top: 1px solid var(--border); padding: var(--space-3) var(--space-4); color: var(--text-muted); font-size: .9rem;
+  display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.live:empty { display: none; }
+.live { border-left: 4px solid var(--ok); background: var(--ok-bg); color: var(--text); padding: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-3); }
+.live p { margin: 0; }
+.noscript-message { display: none; }
+
+/* ---------- components ---------- */
+.btn, select, input[type="search"], input[type="text"], input[type="email"] { min-height: var(--control-h); min-width: 24px; font: inherit;
+  border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0 var(--space-3); }
+textarea { min-height: var(--control-h); font: inherit; border: 1px solid var(--control-border); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); padding: var(--space-2) var(--space-3); resize: vertical; }
+.btn { cursor: pointer; display: inline-flex; align-items: center; gap: var(--space-2); text-decoration: none; }
+.btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.btn-small { min-height: 28px; padding: 0 var(--space-2); font-size: .9rem; }
+/* A toggle button whose label stays the same: its pressed state shows by fill. */
+.btn[aria-pressed="true"] { background: var(--topbar-current); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+
+.callout { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3); margin: var(--space-3) 0; }
+.callout.bad { border-left-color: var(--bad); }
+.callout.gap { border-left-color: var(--wait); }
+
+fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3); margin: 0 0 var(--space-3); }
+legend { font-weight: 700; padding: 0 var(--space-2); }
+.radio-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.radio-row label { display: inline-flex; gap: var(--space-2); align-items: center; min-height: var(--control-h);
+  border: 1px solid var(--control-border); border-radius: var(--radius); padding: 0 var(--space-3); cursor: pointer; }
+.radio-row input, fieldset input[type="checkbox"] { width: 24px; height: 24px; flex: none; margin: 0; accent-color: var(--accent); }
+
+/* Landing page: one pill per backend service, set from /health by landing.js. */
+.service-status { list-style: none; padding: 0 0 var(--space-3); margin: 0 0 var(--space-4); display: flex; flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.service-status li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.service-status-label { font-size: .9rem; color: var(--text-muted); }
+.status-badge { display: inline-flex; align-items: center; gap: .4em; padding: 0 .65em; border-radius: 999px; font-size: .9rem;
+  line-height: 1.7; border: 1px solid currentColor; color: var(--none); background: var(--none-bg); }
+.status-badge::before { content: ""; width: .55em; height: .55em; border-radius: 50%; background: currentColor; }
+.status-ok { color: var(--ok); background: var(--ok-bg); }
+.status-bad { color: var(--bad); background: var(--bad-bg); }
+.link-list { list-style: none; padding: var(--space-3) 0 0; margin: var(--space-4) 0 0; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: var(--space-1); }
+/* About: the list of the page's sections, each link at least 24 px high (WCAG 2.2 SC
+   2.5.8) in either density. */
+.toc { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3); margin: 0 0 var(--space-3); }
+.toc h2 { margin-top: 0; }
+.toc ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.toc ul ul { padding: var(--space-1) 0 0 var(--space-4); }
+.toc a { display: inline-flex; align-items: center; min-height: 24px; }
+
+/* Browser session: the header's sign-in or sign-out, and the idle warning set by session.js. */
+.session-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.session-controls a { color: var(--topbar-text); }
+.session-controls a.btn { color: var(--text); }
+.sign-out { margin: 0; }
+.idle-warning { position: sticky; top: 0; z-index: 5; border-left: 4px solid var(--wait); background: var(--wait-bg);
+  color: var(--text); padding: var(--space-3) var(--space-4); }
+.idle-warning h2 { margin-top: 0; }
+.idle-warning form { margin: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* The idle warning as a modal dialog: a border all round, and the page behind it
+   dimmed while it shows. */
+.idle-warning[role="alertdialog"] { border: 2px solid var(--wait); border-left-width: 4px; }
+body:has(> .idle-warning[role="alertdialog"]:not([hidden]))::after { content: ""; position: fixed; inset: 0;
+  z-index: 4; background: var(--scrim); opacity: var(--scrim-opacity); }
+.terms-text { max-width: 72ch; }
+.terms-section { border-left: 4px solid var(--accent); background: var(--bg-alt); padding: var(--space-2) var(--space-3);
+  margin: var(--space-3) 0; max-width: 72ch; }
+
+/* Work tickets: a status is icon + word + color (WCAG 1.4.1). */
+.badge { display: inline-flex; align-items: center; gap: .35em; padding: 0 .55em; border-radius: 999px; border: 1px solid currentColor;
+  font-size: .85rem; white-space: nowrap; line-height: 1.7; }
+.badge .icon { font-size: .95em; }
+.s-completed { color: var(--ok); background: var(--ok-bg); }
+.s-processing, .s-queued { color: var(--run); background: var(--run-bg); }
+.s-pending { color: var(--wait); background: var(--wait-bg); }
+.s-failed { color: var(--bad); background: var(--bad-bg); }
+.s-no_data, .s-cancelled { color: var(--none); background: var(--none-bg); }
+.facets { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); padding: 0; list-style: none; }
+.facets a[aria-current="true"] { font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 var(--space-3); }
+table { width: 100%; border-collapse: collapse; background: var(--surface); }
+caption { text-align: left; padding: var(--space-2) var(--space-3); color: var(--text-muted); caption-side: top; }
+th, td { text-align: left; padding: var(--row-pad) var(--space-3); border-bottom: 1px solid var(--border); vertical-align: top; }
+th { background: var(--bg-alt); font-weight: 600; white-space: nowrap; }
+.target-part { white-space: nowrap; }
+@media (min-width: 641px) { td code { white-space: nowrap; } }
+.empty { padding: var(--space-4); text-align: center; color: var(--text-muted); }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); }
+dl.kv dt { color: var(--text-muted); }
+dl.kv dd { margin: 0; }
+ol.steps { list-style: none; padding: 0; margin: 0 0 var(--space-3); }
+ol.steps > li { padding: var(--space-2) 0; border-bottom: 1px dashed var(--border); }
+.step-head { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+ul.attempts { margin: var(--space-2) 0 0; padding-left: var(--space-4); }
+ul.attempts li { margin-bottom: var(--space-1); }
+ul.attention { list-style: none; padding: 0; margin: 0; }
+pre { font-family: var(--mono); font-size: .9rem; }
+pre.server-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-3); }
+pre.log { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30em; overflow-y: auto; background: var(--code-bg);
+  border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: 0 0 var(--space-3); }
+details { margin: var(--space-3) 0; }
+details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code-bg); padding: var(--space-2) var(--space-3); }
+summary { cursor: pointer; min-height: 24px; }
+.inline-form { margin: 0 0 var(--space-3); }
+.refresh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: 0 0 var(--space-3); }
+/* Forms on the study and Settings pages, and text a person wrote. */
+.toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); margin: 0 0 var(--space-3); }
+.field { display: flex; flex-direction: column; gap: var(--space-1); margin: 0 0 var(--space-3); }
+.toolbar .field { margin: 0; }
+.row-forms { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.row-forms form { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: 0; }
+.user-text { max-width: 72ch; white-space: pre-line; }
+.markdown { max-width: 72ch; overflow-wrap: anywhere; }
+.cli { margin: var(--space-3) 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); }
+.cli-head { display: flex; justify-content: space-between; align-items: center; padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border); font-size: .85rem; color: var(--text); }
+.cli pre { margin: 0; padding: var(--space-2) var(--space-3); overflow-x: auto; }
+.cli code { background: none; padding: 0; }
+
+@media (max-width: 640px) {
+  .topbar { padding: var(--space-2) var(--space-3); }
+  main { padding: var(--space-3); }
+  code { overflow-wrap: anywhere; }
+  /* A table row becomes a stacked card of label/value pairs; each cell carries its
+     column's label (data-label). */
+  .table-wrap { overflow-x: visible; border: 0; }
+  table, tbody, tr, td { display: block; width: 100%; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  tr { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: var(--space-2); }
+  td { display: grid; grid-template-columns: 9em minmax(0, 1fr); gap: var(--space-2); border-bottom: 1px dashed var(--border); overflow-wrap: anywhere; }
+  td::before { content: attr(data-label); color: var(--text-muted); font-weight: 600; }
+  td:last-child { border-bottom: 0; }
+  td .badge { justify-self: start; }
+  caption { display: block; }
+  .target-part { white-space: normal; }
+  .cli pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  dl.kv { grid-template-columns: 1fr; }
+  dl.kv dd { margin-bottom: var(--space-2); }
+}
+
+/* Below this width a form control in a cell can be wider than the value column left
+   after the label column, so the label goes above the value. Measured case: at 320 px, a
+   select whose options include the es-MX "Administrador" overflows its cell. */
+@media (max-width: 360px) {
+  td { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

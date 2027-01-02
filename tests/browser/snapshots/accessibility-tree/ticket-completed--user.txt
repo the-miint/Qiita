@@ -1,0 +1,90 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - paragraph:
+    - link "← Your work tickets":
+      - /url: /ticket
+  - heading "Ticket 4" [level=1]
+  - term: State
+  - definition: Completed
+  - term: Workflow
+  - definition:
+    - code: reference-index-build
+    - code: "2026.1"
+  - term: Target
+  - definition:
+    - code: reference
+    - code: reference
+    - code: NCBI taxonomy 2026-12
+  - term: Created
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Started running
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Last change
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Automatic retries
+  - definition: 0 of 3 used
+  - heading "Steps" [level=2]
+  - list:
+    - listitem:
+      - text: "Completed Step 1:"
+      - code: resolve inputs
+    - listitem:
+      - text: "Completed Step 2:"
+      - code: build index
+    - listitem:
+      - text: "Completed Step 3:"
+      - code: register files
+  - region "Log of step 3":
+    - heading "Log of step 3" [level=2]
+    - paragraph: Attempt 1, as the step wrote it (not translated).
+    - heading "stderr" [level=3]:
+      - code: stderr
+    - paragraph: Empty.
+    - heading "stdout" [level=3]:
+      - code: stdout
+    - paragraph: Empty.
+  - paragraph:
+    - text: Read at
+    - time: <date>, <time> UTC
+    - text: .
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

@@ -164,8 +164,8 @@ has a live download job, and once the sequenced_sample's reads have a `sequence_
 (the download reuses them rather than fetching the new run); retire its prep_sample and
 add the corrected run to a new `sequenced_pool` the same way.
 
-A study that an import creates is `public`, so every signed-in user can list it, read
-its public view and read its data; `docs/architecture/data-model.md` ("Default tiers")
+A study that an import creates is `public`, so anyone, signed in or not, can list it
+and read its public view, and every signed-in user can read its data; `docs/architecture/data-model.md` ("Default tiers")
 says why.
 
 An import will only add to a study **an import created**. A study Qiita created

@@ -27,6 +27,7 @@ from ..auth.principal import HumanUser, Principal
 from ..definition_resolver import DefinitionNotObservable, require_observable, resolve_group
 from ..deps import TxConnFactory, get_snapshot_conn_factory
 from ..error_responses import error_responses
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     authorize_prep_sample_cohort,
     load_groups_as_of,
@@ -34,7 +35,9 @@ from ._helpers import (
     sees_resolution_tickets,
 )
 
-router = APIRouter(prefix=PATH_DEFINITION_GROUP_PREFIX, tags=["definition-group"])
+router = APIRouter(
+    prefix=PATH_DEFINITION_GROUP_PREFIX, tags=["definition-group"], route_class=DeclaredMethodsRoute
+)
 
 
 @router.post(

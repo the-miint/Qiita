@@ -13,6 +13,7 @@ app is driven without lifespan via httpx + ASGITransport (same pattern as
 test_landing.py).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -154,3 +155,71 @@ def test_vendored_assets_contain_no_cdn_references():
         body = (_STATIC_DIR / name).read_text(encoding="utf-8", errors="ignore")
         for marker in _ASSET_HOST_MARKERS:
             assert marker not in body, f"{name} references external host: {marker!r}"
+
+
+_NOTICES = _STATIC_DIR.parents[3] / "THIRD_PARTY_NOTICES.md"
+_BIBLIOGRAPHY = _NOTICES.parent / "docs" / "web-ui-bibliography.md"
+
+
+def test_each_vendored_bundle_has_the_license_file_its_header_names():
+    """Each minified bundle opens with a pointer to its license file; that file is
+    beside it, so `/static/` serves it too."""
+    bundles = [name for name in _VENDORED_ASSETS if name.endswith(".js")]
+    assert bundles
+    for name in bundles:
+        head = (_STATIC_DIR / name).read_text(encoding="utf-8", errors="ignore")[:200]
+        match = re.match(r"/\*! For license information please see (\S+) \*/", head)
+        assert match is not None, name
+        assert (_STATIC_DIR / match.group(1)).is_file(), match.group(1)
+
+
+# The pages' images copied from classic Qiita (`docs/web-ui-bibliography.md`, "Logo").
+_COPIED_IMAGES = ("pages/logo.png", "pages/logo-clear.png", "pages/favicon.ico")
+
+
+def test_the_third_party_notice_names_every_vendored_file_and_its_license_files():
+    """THIRD_PARTY_NOTICES.md lists each vendored asset and each copied image, each
+    in static/, and each license file that it names is in static/ and holds the
+    license that its row names. The About page's bibliography credits the copied
+    images to the commit that their row names."""
+    rows = {}
+    versions = {}
+    for line in _NOTICES.read_text().splitlines():
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) == 6 and cells[0].startswith("`"):
+            for name in re.findall(r"`([^`]+)`", cells[0]):
+                rows[name] = (cells[3], re.findall(r"`([^`]+)`", cells[4]))
+                versions[name] = cells[2]
+    assert set(rows) == set(_VENDORED_ASSETS) | set(_COPIED_IMAGES)
+
+    image_versions = {versions[name] for name in _COPIED_IMAGES}
+    assert len(image_versions) == 1, image_versions
+    (image_version,) = image_versions
+    commit = re.fullmatch(r"commit `([0-9a-f]{40})`", image_version)
+    assert commit is not None, image_version
+    bibliography = _BIBLIOGRAPHY.read_text()
+    assert "\n## Logo\n" in bibliography
+    logo_section = bibliography.split("\n## Logo\n", 1)[1].split("\n## ", 1)[0]
+    # The full commit is in the section's links; every one names the notice's.
+    named = re.findall(r"\b[0-9a-f]{40}\b", logo_section)
+    assert named and set(named) == {commit.group(1)}, logo_section
+
+    # How each license's text, as its project ships it, names the license: the Apache
+    # and MIT texts open with their name; the BSD text opens with its copyright line,
+    # and its third clause ("Neither the name of …") makes it the 3-clause form.
+    def names_its_license(license_name: str, text: str) -> bool:
+        if license_name == "BSD-3-Clause":
+            return "Redistribution and use in source and binary forms" in text and (
+                "Neither the name of" in text
+            )
+        opening = {"Apache-2.0": "Apache License", "MIT": "The MIT License (MIT)"}
+        return text.lstrip().startswith(opening[license_name])
+
+    for name, (license_name, files) in rows.items():
+        assert (_STATIC_DIR / name).is_file(), name
+        assert files, name
+        for license_file in files:
+            assert (_STATIC_DIR / license_file).is_file(), (name, license_file)
+        package_license = next(f for f in files if f.endswith("-LICENSE.txt"))
+        text = (_STATIC_DIR / package_license).read_text()
+        assert names_its_license(license_name, text), (name, package_license)

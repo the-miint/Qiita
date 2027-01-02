@@ -3,7 +3,8 @@
 Each email is a bundle of three templates under `templates/email/`:
 `<name>.subject.j2`, `<name>.html.j2`, `<name>.txt.j2`. Autoescape is on for
 the HTML template (injection guard) and off for subject/text. The subject
-is newline-collapsed so a template can't smuggle a header.
+is newline-collapsed so a template can't smuggle a header. The templates are
+read once, at startup (`load_email_templates`; `template_loading` says why).
 
 `render_work_ticket_digest` is the one bundle currently defined; it tallies the
 terminal tickets by state, tallies the originator's still-active tickets by
@@ -13,6 +14,7 @@ truncates the detail list before handing context to the generic `render_email`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from collections import Counter
 from datetime import UTC, datetime
@@ -20,9 +22,10 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment
 from qiita_common.models import WorkTicketState
 
+from ..template_loading import build_template_environment, load_templates
 from .transport import RenderedEmail
 
 if TYPE_CHECKING:
@@ -34,6 +37,10 @@ _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "email"
 # autoescaping. Names end in `.j2`, so the stock `select_autoescape`
 # (which keys off `.html`/`.htm`) would never fire — hence a custom callable.
 _HTML_SUFFIXES = (".html.j2",)
+
+# Every email template's file name ends `.j2`: `<bundle>.<part>.j2`.
+EMAIL_TEMPLATE_EXTENSION = "j2"
+_BUNDLE_PARTS = ("subject", "html", "txt")
 
 WORK_TICKET_DIGEST_TEMPLATE = "work_ticket_digest"
 
@@ -60,12 +67,25 @@ def _autoescape(template_name: str | None) -> bool:
     return template_name.endswith(_HTML_SUFFIXES)
 
 
-_env = Environment(
-    loader=FileSystemLoader(str(_TEMPLATES_DIR)),
-    autoescape=_autoescape,
-    trim_blocks=True,
-    lstrip_blocks=True,
-)
+def build_email_environment(templates_dir: Path = _TEMPLATES_DIR) -> Environment:
+    """The emails' environment (`template_loading.build_template_environment`)."""
+    return build_template_environment(templates_dir, autoescape=_autoescape)
+
+
+EMAIL_ENVIRONMENT = build_email_environment()
+
+# The bundles `render_email` renders; `test_email_bundles_match_the_template_files`
+# compares them with the files under `templates/email/`.
+EMAIL_BUNDLES = (WORK_TICKET_DIGEST_TEMPLATE,)
+
+
+def load_email_templates() -> None:
+    """Load every email template (`template_loading.load_templates`) and take each
+    bundle's `template_sha` from the same files, so the receipt's hash is of the
+    templates this process renders."""
+    load_templates(EMAIL_ENVIRONMENT, extensions=[EMAIL_TEMPLATE_EXTENSION])
+    for bundle in EMAIL_BUNDLES:
+        template_sha(bundle)
 
 
 def _strip_subject(raw: str) -> str:
@@ -76,18 +96,20 @@ def _strip_subject(raw: str) -> str:
 
 def render_email(name: str, /, **context: Any) -> RenderedEmail:
     """Render the `<name>.{subject,html,txt}.j2` bundle against `context`."""
-    subject = _strip_subject(_env.get_template(f"{name}.subject.j2").render(**context))
-    html = _env.get_template(f"{name}.html.j2").render(**context)
-    text = _env.get_template(f"{name}.txt.j2").render(**context)
+    subject = _strip_subject(EMAIL_ENVIRONMENT.get_template(f"{name}.subject.j2").render(**context))
+    html = EMAIL_ENVIRONMENT.get_template(f"{name}.html.j2").render(**context)
+    text = EMAIL_ENVIRONMENT.get_template(f"{name}.txt.j2").render(**context)
     return RenderedEmail(subject=subject, text=text, html=html)
 
 
+@functools.cache
 def template_sha(name: str) -> str:
     """SHA-256 over the three template files' bytes — the rendered revision's
-    content hash, stored on the receipt for reproducibility."""
+    content hash, stored on the receipt for reproducibility. Read once per process,
+    like the templates (`load_email_templates`)."""
     h = hashlib.sha256()
-    for suffix in ("subject", "html", "txt"):
-        h.update((_TEMPLATES_DIR / f"{name}.{suffix}.j2").read_bytes())
+    for part in _BUNDLE_PARTS:
+        h.update((_TEMPLATES_DIR / f"{name}.{part}.{EMAIL_TEMPLATE_EXTENSION}").read_bytes())
     return h.hexdigest()
 
 

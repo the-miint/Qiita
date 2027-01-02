@@ -128,6 +128,7 @@ from .terminology import (
     _handle_terminology_robot_command,
 )
 from .ticket_cancel import _handle_ticket_cancel
+from .translation import add_translation_parser
 
 # ---------------------------------------------------------------------------
 # argparse entry point
@@ -252,10 +253,8 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=list(TokenOrigin),
         help="Revoke only the principal's tokens of this origin (POST"
         " /admin/principal/{idx}/revoke-tokens). cli: the tokens `qiita login` /"
-        " `qiita-admin login` saved, the token the web sign-in page shows to save to"
-        " ~/.qiita/token, and any minted by POST /auth/pat; browser: browser sessions"
-        " (the token the web sign-in page shows to save is a cli token, not one of"
-        " these); service: a service account's tokens",
+        " `qiita-admin login` saved and any minted by POST /auth/pat; browser: the"
+        " sessions of web sign-ins; service: a service account's tokens",
     )
     p_revoke_which.add_argument(
         "--all",
@@ -488,6 +487,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_feature_genome_parser(p_reference_sub)
     add_admin_host_contig_flag_subparsers(p_reference_sub)
     add_admin_host_filter_profile_subparsers(sub)
+
+    add_translation_parser(sub)
 
     p_backfill = sub.add_parser("backfill", help="One-off data backfills")
     p_backfill_sub = p_backfill.add_subparsers(dest="backfill_cmd", required=True)

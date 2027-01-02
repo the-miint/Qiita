@@ -18,6 +18,7 @@ from qiita_common.api_paths import (
     URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
     URL_AUTH_WHOAMI,
     URL_BIOSAMPLE_GLOBAL_FIELD_TERM,
     URL_MISSING_VALUE_REASON_LIST,
@@ -25,11 +26,36 @@ from qiita_common.api_paths import (
     URL_PREP_SAMPLE_GLOBAL_FIELD_TERM,
     URL_REFERENCE_BY_IDX,
     URL_REFERENCE_PREFIX,
+    URL_STUDY_BY_HANDLE,
+    URL_STUDY_PUBLIC,
     URL_TERMS,
     URL_TERMS_ACCEPTANCE,
 )
 from qiita_common.auth_constants import TERMS_ACCEPT_COMMAND
 from qiita_common.models import TermsAcceptanceState
+from qiita_common.page_paths import (
+    PAGE_ABOUT,
+    PAGE_ADMIN_TRANSLATION,
+    PAGE_HOME,
+    PAGE_LOGOUT,
+    PAGE_REFERENCE,
+    PAGE_SETTINGS,
+    PAGE_SETTINGS_PROFILE,
+    PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS,
+    PAGE_STAY_SIGNED_IN,
+    PAGE_STUDY,
+    PAGE_STUDY_ACCESS,
+    PAGE_STUDY_LIST,
+    PAGE_STUDY_TRADITIONAL_KNOWLEDGE,
+    PAGE_TERMS,
+    PAGE_TERMS_ACCEPT,
+    PAGE_TICKET,
+    PAGE_TICKET_DISMISS,
+    PAGE_TICKET_LIST,
+    PAGE_TICKET_RERUN,
+    PAGE_TICKET_STATUS,
+    PAGE_WORKFLOW,
+)
 
 from ..config import Settings
 from ..deps import get_db_pool, get_settings
@@ -38,11 +64,10 @@ from ..root_paths import (
     DOCS_PATH,
     HEALTH_PATH,
     HEALTHZ_PATH,
-    LANDING_PATH,
     OPENAPI_PATH,
     REDOC_PATH,
-    TERMS_PAGE_PATH,
 )
+from ..route_walk import dispatched_route_path
 from ..terms import Terms, TermsUnavailable, load_app_terms
 
 
@@ -62,25 +87,30 @@ class TermsRoutePolicy(StrEnum):
 # (method, path) of each route that resolves a principal and does not refuse a
 # human who has not accepted. A route added here must resolve a principal; one that
 # does not belongs in TERMS_ROUTES_WITHOUT_PRINCIPAL. A route-coverage test walks
-# `app.routes` and fails on a route that resolves no principal and is in neither
-# list.
+# every route of the app and fails on a route that resolves no principal and is in
+# neither list.
 TERMS_ROUTE_EXCEPTIONS: dict[tuple[str, str], TermsRoutePolicy] = {
     ("GET", URL_AUTH_WHOAMI): TermsRoutePolicy.CALLER,
     ("POST", URL_TERMS_ACCEPTANCE): TermsRoutePolicy.CALLER,
     ("GET", URL_AUTH_TOKEN): TermsRoutePolicy.CALLER,
     ("DELETE", URL_AUTH_TOKEN_BY_IDX): TermsRoutePolicy.CALLER,
     ("POST", URL_AUTH_TOKEN_REVOKE_ALL): TermsRoutePolicy.CALLER,
+    ("POST", URL_AUTH_TOKEN_REVOKE_CURRENT): TermsRoutePolicy.CALLER,
     ("GET", f"{URL_REFERENCE_PREFIX}{PATH_REFERENCE_ROOT}"): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_REFERENCE_BY_IDX): TermsRoutePolicy.ANONYMOUS,
     ("GET", f"{URL_PREP_PROTOCOL_PREFIX}{PATH_PREP_PROTOCOL_ROOT}"): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_MISSING_VALUE_REASON_LIST): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_BIOSAMPLE_GLOBAL_FIELD_TERM): TermsRoutePolicy.ANONYMOUS,
     ("GET", URL_PREP_SAMPLE_GLOBAL_FIELD_TERM): TermsRoutePolicy.ANONYMOUS,
+    ("GET", URL_STUDY_PUBLIC): TermsRoutePolicy.ANONYMOUS,
+    ("GET", URL_STUDY_BY_HANDLE): TermsRoutePolicy.ANONYMOUS,
 }
 
 # Routes that never resolve a principal, so the gate never runs for them: the
 # terms themselves; the sign-in routes, which read a JWT or a one-time code in their
-# own body; and the pages and probes outside the API. `POST /auth/pat` mints a token
+# own body; and the pages and probes outside the API. A page reaches the API
+# through in-process calls, which the gate covers; which pages a user who has not
+# accepted may open is `pages.access`. `POST /auth/pat` mints a token
 # before acceptance as the sign-in handoff does; the token it mints is refused like
 # any other until the user accepts.
 TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
@@ -90,8 +120,31 @@ TERMS_ROUTES_WITHOUT_PRINCIPAL: frozenset[tuple[str, str]] = frozenset(
         ("GET", URL_AUTH_LOGIN),
         ("GET", URL_AUTH_HANDOFF),
         ("POST", URL_AUTH_CLI_EXCHANGE),
-        ("GET", LANDING_PATH),
-        ("GET", TERMS_PAGE_PATH),
+        ("GET", PAGE_HOME),
+        ("GET", PAGE_SETTINGS),
+        ("POST", PAGE_SETTINGS),
+        ("POST", PAGE_SETTINGS_PROFILE),
+        ("GET", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
+        ("POST", PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS),
+        ("GET", PAGE_TERMS),
+        ("GET", PAGE_TERMS_ACCEPT),
+        ("POST", PAGE_TERMS_ACCEPT),
+        ("POST", PAGE_LOGOUT),
+        ("POST", PAGE_STAY_SIGNED_IN),
+        ("GET", PAGE_TICKET_LIST),
+        ("GET", PAGE_TICKET),
+        ("GET", PAGE_TICKET_STATUS),
+        ("GET", PAGE_TICKET_RERUN),
+        ("POST", PAGE_TICKET_RERUN),
+        ("POST", PAGE_TICKET_DISMISS),
+        ("GET", PAGE_STUDY_LIST),
+        ("GET", PAGE_STUDY),
+        ("POST", PAGE_STUDY_ACCESS),
+        ("POST", PAGE_STUDY_TRADITIONAL_KNOWLEDGE),
+        ("GET", PAGE_REFERENCE),
+        ("GET", PAGE_WORKFLOW),
+        ("GET", PAGE_ABOUT),
+        ("GET", PAGE_ADMIN_TRANSLATION),
         ("GET", DOCS_PATH),
         ("GET", DOCS_OAUTH2_REDIRECT_PATH),
         ("GET", REDOC_PATH),
@@ -154,10 +207,10 @@ class TermsGateOutcome(StrEnum):
 def _route_policy(request: Request) -> TermsRoutePolicy | None:
     """The route's entry in TERMS_ROUTE_EXCEPTIONS. A request with no matched route
     has none, so it is refused."""
-    route = request.scope.get("route")
-    if route is None:
+    path = dispatched_route_path(request)
+    if path is None:
         return None
-    return TERMS_ROUTE_EXCEPTIONS.get((request.method, route.path))
+    return TERMS_ROUTE_EXCEPTIONS.get((request.method, path))
 
 
 async def gate_human(request: Request, principal_idx: int) -> TermsGateOutcome:

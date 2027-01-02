@@ -41,9 +41,8 @@ from qiita_common.models import (
 )
 from qiita_common.step_log import no_step_scope
 
-from .db import PRODUCTION_POOL_FLOOR
+from .db import ENA_IMPORT_STUDY_CONCURRENCY, PRODUCTION_POOL_FLOOR, REFERENCE_LOOKUP_CONCURRENCY
 from .dispatch_semaphore import DispatchSemaphore
-from .ena_import.batch import _STUDY_CONCURRENCY
 from .fanout_dispatch import cohort_for_work_ticket, held_cohorts, top_up_dispatch
 from .follow_on import submit_follow_on
 from .health import wait_for_data_plane
@@ -80,12 +79,18 @@ _log = logging.getLogger(__name__)
 # `schedule_dispatch`.
 
 
+# The connections the request pool's other process-wide bounds can hold at once
+# (`dispatch_cap_fits_pool` names them).
+_OTHER_POOL_BOUNDS = ENA_IMPORT_STUDY_CONCURRENCY + REFERENCE_LOOKUP_CONCURRENCY
+
+
 def dispatch_cap_fits_pool(max_inflight: int, pool_max_size: int) -> bool:
     """Whether a dispatch cap of `max_inflight` stays well below a request pool of
-    `pool_max_size`: at most half of it, and with room left for the ENA study gate
-    (`ena_import._STUDY_CONCURRENCY`), which draws on the same pool with no joint
-    accounting anywhere else."""
-    return max_inflight * 2 <= pool_max_size and max_inflight + _STUDY_CONCURRENCY <= pool_max_size
+    `pool_max_size`: at most half of it, and with room left for the other two
+    process-wide bounds that draw on the same pool with no joint accounting anywhere
+    else, the ENA study gate (`db.ENA_IMPORT_STUDY_CONCURRENCY`) and the pages'
+    reference lookups (`db.REFERENCE_LOOKUP_CONCURRENCY`)."""
+    return max_inflight * 2 <= pool_max_size and max_inflight + _OTHER_POOL_BOUNDS <= pool_max_size
 
 
 def production_pool_max_size(max_cap: int) -> int:
@@ -96,7 +101,7 @@ def production_pool_max_size(max_cap: int) -> int:
     return max(
         PRODUCTION_POOL_FLOOR,
         max_cap * 2,
-        max_cap + _STUDY_CONCURRENCY,
+        max_cap + _OTHER_POOL_BOUNDS,
     )
 
 

@@ -10,7 +10,7 @@ tracked set `app.state.running_ena_import_batches` (mirroring
 `ComputeBackendClient` workflow run).
 
 The task (`_run_batch`) processes every item under the process-wide bound
-`_STUDY_CONCURRENCY`. The run-list item is first split into one item per study
+`db.ENA_IMPORT_STUDY_CONCURRENCY`. The run-list item is first split into one item per study
 (`_expand_run_list_item`). Each study item (`_process_one_study`): resolve
 (blocking calls under `asyncio.to_thread`) -> `_reconcile_held_run_availability`
 -> `register_ena_study` -> one `download-ena-study` ticket per pool holding
@@ -57,6 +57,7 @@ from ..auth.principal import (
     hold_active_principal,
     load_human_user,
 )
+from ..db import ENA_IMPORT_STUDY_CONCURRENCY
 from ..repositories.ena_import_batch import (
     FailedDownload,
     append_ena_import_batch_item_download_ticket,
@@ -104,27 +105,26 @@ from .submit import build_download_ena_study_ticket
 
 _log = logging.getLogger(__name__)
 
-# Process-wide bound on concurrent resolve+register, shared by every in-flight
-# batch. Each permit holds at most one pool connection, so this must stay well
-# below db.get_pool's max_size or the batch driver alone can starve every other
-# caller of a connection. It is also the cap on this driver's ENA Portal request
-# rate: miint paces each call to about 3 requests a second, per call and not per
-# process (https://the-miint.github.io/duckdb-miint/insdc_ena/#reading), and a
-# permit makes one miint call at a time, so the driver sends at most about
-# 3 * _STUDY_CONCURRENCY a second. The dispatch each item's submit fires runs
-# outside this permit, under dispatch's own process-wide cap — see
-# dispatch.dispatch_cap_fits_pool.
-_STUDY_CONCURRENCY = 4
-
 # Failed runs a `completed_partial` item's failure_reason lists before "and N more".
 _LISTED_FAILED_RUNS = 20
 
 _OUTCOMES = TypeAdapter(list[EnaRunImportOutcome])
 
 
+# `db.ENA_IMPORT_STUDY_CONCURRENCY` is the process-wide bound on concurrent
+# resolve+register, shared by every in-flight batch. Each permit holds at most one
+# pool connection, so this must stay well below db.get_pool's max_size or the batch
+# driver alone can starve every other caller of a connection. It is also the cap on
+# this driver's ENA Portal request rate: miint paces each call to about 3 requests a
+# second, per call and not per process
+# (https://the-miint.github.io/duckdb-miint/insdc_ena/#reading), and a permit makes
+# one miint call at a time, so the driver sends at most about
+# 3 * ENA_IMPORT_STUDY_CONCURRENCY a second. The dispatch each item's submit fires
+# runs outside this permit, under dispatch's own process-wide cap — see
+# dispatch.dispatch_cap_fits_pool.
 def build_ena_import_study_semaphore() -> asyncio.Semaphore:
     """The process-wide permit pool `schedule_ena_import_batch` binds every batch to."""
-    return asyncio.Semaphore(_STUDY_CONCURRENCY)
+    return asyncio.Semaphore(ENA_IMPORT_STUDY_CONCURRENCY)
 
 
 # Terminal-success work-ticket states: an item's download is `done` only when

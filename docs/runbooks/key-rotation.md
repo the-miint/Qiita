@@ -31,8 +31,12 @@ restart-based, like [`orchestrator-token-rotation.md`](orchestrator-token-rotati
 
 The login-cookie key is control-plane-only (the CP both signs and verifies it),
 so rotating it is a **CP-only restart** — it invalidates only in-flight login
-cookies, whose freshness window is `AUTH_HANDOFF_FRESHNESS_SECONDS` (default 60 s),
-so the blast radius is "a user mid-login re-clicks login."
+cookies, whose freshness window is `AUTH_HANDOFF_FRESHNESS_SECONDS` (default 60 s).
+A browser sign-in in flight then fails the cookie's signature and lands on the
+"sign-in could not be completed" page, whose "Sign in again" starts over without
+the page it was returning to; a CLI login in flight gets the 401 and is rerun.
+Browser sessions already signed in are not affected: their cookie holds an API
+token, not a value signed with this key.
 
 ## Prerequisites
 
@@ -122,7 +126,9 @@ sudo systemctl restart qiita-control-plane
 
 Verify with a fresh `qiita-admin login` (or `qiita login`) round-trip — the
 handoff must complete. In-flight login cookies from before the restart are
-invalidated (users re-click login); nothing else is affected. For
+invalidated: a browser sign-in shows the "sign-in could not be completed" page
+and the user signs in again from it; a CLI login is rerun. Nothing else is
+affected. For
 `LOGIN_COOKIE_MAX_AGE_SECONDS` (`qiita_control_plane/auth/handoff.py`) after
 the restart, a `login handoff refused: refusal=forged reason=bad signature`
 line in the control-plane log can come from a sign-in begun before the

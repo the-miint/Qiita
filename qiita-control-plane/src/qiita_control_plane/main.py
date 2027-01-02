@@ -40,8 +40,10 @@ from .error_responses import declare_dependency_errors
 from .follow_on import reconcile_follow_ons
 from .follow_on_sweeper import run_follow_on_sweeper
 from .health import aggregate_health
-from .landing import router as landing_router
-from .notify import build_transport, run_sweeper
+from .notify import build_transport, load_email_templates, run_sweeper
+from .pages.bibliography import load_app_bibliography
+from .pages.install import install_pages
+from .pages.reference_name import build_reference_lookup_semaphore
 from .root_paths import (
     DOCS_OAUTH2_REDIRECT_PATH,
     DOCS_PATH,
@@ -51,9 +53,10 @@ from .root_paths import (
     REDOC_PATH,
     STATIC_PATH,
 )
+from .route_class import DeclaredMethodsRoute
 from .routes import api_router
 from .terms import load_app_terms
-from .terms_page import router as terms_page_router
+from .translation_catalog import load_app_translation_report
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +104,12 @@ async def lifespan(app: FastAPI):
     # Read once here so the outcome is logged at startup. An unusable file does not
     # stop the boot; the terms gate refuses humans until it is fixed (`terms`).
     load_app_terms(app)
+    # Rendered once here so the outcome is logged at startup (`pages.bibliography`
+    # says what a file it cannot read does).
+    load_app_bibliography(app)
+    # Built once here so the outcome is logged at startup; an unreadable catalog does
+    # not stop the boot (`translation_catalog`).
+    load_app_translation_report(app)
     # Build the OIDC verifier eagerly when AUTHROCKET_* is set.
     # AuthRocketVerifier.from_settings raises on missing env, which makes
     # a misconfigured prod boot fail fast. Tests inject their own verifier
@@ -151,6 +160,8 @@ async def lifespan(app: FastAPI):
     # above; register_ena_study is idempotent so this is always safe.
     app.state.running_ena_import_batches = set()
     app.state.ena_import_study_semaphore = build_ena_import_study_semaphore()
+    # The pages' process-wide bound on reference lookups (`pages.reference_name`).
+    app.state.reference_lookup_semaphore = build_reference_lookup_semaphore()
     await reconcile_inflight_batches(app)
 
     # Email-notification wiring. Build the transport (SMTP relay
@@ -167,6 +178,7 @@ async def lifespan(app: FastAPI):
     # sweeper is a serial loop that never needs a second connection). asyncpg
     # re-establishes a dropped connection on the next acquire, so a pass that
     # loses its connection just fails and the next pass retries — no manual retry.
+    load_email_templates()
     app.state.email_transport = build_transport(settings)
     app.state.notify_pool = await get_pool(settings.database_url, min_size=1, max_size=1)
     app.state.notify_sweeper_task = asyncio.create_task(
@@ -252,8 +264,8 @@ app = FastAPI(
     openapi_url=OPENAPI_PATH,
     swagger_ui_oauth2_redirect_url=DOCS_OAUTH2_REDIRECT_PATH,
 )
+app.router.route_class = DeclaredMethodsRoute
 app.include_router(api_router)
-declare_dependency_errors(app)
 
 # A 422 echoes each offending value back as `input`, which helps for a bad
 # field and is wrong for an oversized list: a bulk request over its row cap
@@ -271,7 +283,6 @@ def _echoable(value: object) -> bool:
         return False
 
 
-@app.exception_handler(RequestValidationError)
 async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder(exc.errors())
     for error in errors:
@@ -280,8 +291,9 @@ async def _request_validation_error(request: Request, exc: RequestValidationErro
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
-app.include_router(landing_router)
-app.include_router(terms_page_router)
+# The pages answer a validation error on a page path with an HTML 422 page; every
+# other path keeps the JSON answer above.
+install_pages(app, api_validation_handler=_request_validation_error)
 app.mount(STATIC_PATH, StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
@@ -352,3 +364,6 @@ async def healthz() -> HealthResponse:
     to report.
     """
     return HealthResponse(status=HealthStatus.OK.value, service="qiita-control-plane")
+
+
+declare_dependency_errors(app)

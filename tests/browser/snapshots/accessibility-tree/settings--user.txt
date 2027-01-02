@@ -1,0 +1,102 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - heading "Settings" [level=1]
+  - paragraph: Saved in your profile. Colors and density are separate choices.
+  - paragraph: Color scheme and density show on this page as you pick them. The other settings take effect, and all of them are kept, when you choose Save.
+  - group "Language":
+    - text: Language
+    - radio "Match my browser" [checked]
+    - text: Match my browser
+    - radio "English (United States)"
+    - text: English (United States)
+    - radio "Español (México)"
+    - text: Español (México)
+  - group "Color scheme":
+    - text: Color scheme
+    - radio "Match my device" [checked]
+    - text: Match my device
+    - radio "Light"
+    - text: Light
+    - radio "Dark"
+    - text: Dark
+    - radio "High contrast"
+    - text: High contrast
+    - radio "Classic"
+    - text: Classic
+  - group "Density":
+    - text: Density
+    - radio "Default" [checked]
+    - text: Default
+    - radio "Comfortable"
+    - text: Comfortable
+    - radio "Compact"
+    - text: Compact
+  - group "Command-line equivalents":
+    - text: Command-line equivalents
+    - checkbox "Show the matching qiita command on each page"
+    - text: Show the matching qiita command on each page
+  - button "Save"
+  - button "Undo"
+  - region "Profile":
+    - heading "Profile" [level=2]
+    - term: Name
+    - definition: demo-user
+    - term: Email
+    - definition: demo-user@example.com
+    - text: Affiliation
+    - textbox "Affiliation": UC San Diego
+    - text: Address
+    - textbox "Address": 9500 Gilman Dr, La Jolla, CA
+    - text: Phone
+    - textbox "Phone": +1 858 555 0100
+    - paragraph: Affiliation, address and phone are required to submit work. Leaving one blank stops submissions until it is filled in.
+    - text: ORCID iD
+    - textbox "ORCID iD"
+    - paragraph: Four groups of four characters joined by hyphens, digits except that the last may be an X, such as 0000-0002-1825-0097. Leave it empty to remove it.
+    - group "Email":
+      - text: Email
+      - checkbox "Email me when my work tickets finish" [checked]
+      - text: Email me when my work tickets finish
+    - button "Save profile"
+  - heading "Browser sessions" [level=2]
+  - paragraph:
+    - link "Sign out of all browsers":
+      - /url: /settings/sign-out-all-browsers
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

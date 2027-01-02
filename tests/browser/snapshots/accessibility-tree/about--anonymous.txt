@@ -1,0 +1,169 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - link "Sign in":
+    - /url: /api/v1/auth/login?next=/about
+- main:
+  - heading "About this site" [level=1]
+  - paragraph:
+    - text: Qiita manages microbiome studies and their processing. The
+    - code: qiita
+    - text: command-line tool is the main way to work with it; these pages are a web interface that makes it easier to use, and everything they do can also be done with the tool.
+  - navigation "On this page":
+    - heading "On this page" [level=2]
+    - list:
+      - listitem:
+        - link "Accessibility":
+          - /url: "#h-accessibility"
+        - list:
+          - listitem:
+            - link "Pages covered":
+              - /url: "#h-pages-covered"
+          - listitem:
+            - link "Technologies relied upon":
+              - /url: "#h-technologies"
+          - listitem:
+            - 'link "Not covered: the pages you see after signing in, and why"':
+              - /url: "#h-not-covered"
+          - listitem:
+            - link "Time limits once signed in":
+              - /url: "#h-time-limits"
+          - listitem:
+            - link "Report a problem":
+              - /url: "#h-report"
+      - listitem:
+        - link "How this interface was designed":
+          - /url: "#h-design"
+  - region "Accessibility":
+    - heading "Accessibility" [level=2]
+    - paragraph:
+      - text: "On"
+      - time: <date>
+      - text: we claim that the pages listed below conform to the
+      - link "Web Content Accessibility Guidelines 2.2":
+        - /url: https://www.w3.org/TR/WCAG22/
+      - text: at level AA.
+    - heading "Pages covered" [level=3]
+    - list:
+      - listitem: The home page, for a visitor who is not signed in
+      - listitem: "Studies: the list of public studies and each public study's page"
+      - listitem: References
+      - listitem: Settings, for a visitor who is not signed in
+      - listitem: About
+      - listitem: Terms of use
+    - heading "Technologies relied upon" [level=3]
+    - paragraph: HTML, CSS and JavaScript. A browser with JavaScript turned off is outside the claim, though the pages listed above still work without it.
+    - 'heading "Not covered: the pages you see after signing in, and why" [level=3]'
+    - paragraph: "Signing in goes through a page that our sign-in provider, AuthRocket, hosts. That page does not meet the guidelines yet:"
+    - list:
+      - listitem: it does not say which language it is in;
+      - listitem: a link in its language menu has no name a screen reader can announce;
+      - listitem: the email and password fields do not show when they have the keyboard focus;
+      - listitem: its logo has no text alternative.
+    - paragraph: Every page you see once signed in depends on that sign-in, so the claim leaves them out until these are fixed.
+    - heading "Time limits once signed in" [level=3]
+    - list:
+      - listitem: A sign-in lasts at most <n> hours. This limit protects your account and cannot be extended (an essential exception under the guidelines).
+      - listitem: Signing in must finish within <n> seconds of starting it, for the same reason.
+      - listitem: After <n> minutes without activity you are signed out. About <n> minutes before that, the page asks whether you are still there and offers to keep you signed in.
+    - heading "Report a problem" [level=3]
+    - paragraph:
+      - text: If something on these pages is hard to use, write to
+      - link "qiita-browser@example.org":
+        - /url: mailto:qiita-browser@example.org?subject=Qiita%20accessibility
+      - text: .
+  - region "How this interface was designed":
+    - heading "How this interface was designed" [level=2]
+    - 'heading "Web interface: design references" [level=3]'
+    - paragraph: The standards and guidance the Qiita web pages follow, and where their logo comes from. The site's About page shows this file; the deploy copies it to the control plane's host, which renders it at startup with raw HTML shown as text.
+    - heading "Accessibility" [level=4]
+    - list:
+      - listitem:
+        - link "Web Content Accessibility Guidelines (WCAG) 2.2":
+          - /url: https://www.w3.org/TR/WCAG22/
+        - text: ", W3C. The pages are built to level AA. The About page's accessibility statement says which pages the claim covers."
+      - listitem:
+        - link "W3C ARIA Authoring Practices Guide (APG)":
+          - /url: https://www.w3.org/WAI/ARIA/apg/
+        - text: . The pages use the ARIA roles it describes where plain HTML says too little. None of its example code is used.
+    - heading "Design systems" [level=4]
+    - list:
+      - listitem:
+        - link "U.S. Web Design System (USWDS)":
+          - /url: https://designsystem.digital.gov/
+        - text: ", and the"
+        - link "GOV.UK Design System":
+          - /url: https://design-system.service.gov.uk/
+        - text: ", with the"
+        - link "GOV.UK Service Manual":
+          - /url: https://www.gov.uk/service-manual
+        - text: . The pages take ideas from their guidance; no code, styles or assets are copied from them, and the pages' colors, type and spacing are their own.
+    - heading "Browser sessions and forms" [level=4]
+    - list:
+      - listitem:
+        - link "OWASP Session Management Cheat Sheet":
+          - /url: https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+        - text: ", and"
+        - link "OWASP Cross-Site Request Forgery Prevention Cheat Sheet":
+          - /url: https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
+        - text: ". The pages follow them: a sign-in is kept in a"
+        - code: __Host-
+        - text: cookie that is
+        - code: Secure
+        - text: ","
+        - code: HttpOnly
+        - text: and
+        - code: SameSite=Strict
+        - text: ", it ends after a fixed time and after a time without activity, and every form that sends a change carries a value tied to the browser, which the server checks before it acts on the form."
+      - listitem:
+        - link "NIST SP 800-63B-4":
+          - /url: https://csrc.nist.gov/pubs/sp/800/63/b/4/final
+        - text: ". The two sign-in limits are within the ones it recommends for reauthentication at AAL2: at most <n> hours, and at most <n> hour without activity. The About page's accessibility statement gives the limits in force."
+    - heading "Logo" [level=4]
+    - paragraph:
+      - text: The Qiita logo (
+      - code: logo.png
+      - text: ","
+      - code: logo-clear.png
+      - text: ) and the site icon (
+      - code: favicon.ico
+      - text: ) are copied from the
+      - link "Qiita repository":
+        - /url: https://github.com/qiita-spots/qiita/tree/3b390e01199dd40ec1a3b51f938ce3b0cd2e579e/qiita_pet/static/img
+      - text: (
+      - code: qiita_pet/static/img
+      - text: ", at commit"
+      - code: 3b390e01199dd40ec1a3b51f938ce3b0cd2e579e
+      - text: ). That repository is under the
+      - link "Modified BSD license":
+        - /url: https://github.com/qiita-spots/qiita/blob/3b390e01199dd40ec1a3b51f938ce3b0cd2e579e/LICENSE
+      - text: ": \"Copyright (c) 2013, Qiita development team\"."
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

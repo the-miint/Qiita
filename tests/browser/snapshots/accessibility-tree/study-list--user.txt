@@ -1,0 +1,153 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - heading "Studies" [level=1]
+  - search:
+    - text: Search studies
+    - searchbox "Search studies"
+    - text: Your access
+    - combobox "Your access":
+      - option "Any access" [selected]
+      - option "Viewer or higher"
+      - option "Member or higher"
+      - option "Admin"
+    - button "Search"
+  - paragraph: Finds whole English words, so soil also finds soils, in each study's title, alias and accessions, and in its abstract, description, funding and notes where you can read them.
+  - status
+  - region "Your own and shared studies":
+    - heading "Your own and shared studies" [level=2]
+    - table "3 studies":
+      - caption: 3 studies
+      - rowgroup:
+        - row "Study Title Your access Accession Last change":
+          - columnheader "Study"
+          - columnheader "Title"
+          - columnheader "Your access"
+          - columnheader "Accession"
+          - columnheader "Last change"
+      - rowgroup:
+        - row "QS4 Marine sediment cores from the Salton Sea (salton-sediment) Admin — <date>, <time> UTC":
+          - cell "QS4":
+            - link "QS4":
+              - /url: /study/QS4
+              - code: QS4
+          - cell "Marine sediment cores from the Salton Sea (salton-sediment)"
+          - cell "Admin"
+          - cell "—"
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+        - row "QS2 Infant gut microbiome, first year of life (infant-gut) Viewer — <date>, <time> UTC":
+          - cell "QS2":
+            - link "QS2":
+              - /url: /study/QS2
+              - code: QS2
+          - cell "Infant gut microbiome, first year of life (infant-gut)"
+          - cell "Viewer"
+          - cell "—"
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+        - row "QS1 Soil microbiome of coastal sage scrub (sage-scrub) Admin — <date>, <time> UTC":
+          - cell "QS1":
+            - link "QS1":
+              - /url: /study/QS1
+              - code: QS1
+          - cell "Soil microbiome of coastal sage scrub (sage-scrub)"
+          - cell "Admin"
+          - cell "—"
+          - cell "<date>, <time> UTC":
+            - time: <date>, <time> UTC
+  - region "Public studies":
+    - heading "Public studies" [level=2]
+    - table "3999 studies":
+      - caption: 3999 studies
+      - rowgroup:
+        - row "Study Title Your access Accession Last change":
+          - columnheader "Study"
+          - columnheader "Title"
+          - columnheader "Your access"
+          - columnheader "Accession"
+          - columnheader "Last change"
+      - rowgroup:
+        - row "QS4003 Built Environment microbiome survey 3999, Lake Malawi (survey-3999) Public — —":
+          - cell "QS4003":
+            - link "QS4003":
+              - /url: /study/QS4003
+              - code: QS4003
+          - cell "Built Environment microbiome survey 3999, Lake Malawi (survey-3999)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS4002 Human Gut microbiome survey 3998, Svalbard (survey-3998) Public — —":
+          - cell "QS4002":
+            - link "QS4002":
+              - /url: /study/QS4002
+              - code: QS4002
+          - cell "Human Gut microbiome survey 3998, Svalbard (survey-3998)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS4001 Marine Sediment microbiome survey 3997, Oaxaca (survey-3997) Public — —":
+          - cell "QS4001":
+            - link "QS4001":
+              - /url: /study/QS4001
+              - code: QS4001
+          - cell "Marine Sediment microbiome survey 3997, Oaxaca (survey-3997)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS4000 Soil microbiome survey 3996, San Diego (survey-3996) Public — —":
+          - cell "QS4000":
+            - link "QS4000":
+              - /url: /study/QS4000
+              - code: QS4000
+          - cell "Soil microbiome survey 3996, San Diego (survey-3996)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - row "QS3999 Plant Root microbiome survey 3995, Borneo (survey-3995) Public — —":
+          - cell "QS3999":
+            - link "QS3999":
+              - /url: /study/QS3999
+              - code: QS3999
+          - cell "Plant Root microbiome survey 3995, Borneo (survey-3995)"
+          - cell "Public"
+          - cell "—"
+          - cell "—"
+        - (3994 more rows)
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

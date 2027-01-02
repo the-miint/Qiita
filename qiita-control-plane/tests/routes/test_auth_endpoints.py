@@ -19,9 +19,11 @@ from qiita_common.api_paths import (
     URL_AUTH_TOKEN,
     URL_AUTH_TOKEN_BY_IDX,
     URL_AUTH_TOKEN_REVOKE_ALL,
+    URL_AUTH_TOKEN_REVOKE_CURRENT,
     URL_AUTH_WHOAMI,
 )
 from qiita_common.auth_constants import (
+    MSG_PRINCIPAL_DISABLED_OR_RETIRED,
     SYSTEM_PRINCIPAL_IDX,
     AuthEventType,
     Scope,
@@ -29,9 +31,12 @@ from qiita_common.auth_constants import (
     TokenOrigin,
     TokenRevokeReason,
 )
+from qiita_common.page_paths import PAGE_TERMS_ACCEPT
 
 from qiita_control_plane.testing.db_seeds import record_terms_acceptance, seed_service_principal
 from qiita_control_plane.testing.db_teardown import teardown_principals
+from qiita_control_plane.testing.html_checks import sign_in_continues_to
+from qiita_control_plane.testing.sessions import mint_token_of_origin
 
 pytestmark = pytest.mark.db
 
@@ -106,6 +111,8 @@ async def auth_client(postgres_pool, jwks_harness):
         qiita_endpoint_url="https://test-qiita.example",
         auth_handoff_freshness_seconds=60,
         cli_login_code_ttl_seconds=30,
+        # The browser branch's refusals are pages, which name the contact address.
+        contact_email="qiita-help@example.org",
     )
 
     created: list[int] = []
@@ -580,7 +587,7 @@ async def test_post_pat_writes_audit_event(auth_client, postgres_pool, jwks_harn
 
 
 async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jwks_harness):
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
 
     pidx = await _seed_user(
         postgres_pool,
@@ -596,13 +603,9 @@ async def test_get_own_tokens_lists_metadata_only(auth_client, postgres_pool, jw
         scopes=[Scope.SELF_TOKEN],
         origin=TokenOrigin.CLI,
     )
-    _, browser_token_idx = await mint_api_token(
-        postgres_pool,
-        principal_idx=pidx,
-        label="a-browser",
-        scopes=[],
-        origin=TokenOrigin.BROWSER,
-    )
+    browser_token_idx = (
+        await mint_browser_token(postgres_pool, principal_idx=pidx, label="a-browser", scopes=[])
+    ).token_idx
 
     resp = await auth_client.get(
         URL_AUTH_TOKEN,
@@ -976,11 +979,15 @@ async def test_auth_login_cli_mode_redirects_with_cookie(auth_client):
     assert resp.status_code == 302
 
 
-async def test_handoff_browser_flow_mints_pat_and_renders_html(
+async def test_handoff_browser_flow_sets_a_session_cookie_on_a_page_that_moves_on(
     auth_client, postgres_pool, jwks_harness
 ):
-    """Browser flow: cookie set by /auth/login, JWT delivered by AuthRocket,
-    handoff verifies, mints PAT, returns HTML page with the PAT plaintext."""
+    """Browser flow: cookie set by /auth/login, JWT delivered by AuthRocket; the
+    handoff mints a browser session token, sets it in the session cookie, clears
+    the login cookie, and answers a page that moves on to the next page. A first
+    sign-in has not accepted the terms, so the next page is the prompt. No token is
+    shown."""
+    from qiita_control_plane.auth.browser_session import SESSION_COOKIE_NAME
     from qiita_control_plane.auth.handoff import LOGIN_COOKIE_NAME
     from qiita_control_plane.main import app
 
@@ -997,19 +1004,6 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
             cookies=_cookie_jar(cookie),
             follow_redirects=False,
         )
-        assert resp.status_code == 200, resp.text
-        assert resp.headers["content-type"].startswith("text/html")
-        body = resp.text
-        assert "handoff-browser@example.com" in body
-        # The PAT is rendered inside <pre>...</pre>; just check the prefix
-        # appears somewhere in the response.
-        assert "qk_" in body
-        # Cookie is scrubbed on success (max-age=0 in the Set-Cookie response).
-        scrubbed = resp.headers.get("set-cookie", "")
-        assert f"{LOGIN_COOKIE_NAME}=" in scrubbed
-        assert "Max-Age=0" in scrubbed or "max-age=0" in scrubbed.lower()
-
-        # Track the freshly-created principal for cleanup.
         pidx = await postgres_pool.fetchval(
             "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
             jwks_harness.issuer,
@@ -1017,9 +1011,17 @@ async def test_handoff_browser_flow_mints_pat_and_renders_html(
         )
         assert pidx is not None
         _track(auth_client, pidx)
+        assert sign_in_continues_to(resp) == PAGE_TERMS_ACCEPT
+        assert "qk_" not in resp.text
+        set_cookies = resp.headers.get_list("set-cookie")
+        session = [c for c in set_cookies if c.startswith(f"{SESSION_COOKIE_NAME}=")]
+        assert len(session) == 1
+        assert any(
+            c.startswith(f"{LOGIN_COOKIE_NAME}=") and "max-age=0" in c.lower() for c in set_cookies
+        )
         assert await _origins_and_mint_details(postgres_pool, pidx) == (
-            [TokenOrigin.CLI],
-            [{"origin": TokenOrigin.CLI, "kind": "pat", "via": "browser_login"}],
+            [TokenOrigin.BROWSER],
+            [{"origin": TokenOrigin.BROWSER, "kind": "browser_session", "via": "browser_login"}],
         )
     finally:
         app.state.oidc_verifier = saved_verifier
@@ -1517,7 +1519,7 @@ async def test_delete_token_rolls_back_when_audit_fails(
         origin=TokenOrigin.CLI,
     )
 
-    monkeypatch.setattr("qiita_control_plane.routes.auth.record_event", audit_failure)
+    monkeypatch.setattr("qiita_control_plane.auth.token.record_event_bulk", audit_failure)
 
     resp = await fail_safe_client.delete(
         URL_AUTH_TOKEN_BY_IDX.format(token_idx=token_idx),
@@ -1794,6 +1796,11 @@ _REFUSAL_CASES = {
 # refusals keep the cookie.
 _REFUSALS_THAT_CLEAR_THE_COOKIE = {"stale", "forged", "future_dated"}
 
+# The refusals whose cookie's payload the server trusts (its signature verified and
+# its date is not in the future), so its branch is known: the CLI branch answers
+# the static 401 for them. The others get the browser's page on both branches.
+_REFUSALS_WITH_A_TRUSTED_PAYLOAD = {"stale", "mismatched_n", "missing_n"}
+
 
 def _cookie_attributes(set_cookie: str) -> set[str]:
     """The attributes of one Set-Cookie header, lowercased, without the ones that
@@ -1840,9 +1847,10 @@ async def test_handoff_refusal_clears_the_cookie_only_when_it_can_never_pass(
 async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
     auth_client, postgres_pool, jwks_harness, caplog, case, cli
 ):
-    """Each refusal is the same static 401 on both branches, decided before the
-    JWT is read (the JWT's user is not provisioned), and its log line names the
-    check that refused."""
+    """Each refusal is decided before the JWT is read (the JWT's user is not
+    provisioned), and its log line names the check that refused. The CLI branch
+    answers the static 401 where the cookie's payload is trusted; the browser
+    branch, and a cookie with no trusted payload, a page."""
     from qiita_control_plane.main import app
 
     cookie_kwargs, change, nonce, refusal = _REFUSAL_CASES[case]
@@ -1863,7 +1871,10 @@ async def test_handoff_refuses_before_reading_the_jwt_and_logs_which_check(
                 follow_redirects=False,
             )
         assert resp.status_code == 401
-        assert resp.json() == {"detail": "login session invalid or expired"}
+        if cli and case in _REFUSALS_WITH_A_TRUSTED_PAYLOAD:
+            assert resp.json() == {"detail": "login session invalid or expired"}
+        else:
+            assert resp.headers["content-type"].startswith("text/html")
         provisioned = await postgres_pool.fetchval(
             "SELECT principal_idx FROM qiita.user_identity WHERE issuer = $1 AND subject = $2",
             jwks_harness.issuer,
@@ -2011,14 +2022,14 @@ async def _seed_user_with_each_origin(postgres_pool, auth_client, email: str):
     )
     active = {}
     for origin in TokenOrigin:
-        _, active[origin] = await mint_api_token(
+        _, active[origin] = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[origin],
             label=f"a-{origin}",
             scopes=[],
             origin=origin,
         )
-        _, pre = await mint_api_token(
+        _, pre = await mint_token_of_origin(
             postgres_pool,
             principal_idx=holder[origin],
             label=f"p-{origin}",
@@ -2118,7 +2129,7 @@ async def test_self_revoke_all_cli_revokes_the_calling_token_too(auth_client, po
 
 
 async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_pool):
-    from qiita_control_plane.auth.token import mint_api_token
+    from qiita_control_plane.auth.token import mint_api_token, mint_browser_token
 
     pidx = await _seed_user(postgres_pool, email="self-revoke-noscope@example.com")
     _track(auth_client, pidx)
@@ -2129,9 +2140,9 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
         scopes=[Scope.SELF_PROFILE],
         origin=TokenOrigin.CLI,
     )
-    _, browser_idx = await mint_api_token(
-        postgres_pool, principal_idx=pidx, label="b", scopes=[], origin=TokenOrigin.BROWSER
-    )
+    browser_idx = (
+        await mint_browser_token(postgres_pool, principal_idx=pidx, label="b", scopes=[])
+    ).token_idx
     resp = await auth_client.post(
         URL_AUTH_TOKEN_REVOKE_ALL,
         params={"origin": TokenOrigin.BROWSER},
@@ -2141,6 +2152,33 @@ async def test_self_revoke_all_requires_self_token_scope(auth_client, postgres_p
     assert browser_idx in await _active_token_idxs(postgres_pool, pidx)
     anon = await auth_client.post(URL_AUTH_TOKEN_REVOKE_ALL, params={"origin": TokenOrigin.BROWSER})
     assert anon.status_code == 401
+
+
+async def test_revoke_current_refuses_a_jwt_caller_with_400(
+    auth_client, postgres_pool, jwks_harness
+):
+    """A request authenticated by a JWT has no token row to revoke."""
+    pidx = await _seed_user(
+        postgres_pool,
+        email="revoke-current-jwt@example.com",
+        issuer=jwks_harness.issuer,
+        subject="revoke-current-jwt",
+    )
+    _track(auth_client, pidx)
+    jwt = jwks_harness.sign(
+        _claims(jwks_harness, sub="revoke-current-jwt", email="revoke-current-jwt@example.com")
+    )
+    resp = await auth_client.post(
+        URL_AUTH_TOKEN_REVOKE_CURRENT, headers={"Authorization": f"Bearer {jwt}"}
+    )
+    assert resp.status_code == 400, resp.text
+    assert "not authenticated by an API token" in resp.json()["detail"]
+    revokes = await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.auth_event WHERE principal_idx = $1 AND event_type = $2",
+        pidx,
+        AuthEventType.TOKEN_REVOKE,
+    )
+    assert revokes == 0
 
 
 @pytest.mark.parametrize("flow", ["pat", "browser", "cli"])
@@ -2172,6 +2210,50 @@ async def test_no_token_is_minted_for_an_account_deleted_meanwhile(
 
     resp = await respond_during_principal_delete(postgres_pool, pidx, request)
     assert resp.status_code == 401, resp.text
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
+    )
+
+
+_INACTIVE = {
+    "retired": "retired = true, retired_at = now(), retired_by_idx = 1",
+    "disabled": "disabled = true, disabled_at = now(), disabled_by_idx = 1",
+}
+
+
+@pytest.mark.parametrize("change", list(_INACTIVE))
+@pytest.mark.parametrize("flow", ["browser", "cli"])
+async def test_no_token_is_minted_for_an_account_disabled_or_retired_meanwhile(
+    auth_client, postgres_pool, jwks_harness, monkeypatch, flow, change
+):
+    """The account changes after the handoff resolved it and before the mint."""
+    from qiita_control_plane.main import app
+    from qiita_control_plane.routes import auth as auth_routes
+
+    who = {"sub": f"{change}-{flow}", "email": f"{change}-{flow}@example.com"}
+    pidx = await _seed_user(
+        postgres_pool, email=who["email"], issuer=jwks_harness.issuer, subject=who["sub"]
+    )
+    _track(auth_client, pidx)
+    resolve = auth_routes.resolve_oidc
+
+    async def resolve_then_change(*args, **kwargs):
+        principal = await resolve(*args, **kwargs)
+        await postgres_pool.execute(
+            f"UPDATE qiita.principal SET {_INACTIVE[change]} WHERE idx = $1", pidx
+        )
+        return principal
+
+    monkeypatch.setattr(auth_routes, "resolve_oidc", resolve_then_change)
+    monkeypatch.setattr(app.state, "oidc_verifier", _lr_verifier(jwks_harness))
+    cookie = _make_login_cookie(cli=flow == "cli", port=14077 if flow == "cli" else None)
+    resp = await auth_client.get(
+        _handoff_url(jwks_harness.sign(_lr_claims(jwks_harness, **who))),
+        cookies=_cookie_jar(cookie),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 401, resp.text
+    assert resp.json()["detail"] == MSG_PRINCIPAL_DISABLED_OR_RETIRED
     assert not await postgres_pool.fetchval(
         "SELECT count(*) FROM qiita.api_token WHERE principal_idx = $1", pidx
     )

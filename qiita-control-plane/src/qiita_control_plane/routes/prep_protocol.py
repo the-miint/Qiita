@@ -16,8 +16,11 @@ from qiita_common.models import PrepProtocolResponse
 
 from ..auth.principal import Principal, get_current_principal
 from ..deps import get_db_pool
+from ..route_class import DeclaredMethodsRoute
 
-router = APIRouter(prefix=PATH_PREP_PROTOCOL_PREFIX, tags=["prep-protocol"])
+router = APIRouter(
+    prefix=PATH_PREP_PROTOCOL_PREFIX, tags=["prep-protocol"], route_class=DeclaredMethodsRoute
+)
 
 # Backstop cap for the anonymous catalog list. The table is tiny (curated
 # protocols), so this never bites in practice; it bounds the worst-case payload

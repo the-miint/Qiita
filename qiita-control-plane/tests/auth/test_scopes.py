@@ -273,3 +273,17 @@ def test_alignment_doget_is_on_every_role_ceiling_and_not_the_worker_one():
         assert Scope.TICKET_DOGET not in ceiling, (
             f"ticket:doget must stay off role {role!r}'s ceiling"
         )
+
+
+def test_translation_read_is_on_the_wet_lab_admin_and_system_admin_ceilings_only():
+    """wet_lab_admin+ read the missing-translations report; users and service
+    accounts do not."""
+    from qiita_control_plane.auth.scopes import (
+        ROLE_IMPLIED_SCOPES,
+        SERVICE_ACCOUNT_SCOPE_CEILING,
+    )
+
+    assert Scope.ADMIN_TRANSLATION_READ in ROLE_IMPLIED_SCOPES[SystemRole.WET_LAB_ADMIN]
+    assert Scope.ADMIN_TRANSLATION_READ in ROLE_IMPLIED_SCOPES[SystemRole.SYSTEM_ADMIN]
+    assert Scope.ADMIN_TRANSLATION_READ not in ROLE_IMPLIED_SCOPES[SystemRole.USER]
+    assert Scope.ADMIN_TRANSLATION_READ not in SERVICE_ACCOUNT_SCOPE_CEILING

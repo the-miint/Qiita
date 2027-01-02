@@ -36,7 +36,11 @@ address.
 
 ## 0. Get the CLI and log in
 
-Qiita has no web interface. Everything below uses the `qiita` command-line program.
+Qiita's web pages show your studies, your work tickets (rerun one that failed, or
+dismiss it from "needs your attention"), who can see each of your studies, the
+references, and "What can I run", besides signing in, the terms of use and your
+settings ([`web-ui.md`](../web-ui.md) lists them). Bringing a run in is not among
+them: every step below uses the `qiita` command-line program.
 Run `qiita --help` to see whether it is installed. On a shared analysis host it
 usually is; if the command is not found there, ask your operator where it is
 installed and run it by that path. Do not put `uv run` in front of a `qiita` that
@@ -149,9 +153,12 @@ The values describe the study:
   and a made-up value resolves to nothing. No two studies may share an accession.
 - `--default-tier`: leave it unset unless the study should be public. Unset, only
   you, the people you share the study with, and `wet_lab_admin`s can read it.
-  `public` lets every signed-in Qiita user read the study and its biosamples' data,
-  including the values of any metadata fields you create for the study without a
-  tier of their own.
+  `public` lets anyone, signed in or not, list the study and read its public
+  record (title, alias, description, abstract, funding and accessions:
+  `qiita study list --public` and `qiita study get --study-export-id` need no
+  login), and lets every signed-in Qiita user read the study and its biosamples'
+  data, including the values of any metadata fields you create for the study
+  without a tier of their own.
 
 `qiita study create --help` lists every option.
 

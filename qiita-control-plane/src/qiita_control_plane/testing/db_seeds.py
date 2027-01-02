@@ -16,7 +16,8 @@ import asyncio
 import json
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import asyncpg
@@ -92,7 +93,7 @@ async def fetch_missing_value_reason_idx(pool: asyncpg.Pool, name: str) -> int |
 
 
 async def fetch_export_entity_id(
-    pool: asyncpg.Pool, *, kind: EntityKind, entity_idx: int
+    pool: asyncpg.Pool | asyncpg.Connection, *, kind: EntityKind, entity_idx: int
 ) -> str | None:
     """Return the export_entity_id qiita.exported_entity holds for one study or
     biosample, or None when it holds none."""
@@ -476,14 +477,26 @@ async def seed_host_filter_profile(
     return profile.idx
 
 
+@dataclass(frozen=True)
+class UserProfileFields:
+    """The fields besides the email that make a user's profile complete."""
+
+    affiliation: str = "UCSD"
+    address: str = "X"
+    phone: str = "Y"
+
+
 async def seed_user_principal(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
-    prefix: str,
-    suffix: str,
+    prefix: str | None = None,
+    suffix: str | None = None,
     profile_complete: bool = True,
     system_role: SystemRole = SystemRole.USER,
     accept_terms: bool = True,
+    display_name: str | None = None,
+    email: str | None = None,
+    profile: UserProfileFields | None = None,
 ) -> int:
     """Insert a principal + qiita.user row; return the principal_idx.
 
@@ -501,13 +514,27 @@ async def seed_user_principal(
     qiita.user row makes this a user-kind, not service-account, principal
     regardless of role). On a connection inside a transaction, the rows roll
     back with that transaction.
+
+    `display_name`, instead of `prefix` and `suffix`, sets the display_name as
+    given, with no token. `email` defaults to `<display_name>@test.local`.
+    `profile` is the complete profile's affiliation, address and phone (default
+    `UserProfileFields()`); it applies only with profile_complete=True.
     """
-    name = f"{prefix}-{suffix}-{secrets.token_hex(4)}"
+    if display_name is None:
+        if prefix is None or suffix is None:
+            raise ValueError("seed_user_principal needs display_name, or prefix and suffix")
+        name = f"{prefix}-{suffix}-{secrets.token_hex(4)}"
+    elif prefix is not None or suffix is not None:
+        raise ValueError("seed_user_principal takes display_name or prefix and suffix, not both")
+    else:
+        name = display_name
+    fields = (profile or UserProfileFields()) if profile_complete else None
+    address = email or f"{name}@test.local"
     if isinstance(pool_or_conn, asyncpg.Pool):
         async with pool_or_conn.acquire() as conn:
-            pidx = await _insert_user_principal(conn, name, profile_complete, system_role)
+            pidx = await _insert_user_principal(conn, name, address, fields, system_role)
     else:
-        pidx = await _insert_user_principal(pool_or_conn, name, profile_complete, system_role)
+        pidx = await _insert_user_principal(pool_or_conn, name, address, fields, system_role)
     if accept_terms:
         await record_terms_acceptance(pool_or_conn, pidx)
     return pidx
@@ -537,9 +564,14 @@ async def record_terms_acceptance(
 
 
 async def _insert_user_principal(
-    conn: asyncpg.Connection, name: str, profile_complete: bool, system_role: SystemRole
+    conn: asyncpg.Connection,
+    name: str,
+    email: str,
+    profile: UserProfileFields | None,
+    system_role: SystemRole,
 ) -> int:
-    """Insert the principal + qiita.user rows atomically; a savepoint inside an open transaction."""
+    """Insert the principal + qiita.user rows atomically; a savepoint inside an open
+    transaction. With `profile` None only the email is written."""
     async with conn.transaction():
         pidx = await conn.fetchval(
             "INSERT INTO qiita.principal (display_name, system_role, created_by_idx)"
@@ -548,19 +580,22 @@ async def _insert_user_principal(
             system_role,
             SYSTEM_PRINCIPAL_IDX,
         )
-        if profile_complete:
+        if profile is not None:
             await conn.execute(
                 "INSERT INTO qiita.user"
                 "  (principal_idx, email, affiliation, address, phone)"
-                " VALUES ($1, $2, 'UCSD', 'X', 'Y')",
+                " VALUES ($1, $2, $3, $4, $5)",
                 pidx,
-                f"{name}@test.local",
+                email,
+                profile.affiliation,
+                profile.address,
+                profile.phone,
             )
         else:
             await conn.execute(
                 "INSERT INTO qiita.user (principal_idx, email) VALUES ($1, $2)",
                 pidx,
-                f"{name}@test.local",
+                email,
             )
     return pidx
 
@@ -669,19 +704,26 @@ async def seed_study(
     created_by_idx: int | None = None,
     default_tier: Tier | None = None,
     bioproject_accession: str | None = None,
+    alias: str | None = None,
+    abstract: str | None = None,
 ) -> int:
     """Insert a minimal qiita.study row; return its idx.
 
-    `created_by_idx` defaults to `owner_idx`. `default_tier` and
-    `bioproject_accession` are written only when given; otherwise they and every
-    other column carry their schema default.
+    `created_by_idx` defaults to `owner_idx`. `default_tier`,
+    `bioproject_accession`, `alias` and `abstract` are written only when given;
+    otherwise they and every other column carry their schema default.
     """
     author_idx = owner_idx if created_by_idx is None else created_by_idx
     return await _insert_returning_idx(
         pool_or_conn,
         "qiita.study",
         {"owner_idx": owner_idx, "title": title, "created_by_idx": author_idx},
-        optional={"default_tier": default_tier, "bioproject_accession": bioproject_accession},
+        optional={
+            "default_tier": default_tier,
+            "bioproject_accession": bioproject_accession,
+            "alias": alias,
+            "abstract": abstract,
+        },
     )
 
 
@@ -1349,7 +1391,13 @@ async def retire_biosample(
 
 
 async def seed_action_if_absent(
-    pool: asyncpg.Pool, *, action_id: str, version: str, target_kind: str = "block"
+    pool: asyncpg.Pool | asyncpg.Connection,
+    *,
+    action_id: str,
+    version: str,
+    target_kind: str = "block",
+    description: str | None = None,
+    human_roles: Iterable[str] = (SystemRole.SYSTEM_ADMIN,),
 ) -> bool:
     """Ensure a `qiita.action` row exists; return True iff we made it.
 
@@ -1368,19 +1416,24 @@ async def seed_action_if_absent(
     insert-if-absent plus a did-I-create-it answer: pass the return value to
     `delete_action_if_created` in teardown and the row's lifetime matches its
     creator's.
+
+    `description` is the action's description (NULL unless given); `human_roles`
+    are the roles of the action's audience.
     """
     created = await pool.fetchval(
         "INSERT INTO qiita.action"
-        " (action_id, version, target_kind, scopes, audience, context_schema, steps,"
-        "  cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status, failure_status)"
-        " VALUES ($1, $2, $3::qiita.scope_target_kind, '{}'::text[], $4::jsonb,"
+        " (action_id, version, target_kind, description, scopes, audience, context_schema,"
+        "  steps, cpu_ceiling, mem_ceiling_gb, walltime_ceiling, success_status,"
+        "  failure_status)"
+        " VALUES ($1, $2, $3::qiita.scope_target_kind, $5, '{}'::text[], $4::jsonb,"
         "         '{}'::jsonb, '[]'::jsonb, 1, 1, '1 minute', 'active', 'failed')"
         " ON CONFLICT (action_id, version) DO NOTHING"
         " RETURNING action_id",
         action_id,
         version,
         target_kind,
-        '{"service": false, "human_roles": ["system_admin"]}',
+        json.dumps({"service": False, "human_roles": [str(role) for role in human_roles]}),
+        description,
     )
     return created is not None
 

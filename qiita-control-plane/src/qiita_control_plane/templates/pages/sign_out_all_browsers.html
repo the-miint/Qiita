@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("Sign out of all browsers") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Sign out of all browsers") }}</h1>
+<p>{{ _("This ends your Qiita session in every browser where you are signed in, this one included. Your command-line tokens keep working.") }}</p>
+<form method="post" action="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <button type="submit" class="btn btn-primary">{{ _("Sign out of all browsers") }}</button>
+  <a class="btn" href="{{ paths.PAGE_SETTINGS }}">{{ _("Cancel") }}</a>
+</form>
+{% endblock %}

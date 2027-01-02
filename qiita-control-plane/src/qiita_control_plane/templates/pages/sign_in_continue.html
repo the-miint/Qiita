@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ _attr("Sign in") }}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="0; url={{ location }}">{% endblock %}
+{% block content %}
+<h1>{{ _("Sign in") }}</h1>
+<p><a class="btn btn-primary" href="{{ location }}">{{ _("Continue") }}</a></p>
+{% endblock %}

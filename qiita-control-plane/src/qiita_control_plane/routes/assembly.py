@@ -104,6 +104,7 @@ from ..repositories.assembly import (
     fetch_assembly_sample_states,
 )
 from ..repositories.processing import ASSEMBLY_GATE, fetch_processing_prep_samples
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     GENOME_MAP_HARD_CAP,
@@ -125,7 +126,9 @@ ASSEMBLY_RUN_DOGET_TABLES = ASSEMBLY_DOGET_TABLES | {BIN_QUALITY_TABLE, ASSEMBLY
 # `raw_name`, measured over 250,000 entries.
 ASSEMBLY_MEMBERSHIP_HARD_CAP = 120_000
 
-assembly_router = APIRouter(prefix=PATH_ASSEMBLY_PREFIX, tags=["assembly"])
+assembly_router = APIRouter(
+    prefix=PATH_ASSEMBLY_PREFIX, tags=["assembly"], route_class=DeclaredMethodsRoute
+)
 
 
 @assembly_router.post(PATH_ASSEMBLY_DOGET, status_code=201, responses=error_responses(404, 422))

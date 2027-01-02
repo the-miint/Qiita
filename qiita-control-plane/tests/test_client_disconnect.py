@@ -8,19 +8,24 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from qiita_common.auth_constants import API_PREFIX
 
 from qiita_control_plane.main import app as control_plane
+
+# Under the API prefix, as the transfer is: the pages' CSRF check refuses a POST to a
+# page path that carries no CSRF value.
+_SLOW_PATH = f"{API_PREFIX}/slow"
 
 
 def test_a_request_whose_client_timed_out_runs_to_its_end():
     """`qiita-admin principal transfer-ownership` and docs/auth.md say so: a transfer can
     be committed after its caller saw a timeout."""
     app = FastAPI()
-    # So that a middleware added to the control plane is covered; it has none today.
+    # So that the control plane's middlewares are covered.
     app.user_middleware = list(control_plane.user_middleware)
     release, finished = threading.Event(), threading.Event()
 
-    @app.post("/slow")
+    @app.post(_SLOW_PATH)
     async def slow():
         await asyncio.to_thread(release.wait, 10)
         finished.set()
@@ -36,7 +41,9 @@ def test_a_request_whose_client_timed_out_runs_to_its_end():
         with pytest.raises(httpx.ReadTimeout):
             # The transport connects again until the server listens.
             with httpx.Client(transport=httpx.HTTPTransport(retries=8)) as client:
-                client.post(f"http://127.0.0.1:{port}/slow", timeout=httpx.Timeout(5, read=0.5))
+                client.post(
+                    f"http://127.0.0.1:{port}{_SLOW_PATH}", timeout=httpx.Timeout(5, read=0.5)
+                )
         assert not finished.wait(0.5)
         release.set()
         assert finished.wait(5)

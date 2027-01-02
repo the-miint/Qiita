@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "_refusal.html" as rf with context %}
+{% block title %}{{ _attr("Settings") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Settings") }}</h1>
+{% if not profile_unread %}
+{% if signed_in %}
+<p class="muted">{{ _("Saved in your profile. Colors and density are separate choices.") }}</p>
+{% else %}
+<p class="muted">{{ _("Saved in this browser. Colors and density are separate choices.") }}</p>
+{% endif %}
+{# Shown by `settings_preview.js`: without it nothing shows before Save. #}
+<p id="settings-preview-help" class="muted" hidden>{{ _("Color scheme and density show on this page as you pick them. The other settings take effect, and all of them are kept, when you choose Save.") }}</p>
+<form id="interface-settings" method="post" action="{{ paths.PAGE_SETTINGS }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  <fieldset>
+    <legend>{{ _("Language") }}</legend>
+    <div class="radio-row">
+      {% for option, name, flag in languages %}
+      <label{% if flag %} lang="{{ option.value }}"{% endif %}><input type="radio" name="{{ field_language }}" value="{{ option.value }}"{% if option == selected_language %} checked{% endif %}>{% if flag %} <span aria-hidden="true">{{ flag }}</span>{% endif %} {{ name }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>{{ _("Color scheme") }}</legend>
+    <div class="radio-row">
+      {% for option, label, scheme_value, meta_value in color_schemes %}
+      <label><input type="radio" name="{{ field_color_scheme }}" value="{{ option.value }}" data-scheme="{{ scheme_value }}" data-color-scheme-meta="{{ meta_value }}"{% if option == selected_color_scheme %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>{{ _("Density") }}</legend>
+    <div class="radio-row">
+      {% for option, label, density_value in densities %}
+      <label><input type="radio" name="{{ field_density }}" value="{{ option.value }}" data-density="{{ density_value }}"{% if option == selected_density %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  {% if signed_in %}
+  <fieldset>
+    <legend>{{ _("Command-line equivalents") }}</legend>
+    <input type="hidden" name="{{ field_show_cli_commands }}" value="false">
+    <label><input type="checkbox" name="{{ field_show_cli_commands }}" value="true"{% if show_cli_commands %} checked{% endif %}> {{ _("Show the matching qiita command on each page") }}</label>
+  </fieldset>
+  {% endif %}
+  <div class="row-forms">
+    <button type="submit" class="btn btn-primary">{{ _("Save") }}</button>
+    {# Puts back the saved choices, which are the form's defaults. #}
+    <button type="reset" class="btn">{{ _("Undo") }}</button>
+  </div>
+</form>
+{% endif %}
+{% if profile_form %}
+<section aria-labelledby="h-profile">
+<h2 id="h-profile">{{ _("Profile") }}</h2>
+{% if profile_refusal %}{{ rf.refusal_callout(profile_refusal) }}{% endif %}
+<dl class="kv">
+  <dt>{{ _("Name") }}</dt><dd>{{ profile_form.display_name }}</dd>
+  <dt>{{ _("Email") }}</dt><dd translate="no">{{ profile_form.email }}</dd>
+</dl>
+<form method="post" action="{{ profile_path }}">
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+  {% for name, label, rows, autocomplete in profile_text_fields %}
+  {# The line break after the start tag keeps a value's own leading line break: HTML
+     drops the first one that follows `<textarea>`. #}
+  <label class="field">{{ label }}
+    <textarea name="{{ name }}" rows="{{ rows }}" autocomplete="{{ autocomplete }}" aria-describedby="profile-required-help">
+{{ profile_form.values[name] }}</textarea></label>
+  <input type="hidden" name="{{ shown_prefix }}{{ name }}" value="{{ profile_form.shown[name] }}">
+  {% endfor %}
+  {# The routes that take work need all three: `auth.guards.require_complete_profile`. #}
+  <p id="profile-required-help" class="muted">{{ _("Affiliation, address and phone are required to submit work. Leaving one blank stops submissions until it is filled in.") }}</p>
+  <label class="field">{{ _("ORCID iD") }}
+    <input type="text" name="{{ field_orcid }}" value="{{ profile_form.values[field_orcid] }}" aria-describedby="orcid-help" autocomplete="off"></label>
+  <p id="orcid-help" class="muted">{{ _("Four groups of four characters joined by hyphens, digits except that the last may be an X, such as 0000-0002-1825-0097. Leave it empty to remove it.") }}</p>
+  <input type="hidden" name="{{ shown_prefix }}{{ field_orcid }}" value="{{ profile_form.shown[field_orcid] }}">
+  <fieldset>
+    <legend>{{ _("Email") }}</legend>
+    <input type="hidden" name="{{ field_receive_processing_emails }}" value="false">
+    <label><input type="checkbox" name="{{ field_receive_processing_emails }}" value="true"{% if profile_form.receive_processing_emails %} checked{% endif %}> {{ _("Email me when my work tickets finish") }}</label>
+    <input type="hidden" name="{{ shown_prefix }}{{ field_receive_processing_emails }}" value="{{ profile_form.shown[field_receive_processing_emails] }}">
+  </fieldset>
+  <button type="submit" class="btn btn-primary">{{ _("Save profile") }}</button>
+</form>
+</section>
+{% endif %}
+{% if signed_in %}
+<h2>{{ _("Browser sessions") }}</h2>
+<p><a href="{{ paths.PAGE_SETTINGS_SIGN_OUT_ALL_BROWSERS }}">{{ _("Sign out of all browsers") }}</a></p>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if not profile_unread %}<script src="{{ asset_url('pages/settings_preview.js') }}"></script>{% endif %}{% endblock %}

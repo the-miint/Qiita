@@ -35,9 +35,14 @@ from ..repositories.exported_processing import (
     ProcessingVanishedError,
     mint_exported_processing,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import authorize_completed_alignment_cohort
 
-router = APIRouter(prefix=PATH_EXPORTED_PROCESSING_PREFIX, tags=["exported-processing"])
+router = APIRouter(
+    prefix=PATH_EXPORTED_PROCESSING_PREFIX,
+    tags=["exported-processing"],
+    route_class=DeclaredMethodsRoute,
+)
 
 # `require_human` and `prep_sample:read` even though this WRITES — both for the
 # reasons routes/exported_identifier.py spells out at its own guard: a route that

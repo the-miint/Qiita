@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
+{% block title %}{{ _attr("Work tickets") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Your work tickets") }}</h1>
+{% if read_error %}
+<div class="callout bad" role="alert"><p>{{ _("Your tickets could not be read.") }} {{ read_error }}</p></div>
+{% else %}
+<nav aria-label="{{ _attr('Filter by state') }}">
+<ul class="facets">
+  <li><a class="btn btn-small" href="{{ paths.PAGE_TICKET_LIST }}"{% if selected_state is none %} aria-current="true"{% endif %}>{{ _("All") }} <span class="mono">{{ format_number(all_count) }}</span></a></li>
+  {% for state, badge, count, href in filters %}
+  {% if count or state == selected_state %}
+  <li><a class="btn btn-small" href="{{ href }}"{% if state == selected_state %} aria-current="true"{% endif %}><span aria-hidden="true">{{ badge.icon }}</span> {{ badge.label }} <span class="mono">{{ format_number(count) }}</span></a></li>
+  {% endif %}
+  {% endfor %}
+</ul>
+</nav>
+{% if rows %}
+{{ tk.ticket_table(rows, ngettext("%(num)s ticket", "%(num)s tickets", rows | length)) }}
+{% if truncated %}
+{{ tk.truncated_note(rows | length, shown_total) }}
+{% endif %}
+{% else %}
+<p class="empty">{{ _("No tickets match this filter.") }}</p>
+{% endif %}
+{{ cli_panel([command] + narrowing_commands) }}
+{% endif %}
+{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

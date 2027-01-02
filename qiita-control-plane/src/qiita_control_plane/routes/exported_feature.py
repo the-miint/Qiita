@@ -37,9 +37,12 @@ from ..error_responses import error_responses
 from ..repositories import IncompleteMintError
 from ..repositories.exported_feature import mint_exported_features
 from ..repositories.reference_handle import reference_label
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import first_few, require_reference_exists
 
-router = APIRouter(prefix=PATH_EXPORTED_FEATURE_PREFIX, tags=["exported-feature"])
+router = APIRouter(
+    prefix=PATH_EXPORTED_FEATURE_PREFIX, tags=["exported-feature"], route_class=DeclaredMethodsRoute
+)
 
 # `require_human` rather than `require_complete_profile`, and `reference:read`
 # even though this WRITES — both for the reasons `routes/exported_identifier.py`

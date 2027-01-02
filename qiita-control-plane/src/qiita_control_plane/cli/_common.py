@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import http.server
+import ipaddress
 import json
 import os
 import stat
@@ -48,6 +49,7 @@ import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from qiita_common.api_paths import (
     LOOPBACK_HOST,
+    LOOPBACK_HOST_NAMES,
     PATH_ADMIN_PREFIX,
     PATH_ADMIN_PRINCIPAL_LOOKUP_BY_EMAIL,
     PATH_STUDY_LOOKUP,
@@ -197,11 +199,15 @@ def add_token_file_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
-# Hostnames where plain http:// is considered safe — traffic does not leave
-# the host. ::1 is the IPv6 loopback; 127.0.0.0/8 collapses to 127.0.0.1 in
-# practice (the kernel routes the whole /8 to lo), but operators do sometimes
-# bind to 127.0.0.2 etc. to dodge port collisions, so accept the broader form.
-_LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_IPV4_NETWORK = ipaddress.ip_network("127.0.0.0/8")
+
+
+def _is_loopback_ipv4(hostname: str) -> bool:
+    """Whether `hostname` is an IPv4 address in 127.0.0.0/8."""
+    try:
+        return ipaddress.ip_address(hostname) in _LOOPBACK_IPV4_NETWORK
+    except ValueError:
+        return False
 
 
 def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -211,9 +217,13 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if parsed.scheme != "http":
         return
     hostname = (parsed.hostname or "").lower()
-    if hostname in _LOOPBACK_HOSTNAMES:
+    # Plain http:// to these stays on this machine.
+    if hostname in LOOPBACK_HOST_NAMES:
         return
-    if hostname.startswith("127."):
+    # The kernel routes all of 127.0.0.0/8 to the loopback interface, and operators
+    # sometimes bind 127.0.0.2 etc. to dodge port collisions. A host name such as
+    # 127.example.com is not an address, so it is not counted.
+    if _is_loopback_ipv4(hostname):
         return
     if args.insecure:
         print(
@@ -236,18 +246,41 @@ def validate_base_url(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
 
 def read_token(token_file: Path | None = None) -> str:
-    """Read PAT from $QIITA_TOKEN env or from a token file (default ~/.qiita/token).
-    Raises with a clear actionable message if neither is set."""
-    env = os.environ.get(QIITA_TOKEN_ENV)
-    if env:
-        return env.strip()
-    path = token_file or TOKEN_FILE_DEFAULT
-    if path.is_file():
-        return path.read_text().strip()
+    """The PAT as `read_optional_token` reads it, for a command that needs one: raises
+    with an actionable message when neither ${QIITA_TOKEN} nor the token file holds
+    one."""
+    token = read_optional_token(token_file)
+    if token is not None:
+        return token
     raise RuntimeError(
-        f"no PAT found — set ${QIITA_TOKEN_ENV} or write a token to {path}"
-        f" (use POST {API_PREFIX}/auth/pat to mint one)"
+        f"no PAT found — set ${QIITA_TOKEN_ENV} or write a token to"
+        f" {token_file or TOKEN_FILE_DEFAULT} (use POST {API_PREFIX}/auth/pat to mint one)"
     )
+
+
+def read_optional_token(token_file: Path | None = None) -> str | None:
+    """The PAT from ${QIITA_TOKEN} or the token file (default ~/.qiita/token), or None
+    when neither is set: for a command whose route also answers an anonymous caller.
+
+    Empty or whitespace-only counts as unset, for both: ${QIITA_TOKEN} then falls
+    through to the file, and an empty file gives None. Sending it would be
+    `Authorization: Bearer `, which the control plane refuses with 401.
+
+    A token file that does not exist counts as unset. One that exists but cannot be
+    read (an untraversable directory, an unreadable file) raises RuntimeError naming
+    the path: sending that call anonymously would answer a study the caller can read
+    as one that does not exist."""
+    env = os.environ.get(QIITA_TOKEN_ENV, "").strip()
+    if env:
+        return env
+    path = token_file or TOKEN_FILE_DEFAULT
+    try:
+        token = path.read_text().strip()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the token file {path}: {exc}") from exc
+    return token or None
 
 
 def read_token_or_report() -> str | None:
@@ -435,15 +468,18 @@ def _api_url(base_url: str, path: str) -> str:
     return f"{base_url.rstrip('/')}{API_PREFIX}{path}"
 
 
-def _auth_headers(token: str, **extra: str) -> dict[str, str]:
-    """The bearer header every authenticated call sends, plus any extras."""
+def _auth_headers(token: str | None, **extra: str) -> dict[str, str]:
+    """The bearer header every authenticated call sends, plus any extras. With no
+    token (None) the call is anonymous and sends only the extras."""
+    if token is None:
+        return dict(extra)
     return {"Authorization": f"{BEARER_PREFIX}{token}", **extra}
 
 
 def _request(
     method: str,
     base_url: str,
-    token: str,
+    token: str | None,
     path: str,
     *,
     json: dict | None = None,
@@ -455,7 +491,8 @@ def _request(
 
     `path` is the post-API-prefix segment (e.g. "/auth/whoami", "/study/7");
     the helper prepends API_PREFIX to the trailing-slash-trimmed base_url
-    and attaches the bearer token plus any `extra_headers`. `params` are
+    and attaches the bearer token (none when `token` is None, for a route that
+    answers anonymous callers) plus any `extra_headers`. `params` are
     URL query parameters (e.g. list-endpoint filters). Returns the raw
     Response so the caller can read body, status, or headers; raises
     httpx.HTTPStatusError on a non-2xx status.
@@ -593,14 +630,15 @@ def filter_params(**filters: int | str | None) -> dict[str, str]:
 def call(
     method: str,
     base_url: str,
-    token: str,
+    token: str | None,
     path: str,
     *,
     json: dict | None = None,
     params: dict | None = None,
     timeout: float = CLI_HTTP_TIMEOUT_SECONDS,
 ) -> dict | list:
-    """Authenticated control-plane call returning the decoded JSON body.
+    """Authenticated control-plane call returning the decoded JSON body; anonymous
+    when `token` is None.
 
     `params` are URL query parameters (e.g. list-endpoint filters). The
     body is usually a JSON object, but list endpoints return a JSON array
@@ -687,9 +725,9 @@ study_handle_arg = handle_arg(StudyExportEntityId, STUDY_EXPORT_PREFIX)
 
 
 def study_handle_or_classic_id_arg(value: str) -> str:
-    """argparse `type=` for a study named by its handle (`QS<digits>`) or a classic
-    study id (digits), the two forms that `GET /work-ticket?study=` takes. The server
-    decides whether a classic id is in the legacy range; this checks the spelling."""
+    """argparse `type=` for a study named by its handle (`QS<digits>`) or by a classic
+    study id (digits). The server decides whether a classic id is in the legacy range;
+    this checks the spelling."""
     if value.isascii() and value.isdigit():
         return value
     try:
@@ -1015,16 +1053,18 @@ def print_request_error(exc: httpx.RequestError) -> None:
 
 # What `rewrite_output` passes a body and the token through before it is printed;
 # None prints the body as the route answered it.
-_output_rewriter: Callable[[dict | list, str], dict | list] | None = None
+_output_rewriter: Callable[[dict | list, str | None], dict | list] | None = None
 
 
-def set_output_rewriter(rewriter: Callable[[dict | list, str], dict | list] | None) -> None:
+def set_output_rewriter(
+    rewriter: Callable[[dict | list, str | None], dict | list] | None,
+) -> None:
     """Install the function `run_http_subcommand` passes each body and the token through."""
     global _output_rewriter
     _output_rewriter = rewriter
 
 
-def rewrite_output(body: dict | list, token: str) -> dict | list:
+def rewrite_output(body: dict | list, token: str | None) -> dict | list:
     """`body` as the installed output rewriter returns it, or unchanged when none is set.
     For a handler that prints a body itself rather than through `run_http_subcommand`."""
     if _output_rewriter is None:
@@ -1082,13 +1122,23 @@ def run_http_subcommand(
     token = read_token_or_report()
     if token is None:
         return 1
+    if render is None:
+        return print_call_result(lambda: rewrite_output(fn(token), token))
     body = report_call_errors(lambda: rewrite_output(fn(token), token))
     if body is CALL_FAILED:
         return 1
-    if render is not None:
-        render(body)
-    else:
-        print(json.dumps(body, indent=2))
+    render(body)
+    return 0
+
+
+def print_call_result(read: Callable[[], dict | list]) -> int:
+    """For a command that reads its token itself (or sends none): run `read`, which
+    calls the control plane and returns the body to print, through
+    `report_call_errors`, and print the body as JSON. 0, or 1 when the call failed."""
+    body = report_call_errors(read)
+    if body is CALL_FAILED:
+        return 1
+    print(json.dumps(body, indent=2))
     return 0
 
 

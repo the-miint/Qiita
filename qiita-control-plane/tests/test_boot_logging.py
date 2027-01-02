@@ -292,3 +292,22 @@ async def test_shutdown_cancels_dispatches_only_while_the_gate_is_closed(
     dispatch.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await dispatch
+
+
+async def test_lifespan_loads_the_email_templates(monkeypatch, tmp_path):
+    """The boot loads every email template (`notify.load_email_templates`), so one that
+    does not parse keeps the control plane down instead of failing a later digest."""
+    from qiita_control_plane import main as cp_main
+
+    _stub_lifespan(monkeypatch, tmp_path, cp_main)
+    calls: list[None] = []
+
+    def _load():
+        calls.append(None)
+        raise _StopAfterBoot
+
+    monkeypatch.setattr(cp_main, "load_email_templates", _load)
+    with pytest.raises(_StopAfterBoot):
+        async with cp_main.lifespan(FastAPI()):
+            pass
+    assert calls == [None]

@@ -214,8 +214,10 @@ sudo SKIP_PULL=1 QIITA_HOSTNAME=qiita-miint.ucsd.edu \
 ```
 
 This builds the data-plane binary, rsyncs all four components +
-`workflows/` into `/opt/qiita/incoming/`, then exec's `activate.sh`,
-which: stages into `/opt/qiita/`, `uv sync`s the Python venvs
+`workflows/`, `deploy/`, `scripts/` and `docs/web-ui-bibliography.md` into
+`/opt/qiita/incoming/`, then exec's `activate.sh`, which: stages into `/opt/qiita/`
+(the bibliography into `/opt/qiita/docs/`, where the control plane reads it at
+startup for the About page), `uv sync`s the Python venvs
 (`--reinstall-package qiita-common` to defeat cross-package staleness),
 **asserts every shipped migration is applied and aborts if not**, runs
 `qiita-admin actions sync` (picks up new/changed workflow YAML),
@@ -347,7 +349,27 @@ env file it actually needs:
   503 means the control plane could not use its terms file at startup (its
   journal names the cause and the path) or `QIITA_ENDPOINT_URL` is unset (what
   that breaks: its entry under *Configuration* in [`auth.md`](../auth.md)). Fix
-  it and restart the service.
+  it and restart the service;
+- **about** — `GET http://localhost:8080/about` on the running control plane;
+  green when the page carries the design references the control plane rendered
+  from `/opt/qiita/docs/web-ui-bibliography.md` at startup. Red when that file
+  could not be read (the journal names the cause and the path): put the file
+  back (re-run the deploy) and restart the service;
+- **es-mx** — the same page with `Accept-Language: es-MX`; green when it renders
+  in es-MX, from the catalog the deploy compiled. A 500 means the control plane
+  could not read that catalog (the journal names the path): re-run the deploy,
+  which compiles the catalogs, and restart the service;
+- **nginx-static**, **page-headers**, **hsts** — through
+  `https://$QIITA_HOSTNAME`, so through the nginx config the deploy rendered
+  (skipped when `QIITA_HOSTNAME` is unset). `nginx-static`: nginx serves
+  `/static/pages/app.css` from disk (`/opt/qiita/control-plane/src/qiita_control_plane/static/`)
+  as `text/css` with `X-Content-Type-Options: nosniff`; a 403 or 404 means nginx's
+  user cannot read that directory, and a 200 without the header means the request
+  reached the control plane instead (is `/etc/nginx/conf.d/qiita.conf` the rendered
+  one, and was nginx reloaded?). `page-headers`: `/about` carries the control
+  plane's `Content-Security-Policy`, `X-Content-Type-Options` and
+  `Referrer-Policy` once each. `hsts`: both answers carry the same
+  `Strict-Transport-Security` with a `max-age` above 0.
 
 Then the `deploy/preflight.sh` fingerprint summary, as its own row. Preflight's
 `terms-file` row loads the checkout's copy of the terms file with the control
@@ -367,7 +389,8 @@ cannot search.
 `make verify-deploy` call; use them only to get past a check you have already
 diagnosed, never to make a red deploy read green. `SKIP_HEALTH`, `SKIP_ACTIONS`,
 `SKIP_COMPUTE_READINESS`, `SKIP_CP_MIINT`, `SKIP_ENA_REACHABILITY`,
-`SKIP_TERMS`, `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
+`SKIP_TERMS`, `SKIP_ABOUT`, `SKIP_ES_MX`, `SKIP_NGINX_HEADERS` (the three nginx
+rows), `SKIP_PREFLIGHT` (passed through to `preflight.sh`), and `SKIP_SLURM_PROBE`,
 which drops the whole SLURM probe job — every `probe/*` row, including
 `ena-from-compute`, `sra-from-compute`, `native-import`, the miint probes and shared-fs. There is no
 per-row hatch on the compute side: `SKIP_ENA_REACHABILITY` skips the

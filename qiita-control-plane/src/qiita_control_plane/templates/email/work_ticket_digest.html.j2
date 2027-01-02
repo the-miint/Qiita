@@ -3,7 +3,7 @@
   <body style="font-family: sans-serif; color: #222;">
     <p>Hello,</p>
     <p>
-      {{ total }} of your qiita-miint work ticket{{ 's' if total != 1 else '' }}
+      {{ total }} of your Qiita work ticket{{ 's' if total != 1 else '' }}
       reached a final state:
     </p>
     <ul>
@@ -66,7 +66,7 @@
     {% endif %}
     <p style="color: #888; font-size: 0.9em;">
       Generated at {{ generated_at }}.<br />
-      This is an automated message from qiita-miint.
+      This is an automated message from Qiita.
       {% if contact_email %}
       Questions? Reply to this email or write to
       <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.

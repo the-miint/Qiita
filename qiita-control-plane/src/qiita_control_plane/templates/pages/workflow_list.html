@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
+{% block title %}{{ _attr("What can I run") }}{% endblock %}
+{% block content %}
+<h1>{{ _("What can I run") }}</h1>
+{% set qiita_command %}<code translate="no">qiita</code>{% endset %}
+<p>{{ _("The workflows your account can start, and what each one runs on. Start them with the %(qiita)s command-line tool.", qiita=qiita_command) }}</p>
+{% if read_error %}
+<div class="callout bad" role="alert"><p>{{ _("The workflows could not be read.") }} {{ read_error }}</p></div>
+{% elif actions %}
+<div class="table-wrap">
+<table>
+<caption>{{ ngettext("%(num)s workflow", "%(num)s workflows", actions | length) }}</caption>
+<thead><tr>
+  <th scope="col">{{ _("Workflow") }}</th>
+  <th scope="col">{{ _("Version") }}</th>
+  <th scope="col">{{ _("Runs on") }}</th>
+  <th scope="col">{{ _("What it does") }}</th>
+</tr></thead>
+<tbody>
+{% for action in actions %}
+<tr>
+  <td data-label="{{ _attr('Workflow') }}"><div><code translate="no">{{ action.action_id }}</code></div></td>
+  <td data-label="{{ _attr('Version') }}"><div><code translate="no">{{ action.action_version }}</code></div></td>
+  <td data-label="{{ _attr('Runs on') }}"><div><code translate="no">{{ action.target_kind.value }}</code></div></td>
+  <td data-label="{{ _attr('What it does') }}"><div>{% if action.description %}<span lang="en">{{ action.description }}</span>{% else %}—{% endif %}</div></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ _("Your account cannot start any workflow.") }}</p>
+{% endif %}
+{{ cli_panel(commands) }}
+{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

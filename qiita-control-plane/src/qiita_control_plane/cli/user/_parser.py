@@ -217,6 +217,7 @@ from .stored_feature_table import (
 from .study import (
     _handle_study_create,
     _handle_study_delete,
+    _handle_study_get,
     _handle_study_list,
 )
 from .terms import _handle_terms_accept, _handle_terms_show
@@ -599,6 +600,9 @@ def _build_parser() -> argparse.ArgumentParser:
                 f"The {flag.removeprefix('--').replace('-', ' ')} from the web"
                 " interface's Settings; '' clears it"
                 + (f"; the web interface shows '' as {unset_shown_as!r}" if unset_shown_as else "")
+                + "; setting any of --language, --color-scheme or --density also marks"
+                " the profile so the web pages no longer copy in the Settings chosen"
+                " before sign-in"
             ),
         )
     p_profile_set.add_argument(
@@ -620,8 +624,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "revoke-all",
         help="Revoke every one of your tokens of one origin: --origin browser signs you"
         " out of every browser session; --origin cli revokes the tokens `qiita login`"
-        " saved, the token the web sign-in page showed you to save and any minted by"
-        " POST /auth/pat, the one this command uses included, so run `qiita login`"
+        " saved and any minted by POST /auth/pat, the one this command uses"
+        " included, so run `qiita login`"
         " again afterwards",
     )
     p_token_revoke_all.add_argument(
@@ -630,10 +634,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=TokenOrigin,
         # A user holds no `service` token: service accounts are not users.
         choices=[TokenOrigin.CLI, TokenOrigin.BROWSER],
-        help="Which tokens to revoke. cli: the tokens `qiita login` saved, the token"
-        " the web sign-in page shows to save to ~/.qiita/token, and any minted by"
-        " POST /auth/pat; browser: your browser sessions (the token the web sign-in"
-        " page shows you to save is a cli token, not one of these)",
+        help="Which tokens to revoke. cli: the tokens `qiita login` saved, and any"
+        " minted by POST /auth/pat; browser: your web browser sessions, which signs"
+        " you out of every browser",
     )
     p_token_revoke_all.set_defaults(handler=_handle_token_revoke_all)
 
@@ -709,7 +712,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_study_list = p_study_sub.add_parser(
         "list",
-        help="List your own and shared studies, highest study_idx first (GET /study)",
+        help=(
+            "List your own and shared studies, highest study_idx first (GET /study);"
+            " with --public, the public studies as anyone reads them, no token needed"
+            " (GET /study/public)"
+        ),
+    )
+    p_study_list.add_argument(
+        "--public",
+        action="store_true",
+        help=(
+            "list the public studies (their public view: handle, title, alias,"
+            " accessions), the same for every caller; sends no token, so it works"
+            " without `qiita login`. Takes --limit, --all and --after-study-export-id,"
+            " not --query, --min-tier or --after-study-idx"
+        ),
     )
     p_study_list.add_argument(
         "--query",
@@ -722,7 +739,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_study_list.add_argument(
         "--min-tier",
         choices=tuple(t.value for t in Tier),
-        default=Tier.VIEWER.value,
         help=(
             "only studies where your own tier is at least this (default: viewer, i.e. your"
             " own and shared studies); public also lists public studies you have no grant"
@@ -734,20 +750,35 @@ def _build_parser() -> argparse.ArgumentParser:
         "--after-study-idx", type=int, help="cursor: a page's next_after_study_idx"
     )
     p_study_list.add_argument(
+        "--after-study-export-id",
+        type=_common.study_handle_arg,
+        metavar=_common.handle_metavar(STUDY_EXPORT_PREFIX),
+        help="with --public, the cursor: a page's next_after",
+    )
+    p_study_list.add_argument(
         "--all", dest="all_pages", action="store_true", help="follow the cursor to the end"
     )
     p_study_list.set_defaults(handler=_handle_study_list)
 
     p_study_get = p_study_sub.add_parser(
         "get",
-        help="Fetch a study (GET /study/{study_idx})",
+        help=(
+            "Fetch a study: by --study-export-id through GET /study/handle/{handle},"
+            " which needs no token (without one, a public study's public view); by"
+            " --study-idx through GET /study/{study_idx}"
+        ),
     )
-    _add_study_arg(p_study_get)
-    p_study_get.set_defaults(
-        handler=_handle_read,
-        read_path=study_by_idx_path,
-        read_idx_arg="study_idx",
+    study_get_group = p_study_get.add_mutually_exclusive_group(required=True)
+    study_get_group.add_argument(
+        _common.STUDY_EXPORT_ID_FLAG,
+        metavar=f"{STUDY_EXPORT_PREFIX}<n>|CLASSIC_ID",
+        help=(
+            f"the study's handle ({STUDY_EXPORT_PREFIX}<n>; preferred) or a classic study"
+            " id; works without a token, giving a public study's public view"
+        ),
     )
+    study_get_group.add_argument("--study-idx", type=int)
+    p_study_get.set_defaults(handler=_handle_study_get)
 
     p_study_patch = p_study_sub.add_parser(
         "patch",

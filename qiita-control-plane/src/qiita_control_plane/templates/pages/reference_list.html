@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% import "_display.html" as display with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
+{% block title %}{{ _attr("References") }}{% endblock %}
+{% block content %}
+<h1>{{ _("Reference databases") }}</h1>
+{% if read_error %}
+<div class="callout bad" role="alert"><p>{{ _("The references could not be read.") }} {{ read_error }}</p></div>
+{% elif rows %}
+<div class="table-wrap">
+<table>
+<caption>{{ ngettext("%(num)s reference", "%(num)s references", rows | length) }}</caption>
+<thead><tr>
+  <th scope="col">{{ _("Name") }}</th>
+  <th scope="col">{{ _("Version") }}</th>
+  <th scope="col">{{ _("Kind") }}</th>
+  <th scope="col">{{ _("Status") }}</th>
+  <th scope="col">{{ _("Host reference") }}</th>
+  <th scope="col">{{ _("Added") }}</th>
+</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+  <td data-label="{{ _attr('Name') }}"><div><code translate="no">{{ row.name }}</code></div></td>
+  <td data-label="{{ _attr('Version') }}"><div><code translate="no">{{ row.version }}</code></div></td>
+  <td data-label="{{ _attr('Kind') }}"><div><code translate="no">{{ row.kind }}</code></div></td>
+  <td data-label="{{ _attr('Status') }}"><div>{{ display.badge(row.badge) }}</div></td>
+  <td data-label="{{ _attr('Host reference') }}"><div>{% if row.is_host %}{{ _("Yes") }}{% else %}{{ _("No") }}{% endif %}</div></td>
+  <td data-label="{{ _attr('Added') }}"><div>{{ display.time(row.created_at) }}</div></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ _("There are no reference databases yet.") }}</p>
+{% endif %}
+{{ cli_panel(commands) }}
+{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

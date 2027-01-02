@@ -1,12 +1,29 @@
 """Unit tests for the email renderer (no DB, no network)."""
 
+import os
 from datetime import UTC, datetime
 
+import pytest
+from jinja2 import TemplateSyntaxError
+
 from qiita_control_plane.notify.render import (
+    _BUNDLE_PARTS,
+    _TEMPLATES_DIR,
+    EMAIL_BUNDLES,
+    EMAIL_ENVIRONMENT,
+    EMAIL_TEMPLATE_EXTENSION,
     MAX_DETAIL_ROWS,
+    build_email_environment,
+    load_email_templates,
     render_work_ticket_digest,
     template_sha,
 )
+from qiita_control_plane.template_loading import load_templates
+
+
+def _load(environment):
+    return load_templates(environment, extensions=[EMAIL_TEMPLATE_EXTENSION])
+
 
 _GENERATED_AT = datetime(2026, 7, 1, 12, 30, 45, tzinfo=UTC)
 
@@ -29,7 +46,7 @@ def test_renders_subject_text_html():
         active_rows=[],
         held_total=0,
     )
-    assert rendered.subject == "[qiita-miint] 2 work tickets finished"
+    assert rendered.subject == "[Qiita] 2 work tickets finished"
     # Both counts appear in the text body.
     assert "1 completed" in rendered.text
     assert "1 failed" in rendered.text
@@ -47,7 +64,7 @@ def test_subject_singular_for_one_ticket():
         active_rows=[],
         held_total=0,
     )
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished"
+    assert rendered.subject == "[Qiita] 1 work ticket finished"
 
 
 def test_html_escapes_failure_reason_and_action_id():
@@ -145,7 +162,7 @@ def test_contact_email_omitted_degrades_cleanly():
         held_total=0,
     )
     # No address, no contact sentence, but the automated-message note remains.
-    assert "automated message from qiita-miint" in rendered.text
+    assert "automated message from Qiita" in rendered.text
     assert "Questions?" not in rendered.text
     assert "mailto:" not in rendered.html
 
@@ -240,7 +257,7 @@ def test_active_count_reported_in_body_and_subject():
         held_total=0,
         active_rows=[_active("queued", 3), _active("processing", 20)],
     )
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished, 23 still active"
+    assert rendered.subject == "[Qiita] 1 work ticket finished, 23 still active"
     assert "23 still active (3 queued, 20 processing)." in rendered.text
     assert "23 still active" in rendered.html
     assert "3 queued, 20 processing" in rendered.html
@@ -259,7 +276,7 @@ def test_no_active_tickets_says_so_explicitly():
     assert "No other work tickets of yours are still active." in rendered.text
     assert "No other work tickets of yours are still active." in rendered.html
     # Nothing in flight → the subject stays as it was.
-    assert rendered.subject == "[qiita-miint] 1 work ticket finished"
+    assert rendered.subject == "[Qiita] 1 work ticket finished"
     assert "still active (" not in rendered.text
 
 
@@ -381,3 +398,58 @@ def test_state_order_table_is_immutable():
 
     with pytest.raises(TypeError):
         _STATE_ORDER["cancelled"] = 99
+
+
+def test_a_loaded_template_is_not_read_from_disk_again(tmp_path):
+    """A deploy writes new templates under the running process before its restart;
+    the process keeps the ones it loaded at startup."""
+    template = tmp_path / "digest.txt.j2"
+    template.write_text("old")
+    environment = build_email_environment(tmp_path)
+    _load(environment)
+    template.write_text("new")
+    later = template.stat().st_mtime + 10
+    os.utime(template, (later, later))
+    assert environment.get_template("digest.txt.j2").render() == "old"
+    assert EMAIL_ENVIRONMENT.auto_reload is False
+
+
+def test_the_startup_load_takes_each_bundles_template_sha():
+    """The receipt's hash is of the files read at startup, like the templates."""
+    template_sha.cache_clear()
+    load_email_templates()
+    assert template_sha.cache_info().currsize == len(EMAIL_BUNDLES)
+
+
+def test_a_template_that_does_not_parse_fails_the_load(tmp_path):
+    (tmp_path / "broken.txt.j2").write_text("{% if %}")
+    with pytest.raises(TemplateSyntaxError):
+        _load(build_email_environment(tmp_path))
+
+
+def test_an_empty_template_directory_fails_the_load(tmp_path):
+    with pytest.raises(RuntimeError, match="no templates ending in"):
+        _load(build_email_environment(tmp_path))
+
+
+def test_a_file_that_is_not_a_template_does_not_stop_the_load(tmp_path):
+    """A `.DS_Store`, an editor's swap or lock file, or a macOS resource fork
+    (`._<name>`, which keeps the extension) beside the templates is not read."""
+    (tmp_path / "digest.txt.j2").write_text("fine")
+    (tmp_path / ".DS_Store").write_bytes(b"\x00\x05\x16\x07\x00\x02\xff")
+    (tmp_path / ".digest.txt.j2.swp").write_bytes(b"\xff\xfe")
+    (tmp_path / "._digest.txt.j2").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
+    (tmp_path / ".#digest.txt.j2").write_bytes(b"\xff\xfe")
+    assert _load(build_email_environment(tmp_path)) == ["digest.txt.j2"]
+
+
+def test_email_bundles_match_the_template_files():
+    """Every bundle `render_email` renders has its files, and every file belongs to
+    a bundle it renders."""
+    names = sorted(p.name for p in _TEMPLATES_DIR.glob(f"*.{EMAIL_TEMPLATE_EXTENSION}"))
+    assert sorted({name.split(".", 1)[0] for name in names}) == sorted(EMAIL_BUNDLES)
+    assert names == sorted(
+        f"{bundle}.{part}.{EMAIL_TEMPLATE_EXTENSION}"
+        for bundle in EMAIL_BUNDLES
+        for part in _BUNDLE_PARTS
+    )

@@ -1,0 +1,34 @@
+# `make demo`: docs/testing.md, "Preview", says what this runs and the variables it reads.
+name: qiita-demo
+services:
+  demo-postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: qiita
+      POSTGRES_PASSWORD: qiita
+      POSTGRES_DB: qiita_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qiita -d qiita_test"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  demo:
+    build:
+      context: ../../..
+      dockerfile: qiita-control-plane/tests/_demo/Dockerfile
+    depends_on:
+      demo-postgres:
+        condition: service_healthy
+    environment:
+      # The host is `testing.local_stack.DEMO_COMPOSE_POSTGRES_HOST`.
+      QIITA_TEST_POSTGRES_URL: postgresql://qiita:qiita@demo-postgres:5432/qiita_test?sslmode=disable
+    command:
+      - "--allowed-hosts"
+      - "${QIITA_DEMO_ALLOWED_HOSTS:-}"
+      - "--public-port"
+      - "${QIITA_DEMO_PORT:-8765}"
+    ports:
+      - "${QIITA_DEMO_PUBLISH_ADDRESS:-127.0.0.1}:${QIITA_DEMO_PORT:-8765}:8765"
+    # Where the demo writes its scratch and its certificate and key (Dockerfile).
+    tmpfs:
+      - /tmp

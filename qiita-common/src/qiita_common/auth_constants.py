@@ -11,6 +11,7 @@ compares against bare strings (e.g. `system_role == "user"`) keeps working,
 and JSON / DB serialization round-trips through the same lowercase values.
 """
 
+from datetime import timedelta
 from enum import StrEnum
 
 
@@ -225,6 +226,10 @@ class Scope(StrEnum):
     # system_admin in ROLE_IMPLIED_SCOPES; never wet_lab_admin or service
     # accounts.
     ADMIN_BIOSAMPLE_OWNER_ID_READ = "admin:biosample_owner_id_read"
+    # Read which web-interface catalog messages a language lacks, and the
+    # placeholder mismatches between languages (GET /admin/translation). On the
+    # wet_lab_admin and system_admin ceilings; never on a user or service ceiling.
+    ADMIN_TRANSLATION_READ = "admin:translation_read"
 
     # Operator-cancel of in-flight compute: flip a work_ticket terminal
     # (cancelled) so the CP stops driving it AND scancel its SLURM job(s). Privileged
@@ -275,6 +280,13 @@ class TokenRevokeReason(StrEnum):
     SELF_BULK = "self_bulk"
     # A change of the principal's system_role, which revokes its browser tokens.
     SYSTEM_ROLE_CHANGE = "system_role_change"
+    # POST /auth/token/revoke-current: the holder revokes the token it sends the
+    # request with (a browser's sign-out).
+    SELF_REVOKE_CURRENT = "self_revoke_current"
+    # A browser sign-in replaced the live session the browser held, the signing-in
+    # principal's or another's; the actor is the principal signing in
+    # (`routes.auth._handoff_browser`).
+    SESSION_REPLACED = "session_replaced"
     # POST /admin/principal/{idx}/delete.
     PRINCIPAL_DELETED = "principal_deleted"
 
@@ -395,11 +407,9 @@ AUDIT_QUERY_DEFAULT_LIMIT = 100
 AUDIT_QUERY_MAX_LIMIT = 1000
 
 
-# Postgres interval string used to coalesce repeated last_used_at writes on
-# api_tokens — within this window the UPDATE is skipped to avoid hot-row
-# contention on a frequently-validated token. Embedded in a SQL fragment, so
-# the value must be a valid `interval` literal.
-LAST_USED_AT_COALESCE_INTERVAL = "1 minute"
+# The window within which a repeated `api_token.last_used_at` write for the same
+# token is skipped (the control plane's `auth.token.record_token_use`).
+LAST_USED_AT_COALESCE_INTERVAL = timedelta(minutes=1)
 
 
 # Shared HTTPException detail strings. Kept here so the resolver, route

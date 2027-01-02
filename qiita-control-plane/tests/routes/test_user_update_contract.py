@@ -6,19 +6,41 @@ no null for a field whose explicit null the route refuses.
 import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.models import UserUpdate
+from qiita_common.models.user import FILL_EMPTY_FIELD
 
 from qiita_control_plane.root_paths import OPENAPI_PATH
 
-# UserUpdate fields backed by NOT NULL columns, every field but orcid: an
-# explicit null is a 422, so the schema must not advertise one. Derived from
+# UserUpdate fields whose explicit null is a 422, every field but orcid (the
+# `fill_empty` flag included), so the schema must not advertise one. Derived from
 # the model, so a new field is checked here until it is classified.
 _NOT_NULL_FIELDS = sorted(set(UserUpdate.model_fields) - {"orcid"})
 
 
 def test_updatable_cols_equal_user_update_fields():
+    """Every UserUpdate field is a column but the `fill_empty` flag."""
     from qiita_control_plane.routes.user import _USER_UPDATABLE_COLS
 
-    assert _USER_UPDATABLE_COLS == set(UserUpdate.model_fields)
+    assert _USER_UPDATABLE_COLS == set(UserUpdate.model_fields) - {FILL_EMPTY_FIELD}
+
+
+class _NoQueryPool:
+    async def execute(self, *_args):
+        raise AssertionError("the UPDATE ran")
+
+    async def fetchrow(self, *_args):
+        raise AssertionError("a query ran")
+
+
+async def test_the_fill_checks_its_columns_before_composing_the_update(monkeypatch):
+    """`_fill_empty` composes its SET clause from the field names with an f-string;
+    a name outside `_USER_UPDATABLE_COLS` raises before any SQL is sent."""
+    from qiita_control_plane.routes import user as user_routes
+
+    monkeypatch.setattr(
+        user_routes, "_USER_UPDATABLE_COLS", user_routes._USER_UPDATABLE_COLS - {"ui_language"}
+    )
+    with pytest.raises(RuntimeError, match="ui_language"):
+        await user_routes._fill_empty(_NoQueryPool(), 2, {"ui_language": "es-MX"})
 
 
 def _branches(prop: dict) -> list[dict]:

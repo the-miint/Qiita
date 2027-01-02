@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% import "_ticket.html" as tk with context %}
+{% import "_display.html" as display with context %}
+{% from "_cli.html" import cli_panel, cli_script with context %}
+{% import "_refusal.html" as rf with context %}
+{% block title %}{{ record.title }}{% endblock %}
+{% block content %}
+<p><a href="{{ paths.PAGE_STUDY_LIST }}">{{ _("All studies") }}</a></p>
+<h1 lang="{{ content_lang }}">{{ record.title }}</h1>
+{% if refusal %}{{ rf.refusal_callout(refusal) }}{% endif %}
+<section aria-labelledby="h-record">
+  <h2 id="h-record" class="sr-only">{{ _("About this study") }}</h2>
+  <dl class="kv">
+    <dt>{{ _("Study") }}</dt><dd><code translate="no">{{ handle }}</code></dd>
+    {% if record.alias %}<dt>{{ _("Alias") }}</dt><dd lang="{{ content_lang }}">{{ record.alias }}</dd>{% endif %}
+    <dt>{{ _("Default access") }}</dt><dd>{{ default_tier }}</dd>
+    <dt>{{ _("ENA accession") }}</dt><dd>{% if record.ena_study_accession %}<code translate="no">{{ record.ena_study_accession }}</code>{% else %}—{% endif %}</dd>
+    <dt>{{ _("BioProject accession") }}</dt><dd>{% if record.bioproject_accession %}<code translate="no">{{ record.bioproject_accession }}</code>{% else %}—{% endif %}</dd>
+    {% if full %}
+    {% if owner_email %}<dt>{{ _("Owner") }}</dt><dd translate="no">{{ owner_email }}</dd>{% endif %}
+    {% if pi_email %}<dt>{{ _("Principal investigator") }}</dt><dd translate="no">{{ pi_email }}</dd>{% endif %}
+    <dt>{{ _("Created") }}</dt><dd>{{ display.time(full.created_at) }}</dd>
+    {% endif %}
+    {% if record.updated_at is defined %}<dt>{{ _("Last change") }}</dt><dd>{{ display.time(record.updated_at) }}</dd>{% endif %}
+  </dl>
+  {% if record.abstract is defined and record.abstract %}
+  <h3>{{ _("Abstract") }}</h3>
+  <p class="user-text" lang="{{ content_lang }}">{{ record.abstract }}</p>
+  {% endif %}
+  {% if record.description is defined and record.description %}
+  <h3>{{ _("Description") }}</h3>
+  <p class="user-text" lang="{{ content_lang }}">{{ record.description }}</p>
+  {% endif %}
+  {% if record.funding is defined and record.funding %}
+  <h3>{{ _("Funding") }}</h3>
+  <p class="user-text" lang="{{ content_lang }}">{{ record.funding }}</p>
+  {% endif %}
+  {% if full and full.notes %}
+  <h3>{{ _("Notes") }}</h3>
+  <p class="user-text" lang="{{ content_lang }}">{{ full.notes }}</p>
+  {% endif %}
+  {% if summary_only %}
+  <p class="muted">{{ _("Your access shows this study's summary only. Its owner can give you more access.") }}</p>
+  {% endif %}
+</section>
+{% if view != views.PUBLIC %}
+<section aria-labelledby="h-notice" class="terms-section">
+  <h2 id="h-notice">{{ _("Notice for data users") }}</h2>
+  {% if notice %}
+  <div class="markdown" lang="en">{{ notice }}</div>
+  {% else %}
+  <p>{{ _("The notice for data users cannot be shown right now.") }} {{ notice_error }}</p>
+  {% endif %}
+  <p><a href="{{ paths.PAGE_TERMS }}">{{ _("Terms of use") }}</a></p>
+</section>
+{% endif %}
+{% if full %}
+<section aria-labelledby="h-tk">
+  <h2 id="h-tk">{{ _glossed("Traditional knowledge%(english_term)s", tk_term) }}</h2>
+  <p>{{ tk_answer }}{% if full.traditional_knowledge_answered_at %} · {{ display.time(full.traditional_knowledge_answered_at) }}{% endif %}{% if tk_answered_by %} · <span translate="no">{{ tk_answered_by }}</span>{% endif %}</p>
+  {% if tk_form %}
+  <form method="post" action="{{ tk_path }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+    <fieldset>
+      <legend>{{ _glossed("Was traditional knowledge%(english_term)s associated with this study's genetic resources used?", tk_term) }}</legend>
+      <div class="radio-row">
+        {% for answer, label in tk_choices %}
+        <label><input type="radio" name="{{ field_answer }}" value="{{ answer.value }}"{% if answer == full.traditional_knowledge %} checked{% endif %} required> {{ label }}</label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <button type="submit" class="btn btn-primary">{{ _("Save the answer") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% if access_rows is not none or access_error %}
+<section aria-labelledby="h-access">
+  <h2 id="h-access">{{ _("Who has access") }}</h2>
+  {% if access_error %}
+  <div class="callout bad" role="alert"><p>{{ _("The access list could not be read.") }} {{ access_error }}</p></div>
+  {% else %}
+  <div class="table-wrap">
+  <table>
+  <caption>{{ ngettext("%(num)s person", "%(num)s people", access_rows | length) }}</caption>
+  <thead><tr>
+    <th scope="col">{{ _("Person") }}</th>
+    <th scope="col">{{ _("Access") }}</th>
+    <th scope="col">{{ _("Given") }}</th>
+    {% if row_forms %}<th scope="col">{{ _("Change") }}</th>{% endif %}
+  </tr></thead>
+  <tbody>
+  {% for row in access_rows %}
+  <tr>
+    <td data-label="{{ _attr('Person') }}"><div>{% if row.email %}<span translate="no">{{ row.email }}</span>{% else %}<span class="muted">{{ _("An account without an email") }}</span>{% endif %}</div></td>
+    <td data-label="{{ _attr('Access') }}"><div>{{ tier_label(row.tier) }}</div></td>
+    <td data-label="{{ _attr('Given') }}"><div>{{ display.time(row.granted_at) }}</div></td>
+    {% if row_forms %}
+    <td data-label="{{ _attr('Change') }}"><div class="row-forms">
+      {% if row.email and row.change_tiers %}
+      <form method="post" action="{{ access_path }}">
+        <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+        <input type="hidden" name="{{ field_action }}" value="{{ access_changes.CHANGE.value }}">
+        <input type="hidden" name="{{ field_email }}" value="{{ row.email }}">
+        <label><span class="sr-only">{{ _("New access for %(email)s", email=row.email) }}</span>
+        <select name="{{ field_tier }}">
+          {% for tier, label in row.change_tiers %}
+          <option value="{{ tier.value }}"{% if tier == row.tier %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select></label>
+        <button type="submit" class="btn btn-small">{{ _("Change") }}</button>
+      </form>
+      {% endif %}
+      {% if row.email and row.revocable %}
+      <form method="post" action="{{ access_path }}">
+        <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+        <input type="hidden" name="{{ field_action }}" value="{{ access_changes.REVOKE.value }}">
+        <input type="hidden" name="{{ field_email }}" value="{{ row.email }}">
+        <button type="submit" class="btn btn-small">{{ _("Remove access") }}<span class="sr-only"> {{ row.email }}</span></button>
+      </form>
+      {% endif %}
+      {% if not (row.email and (row.change_tiers or row.revocable)) %}—{% endif %}
+    </div></td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+  </table>
+  </div>
+  {% if grantable %}
+  <form method="post" action="{{ access_path }}" class="toolbar">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_value }}">
+    <input type="hidden" name="{{ field_action }}" value="{{ access_changes.GRANT.value }}">
+    <label class="field">{{ _("Email on their Qiita account") }}
+      <input type="email" name="{{ field_email }}" required autocomplete="off"></label>
+    <label class="field">{{ _("Access") }}
+      <select name="{{ field_tier }}">
+        {% for tier, label in grantable %}
+        <option value="{{ tier.value }}">{{ label }}</option>
+        {% endfor %}
+      </select></label>
+    <button type="submit" class="btn btn-primary">{{ _("Give access") }}</button>
+  </form>
+  <p class="muted">{{ _("The person must have signed in to Qiita once.") }}</p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+{% if view != views.PUBLIC %}
+<section aria-labelledby="h-tickets">
+  <h2 id="h-tickets">{{ _("Tickets on this study") }}</h2>
+  {% if tickets_error %}
+  <div class="callout bad" role="alert"><p>{{ _("The tickets could not be read.") }} {{ tickets_error }}</p></div>
+  {% elif tickets %}
+  {{ tk.ticket_table(tickets, ngettext("%(num)s ticket", "%(num)s tickets", tickets | length)) }}
+  {% else %}
+  <p class="empty">{{ _("No tickets on this study.") }}</p>
+  {% endif %}
+</section>
+{% endif %}
+{{ cli_panel(commands) }}
+{% endblock %}
+{% block scripts %}{{ cli_script() }}{% endblock %}

@@ -20,7 +20,7 @@ because `require_study_access` lets the owner through without one.
 
 from enum import StrEnum
 
-from qiita_common.auth_constants import SystemRole
+from qiita_common.auth_constants import SystemRole, role_at_least
 from qiita_common.models import STORABLE_ACCESS_TIERS, Tier
 
 from ..repositories.study_access import CallerStudyAccessRow
@@ -62,15 +62,31 @@ _ROW_TIER_STANDING = {
 }
 
 
+def standing_from(*, staff: bool, owner: bool, access_tier: Tier | None) -> Standing:
+    """The standing of a caller whose role is `STUDY_ACCESS_BYPASS_ROLE` or above
+    (`staff`, `is_staff_role`), who owns the study (`owner`), and whose own access row
+    on it has `access_tier` (None: no row)."""
+    if staff:
+        return Standing.STAFF
+    if owner:
+        return Standing.ADMIN
+    if access_tier is None:
+        return Standing.NONE
+    return _ROW_TIER_STANDING[access_tier]
+
+
+def is_staff_role(system_role: str) -> bool:
+    """Whether `system_role` manages any study's access rows."""
+    return role_at_least(system_role, STUDY_ACCESS_BYPASS_ROLE)
+
+
 def standing_of(caller: Principal, row: CallerStudyAccessRow) -> Standing:
     """The caller's standing on the study `row` describes."""
-    if caller.has_role_at_least(STUDY_ACCESS_BYPASS_ROLE):
-        return Standing.STAFF
-    if row.owner_idx == caller.principal_idx:
-        return Standing.ADMIN
-    if row.access_tier is None:
-        return Standing.NONE
-    return _ROW_TIER_STANDING[row.access_tier]
+    return standing_from(
+        staff=caller.has_role_at_least(STUDY_ACCESS_BYPASS_ROLE),
+        owner=row.owner_idx == caller.principal_idx,
+        access_tier=row.access_tier,
+    )
 
 
 def can_list(standing: Standing) -> bool:

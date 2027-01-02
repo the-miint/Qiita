@@ -1,0 +1,17 @@
+{# The command-line panel (the `qiita` commands that do what the page shows, when
+   the viewer's Settings show them) and the script its Copy button needs, for any
+   page. Import with context: they read `show_cli` and `asset_url` and call the page
+   gettext. #}
+
+{% macro cli_panel(commands) -%}
+{% if show_cli and commands %}
+<div class="cli">
+  <div class="cli-head"><span>{{ _("Command line") }}</span><button type="button" class="btn btn-small" data-copy data-copied-text="{{ _attr('Copied') }}">{{ _("Copy") }}</button></div>
+  <pre translate="no"><code>{{ commands | join("\n") }}</code></pre>
+</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro cli_script() -%}
+{% if show_cli %}<script src="{{ asset_url('pages/cli.js') }}"></script>{% endif %}
+{%- endmacro %}

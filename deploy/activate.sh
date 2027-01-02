@@ -147,6 +147,11 @@ rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/qiita-compute-orchestrator/"
 # qiita.action). Out-of-tree from the three Python packages above so
 # it ships independently of qiita-control-plane source.
 rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$INCOMING/workflows/"                 /opt/qiita/workflows/
+# The About page's design references (local-deploy.sh stages them), read by the
+# control plane at startup from this fixed path
+# (qiita_control_plane.pages.bibliography, which says what a missing file does).
+install -d -o root -g root -m 0755 /opt/qiita/docs
+rsync -a --chmod=F0644 "$INCOMING/docs/web-ui-bibliography.md" /opt/qiita/docs/web-ui-bibliography.md
 
 # Build stamp for the CP landing footer. QIITA_BUILD_SHA is the FULL
 # deployed commit SHA, set by deploy/local-deploy.sh (from the git clone);
@@ -177,6 +182,19 @@ chmod 0644 /opt/qiita/control-plane/build.env
 # (see CLAUDE.md "Cross-package staleness").
 ( cd /opt/qiita/control-plane        && "$UV" sync --no-dev --reinstall-package qiita-common )
 ( cd /opt/qiita/compute-orchestrator && "$UV" sync --no-dev --reinstall-package qiita-common )
+
+# The web pages' gettext catalogs are compiled here, with the control plane's own
+# environment, before any restart: the `.mo` files are not committed, and the
+# control plane is installed editable, so it reads them from its source tree.
+# `compile_catalogs` says which outcomes fail (its module docstring); a failure
+# aborts the deploy here (set -e). The rsyncs exclude `*.mo` (RSYNC_EXCLUDES), so
+# INCOMING carries no `.mo` and the rsync above has left the previous build's in
+# place beside the new `.po` files, until `compile_catalogs` removes and rewrites
+# them. The old process keeps running on the code it imported and the catalogs it
+# has already loaded (`i18n.load_translations` loads a language on first use); a
+# page in a language it has not loaded yet reads whichever `.mo` is on disk then,
+# and answers a bare 500 if a failed compile left none.
+( cd /opt/qiita/control-plane && .venv/bin/python -m qiita_control_plane.pages.compile_catalogs )
 
 # Upsert YAML-authoritative action columns into qiita.action. Runs as
 # qiita-api so DATABASE_URL is sourced from the CP env file the user

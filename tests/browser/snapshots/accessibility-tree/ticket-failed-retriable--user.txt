@@ -1,0 +1,112 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - paragraph:
+    - link "← Your work tickets":
+      - /url: /ticket
+  - heading "Ticket 6" [level=1]
+  - term: State
+  - definition: Failed
+  - term: Workflow
+  - definition:
+    - code: reference-index-build
+    - code: "2026.1"
+  - term: Target
+  - definition:
+    - code: reference
+    - code: reference
+    - code: WoL 3
+  - term: Created
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Started running
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Last change
+  - definition:
+    - time: <date>, <time> UTC
+  - term: Automatic retries
+  - definition: 0 of 3 used
+  - region "Why it failed":
+    - heading "Why it failed" [level=2]
+    - paragraph:
+      - strong: A transient error stopped this ticket, and it was not retried automatically after this failure. It is held for a rerun, which may clear it.
+    - term: Failure type
+    - definition: Retriable
+    - term: Where it failed
+    - definition:
+      - code: step_run
+      - text: ·
+      - code: build index
+    - paragraph: "Message from the server (not translated):"
+    - text: the compute node ran out of memory
+  - region "Rerun":
+    - heading "Rerun" [level=2]
+    - paragraph:
+      - link "Rerun this ticket…":
+        - /url: /ticket/6/rerun
+  - paragraph: Dismissing takes this ticket off "Needs your attention". This page still shows its error.
+  - button "Dismiss"
+  - heading "Steps" [level=2]
+  - list:
+    - listitem:
+      - text: "Completed Step 1:"
+      - code: resolve inputs
+    - listitem:
+      - text: "Failed Step 2:"
+      - code: build index
+      - list:
+        - listitem:
+          - text: Attempt 1 Failed
+          - code: oom_killed
+          - text: the compute node ran out of memory
+  - region "Log of step 2":
+    - heading "Log of step 2" [level=2]
+    - paragraph: Attempt 1, as the step wrote it (not translated).
+    - heading "stderr" [level=3]:
+      - code: stderr
+    - paragraph: Empty.
+    - heading "stdout" [level=3]:
+      - code: stdout
+    - paragraph: Empty.
+  - paragraph:
+    - text: Read at
+    - time: <date>, <time> UTC
+    - text: .
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

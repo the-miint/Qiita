@@ -1,5 +1,5 @@
-.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
-.PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows
+.PHONY: build test test-python test-rust test-integration test-integration-python test-integration-rust test-workflows test-browser browser-screenshots demo lint lint-python lint-rust deploy migrate sync-actions clean verify-health verify-deploy preflight redeploy lake-shell dev-setup install-hooks
+.PHONY: build-common build-control-plane build-data-plane build-data-plane-debug build-compute-orchestrator build-integration build-workflows update-catalogs
 .PHONY: test-common test-control-plane-without-db test-control-plane-with-db test-data-plane test-compute-orchestrator
 .PHONY: lint-common lint-control-plane lint-data-plane lint-compute-orchestrator lint-repo-python
 
@@ -40,8 +40,17 @@ build-common:
 # copy of qiita-common. Plain `uv sync` short-circuits when the dep's version
 # string is unchanged, leaving a stale copy in .venv/.../site-packages/ that
 # produces confusing ImportErrors for newly-added symbols.
+# `compile_catalogs` writes the pages' `.mo` catalogs, which are not committed; the
+# `test-control-plane-*` targets and `build-integration` depend on this one, so they
+# compile first.
 build-control-plane:
 	cd qiita-control-plane && uv sync --reinstall-package qiita-common
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.pages.compile_catalogs
+
+# Refresh the pages' gettext catalogs after a change to their text
+# (`translation_catalog.update_catalogs`). A developer step; the deploy does not run it.
+update-catalogs: build-control-plane
+	cd qiita-control-plane && uv run --no-sync python -m qiita_control_plane.translation_catalog
 
 build-data-plane:
 	cd qiita-data-plane && cargo build --release --features duckdb/bundled
@@ -57,7 +66,7 @@ build-compute-orchestrator:
 # tests/integration has its own venv that path-installs all three Python
 # packages, so all three need --reinstall-package to avoid the same stale-
 # source short-circuit described above.
-build-integration:
+build-integration: build-control-plane
 	cd tests/integration && uv sync \
 	  --reinstall-package qiita-common \
 	  --reinstall-package qiita-control-plane \
@@ -127,6 +136,40 @@ test-control-plane-with-db: build-control-plane $(DBMATE_BIN)
 
 test-data-plane:
 	cd qiita-data-plane && DUCKDB_DOWNLOAD_LIB=1 cargo test
+
+# The browser tier (tests/browser, docs/testing.md): the pages driven in Chromium,
+# Firefox and WebKit by Playwright, from the control plane's venv with its `browser`
+# dependency group. Brings up Postgres as the DB tier does (or uses a host Postgres
+# with QIITA_USE_HOST_POSTGRES=1) and needs Playwright's browsers, which `make
+# dev-setup` says how to install. Writes the es-MX report and the control plane's
+# log to tests/browser/artifacts/, or to QIITA_BROWSER_ARTIFACTS. BROWSER_ARGS is
+# passed to pytest (`--update-snapshots` rewrites the stored Tab orders and trees).
+# BROWSER_TESTS, relative to qiita-control-plane/, picks the tests (default: all of
+# them; a list of files runs those, in that order).
+BROWSER_PYTEST := cd qiita-control-plane && uv run --group browser pytest -c ../tests/browser/pytest.ini
+BROWSER_TESTS ?= ../tests/browser
+test-browser: build-control-plane $(DBMATE_BIN)
+	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
+	  (($(BROWSER_PYTEST) $(BROWSER_TESTS) $(BROWSER_ARGS)); PY_EC=$$?; \
+	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
+	   exit $$PY_EC)
+
+# On demand, not in `make test-browser` or CI: the browser tier's screenshot page,
+# one self-contained HTML file with every page in each view, language and light or
+# dark scheme, written to tests/browser/artifacts/screenshots.html (or
+# QIITA_BROWSER_ARTIFACTS).
+browser-screenshots: build-control-plane $(DBMATE_BIN)
+	(cd $(PG_COMPOSE_DIR) && $(PG_BRINGUP)) && \
+	  (($(BROWSER_PYTEST) --screenshots ../tests/browser/test_screenshots.py $(BROWSER_ARGS)); PY_EC=$$?; \
+	   (cd $(PG_COMPOSE_DIR) && $(PG_TEARDOWN)); \
+	   exit $$PY_EC)
+
+# The web pages with fake data, in Docker: docs/testing.md, "Preview".
+DEMO_COMPOSE_DIR := qiita-control-plane/tests/_demo
+demo:
+	(cd $(DEMO_COMPOSE_DIR) && docker compose up --build --exit-code-from demo); EC=$$?; \
+	  (cd $(DEMO_COMPOSE_DIR) && docker compose down); \
+	  exit $$EC
 
 test-compute-orchestrator: build-compute-orchestrator
 	cd qiita-compute-orchestrator && uv run pytest -n auto --dist worksteal
@@ -251,7 +294,7 @@ lint-compute-orchestrator:
 # Python outside the three packages, with the ruff qiita-common's venv installs;
 # the settings come from ruff.toml. workflows/ is not here; see workflows/ruff.toml.
 lint-repo-python:
-	cd qiita-common && uv run ruff check ../tests/integration ../scripts && uv run ruff format --check ../tests/integration ../scripts
+	cd qiita-common && uv run ruff check ../tests/integration ../tests/browser ../scripts && uv run ruff format --check ../tests/integration ../tests/browser ../scripts
 
 $(DBMATE_BIN):
 	mkdir -p $(LOCAL_BIN)
@@ -386,6 +429,16 @@ dev-setup:
 		echo "    APPTAINER_VERSION=1.4.5"; \
 		echo "    wget https://github.com/apptainer/apptainer/releases/download/v\$${APPTAINER_VERSION}/apptainer-\$${APPTAINER_VERSION}-1.x86_64.rpm"; \
 		echo "    sudo dnf install -y ./apptainer-\$${APPTAINER_VERSION}-1.x86_64.rpm && rm apptainer-\$${APPTAINER_VERSION}-1.x86_64.rpm"; \
+		echo ""; \
+	fi
+	@browsers="$${PLAYWRIGHT_BROWSERS_PATH:-$$( [ "$$(uname -s)" = Darwin ] && echo $$HOME/Library/Caches/ms-playwright || echo $$HOME/.cache/ms-playwright )}"; \
+	if ls -d "$$browsers"/chromium-* "$$browsers"/firefox-* "$$browsers"/webkit-* > /dev/null 2>&1; then \
+		echo "  Playwright browsers ✓  $$browsers"; \
+	else \
+		echo "--- Playwright browsers: NOT installed (optional; needed by 'make test-browser') ---"; \
+		echo "  cd qiita-control-plane && uv run --group browser playwright install chromium firefox webkit"; \
+		echo "  Debian/Ubuntu also need the browsers' system libraries (sudo):"; \
+		echo "    cd qiita-control-plane && uv run --group browser playwright install-deps chromium firefox webkit"; \
 		echo ""; \
 	fi
 	@echo ""

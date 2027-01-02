@@ -22,6 +22,8 @@ LOCK_BOUNDED_MIGRATIONS = (
     "20261225000000_work_ticket_started_at.sql",
     "20261225000001_work_ticket_dismissal.sql",
     "20261225000002_user_ui_preferences.sql",
+    "20261227000000_api_token_csrf_value.sql",
+    "20261228000000_user_ui_preferences_settled_at.sql",
 )
 
 # dbmate's up and down markers, with their options. Under `transaction:false` dbmate opens no

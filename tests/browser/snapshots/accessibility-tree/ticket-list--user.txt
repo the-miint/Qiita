@@ -1,0 +1,242 @@
+- link "Skip to main content":
+  - /url: "#main"
+- banner:
+  - link "Qiita":
+    - /url: /
+    - img "Qiita"
+  - navigation "Main":
+    - list:
+      - listitem:
+        - link "Home":
+          - /url: /
+      - listitem:
+        - link "Studies":
+          - /url: /study
+      - listitem:
+        - link "Work tickets":
+          - /url: /ticket
+      - listitem:
+        - link "What can I run":
+          - /url: /workflow
+      - listitem:
+        - link "References":
+          - /url: /reference
+      - listitem:
+        - link "Settings":
+          - /url: /settings
+      - listitem:
+        - link "About":
+          - /url: /about
+  - form "Language":
+    - button "Language English (United States)"
+  - button "Sign out"
+- main:
+  - heading "Your work tickets" [level=1]
+  - navigation "Filter by state":
+    - list:
+      - listitem:
+        - link "All 10":
+          - /url: /ticket
+      - listitem:
+        - link "Pending 1":
+          - /url: /ticket?state=pending
+      - listitem:
+        - link "Queued 1":
+          - /url: /ticket?state=queued
+      - listitem:
+        - link "Processing 1":
+          - /url: /ticket?state=processing
+      - listitem:
+        - link "Completed 2":
+          - /url: /ticket?state=completed
+      - listitem:
+        - link "No data 1":
+          - /url: /ticket?state=no_data
+      - listitem:
+        - link "Failed 3":
+          - /url: /ticket?state=failed
+      - listitem:
+        - link "Canceled 1":
+          - /url: /ticket?state=cancelled
+  - table "10 tickets":
+    - caption: 10 tickets
+    - rowgroup:
+      - row "Ticket Workflow State Current step Target Last change":
+        - columnheader "Ticket"
+        - columnheader "Workflow"
+        - columnheader "State"
+        - columnheader "Current step"
+        - columnheader "Target"
+        - columnheader "Last change"
+    - rowgroup:
+      - row "10 reference-index-build Canceled — reference reference WoL 3 <date>, <time> UTC":
+        - cell "10":
+          - link "10":
+            - /url: /ticket/10
+            - code: "10"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Canceled"
+        - cell "—"
+        - cell "reference reference WoL 3":
+          - code: reference
+          - code: reference
+          - code: WoL 3
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "9 reference-index-build No data Step 3: register files reference reference GTDB r220 <date>, <time> UTC"':
+        - cell "9":
+          - link "9":
+            - /url: /ticket/9
+            - code: "9"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "No data"
+        - 'cell "Step 3: register files"':
+          - text: "Step 3:"
+          - code: register files
+        - cell "reference reference GTDB r220":
+          - code: reference
+          - code: reference
+          - code: GTDB r220
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "8 reference-index-build Failed Step 2: build index reference reference NCBI taxonomy 2026-12 <date>, <time> UTC"':
+        - cell "8":
+          - link "8":
+            - /url: /ticket/8
+            - code: "8"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Failed"
+        - 'cell "Step 2: build index"':
+          - text: "Step 2:"
+          - code: build index
+        - cell "reference reference NCBI taxonomy 2026-12":
+          - code: reference
+          - code: reference
+          - code: NCBI taxonomy 2026-12
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "7 reference-index-build Failed Step 2: build index reference reference human-host GRCh38 <date>, <time> UTC"':
+        - cell "7":
+          - link "7":
+            - /url: /ticket/7
+            - code: "7"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Failed"
+        - 'cell "Step 2: build index"':
+          - text: "Step 2:"
+          - code: build index
+        - cell "reference reference human-host GRCh38":
+          - code: reference
+          - code: reference
+          - code: human-host GRCh38
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "6 reference-index-build Failed Step 2: build index reference reference WoL 3 <date>, <time> UTC"':
+        - cell "6":
+          - link "6":
+            - /url: /ticket/6
+            - code: "6"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Failed"
+        - 'cell "Step 2: build index"':
+          - text: "Step 2:"
+          - code: build index
+        - cell "reference reference WoL 3":
+          - code: reference
+          - code: reference
+          - code: WoL 3
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "5 reference-index-build Completed Step 3: register files reference reference GTDB r220 <date>, <time> UTC"':
+        - cell "5":
+          - link "5":
+            - /url: /ticket/5
+            - code: "5"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Completed"
+        - 'cell "Step 3: register files"':
+          - text: "Step 3:"
+          - code: register files
+        - cell "reference reference GTDB r220":
+          - code: reference
+          - code: reference
+          - code: GTDB r220
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "4 reference-index-build Completed Step 3: register files reference reference NCBI taxonomy 2026-12 <date>, <time> UTC"':
+        - cell "4":
+          - link "4":
+            - /url: /ticket/4
+            - code: "4"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Completed"
+        - 'cell "Step 3: register files"':
+          - text: "Step 3:"
+          - code: register files
+        - cell "reference reference NCBI taxonomy 2026-12":
+          - code: reference
+          - code: reference
+          - code: NCBI taxonomy 2026-12
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - 'row "3 reference-index-build Processing Step 2: build index reference reference human-host GRCh38 <date>, <time> UTC"':
+        - cell "3":
+          - link "3":
+            - /url: /ticket/3
+            - code: "3"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Processing"
+        - 'cell "Step 2: build index"':
+          - text: "Step 2:"
+          - code: build index
+        - cell "reference reference human-host GRCh38":
+          - code: reference
+          - code: reference
+          - code: human-host GRCh38
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - row "2 reference-index-build Queued — reference reference WoL 3 <date>, <time> UTC":
+        - cell "2":
+          - link "2":
+            - /url: /ticket/2
+            - code: "2"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Queued"
+        - cell "—"
+        - cell "reference reference WoL 3":
+          - code: reference
+          - code: reference
+          - code: WoL 3
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+      - row "1 reference-index-build Pending — reference reference GTDB r220 <date>, <time> UTC":
+        - cell "1":
+          - link "1":
+            - /url: /ticket/1
+            - code: "1"
+        - cell "reference-index-build":
+          - code: reference-index-build
+        - cell "Pending"
+        - cell "—"
+        - cell "reference reference GTDB r220":
+          - code: reference
+          - code: reference
+          - code: GTDB r220
+        - cell "<date>, <time> UTC":
+          - time: <date>, <time> UTC
+- contentinfo:
+  - text: UC San Diego · v<version>
+  - link "Terms of use":
+    - /url: /terms
+  - text: Need help?
+  - link "qiita-browser@example.org":
+    - /url: mailto:qiita-browser@example.org?subject=Qiita%20help

@@ -3,7 +3,9 @@
 The flow has two pieces of crypto:
 
   1. **Login cookie** — set by GET /auth/login, read by GET /auth/handoff.
-     Carries `{timestamp_ms, n, cli}` (plus `port` when `cli` is true) signed
+     Carries `{timestamp_ms, n, cli}` (plus `port` when `cli` is true, and
+     `next`, the page to return to, on a browser sign-in that names one, and
+     `replaces`, on a browser sign-in started with a live session) signed
      with LOGIN_COOKIE_SECRET_KEY (kept distinct from the Ed25519 Flight-ticket
      signing key so one leak can't forge both). `n` is a random value that
      /auth/login also puts in the return address it hands AuthRocket; the
@@ -61,6 +63,20 @@ LOGIN_COOKIE_MAX_AGE_SECONDS = 300
 # query parameter of the return address (`/auth/handoff?n=<value>`).
 LOGIN_NONCE_KEY = "n"
 
+# The name of the page a browser sign-in returns to, both as /auth/login's query
+# parameter and in the cookie payload, which carries it to the handoff.
+LOGIN_RETURN_TO_KEY = "next"
+
+# The `token_idx` of the live browser session whose cookie `/auth/login`'s request
+# carried, in the cookie payload (when a request carries none:
+# `routes.auth._live_session_token_idx`). The handoff revokes that token in the
+# transaction that mints the new one, whichever principal signs in, so the session
+# the new cookie replaces does not stay live until it expires. It
+# travels in the login cookie because the handoff cannot read the session cookie:
+# the handoff arrives from AuthRocket's site, and the session cookie is
+# SameSite=Strict.
+LOGIN_REPLACES_KEY = "replaces"
+
 # Random bytes in the value: the same 256 bits as an API token body.
 _LOGIN_NONCE_BYTES = 32
 
@@ -99,11 +115,16 @@ class LoginRefusal(StrEnum):
 class CookieInvalid(Exception):
     """Raised when a cookie fails verification. `refusal` says which check
     failed: FORGED (bad signature, malformed cookie or payload), STALE or
-    FUTURE_DATED."""
+    FUTURE_DATED. `stale_payload` is the payload of a STALE cookie, whose signature
+    verified, so the handoff can read its branch and return-to; None for the
+    others, whose payload is not one this server signed at a time it accepts."""
 
-    def __init__(self, message: str, *, refusal: LoginRefusal) -> None:
+    def __init__(
+        self, message: str, *, refusal: LoginRefusal, stale_payload: dict | None = None
+    ) -> None:
         super().__init__(message)
         self.refusal = refusal
+        self.stale_payload = stale_payload
 
 
 def sign_login_cookie(payload: dict, secret: bytes) -> str:
@@ -139,9 +160,9 @@ def verify_login_cookie(
     The signature is checked before anything in the payload is read. Raises
     `CookieInvalid` with `refusal=FORGED` for a malformed cookie, a bad
     signature, a payload that is not a JSON object, or a missing or mistyped
-    `timestamp_ms` or `n`; with `STALE` for a genuine cookie older than
-    `max_age_seconds`; with `FUTURE_DATED` for a genuine cookie dated after
-    `now_ms`.
+    `timestamp_ms` or `n`; with `STALE`, carrying the payload, for a genuine
+    cookie older than `max_age_seconds`; with `FUTURE_DATED` for a genuine cookie
+    dated after `now_ms`.
 
     `now_ms` is injectable for tests; production passes None.
 
@@ -186,7 +207,7 @@ def verify_login_cookie(
     if age_ms < 0:
         raise CookieInvalid("cookie future-dated", refusal=LoginRefusal.FUTURE_DATED)
     if age_ms > max_age_seconds * 1000:
-        raise CookieInvalid("cookie stale", refusal=LoginRefusal.STALE)
+        raise CookieInvalid("cookie stale", refusal=LoginRefusal.STALE, stale_payload=body)
 
     return body
 

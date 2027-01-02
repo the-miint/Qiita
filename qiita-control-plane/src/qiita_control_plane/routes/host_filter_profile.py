@@ -52,9 +52,14 @@ from ..repositories.host_filter_profile import (
     lock_host_filter_profile,
     repoint_host_filter_profile,
 )
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import require_filterable_host_reference
 
-router = APIRouter(prefix=PATH_HOST_FILTER_PROFILE_PREFIX, tags=["host-filter-profile"])
+router = APIRouter(
+    prefix=PATH_HOST_FILTER_PROFILE_PREFIX,
+    tags=["host-filter-profile"],
+    route_class=DeclaredMethodsRoute,
+)
 
 
 @router.get(PATH_HOST_FILTER_PROFILE_ROOT)

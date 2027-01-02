@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qiita pages: screenshots</title>
+<style>
+body {{ font: 15px/1.4 system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #1b1f24; }}
+header {{ position: sticky; top: 0; background: #fff; padding: 8px 16px; border-bottom: 1px solid #ccd;
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }}
+label {{ display: inline-flex; gap: 6px; align-items: center; }}
+select {{ font: inherit; min-height: 28px; }}
+main {{ padding: 16px; }}
+img {{ max-width: 100%; border: 1px solid #ccd; background: #fff; }}
+.missing {{ padding: 24px; background: #fff; border: 1px dashed #889; }}
+</style>
+</head>
+<body>
+<header>
+  <strong>Qiita pages</strong>
+  <label>Page <select id="page">{pages}</select></label>
+  <label>Viewed as <select id="view">{views}</select></label>
+  <label>Language <select id="language">{languages}</select></label>
+  <label>Color scheme <select id="scheme">{schemes}</select></label>
+  <span id="url"></span>
+</header>
+<main><img id="shot" alt=""><p id="missing" class="missing" hidden>This page is not visited with this view.</p></main>
+<script>
+// `shots` maps "page|view|language|scheme" to an index into `images`: a screenshot
+// that several combinations share is stored once.
+const images = {images};
+const shots = {shots};
+const urls = {urls};
+const ids = ["page", "view", "language", "scheme"];
+function show() {{
+  const key = ids.map(id => document.getElementById(id).value).join("|");
+  const shot = key in shots ? images[shots[key]] : null;
+  const img = document.getElementById("shot");
+  document.getElementById("missing").hidden = !!shot;
+  img.hidden = !shot;
+  if (shot) {{ img.src = "data:image/jpeg;base64," + shot; img.alt = "Screenshot: " + key.replaceAll("|", ", "); }}
+  document.getElementById("url").textContent = urls[document.getElementById("page").value] || "";
+}}
+ids.forEach(id => document.getElementById(id).addEventListener("change", show));
+show();
+</script>
+</body>
+</html>

@@ -71,6 +71,7 @@ from ..repositories.mask_definition import (
 from ..repositories.sequenced_sample import fetch_named_prep_samples
 from ..repositories.sequencing_run import fetch_sequencing_run_idxs_by_instrument_run_id
 from ..repositories.study import fetch_study_idxs_by_natural_key
+from ..route_class import DeclaredMethodsRoute
 from ._helpers import (
     GATE_ROSTER_HARD_CAP,
     MSG_MASK_NOT_FOUND,
@@ -87,7 +88,9 @@ _EXPORT_ACCESSION = re.compile(EXPORT_ACCESSION_PATTERN)
 # stream), not the download: a multi-hour stream of one prep_sample is unaffected.
 _EXPORT_TICKET_TTL_SECONDS = 3600
 
-read_masked_export_router = APIRouter(prefix=PATH_READ_MASKED_PREFIX, tags=["read-masked"])
+read_masked_export_router = APIRouter(
+    prefix=PATH_READ_MASKED_PREFIX, tags=["read-masked"], route_class=DeclaredMethodsRoute
+)
 
 
 async def _select_readable(

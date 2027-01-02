@@ -269,6 +269,13 @@ class StudyPublicSummary(BaseModel):
     record_view: Literal[StudyRecordView.PUBLIC] = StudyRecordView.PUBLIC
 
 
+# The largest `limit` GET /api/v1/study and GET /api/v1/study/public accept. A page
+# costs what `fetch_study_list_candidates` says (control plane, `repositories.study`).
+STUDY_LIST_MAX_LIMIT = 500
+# The longest `q` (search) GET /api/v1/study accepts.
+STUDY_LIST_MAX_QUERY_LENGTH = 200
+
+
 class StudySummaryListResponse(BaseModel):
     """GET /api/v1/study — the studies the caller may read, highest study_idx
     first.
@@ -281,6 +288,20 @@ class StudySummaryListResponse(BaseModel):
 
     studies: list[Annotated[StudySummary | StudyPublicSummary, Field(discriminator="record_view")]]
     next_after_study_idx: int | None
+
+
+class StudyPublicListResponse(BaseModel):
+    """GET /api/v1/study/public — the public studies, as any caller (an anonymous
+    one included) reads them, highest study first. Each row is the
+    `StudyPublicSummary` that GET /api/v1/study gives a caller with no grant.
+
+    `next_after` is the cursor for the next page, the handle of this page's last
+    study (pass it back as `after`), or None on the last page. Every page holds
+    `limit` rows except the last.
+    """
+
+    studies: list[StudyPublicSummary]
+    next_after: str | None
 
 
 class StudyRecordSummary(BaseModel):

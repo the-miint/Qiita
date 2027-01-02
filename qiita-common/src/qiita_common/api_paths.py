@@ -46,6 +46,9 @@ from qiita_common.auth_constants import API_PREFIX
 # rather than a cross-cutting find/replace. A literal, not "localhost": on macOS
 # "localhost" can resolve to ::1, which does not reach an IPv4-bound socket.
 LOOPBACK_HOST = "127.0.0.1"
+# The names of this machine's loopback interface, as a URL or a `Host` header gives
+# them (IPv6 without its brackets): traffic to them does not leave the machine.
+LOOPBACK_HOST_NAMES = frozenset({"localhost", LOOPBACK_HOST, "::1"})
 
 # =============================================================================
 # /reference/*
@@ -856,6 +859,8 @@ PATH_AUTH_TOKEN = "/token"
 PATH_AUTH_TOKEN_BY_IDX = "/token/{token_idx}"
 # Revoke the caller's own tokens of one origin (POST, `?origin=` required).
 PATH_AUTH_TOKEN_REVOKE_ALL = "/token/revoke-all"
+# Revoke the token the request is sent with (POST); a browser's sign-out.
+PATH_AUTH_TOKEN_REVOKE_CURRENT = "/token/revoke-current"
 PATH_AUTH_LOGIN = "/login"
 PATH_AUTH_HANDOFF = "/handoff"
 PATH_AUTH_CLI_EXCHANGE = "/cli-exchange"
@@ -866,6 +871,7 @@ URL_AUTH_PAT = f"{URL_AUTH_PREFIX}{PATH_AUTH_PAT}"
 URL_AUTH_TOKEN = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN}"
 URL_AUTH_TOKEN_BY_IDX = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_BY_IDX}"
 URL_AUTH_TOKEN_REVOKE_ALL = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_REVOKE_ALL}"
+URL_AUTH_TOKEN_REVOKE_CURRENT = f"{URL_AUTH_PREFIX}{PATH_AUTH_TOKEN_REVOKE_CURRENT}"
 URL_AUTH_LOGIN = f"{URL_AUTH_PREFIX}{PATH_AUTH_LOGIN}"
 URL_AUTH_HANDOFF = f"{URL_AUTH_PREFIX}{PATH_AUTH_HANDOFF}"
 URL_AUTH_CLI_EXCHANGE = f"{URL_AUTH_PREFIX}{PATH_AUTH_CLI_EXCHANGE}"
@@ -918,6 +924,9 @@ PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE = "/output-equivalence/{output_equivalence_
 # The audited edit of a definition's locked settings (system_admin, the kind's
 # lifecycle scope): PATCH.
 PATH_ADMIN_DEFINITION_SETTINGS = "/definition-settings/{definition_kind}/{definition_idx}"
+# The web interface's catalog messages that a language lacks, and the placeholder
+# mismatches between languages (wet_lab_admin+): GET.
+PATH_ADMIN_TRANSLATION = "/translation"
 
 URL_ADMIN_PREFIX = f"{API_PREFIX}{PATH_ADMIN_PREFIX}"
 URL_ADMIN_SERVICE_ACCOUNT = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_SERVICE_ACCOUNT}"
@@ -943,6 +952,7 @@ URL_ADMIN_OUTPUT_EQUIVALENCE_DECISION = (
 )
 URL_ADMIN_OUTPUT_EQUIVALENCE_REVOKE = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_OUTPUT_EQUIVALENCE_REVOKE}"
 URL_ADMIN_DEFINITION_SETTINGS = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_DEFINITION_SETTINGS}"
+URL_ADMIN_TRANSLATION = f"{URL_ADMIN_PREFIX}{PATH_ADMIN_TRANSLATION}"
 
 
 # =============================================================================
@@ -971,6 +981,12 @@ PATH_STUDY_BY_IDX = "/{study_idx}"
 # Bulk lookup by the natural key that the body names. POST (not GET) so the value
 # list rides in the body, which has no URL-line cap.
 PATH_STUDY_LOOKUP = "/lookup"
+# The public studies, for any caller including an anonymous one, paged by a study
+# handle cursor (GET).
+PATH_STUDY_PUBLIC = "/public"
+# One study by its handle (QS<n>) or a classic study id, for any caller including an
+# anonymous one (GET).
+PATH_STUDY_BY_HANDLE = "/handle/{handle}"
 # Per-study access rows (qiita.study_access): list/grant against the study,
 # change-tier/revoke against one grantee's row.
 PATH_STUDY_ACCESS = "/{study_idx}/access"
@@ -981,6 +997,8 @@ PATH_STUDY_TRADITIONAL_KNOWLEDGE = "/{study_idx}/traditional-knowledge"
 URL_STUDY_PREFIX = f"{API_PREFIX}{PATH_STUDY_PREFIX}"
 URL_STUDY_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_IDX}"
 URL_STUDY_LOOKUP = f"{URL_STUDY_PREFIX}{PATH_STUDY_LOOKUP}"
+URL_STUDY_PUBLIC = f"{URL_STUDY_PREFIX}{PATH_STUDY_PUBLIC}"
+URL_STUDY_BY_HANDLE = f"{URL_STUDY_PREFIX}{PATH_STUDY_BY_HANDLE}"
 URL_STUDY_ACCESS = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS}"
 URL_STUDY_ACCESS_BY_PRINCIPAL = f"{URL_STUDY_PREFIX}{PATH_STUDY_ACCESS_BY_PRINCIPAL}"
 URL_STUDY_TRADITIONAL_KNOWLEDGE = f"{URL_STUDY_PREFIX}{PATH_STUDY_TRADITIONAL_KNOWLEDGE}"

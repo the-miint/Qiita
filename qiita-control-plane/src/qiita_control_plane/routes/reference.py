@@ -153,6 +153,7 @@ from ..repositories.sylph_index import (
     SylphDatabaseRemovalRefused,
     delete_sylph_database,
 )
+from ..route_class import DeclaredMethodsRoute
 from ..runner import placement_settings_params
 from ..shard_orchestration import (
     BUILD_SHARD_INDEX_ACTION_ID,
@@ -165,7 +166,9 @@ from ._helpers import (
     require_servable_reference,
 )
 
-router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
+router = APIRouter(
+    prefix=PATH_REFERENCE_PREFIX, tags=["reference"], route_class=DeclaredMethodsRoute
+)
 
 
 # Single source of truth lives in actions/reference.py (REFERENCE_RETURNING);

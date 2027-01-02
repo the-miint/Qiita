@@ -585,7 +585,7 @@ _STUDY_PUBLIC_TSVECTOR = (
 async def fetch_study_list_candidates(
     pool_or_conn: asyncpg.Pool | asyncpg.Connection,
     *,
-    principal_idx: int,
+    principal_idx: int | None,
     all_studies: bool,
     role_reads_full_record: bool,
     include_ungranted_public: bool,
@@ -618,6 +618,16 @@ async def fetch_study_list_candidates(
     two disagree. All three documents use the 'english' configuration, so words
     are stemmed and matched whole.
 
+    `principal_idx=None` is an anonymous caller (`auth.principal.Anonymous`). Two
+    lines keep every study that is not public out of that caller's rows, whatever
+    the flags: the anonymous arm of the view CASE, which comes first and gives the
+    public view to a public-default study and no view to any other (so
+    `role_reads_full_record` gives none the full view), and the WHERE term that drops
+    a row with no view for that caller (so `all_studies` does not return the hidden
+    ones). The prefilter's owner and grant terms match nothing with no principal, so
+    the caller gets rows only with `include_ungranted_public=True` or
+    `all_studies=True`.
+
     Keyset paging on idx (`after_study_idx`) never re-reads a skipped row, but
     a page scans down from the highest idx until it has `limit` candidates or
     the table ends: a caller whose readable studies are sparse among many, or a
@@ -633,6 +643,8 @@ async def fetch_study_list_candidates(
         " LEFT JOIN qiita.study_access sa"
         "   ON sa.study_idx = study.idx AND sa.principal_idx = $1"
         " CROSS JOIN LATERAL (SELECT CASE"
+        "   WHEN $1::bigint IS NULL THEN"
+        "     CASE WHEN study.default_tier = $7::qiita.tier THEN $11::text END"
         "   WHEN $8 OR study.owner_idx = $1 OR sa.access_tier >= study.default_tier"
         "     THEN $9::text"
         "   WHEN sa.access_tier IS NOT NULL THEN $10::text"
@@ -640,6 +652,7 @@ async def fetch_study_list_candidates(
         " END AS match_view) v"
         " WHERE ($2 OR study.owner_idx = $1 OR sa.access_tier IS NOT NULL"
         "        OR ($6 AND study.default_tier = $7::qiita.tier))"
+        "   AND ($1::bigint IS NOT NULL OR v.match_view IS NOT NULL)"
         "   AND ($3::text IS NULL OR CASE v.match_view"
         f"       WHEN $9 THEN {_STUDY_FULL_TSVECTOR} @@ websearch_to_tsquery('english', $3)"
         f"       WHEN $10 THEN {_STUDY_SUMMARY_TSVECTOR}"
