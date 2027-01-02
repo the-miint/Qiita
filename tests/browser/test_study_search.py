@@ -5,8 +5,8 @@ count announced and the focus left where it was; a read that a newer one superse
 is aborted and its answer dropped, also when that answer is handed over after the
 abort; the access filter and Enter read at once, without a page load; and the page
 opening the address instead when the answer has no results (the session ended, an
-error), and, after logging the error, when the read fails or the answer's address
-values do not match the page's.
+error), and, after logging the error, when the read fails or the answer carries a
+different number of address values than the page.
 
 Each test moves the page's clock (`page.clock`) past the pause after typing, and
 waits for a positive signal: the read's answer, a retrying `expect`, or a request
@@ -246,7 +246,7 @@ def test_a_failed_read_is_logged_and_opens_the_address(stack, new_context, sessi
     assert any(text.startswith("TypeError") for text in errors), errors
 
 
-def test_an_answer_whose_address_values_do_not_match_the_pages_opens_the_address(
+def test_an_answer_with_a_different_number_of_address_values_opens_the_address(
     stack, new_context, sessions
 ):
     """An answer with the results region but more values from its address than the
@@ -269,9 +269,9 @@ def test_an_answer_whose_address_values_do_not_match_the_pages_opens_the_address
 
 # Keeps the answer of the read of `window.heldAddress` from the page's script until
 # the test calls `window.releaseHeld()`, once its body has been read
-# (`window.heldBodyRead`): a stand-in for a browser that hands over a body that
-# arrived before the read was aborted. `releaseHeld` resolves in a task after the
-# script's handlers of that answer have run.
+# (`window.heldBodyRead`): a stand-in for a browser that hands over an answer after
+# the read was aborted. `releaseHeld` resolves in a task after the script's handlers
+# of that answer have run.
 _HOLD_AN_ANSWER = """
 (() => {
   const text = Response.prototype.text;
